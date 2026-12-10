@@ -248,6 +248,7 @@ jobs:
       - name: Create or Update Unified GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ needs.prepare.outputs.tag_name }}
           RELEASE_NAME: ${{ needs.prepare.outputs.release_name }}
           APK_NAME: ${{ needs.prepare.outputs.apk_name }}
@@ -259,15 +260,16 @@ jobs:
           IPA_PATH="release-assets/$IPA_NAME"
           ls -lh "$APK_PATH" "$IPA_PATH"
 
-          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+          if gh release view "$RELEASE_TAG" --repo "$GH_REPO" >/dev/null 2>&1; then
             echo "Release $RELEASE_TAG already exists — uploading $APK_NAME and $IPA_NAME..."
-            gh release upload "$RELEASE_TAG" "$APK_PATH" "$IPA_PATH" --clobber
+            gh release upload "$RELEASE_TAG" "$APK_PATH" "$IPA_PATH" --repo "$GH_REPO" --clobber
             if [ -n "$RELEASE_NAME" ]; then
-              gh release edit "$RELEASE_TAG" --title "$RELEASE_NAME"
+              gh release edit "$RELEASE_TAG" --repo "$GH_REPO" --title "$RELEASE_NAME"
             fi
           else
             echo "Creating unified release $RELEASE_TAG ($RELEASE_NAME)..."
             gh release create "$RELEASE_TAG" "$APK_PATH" "$IPA_PATH" \
+              --repo "$GH_REPO" \
               --title "$RELEASE_NAME" \
               --target "$TARGET_SHA" \
               --generate-notes
