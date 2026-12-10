@@ -19,16 +19,15 @@ import java.util.concurrent.Executors;
 import java.util.function.Consumer;
 
 /**
- * Handles voluntary custom-amount TetraPay donations via the official iTamas server
- * (keeps the TetraPay API key exclusively server-side).
+ * Handles voluntary custom-amount online donations via the official iTamas server.
  */
 public final class DonationManager {
     public static final String WEBSITE_URL = "https://itamas.ir";
     public static final String GITHUB_URL = "https://github.com/rezakhosh78/iTamas";
     public static final String DONATE_PAGE_URL = WEBSITE_URL + "/donate.php";
     public static final String DONATE_API_URL = WEBSITE_URL + "/donate_api.php";
-    public static final String SUPPORT_TELEGRAM_ID = "@itamas_sup";
-    public static final String SUPPORT_TELEGRAM_URL = "https://t.me/itamas_sup";
+    public static final String TELEGRAM_CHANNEL_ID = "@pingplas_channel";
+    public static final String TELEGRAM_CHANNEL_URL = "https://t.me/pingplas_channel";
     public static final String APP_DONATE_SCHEME = "itamas";
     public static final String APP_DONATE_HOST = "donate";
     public static final long MIN_DONATION_TOMAN = 10_000L;
@@ -71,8 +70,8 @@ public final class DonationManager {
                 JSONObject resp = postJson(DONATE_API_URL, req);
                 if (!resp.optBoolean("ok", false)) {
                     String err = resp.optString("error", fa
-                            ? "خطا در ایجاد لینک پرداخت تتراپی."
-                            : "Could not create TetraPay donation link.");
+                            ? "خطا در ایجاد لینک پرداخت آنلاین."
+                            : "Could not create online payment link.");
                     postError(onError, err);
                     return;
                 }
@@ -90,15 +89,15 @@ public final class DonationManager {
                         if (onLaunched != null) onLaunched.run();
                     } catch (Exception err) {
                         if (onError != null) onError.accept(fa
-                                ? "مرورگر برای باز کردن صفحه پرداخت تتراپی یافت نشد."
-                                : "No browser available to open TetraPay checkout.");
+                                ? "مرورگر برای باز کردن صفحه پرداخت یافت نشد."
+                                : "No browser available to open payment checkout.");
                     }
                 });
             } catch (Exception error) {
                 BridgeLog.error("donation_create_failed", error);
                 postError(onError, fa
                         ? "خطا در اتصال به سرور پرداخت؛ لطفاً اینترنت گوشی را بررسی کنید."
-                        : "Could not reach donation server; please check your internet connection.");
+                        : "Could not reach payment server; please check your internet connection.");
             }
         });
     }

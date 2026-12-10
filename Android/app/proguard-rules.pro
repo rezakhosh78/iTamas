@@ -1,26 +1,13 @@
 # ==============================================================================
-# iTamas Release Hardening & Aggressive R8 Obfuscation Rules
-# Makes reverse-engineering and AI reconstruction of compiled APK bytecode
-# substantially harder while keeping all runtime entry points 100% stable.
+# iTamas Standard Play-Protect-Safe R8 Release Configuration
+# Avoids aggressive single-letter repackaging ('o') and debug-attribute stripping
+# that trigger Google Play Protect false positives on telecom/SMS apps.
 # ==============================================================================
 
-# Aggressive repackaging, class merging & overload mangling
--optimizationpasses 5
+-optimizationpasses 3
 -allowaccessmodification
--overloadaggressively
--repackageclasses 'o'
--flattenpackagehierarchy 'o'
--mergeinterfacesaggressively
-
-# Strip source file names, line numbers, local variable names & debug attributes
--renamesourcefileattribute ''
-
-# Strip verbose debug log calls in Release builds (removes reverse-engineering clues)
--assumenosideeffects class android.util.Log {
-    public static int v(...);
-    public static int d(...);
-    public static int i(...);
-}
+-keepattributes SourceFile,LineNumberTable
+-keeppackagenames com.itamas,com.itamas.voble,com.airsim.bridge
 
 # Keep app_process entry points launched over Direct ADB
 -keep public class com.itamas.DirectBridgeMain {

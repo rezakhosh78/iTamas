@@ -107,6 +107,8 @@ public final class SettingsCategoryIcon extends View {
             case 9 -> drawDonateHeart(canvas);
             case 10 -> drawTelegramSupport(canvas);
             case 11 -> drawAboutInfo(canvas);
+            case 12 -> drawGitHubMark(canvas);
+            case 13 -> drawWebsiteGlobe(canvas);
             default -> {
                 paint.setStyle(Paint.Style.FILL);
                 canvas.drawCircle(24f, 24f, 8.5f, paint);
@@ -388,5 +390,43 @@ public final class SettingsCategoryIcon extends View {
         canvas.drawCircle(24.0f, 18.5f, 1.7f, paint);
         arcRect.set(22.6f, 22.0f, 25.4f, 30.2f);
         canvas.drawRoundRect(arcRect, 1.4f, 1.4f, paint);
+    }
+
+    /** 12: GitHub — Crisp minimal Octocat mark silhouette. */
+    private void drawGitHubMark(Canvas canvas) {
+        paint.setStyle(Paint.Style.FILL);
+        paint.setAlpha(255);
+        canvas.drawOval(14.8f, 15.8f, 33.2f, 29.8f, paint);
+        path.moveTo(16.6f, 20.0f);
+        path.lineTo(15.6f, 13.6f);
+        path.lineTo(21.4f, 16.4f);
+        path.close();
+        canvas.drawPath(path, paint);
+        path.reset();
+        path.moveTo(31.4f, 20.0f);
+        path.lineTo(32.4f, 13.6f);
+        path.lineTo(26.6f, 16.4f);
+        path.close();
+        canvas.drawPath(path, paint);
+        arcRect.set(19.6f, 27.6f, 28.4f, 35.4f);
+        canvas.drawRoundRect(arcRect, 3.2f, 3.2f, paint);
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeWidth(2.4f);
+        path.reset();
+        path.moveTo(19.8f, 32.0f);
+        path.cubicTo(16.2f, 32.2f, 15.6f, 29.6f, 13.8f, 29.4f);
+        canvas.drawPath(path, paint);
+    }
+
+    /** 13: Official Website — Crisp vector globe. */
+    private void drawWebsiteGlobe(Canvas canvas) {
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeWidth(2.2f);
+        paint.setAlpha(255);
+        canvas.drawCircle(24.0f, 24.0f, 11.2f, paint);
+        arcRect.set(18.6f, 12.8f, 29.4f, 35.2f);
+        canvas.drawOval(arcRect, paint);
+        canvas.drawLine(13.2f, 20.4f, 34.8f, 20.4f, paint);
+        canvas.drawLine(13.2f, 27.6f, 34.8f, 27.6f, paint);
     }
 }

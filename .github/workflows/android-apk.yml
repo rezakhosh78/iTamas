@@ -1,18 +1,26 @@
-name: Build Hardened Release APK (Free Edition)
+name: Build Signed Release APK (Free Edition)
 
 on:
   workflow_dispatch:
   push:
     tags:
       - 'v*'
+  release:
+    types: [published]
 
 permissions:
   contents: read
 
+concurrency:
+  group: android-apk-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build-android:
-    name: Build Obfuscated Release APK
+    name: Build Signed & Obfuscated Release APK
     runs-on: ubuntu-latest
+    timeout-minutes: 45
+
     steps:
       - name: Checkout source
         uses: actions/checkout@v4
@@ -23,16 +31,83 @@ jobs:
           distribution: temurin
           java-version: 17
 
+      - name: Setup Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Decode Android Keystore from GitHub Secrets
+        env:
+          KEYSTORE_B64: ${{ secrets.ITAMAS_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.ITAMAS_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ITAMAS_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ITAMAS_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "$KEYSTORE_B64" ] || [ -z "$KEYSTORE_PASS" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASS" ]; then
+            echo "::error::Missing signing secrets! Set ITAMAS_KEYSTORE_BASE64, ITAMAS_KEYSTORE_PASSWORD, ITAMAS_KEY_ALIAS, and ITAMAS_KEY_PASSWORD in Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+          KS_FILE="$RUNNER_TEMP/itamas-release.jks"
+          printf '%s' "$KEYSTORE_B64" | tr -d '\r\n ' | base64 --decode > "$KS_FILE"
+          chmod 600 "$KS_FILE"
+          echo "ITAMAS_KEYSTORE_PATH=$KS_FILE" >> "$GITHUB_ENV"
+
       - name: Grant gradlew permission
         run: chmod +x Android/gradlew
 
-      - name: Build Hardened R8 Release APK
+      - name: Build Hardened Signed Release APK
         working-directory: Android
+        env:
+          ITAMAS_KEYSTORE_PASSWORD: ${{ secrets.ITAMAS_KEYSTORE_PASSWORD }}
+          ITAMAS_KEY_ALIAS: ${{ secrets.ITAMAS_KEY_ALIAS }}
+          ITAMAS_KEY_PASSWORD: ${{ secrets.ITAMAS_KEY_PASSWORD }}
         run: ./gradlew :app:assembleRelease --no-daemon
 
-      - name: Upload Release APK Artifact
+      - name: Verify APK Signature & Rename Output
+        run: |
+          set -euo pipefail
+          APK_SRC="Android/app/build/outputs/apk/release/app-release.apk"
+          if [ ! -f "$APK_SRC" ]; then
+            echo "::error::Signed APK not found at $APK_SRC"
+            ls -la Android/app/build/outputs/apk/release/ || true
+            exit 1
+          fi
+          APKSIGNER="$(find "${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [ -n "$APKSIGNER" ]; then
+            "$APKSIGNER" verify --verbose "$APK_SRC"
+          fi
+          mkdir -p "$RUNNER_TEMP/apk"
+          cp "$APK_SRC" "$RUNNER_TEMP/apk/iTamas-Android-Free.apk"
+          ls -lh "$RUNNER_TEMP/apk/iTamas-Android-Free.apk"
+
+      - name: Clean up temporary keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/itamas-release.jks"
+
+      - name: Upload Signed Release APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: iTamas-Android-Free-Release-APK
-          path: Android/app/build/outputs/apk/release/*.apk
+          name: iTamas-Android-Free-${{ github.sha }}
+          path: ${{ runner.temp }}/apk/iTamas-Android-Free.apk
+          if-no-files-found: error
           retention-days: 14
+
+  attach-to-release:
+    name: Attach Signed APK to GitHub Release
+    if: github.event_name == 'release'
+    needs: build-android
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Download Signed APK artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: iTamas-Android-Free-${{ github.sha }}
+          path: release-assets
+
+      - name: Attach APK to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: gh release upload "$RELEASE_TAG" release-assets/iTamas-Android-Free.apk --clobber

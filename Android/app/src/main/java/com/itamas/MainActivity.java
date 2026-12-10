@@ -1875,7 +1875,7 @@ public final class MainActivity extends Activity {
     private static final String[] SETTINGS_TITLES = {"Connections", "Calls and Audio", "Messages", "Agent and Permissions", "App and Support", "System health", "Diagnostics", "Setup guide", "App updates", "Donate", "Support", "About"};
     private static final String[] SETTINGS_SUMMARIES = {"Pairing and network", "Calling and sound",
             "SMS and notifications", "Access and services", "Appearance and language",
-            "Service status", "Logs and tools", "Step-by-step Android and iPhone pairing", "Check and download app releases", "Voluntary support via TetraPay", "Telegram & official website", "GitHub, official website & app info"};
+            "Service status", "Logs and tools", "Step-by-step Android and iPhone pairing", "Check and download app releases", "Voluntary support & donations", "Official Telegram channel", "Repository, website & app info"};
 
     private void changeAppearance(boolean dark) {
         if (darkMode == dark) return;
@@ -1922,7 +1922,7 @@ public final class MainActivity extends Activity {
                 Color.rgb(79, 70, 229),   // 6: Diagnostics
                 Color.rgb(13, 148, 136),  // 7: Setup Guide
                 Color.rgb(59, 130, 246),  // 8: App Updates
-                Color.rgb(244, 63, 94),   // 9: Donate (TetraPay)
+                Color.rgb(244, 63, 94),   // 9: Donate
                 Color.rgb(14, 165, 233),  // 10: Support
                 Color.rgb(99, 102, 241)   // 11: About
         };
@@ -2020,9 +2020,9 @@ public final class MainActivity extends Activity {
                     name.setTypeface(uiTypeface(true));
                     copy.addView(name);
                     TextView sub = label(section == 7 && fa ? "مراحل راه‌اندازی اندروید و اتصال آیفون"
-                            : section == 9 && fa ? "کمک داوطلبانه با مبلغ دلخواه از طریق تتراپی"
-                            : section == 10 && fa ? "ارتباط با تلگرام و وب‌سایت رسمی iTamas"
-                            : section == 11 && fa ? "معرفی گیت‌هاب رسمی و وب‌سایت itamas.ir"
+                            : section == 9 && fa ? "حمایت داوطلبانه با هر مبلغ دلخواه"
+                            : section == 10 && fa ? "کانال رسمی تلگرام و اطلاع‌رسانی iTamas"
+                            : section == 11 && fa ? "معرفی گیت‌هاب پروژه، وب‌سایت رسمی و اطلاعات برنامه"
                             : AppLocalization.t(SETTINGS_SUMMARIES[section]), 12, MUTED, Gravity.START);
                     copy.addView(sub, matchWithTop(2));
 
@@ -2078,8 +2078,64 @@ public final class MainActivity extends Activity {
             versionFooter.setTextDirection(View.TEXT_DIRECTION_LTR);
             versionFooter.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
             versionFooter.setTypeface(Typeface.DEFAULT);
-            versionFooter.setPadding(dp(8), dp(4), dp(8), dp(8));
+            versionFooter.setPadding(dp(8), dp(4), dp(8), dp(6));
             root.addView(versionFooter, matchWithTop(2));
+
+            // Official Telegram Channel & GitHub links under version number
+            LinearLayout footerSocialRow = row();
+            footerSocialRow.setGravity(Gravity.CENTER);
+            footerSocialRow.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
+            footerSocialRow.setPadding(dp(4), dp(2), dp(4), dp(12));
+
+            int tgBlue = Color.rgb(14, 165, 233);
+            LinearLayout tgChip = new LinearLayout(this);
+            tgChip.setOrientation(LinearLayout.HORIZONTAL);
+            tgChip.setGravity(Gravity.CENTER_VERTICAL);
+            tgChip.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
+            tgChip.setPadding(dp(10), dp(6), dp(12), dp(6));
+            tgChip.setBackground(rounded(
+                    darkMode ? Color.argb(38, 14, 165, 233) : Color.argb(18, 14, 165, 233),
+                    999, Color.argb(darkMode ? 95 : 80, 56, 189, 248), 1));
+            tgChip.setClickable(true);
+            tgChip.setFocusable(true);
+            animateButton(tgChip);
+            tgChip.addView(new MiniSocialIconView(this, MiniSocialIconView.ICON_TELEGRAM, tgBlue),
+                    new LinearLayout.LayoutParams(dp(16), dp(16)));
+            TextView tgChipTxt = label(DonationManager.TELEGRAM_CHANNEL_ID, 11, darkMode ? Color.rgb(125, 211, 252) : Color.rgb(2, 132, 199), Gravity.CENTER);
+            tgChipTxt.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+            tgChipTxt.setSingleLine(true);
+            LinearLayout.LayoutParams tgTxtLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            tgTxtLp.leftMargin = dp(6);
+            tgChip.addView(tgChipTxt, tgTxtLp);
+            tgChip.setOnClickListener(v -> openProjectURL(DonationManager.TELEGRAM_CHANNEL_URL));
+
+            int ghTint = darkMode ? Color.rgb(226, 232, 240) : Color.rgb(30, 41, 59);
+            LinearLayout ghChip = new LinearLayout(this);
+            ghChip.setOrientation(LinearLayout.HORIZONTAL);
+            ghChip.setGravity(Gravity.CENTER_VERTICAL);
+            ghChip.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
+            ghChip.setPadding(dp(10), dp(6), dp(12), dp(6));
+            ghChip.setBackground(rounded(
+                    darkMode ? Color.argb(36, 148, 163, 184) : Color.argb(16, 15, 23, 42),
+                    999, Color.argb(darkMode ? 85 : 70, 148, 163, 184), 1));
+            ghChip.setClickable(true);
+            ghChip.setFocusable(true);
+            animateButton(ghChip);
+            ghChip.addView(new MiniSocialIconView(this, MiniSocialIconView.ICON_GITHUB, ghTint),
+                    new LinearLayout.LayoutParams(dp(16), dp(16)));
+            TextView ghChipTxt = label("rezakhosh78/iTamas", 11, ghTint, Gravity.CENTER);
+            ghChipTxt.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+            ghChipTxt.setSingleLine(true);
+            LinearLayout.LayoutParams ghTxtLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            ghTxtLp.leftMargin = dp(6);
+            ghChip.addView(ghChipTxt, ghTxtLp);
+            ghChip.setOnClickListener(v -> openProjectURL(DonationManager.GITHUB_URL));
+
+            LinearLayout.LayoutParams chipLp1 = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            chipLp1.rightMargin = dp(8);
+            footerSocialRow.addView(tgChip, chipLp1);
+            footerSocialRow.addView(ghChip, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            root.addView(footerSocialRow, matchWithTop(4));
             return scroll(root);
         }
         String currentSecTitle = fa && settingsSection == 7
@@ -2088,8 +2144,8 @@ public final class MainActivity extends Activity {
                 ? "پشتیبانی" : fa && settingsSection == 11
                 ? "درباره برنامه" : AppLocalization.t(SETTINGS_TITLES[settingsSection]);
         root.addView(pageTitle(currentSecTitle, null));
-        // Modern hero banner for all subsections EXCEPT System Health (5) and Setup Guide (7)
-        if (settingsSection != 5 && settingsSection != 7) {
+        // Modern hero banner for all subsections EXCEPT System Health (5), Setup Guide (7), Support (10) and About (11)
+        if (settingsSection != 5 && settingsSection != 7 && settingsSection != 10 && settingsSection != 11) {
             int secAccent = sectionColors[settingsSection % sectionColors.length];
             LinearLayout banner = new LinearLayout(this);
             banner.setOrientation(LinearLayout.HORIZONTAL);
@@ -2108,9 +2164,9 @@ public final class MainActivity extends Activity {
             TextView bTitle = label(currentSecTitle, 16, TEXT, Gravity.START);
             bTitle.setTypeface(uiTypeface(true));
             bCopy.addView(bTitle);
-            String secSub = settingsSection == 9 && fa ? "حمایت داوطلبانه با مبلغ دلخواه از طریق درگاه تتراپی"
-                    : settingsSection == 10 && fa ? "ارتباط از طریق تلگرام و وب‌سایت رسمی iTamas"
-                    : settingsSection == 11 && fa ? "معرفی گیت‌هاب پروژه، وب‌سایت رسمی و اطلاعات نسخه"
+            String secSub = settingsSection == 9 && fa ? "حمایت داوطلبانه با هر مبلغ دلخواه"
+                    : settingsSection == 10 && fa ? "کانال رسمی تلگرام iTamas"
+                    : settingsSection == 11 && fa ? "معرفی پروژه، گیت‌هاب و وب‌سایت رسمی"
                     : AppLocalization.t(SETTINGS_SUMMARIES[settingsSection]);
             bCopy.addView(label(secSub, 12, MUTED, Gravity.START), matchWithTop(2));
             LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
@@ -2331,8 +2387,8 @@ public final class MainActivity extends Activity {
             heroDon.addView(donTitle, matchWithTop(6));
 
             TextView donDesc = label(fa
-                    ? "این نسخه از iTamas کاملاً رایگان و بدون نیاز به اشتراک است. اگر این برنامه برایتان مفید بوده، می‌توانید با هر مبلغ دلخواه از طریق درگاه امن تتراپی از ادامه توسعه و هزینه‌های نگهداری آن حمایت کنید."
-                    : "This edition of iTamas is completely free with no subscription. If you find it useful, you can support ongoing development with any amount via TetraPay.",
+                    ? "این نسخه از iTamas کاملاً رایگان و بدون نیاز به اشتراک است. اگر این برنامه برایتان مفید بوده، می‌توانید با هر مبلغ دلخواه از طریق درگاه پرداخت امن از ادامه توسعه و هزینه‌های نگهداری آن حمایت کنید."
+                    : "This edition of iTamas is completely free with no subscription. If you find it useful, you can support ongoing development with any voluntary amount.",
                     12, MUTED, Gravity.CENTER);
             donDesc.setLineSpacing(dp(3), 1f);
             heroDon.addView(donDesc, matchWithTop(8));
@@ -2456,7 +2512,7 @@ public final class MainActivity extends Activity {
             donorNoteInput.setBackground(rounded(SURFACE_HIGH, 14, BORDER, 1));
             formCard.addView(donorNoteInput, matchWithTop(4));
 
-            TextView payDonateBtn = primaryButton(fa ? "⚡ پرداخت حمایت مالی با تتراپی" : "⚡ Donate via TetraPay", PRIMARY);
+            TextView payDonateBtn = primaryButton(fa ? "⚡ پرداخت حمایت مالی آنلاین" : "⚡ Donate Online", PRIMARY);
             GradientDrawable payGrad = new GradientDrawable(
                     GradientDrawable.Orientation.LEFT_RIGHT,
                     new int[]{Color.rgb(16, 185, 129), Color.rgb(14, 165, 233)});
@@ -2469,193 +2525,293 @@ public final class MainActivity extends Activity {
                 String dName = donorNameInput.getText() == null ? "" : donorNameInput.getText().toString().trim();
                 String dNote = donorNoteInput.getText() == null ? "" : donorNoteInput.getText().toString().trim();
                 payDonateBtn.setEnabled(false);
-                payDonateBtn.setText(fa ? "در حال اتصال به درگاه تتراپی…" : "Connecting to TetraPay…");
+                payDonateBtn.setText(fa ? "در حال اتصال به درگاه پرداخت…" : "Connecting to payment gateway…");
                 if (donationManager != null) {
                     donationManager.startDonation(MainActivity.this, amount, dName, dNote, () -> {
                         payDonateBtn.setEnabled(true);
-                        payDonateBtn.setText(fa ? "⚡ پرداخت حمایت مالی با تتراپی" : "⚡ Donate via TetraPay");
+                        payDonateBtn.setText(fa ? "⚡ پرداخت حمایت مالی آنلاین" : "⚡ Donate Online");
                     }, err -> {
                         payDonateBtn.setEnabled(true);
-                        payDonateBtn.setText(fa ? "⚡ پرداخت حمایت مالی با تتراپی" : "⚡ Donate via TetraPay");
+                        payDonateBtn.setText(fa ? "⚡ پرداخت حمایت مالی آنلاین" : "⚡ Donate Online");
                         Toast.makeText(MainActivity.this, err, Toast.LENGTH_LONG).show();
                     });
                 }
             });
             formCard.addView(payDonateBtn, matchWithTop(16));
 
-            TextView openWebDonateBtn = secondaryButton(fa ? "🌐 باز کردن صفحه حمایت در سایت itamas.ir" : "🌐 Open Donation Page on itamas.ir");
+            TextView openWebDonateBtn = secondaryButton(fa ? "🌐 باز کردن صفحه حمایت در سایت" : "🌐 Open Website Donation Page");
             openWebDonateBtn.setOnClickListener(v -> openProjectURL(DonationManager.DONATE_PAGE_URL));
             formCard.addView(openWebDonateBtn, matchWithTop(8));
 
             root.addView(formCard, matchWithTop(12));
         }
         if (settingsSection == 10) {
-            LinearLayout tgCard = card(SURFACE, 20);
-            tgCard.setOrientation(LinearLayout.VERTICAL);
-            tgCard.setPadding(dp(16), dp(18), dp(16), dp(18));
+            // Redesigned Official Telegram Channel Support Page
+            LinearLayout tgHero = new LinearLayout(this);
+            tgHero.setOrientation(LinearLayout.VERTICAL);
+            tgHero.setGravity(Gravity.CENTER_HORIZONTAL);
+            tgHero.setPadding(dp(20), dp(24), dp(20), dp(22));
+            GradientDrawable tgHeroBg = new GradientDrawable(
+                    GradientDrawable.Orientation.TL_BR,
+                    darkMode ? new int[]{Color.rgb(12, 34, 56), Color.rgb(15, 23, 42), Color.rgb(10, 14, 24)}
+                             : new int[]{Color.rgb(224, 242, 254), Color.rgb(240, 249, 255), Color.WHITE});
+            tgHeroBg.setCornerRadius(dp(26));
+            tgHeroBg.setStroke(dp(1), Color.argb(darkMode ? 115 : 100, 56, 189, 248));
+            tgHero.setBackground(tgHeroBg);
+            tgHero.setElevation(dp(4));
 
-            TextView tgTitle = label(fa ? "پشتیبانی رسمی در تلگرام" : "Official Telegram Support",
-                    16, TEXT, Gravity.CENTER);
+            FrameLayout tgHalo = new FrameLayout(this);
+            GradientDrawable haloBg = new GradientDrawable();
+            haloBg.setShape(GradientDrawable.OVAL);
+            haloBg.setColor(Color.argb(darkMode ? 45 : 32, 14, 165, 233));
+            tgHalo.setBackground(haloBg);
+            tgHalo.setPadding(dp(10), dp(10), dp(10), dp(10));
+            tgHalo.addView(new SettingsCategoryIcon(this, 10, Color.rgb(14, 165, 233)),
+                    new FrameLayout.LayoutParams(dp(58), dp(58), Gravity.CENTER));
+            tgHero.addView(tgHalo, new LinearLayout.LayoutParams(dp(78), dp(78)));
+
+            TextView tgBadge = label(fa ? "کانال رسمی تلگرام" : "OFFICIAL TELEGRAM CHANNEL",
+                    10, Color.rgb(56, 189, 248), Gravity.CENTER);
+            tgBadge.setTypeface(uiTypeface(true));
+            tgBadge.setPadding(dp(12), dp(4), dp(12), dp(4));
+            tgBadge.setBackground(rounded(
+                    darkMode ? Color.argb(48, 14, 165, 233) : Color.argb(24, 14, 165, 233),
+                    999, Color.argb(95, 56, 189, 248), 1));
+            LinearLayout.LayoutParams bdgLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            bdgLp.topMargin = dp(14);
+            tgHero.addView(tgBadge, bdgLp);
+
+            TextView tgTitle = label(fa ? "پشتیبانی و اطلاع‌رسانی iTamas" : "iTamas Support & Updates",
+                    18, TEXT, Gravity.CENTER);
             tgTitle.setTypeface(uiTypeface(true));
-            tgCard.addView(tgTitle);
+            tgHero.addView(tgTitle, matchWithTop(10));
 
             TextView tgDesc = label(fa
-                    ? "برای دریافت راهنمایی سریع، رفع مشکل اتصال یا گزارش باگ، مستقیم در تلگرام به آیدی پشتیبانی پیام دهید:"
-                    : "For fast help, troubleshooting, or bug reports, message our official Telegram support directly:",
+                    ? "برای دریافت آخرین نسخه‌ها، آموزش‌های کاربردی، رفع اشکال و ارتباط با ما به کانال رسمی تلگرام بپیوندید."
+                    : "Join our official Telegram channel for the latest releases, setup tips, troubleshooting, and updates.",
                     13, MUTED, Gravity.CENTER);
             tgDesc.setLineSpacing(dp(3), 1f);
-            tgCard.addView(tgDesc, matchWithTop(8));
+            tgHero.addView(tgDesc, matchWithTop(8));
 
-            TextView idPill = label(DonationManager.SUPPORT_TELEGRAM_ID, 17, Color.rgb(56, 189, 248), Gravity.CENTER);
-            idPill.setTextDirection(View.TEXT_DIRECTION_LTR);
-            idPill.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-            idPill.setPadding(dp(14), dp(10), dp(14), dp(10));
-            idPill.setBackground(rounded(
-                    darkMode ? Color.argb(55, 14, 165, 233) : Color.argb(24, 14, 165, 233),
-                    14, Color.argb(120, 56, 189, 248), 1));
-            tgCard.addView(idPill, matchWithTop(12));
+            LinearLayout handlePill = new LinearLayout(this);
+            handlePill.setOrientation(LinearLayout.HORIZONTAL);
+            handlePill.setGravity(Gravity.CENTER);
+            handlePill.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
+            handlePill.setPadding(dp(16), dp(10), dp(16), dp(10));
+            handlePill.setBackground(rounded(
+                    darkMode ? Color.argb(65, 15, 23, 42) : Color.WHITE,
+                    16, Color.argb(darkMode ? 120 : 100, 56, 189, 248), 1));
+            handlePill.addView(new MiniSocialIconView(this, MiniSocialIconView.ICON_TELEGRAM, Color.rgb(56, 189, 248)),
+                    new LinearLayout.LayoutParams(dp(18), dp(18)));
+            TextView idText = label(DonationManager.TELEGRAM_CHANNEL_ID, 15, Color.rgb(56, 189, 248), Gravity.CENTER);
+            idText.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+            LinearLayout.LayoutParams idLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            idLp.leftMargin = dp(8);
+            handlePill.addView(idText, idLp);
+            handlePill.setClickable(true);
+            animateButton(handlePill);
+            handlePill.setOnClickListener(v -> openProjectURL(DonationManager.TELEGRAM_CHANNEL_URL));
+            tgHero.addView(handlePill, matchWithTop(16));
 
             TextView openTgBtn = primaryButton(
-                    fa ? ("✈️ ارتباط در تلگرام (" + DonationManager.SUPPORT_TELEGRAM_ID + ")")
-                       : ("✈️ Open Telegram (" + DonationManager.SUPPORT_TELEGRAM_ID + ")"),
+                    fa ? "ارتباط در تلگرام" : "Open Telegram",
                     Color.rgb(14, 165, 233));
-            GradientDrawable tgGrad = new GradientDrawable(
+            GradientDrawable tgBtnGrad = new GradientDrawable(
                     GradientDrawable.Orientation.LEFT_RIGHT,
                     new int[]{Color.rgb(14, 165, 233), Color.rgb(37, 99, 235)});
-            tgGrad.setCornerRadius(dp(18));
-            openTgBtn.setBackground(tgGrad);
-            openTgBtn.setOnClickListener(v -> openProjectURL(DonationManager.SUPPORT_TELEGRAM_URL));
-            tgCard.addView(openTgBtn, matchWithTop(14));
-            root.addView(tgCard, matchWithTop(12));
+            tgBtnGrad.setCornerRadius(dp(18));
+            openTgBtn.setBackground(tgBtnGrad);
+            openTgBtn.setOnClickListener(v -> openProjectURL(DonationManager.TELEGRAM_CHANNEL_URL));
+            tgHero.addView(openTgBtn, matchWithTop(14));
+            root.addView(tgHero, matchWithTop(10));
 
-            LinearLayout webCard = card(SURFACE, 20);
-            webCard.setOrientation(LinearLayout.VERTICAL);
-            webCard.setPadding(dp(16), dp(18), dp(16), dp(18));
-
-            TextView webTitle = label(fa ? "وب‌سایت رسمی iTamas" : "Official iTamas Website",
-                    16, TEXT, Gravity.CENTER);
-            webTitle.setTypeface(uiTypeface(true));
-            webCard.addView(webTitle);
-
-            TextView webDesc = label(fa
-                    ? "برای مطالعه آموزش گام‌به‌گام نصب و راه‌اندازی، پاسخ سوالات متداول و دانلود آخرین نسخه‌ها به وب‌سایت رسمی مراجعه کنید:"
-                    : "Visit the official website for step-by-step setup guides, FAQs, and the latest releases:",
-                    13, MUTED, Gravity.CENTER);
-            webDesc.setLineSpacing(dp(3), 1f);
-            webCard.addView(webDesc, matchWithTop(8));
-
-            TextView urlPill = label("itamas.ir", 16, PRIMARY, Gravity.CENTER);
-            urlPill.setTextDirection(View.TEXT_DIRECTION_LTR);
-            urlPill.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-            urlPill.setPadding(dp(14), dp(9), dp(14), dp(9));
-            urlPill.setBackground(rounded(
-                    darkMode ? Color.argb(45, 16, 185, 129) : Color.argb(22, 16, 185, 129),
-                    14, Color.argb(110, 52, 211, 153), 1));
-            webCard.addView(urlPill, matchWithTop(12));
-
-            TextView openWebBtn = primaryButton(
-                    fa ? "🌐 ورود به وب‌سایت رسمی iTamas" : "🌐 Visit Official Website",
-                    PRIMARY);
-            openWebBtn.setOnClickListener(v -> openProjectURL(DonationManager.WEBSITE_URL));
-            webCard.addView(openWebBtn, matchWithTop(14));
-            root.addView(webCard, matchWithTop(12));
+            LinearLayout supInfoCard = card(SURFACE, 22);
+            supInfoCard.setOrientation(LinearLayout.VERTICAL);
+            supInfoCard.setPadding(dp(16), dp(16), dp(16), dp(16));
+            String[] supPoints = fa ? new String[]{
+                    "اطلاع‌رسانی آنی انتشار نسخه‌های جدید اندروید و آیفون",
+                    "نکات رفع مشکل اتصال بلوتوث و فعال‌سازی Direct ADB",
+                    "پاسخگویی به پرسش‌های کاربران و ثبت پیشنهادها"
+            } : new String[]{
+                    "Instant announcements for new Android & iOS releases",
+                    "Troubleshooting tips for Bluetooth & Direct ADB setup",
+                    "Community Q&A and feature feedback"
+            };
+            int[] dotClrs = {Color.rgb(14, 165, 233), PRIMARY, Color.rgb(124, 58, 237)};
+            for (int si = 0; si < supPoints.length; si++) {
+                LinearLayout pRow = row();
+                pRow.setGravity(Gravity.CENTER_VERTICAL);
+                pRow.setPadding(dp(2), dp(6), dp(2), dp(6));
+                View dot = new View(this);
+                GradientDrawable dBg = new GradientDrawable();
+                dBg.setShape(GradientDrawable.OVAL);
+                dBg.setColor(dotClrs[si]);
+                dot.setBackground(dBg);
+                LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams(dp(8), dp(8));
+                dLp.setMarginEnd(dp(10));
+                pRow.addView(dot, dLp);
+                pRow.addView(label(supPoints[si], 12, TEXT, Gravity.START), weighted());
+                supInfoCard.addView(pRow);
+                if (si < supPoints.length - 1) {
+                    View div = new View(this);
+                    div.setBackgroundColor(BORDER);
+                    LinearLayout.LayoutParams dvLp = matchWithTop(4);
+                    dvLp.height = dp(1);
+                    supInfoCard.addView(div, dvLp);
+                }
+            }
+            root.addView(supInfoCard, matchWithTop(14));
         }
         if (settingsSection == 11) {
-            // Hero Brand Identity Card
-            LinearLayout aboutHero = card(SURFACE, 22);
+            // Redesigned Modern About Page with Borderless App Icon
+            LinearLayout aboutHero = new LinearLayout(this);
             aboutHero.setOrientation(LinearLayout.VERTICAL);
             aboutHero.setGravity(Gravity.CENTER_HORIZONTAL);
-            aboutHero.setPadding(dp(18), dp(20), dp(18), dp(18));
+            aboutHero.setPadding(dp(20), dp(24), dp(20), dp(22));
+            GradientDrawable abHeroBg = new GradientDrawable(
+                    GradientDrawable.Orientation.TL_BR,
+                    darkMode ? new int[]{Color.rgb(24, 24, 52), Color.rgb(15, 23, 42), Color.rgb(10, 14, 24)}
+                             : new int[]{Color.rgb(238, 242, 255), Color.rgb(248, 250, 252), Color.WHITE});
+            abHeroBg.setCornerRadius(dp(26));
+            abHeroBg.setStroke(dp(1), Color.argb(darkMode ? 105 : 90, 99, 102, 241));
+            aboutHero.setBackground(abHeroBg);
+            aboutHero.setElevation(dp(4));
 
             ImageView appIconImg = new ImageView(this);
-            int iconResId = getResources().getIdentifier("itamas_icon", "drawable", getPackageName());
-            if (iconResId != 0) appIconImg.setImageResource(iconResId);
+            int cleanIconRes = getResources().getIdentifier("itamas_icon_clean", "drawable", getPackageName());
+            if (cleanIconRes == 0) cleanIconRes = getResources().getIdentifier("itamas_icon", "drawable", getPackageName());
+            if (cleanIconRes != 0) appIconImg.setImageResource(cleanIconRes);
             appIconImg.setScaleType(ImageView.ScaleType.FIT_CENTER);
-            aboutHero.addView(appIconImg, new LinearLayout.LayoutParams(dp(74), dp(74)));
+            aboutHero.addView(appIconImg, new LinearLayout.LayoutParams(dp(86), dp(86)));
 
-            TextView abName = label("iTamas", 21, TEXT, Gravity.CENTER);
+            TextView abName = label("iTamas", 22, TEXT, Gravity.CENTER);
             abName.setTypeface(uiTypeface(true));
-            aboutHero.addView(abName, matchWithTop(10));
+            aboutHero.addView(abName, matchWithTop(12));
 
-            TextView abVer = label(
-                    (fa ? "نسخه رایگان گیت‌هاب · " : "Free GitHub Edition · ") + "v" + AppInformation.version(this),
-                    12, PRIMARY, Gravity.CENTER);
-            abVer.setTypeface(uiTypeface(true));
-            aboutHero.addView(abVer, matchWithTop(4));
+            LinearLayout metaPills = row();
+            metaPills.setGravity(Gravity.CENTER);
+            TextView verPill = label("v" + AppInformation.version(this), 11, PRIMARY, Gravity.CENTER);
+            verPill.setTextDirection(View.TEXT_DIRECTION_LTR);
+            verPill.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+            verPill.setPadding(dp(10), dp(4), dp(10), dp(4));
+            verPill.setBackground(rounded(
+                    darkMode ? Color.argb(46, 16, 185, 129) : Color.argb(22, 16, 185, 129),
+                    999, Color.argb(95, 52, 211, 153), 1));
+
+            TextView devPill = label("ReZa Kh (RKh)", 11, Color.rgb(129, 140, 248), Gravity.CENTER);
+            devPill.setTextDirection(View.TEXT_DIRECTION_LTR);
+            devPill.setTypeface(uiTypeface(true));
+            devPill.setPadding(dp(10), dp(4), dp(10), dp(4));
+            devPill.setBackground(rounded(
+                    darkMode ? Color.argb(48, 99, 102, 241) : Color.argb(22, 99, 102, 241),
+                    999, Color.argb(95, 129, 140, 248), 1));
+
+            LinearLayout.LayoutParams vpLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            vpLp.setMarginEnd(dp(8));
+            metaPills.addView(verPill, vpLp);
+            metaPills.addView(devPill, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            aboutHero.addView(metaPills, matchWithTop(8));
 
             TextView abBio = label(fa
-                    ? "پل هوشمند و امن بلوتوثی برای انتقال دوطرفه تماس صوتی CallKit، پیامک، رمز پویا، وضعیت آنتن و کنترل شبکه بین گوشی اندروید و آیفون — توسعه‌یافته توسط ReZa Kh (RKh)."
-                    : "Secure local Bluetooth bridge for two-way CallKit voice, SMS, OTP sync, signal telemetry, and remote network controls between Android and iPhone — built by ReZa Kh (RKh).",
+                    ? "پل هوشمند و امن بلوتوثی برای انتقال دوطرفه تماس صوتی CallKit، پیامک، رمز پویا، وضعیت آنتن و کنترل شبکه بین گوشی اندروید و آیفون."
+                    : "Secure local Bluetooth bridge for two-way CallKit voice, SMS, OTP sync, live signal telemetry, and remote network controls between Android and iPhone.",
                     12, MUTED, Gravity.CENTER);
             abBio.setLineSpacing(dp(3), 1f);
-            aboutHero.addView(abBio, matchWithTop(10));
-            root.addView(aboutHero, matchWithTop(12));
+            aboutHero.addView(abBio, matchWithTop(12));
+            root.addView(aboutHero, matchWithTop(10));
 
             // GitHub Repository Card
-            LinearLayout ghCard = card(SURFACE, 20);
+            LinearLayout ghCard = card(SURFACE, 22);
             ghCard.setOrientation(LinearLayout.VERTICAL);
             ghCard.setPadding(dp(16), dp(16), dp(16), dp(16));
 
-            TextView ghTitle = label(fa ? "صفحه رسمی گیت‌هاب پروژه (GitHub)" : "Official GitHub Repository", 15, TEXT, Gravity.START);
+            LinearLayout ghHead = row();
+            ghHead.setGravity(Gravity.CENTER_VERTICAL);
+            ghHead.addView(new SettingsCategoryIcon(this, 12, Color.rgb(71, 85, 105)),
+                    new LinearLayout.LayoutParams(dp(42), dp(42)));
+            LinearLayout ghCopy = column(0);
+            TextView ghTitle = label(fa ? "صفحه رسمی گیت‌هاب پروژه" : "Official Project Repository", 15, TEXT, Gravity.START);
             ghTitle.setTypeface(uiTypeface(true));
-            ghCard.addView(ghTitle);
+            ghCopy.addView(ghTitle);
+            ghCopy.addView(label("github.com/rezakhosh78/iTamas", 11, Color.rgb(56, 189, 248), Gravity.START), matchWithTop(2));
+            ghHead.addView(ghCopy, weightedWithStart(12));
+            ghCard.addView(ghHead);
 
             TextView ghDesc = label(fa
-                    ? "آخرین نسخه‌های رایگان، یادداشت تغییرات و انتشارهای رسمی iTamas را از گیت‌هاب دریافت کنید:"
-                    : "Get the latest free releases, changelogs, and official updates on GitHub:",
+                    ? "دریافت آخرین نسخه‌های رایگان، یادداشت تغییرات و انتشارهای رسمی پروژه در گیت‌هاب."
+                    : "Get the latest free releases, changelogs, and official updates.",
                     12, MUTED, Gravity.START);
-            ghCard.addView(ghDesc, matchWithTop(4));
+            ghDesc.setLineSpacing(dp(2), 1f);
+            ghCard.addView(ghDesc, matchWithTop(10));
 
-            TextView ghUrlBox = label("github.com/rezakhosh78/iTamas", 13, Color.rgb(56, 189, 248), Gravity.CENTER);
-            ghUrlBox.setTextDirection(View.TEXT_DIRECTION_LTR);
-            ghUrlBox.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-            ghUrlBox.setPadding(dp(12), dp(9), dp(12), dp(9));
-            ghUrlBox.setBackground(rounded(
-                    darkMode ? Color.argb(48, 56, 189, 248) : Color.argb(20, 14, 165, 233),
-                    12, Color.argb(105, 56, 189, 248), 1));
-            ghCard.addView(ghUrlBox, matchWithTop(10));
-
-            TextView openGhBtn = primaryButton(fa ? "🚀 مشاهده در گیت‌هاب (GitHub)" : "🚀 Open on GitHub", BLUE);
+            TextView openGhBtn = primaryButton(fa ? "مشاهده در گیت‌هاب" : "View on GitHub", BLUE);
+            GradientDrawable ghBtnGrad = new GradientDrawable(
+                    GradientDrawable.Orientation.LEFT_RIGHT,
+                    new int[]{Color.rgb(59, 130, 246), Color.rgb(99, 102, 241)});
+            ghBtnGrad.setCornerRadius(dp(16));
+            openGhBtn.setBackground(ghBtnGrad);
             openGhBtn.setOnClickListener(v -> openProjectURL(DonationManager.GITHUB_URL));
             ghCard.addView(openGhBtn, matchWithTop(12));
             root.addView(ghCard, matchWithTop(12));
 
             // Official Website Card
-            LinearLayout siteCard = card(SURFACE, 20);
+            LinearLayout siteCard = card(SURFACE, 22);
             siteCard.setOrientation(LinearLayout.VERTICAL);
             siteCard.setPadding(dp(16), dp(16), dp(16), dp(16));
 
+            LinearLayout siteHead = row();
+            siteHead.setGravity(Gravity.CENTER_VERTICAL);
+            siteHead.addView(new SettingsCategoryIcon(this, 13, PRIMARY),
+                    new LinearLayout.LayoutParams(dp(42), dp(42)));
+            LinearLayout siteCopy = column(0);
             TextView siteTitle = label(fa ? "وب‌سایت رسمی iTamas" : "Official Website", 15, TEXT, Gravity.START);
             siteTitle.setTypeface(uiTypeface(true));
-            siteCard.addView(siteTitle);
+            siteCopy.addView(siteTitle);
+            siteCopy.addView(label("https://itamas.ir", 11, PRIMARY, Gravity.START), matchWithTop(2));
+            siteHead.addView(siteCopy, weightedWithStart(12));
+            siteCard.addView(siteHead);
 
             TextView siteDesc = label(fa
-                    ? "آموزش ویدیویی و گام‌به‌گام نصب روی اندروید و آیفون، دانلود مستقیم نسخه‌ها و راهنمای کامل در وب‌سایت رسمی:"
-                    : "Video setup tutorials, step-by-step Android & iPhone guides, and direct downloads:",
+                    ? "آموزش ویدیویی و گام‌به‌گام نصب روی اندروید و آیفون، دانلود مستقیم نسخه‌ها و راهنمای کامل."
+                    : "Video tutorials, step-by-step Android & iPhone guides, and direct downloads.",
                     12, MUTED, Gravity.START);
-            siteCard.addView(siteDesc, matchWithTop(4));
+            siteDesc.setLineSpacing(dp(2), 1f);
+            siteCard.addView(siteDesc, matchWithTop(10));
 
-            TextView siteUrlBox = label("https://itamas.ir", 14, PRIMARY, Gravity.CENTER);
-            siteUrlBox.setTextDirection(View.TEXT_DIRECTION_LTR);
-            siteUrlBox.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-            siteUrlBox.setPadding(dp(12), dp(9), dp(12), dp(9));
-            siteUrlBox.setBackground(rounded(
-                    darkMode ? Color.argb(42, 16, 185, 129) : Color.argb(20, 16, 185, 129),
-                    12, Color.argb(105, 52, 211, 153), 1));
-            siteCard.addView(siteUrlBox, matchWithTop(10));
-
-            TextView openSiteBtn = primaryButton(fa ? "🌐 ورود به سایت itamas.ir" : "🌐 Visit itamas.ir", PRIMARY);
+            TextView openSiteBtn = primaryButton(fa ? "ورود به سایت" : "Visit Website", PRIMARY);
+            GradientDrawable siteBtnGrad = new GradientDrawable(
+                    GradientDrawable.Orientation.LEFT_RIGHT,
+                    new int[]{Color.rgb(16, 185, 129), Color.rgb(14, 165, 233)});
+            siteBtnGrad.setCornerRadius(dp(16));
+            openSiteBtn.setBackground(siteBtnGrad);
             openSiteBtn.setOnClickListener(v -> openProjectURL(DonationManager.WEBSITE_URL));
             siteCard.addView(openSiteBtn, matchWithTop(12));
+            root.addView(siteCard, matchWithTop(12));
 
-            TextView goDonateBtn = secondaryButton(fa ? "❤️ حمایت مالی از توسعه iTamas (تتراپی)" : "❤️ Support Development (TetraPay)");
-            goDonateBtn.setTextColor(Color.rgb(244, 63, 94));
-            goDonateBtn.setOnClickListener(v -> {
+            // Voluntary Support Card
+            LinearLayout donLinkCard = card(SURFACE, 22);
+            donLinkCard.setOrientation(LinearLayout.HORIZONTAL);
+            donLinkCard.setGravity(Gravity.CENTER_VERTICAL);
+            donLinkCard.setPadding(dp(14), dp(14), dp(14), dp(14));
+            donLinkCard.setClickable(true);
+            donLinkCard.setFocusable(true);
+            animateButton(donLinkCard);
+            donLinkCard.addView(new SettingsCategoryIcon(this, 9, Color.rgb(244, 63, 94)),
+                    new LinearLayout.LayoutParams(dp(42), dp(42)));
+            LinearLayout dlCopy = column(0);
+            TextView dlTitle = label(fa ? "حمایت مالی از توسعه iTamas" : "Support iTamas Development", 14, TEXT, Gravity.START);
+            dlTitle.setTypeface(uiTypeface(true));
+            dlCopy.addView(dlTitle);
+            dlCopy.addView(label(fa ? "کمک داوطلبانه با هر مبلغ دلخواه" : "Voluntary donation with any amount", 11, MUTED, Gravity.START), matchWithTop(2));
+            donLinkCard.addView(dlCopy, weightedWithStart(12));
+            TextView dlArrow = label(fa ? "‹" : "›", 22, Color.rgb(244, 63, 94), Gravity.CENTER);
+            dlArrow.setTypeface(uiTypeface(true));
+            donLinkCard.addView(dlArrow, new LinearLayout.LayoutParams(dp(24), dp(32)));
+            donLinkCard.setOnClickListener(v -> {
                 settingsSection = 9;
                 showPage(Page.SETTINGS);
             });
-            siteCard.addView(goDonateBtn, matchWithTop(8));
-            root.addView(siteCard, matchWithTop(12));
+            root.addView(donLinkCard, matchWithTop(12));
 
             TextView rightsNote = label("© 2026 ReZa Kh (RKh) · All Rights Reserved", 11, MUTED, Gravity.CENTER);
             rightsNote.setTextDirection(View.TEXT_DIRECTION_LTR);
@@ -4617,6 +4773,76 @@ public final class MainActivity extends Activity {
                     Toast.LENGTH_LONG).show();
         }
     }
+
+    /** Crisp transparent-background vector Telegram & GitHub icons for Settings footer and cards. */
+    private static final class MiniSocialIconView extends View {
+        static final int ICON_TELEGRAM = 1;
+        static final int ICON_GITHUB = 2;
+        private final int type;
+        private final android.graphics.Paint paint = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+        private final android.graphics.Path path = new android.graphics.Path();
+        private final android.graphics.RectF rect = new android.graphics.RectF();
+
+        MiniSocialIconView(android.content.Context context, int type, int tintColor) {
+            super(context);
+            this.type = type;
+            paint.setColor(tintColor);
+            paint.setStrokeCap(android.graphics.Paint.Cap.ROUND);
+            paint.setStrokeJoin(android.graphics.Paint.Join.ROUND);
+        }
+
+        @Override protected void onDraw(android.graphics.Canvas canvas) {
+            super.onDraw(canvas);
+            float scale = Math.min(getWidth(), getHeight()) / 24.0f;
+            canvas.save();
+            canvas.scale(scale, scale);
+            path.reset();
+            if (type == ICON_TELEGRAM) {
+                paint.setStyle(android.graphics.Paint.Style.FILL);
+                paint.setAlpha(255);
+                path.moveTo(21.4f, 4.2f);
+                path.lineTo(2.4f, 11.6f);
+                path.lineTo(8.8f, 14.0f);
+                path.lineTo(18.0f, 7.6f);
+                path.lineTo(11.3f, 15.2f);
+                path.lineTo(16.8f, 20.1f);
+                path.close();
+                canvas.drawPath(path, paint);
+                path.reset();
+                path.moveTo(9.4f, 15.2f);
+                path.lineTo(10.1f, 20.0f);
+                path.lineTo(12.9f, 17.2f);
+                path.close();
+                paint.setAlpha(185);
+                canvas.drawPath(path, paint);
+            } else {
+                paint.setStyle(android.graphics.Paint.Style.FILL);
+                paint.setAlpha(255);
+                canvas.drawOval(4.2f, 5.2f, 19.8f, 16.8f, paint);
+                path.moveTo(5.8f, 8.8f);
+                path.lineTo(5.0f, 3.4f);
+                path.lineTo(9.8f, 5.8f);
+                path.close();
+                canvas.drawPath(path, paint);
+                path.reset();
+                path.moveTo(18.2f, 8.8f);
+                path.lineTo(19.0f, 3.4f);
+                path.lineTo(14.2f, 5.8f);
+                path.close();
+                canvas.drawPath(path, paint);
+                rect.set(8.2f, 15.2f, 15.8f, 21.4f);
+                canvas.drawRoundRect(rect, 2.6f, 2.6f, paint);
+                paint.setStyle(android.graphics.Paint.Style.STROKE);
+                paint.setStrokeWidth(2.1f);
+                path.reset();
+                path.moveTo(8.4f, 18.8f);
+                path.cubicTo(5.4f, 19.0f, 4.8f, 16.8f, 3.4f, 16.6f);
+                canvas.drawPath(path, paint);
+            }
+            canvas.restore();
+        }
+    }
+
     private static final class GuideCheckBadgeView extends View {
         private final android.graphics.Paint circlePaint = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
         private final android.graphics.Paint checkPaint = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);

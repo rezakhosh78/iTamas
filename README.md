@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="./assets/app-icon.png" alt="iTamas Logo" width="88" height="88" />
+<img src="./assets/app-icon.png" alt="iTamas Logo" width="92" height="92" />
 
 # iTamas — پل هوشمند بلوتوثی اندروید و آیفون
 
@@ -9,7 +9,7 @@
 <br/>
 
 <a href="https://itamas.ir/donate.php" target="_blank">
-  <img src="./assets/tetrapay-donate-badge.svg" alt="حمایت مالی تتراپی" height="46" />
+  <img src="./assets/donate-badge.svg" alt="حمایت مالی از iTamas" height="46" />
 </a>
 &nbsp;&nbsp;
 <a href="https://app.appleapps.ir/id/2611516/" target="_blank">
@@ -20,7 +20,7 @@
 
 [![Website](https://img.shields.io/badge/Website-itamas.ir-10b981?style=for-the-badge)](https://itamas.ir)
 [![GitHub Releases](https://img.shields.io/github/v/release/rezakhosh78/iTamas?label=Download%20APK%20%2F%20IPA&style=for-the-badge&color=0ea5e9)](https://github.com/rezakhosh78/iTamas/releases)
-[![Telegram Support](https://img.shields.io/badge/Telegram-@itamas__sup-2563eb?style=for-the-badge)](https://t.me/itamas_sup)
+[![Telegram Channel](https://img.shields.io/badge/Telegram-@pingplas__channel-2563eb?style=for-the-badge)](https://t.me/pingplas_channel)
 
 </div>
 
@@ -28,9 +28,9 @@
 
 <div dir="rtl">
 
-> ❤️ **حمایت مالی از توسعه رایگان پروژه (تتراپی):**  
-> نسخه منتشرشده در گیت‌هاب کاملاً **رایگان و بدون نیاز به اشتراک** است. اگر iTamas برایتان مفید بوده، می‌توانید با **هر مبلغ دلخواه** از طریق درگاه تتراپی از ادامه توسعه آن حمایت کنید:  
-> 👉 **[لینک مستقیم حمایت مالی تتراپی — itamas.ir/donate.php](https://itamas.ir/donate.php)**
+> ❤️ **حمایت مالی از توسعه رایگان پروژه:**  
+> نسخه منتشرشده در گیت‌هاب کاملاً **رایگان و بدون نیاز به اشتراک** است. اگر iTamas برایتان مفید بوده، می‌توانید با **هر مبلغ دلخواه** از ادامه توسعه و نگهداری آن حمایت کنید:  
+> 👉 **[لینک مستقیم حمایت مالی — itamas.ir/donate.php](https://itamas.ir/donate.php)**
 
 ---
 
@@ -83,7 +83,7 @@
 
 برای نصب iTamas روی آیفون، دو روش ساده در اختیار دارید:
 
-### روش اول (پیشنهادی و بدون نیاز به کامپیوتر): دریافت از اپل اپس استور (AppleApps)
+### روش اول (پیشنهادی و بدون نیاز به کامپیوتر): دریافت از اپل اپس استور
 
 <p align="right">
   <a href="https://app.appleapps.ir/id/2611516/" target="_blank">
@@ -93,7 +93,7 @@
 
 1. با مرورگر **Safari** روی آیفون خود وارد لینک مستقیم برنامه در **اپل اپس استور** شوید:  
    👉 **[https://app.appleapps.ir/id/2611516/](https://app.appleapps.ir/id/2611516/)**
-2. اگر اپ‌استور AppleApps روی آیفون شما نصب است، دکمه **نصب / دریافت** را لمس کنید تا iTamas مستقیم روی آیفون نصب و امضا شود (نیازی به کامپیوتر و تمدید هفتگی ندارد).
+2. اگر اپل اپس روی آیفون شما نصب است، دکمه **نصب / دریافت** را لمس کنید تا iTamas مستقیم روی آیفون نصب و امضا شود (نیازی به کامپیوتر و تمدید هفتگی ندارد).
 3. پس از پایان نصب، برنامه را باز کرده و دسترسی‌های **Bluetooth** و **Notifications** را اجازه دهید.
 
 ---
@@ -159,10 +159,10 @@
 ## 🌐 لینک‌های رسمی و پشتیبانی
 
 * 🌍 **وب‌سایت رسمی و آموزش‌های ویدیویی:** [https://itamas.ir](https://itamas.ir)
-* ❤️ **حمایت مالی (تتراپی با مبلغ دلخواه):** [https://itamas.ir/donate.php](https://itamas.ir/donate.php)
+* ❤️ **حمایت مالی (مبلغ دلخواه):** [https://itamas.ir/donate.php](https://itamas.ir/donate.php)
 * 🍎 **دریافت نسخه آیفون از اپل اپس استور:** [https://app.appleapps.ir/id/2611516/](https://app.appleapps.ir/id/2611516/)
 * 🚀 **صفحه انتشارها (Releases):** [https://github.com/rezakhosh78/iTamas/releases](https://github.com/rezakhosh78/iTamas/releases)
-* ✈️ **پشتیبانی رسمی تلگرام:** [@itamas_sup](https://t.me/itamas_sup)
+* ✈️ **کانال رسمی تلگرام:** [@pingplas_channel](https://t.me/pingplas_channel)
 
 ---
 
