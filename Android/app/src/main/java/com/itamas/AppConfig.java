@@ -1,0 +1,68 @@
+package com.itamas;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+
+public final class AppConfig {
+    public static final String MODE_REMOTE_SILENT = "remote_silent";
+    public static final String MODE_LOCAL_AND_PUSH = "local_and_push";
+    private static final String FILE = "control";
+
+    private AppConfig() {}
+
+    public static String endpoint(Context context) {
+        return "embedded://agent";
+    }
+
+    public static String token(Context context) {
+        return "standalone-in-process";
+    }
+
+    public static String callAudioVolumeSelection(Context context) {
+        String value = preferences(context).getString("call_audio_volume", "mute");
+        return "minimum".equals(value) ? "minimum" : "mute";
+    }
+
+    public static void setCallAudioVolumeSelection(Context context, String value) {
+        String normalized = "minimum".equals(value) ? "minimum" : "mute";
+        preferences(context).edit().putString("call_audio_volume", normalized).apply();
+    }
+
+    static String callAudioVolumePolicy(Context context) {
+        return LocalOutputMuteController.policyName(LocalOutputMuteController.configuredStrategy(
+                callAudioVolumeSelection(context), android.os.Build.MANUFACTURER, android.os.Build.MODEL));
+    }
+
+    public static String mode(Context context) {
+        return preferences(context).getString("mode", MODE_REMOTE_SILENT);
+    }
+
+    public static boolean configured(Context context) {
+        return true;
+    }
+
+    public static boolean debugEnabled(Context context) {
+        return preferences(context).getBoolean("debug_enabled", false);
+    }
+
+    public static void setDebugEnabled(Context context, boolean enabled) {
+        preferences(context).edit().putBoolean("debug_enabled", enabled).apply();
+    }
+
+    public static void setMode(Context context, String mode) {
+        String normalized = MODE_LOCAL_AND_PUSH.equals(mode) ? MODE_LOCAL_AND_PUSH : MODE_REMOTE_SILENT;
+        preferences(context).edit().putString("mode", normalized).apply();
+        StandaloneAgentService.start(context);
+        BridgeLog.info("call_mode_changed mode=" + normalized);
+    }
+
+    public static void save(Context context, String endpoint, String token, String mode) {
+        String normalizedMode = MODE_LOCAL_AND_PUSH.equals(mode) ? MODE_LOCAL_AND_PUSH : MODE_REMOTE_SILENT;
+        preferences(context).edit().putString("mode", normalizedMode).apply();
+        StandaloneAgentService.start(context);
+    }
+
+    private static SharedPreferences preferences(Context context) {
+        return context.getSharedPreferences(FILE, Context.MODE_PRIVATE);
+    }
+}

@@ -1,0 +1,38 @@
+name: Build Hardened Release APK (Free Edition)
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+jobs:
+  build-android:
+    name: Build Obfuscated Release APK
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Grant gradlew permission
+        run: chmod +x Android/gradlew
+
+      - name: Build Hardened R8 Release APK
+        working-directory: Android
+        run: ./gradlew :app:assembleRelease --no-daemon
+
+      - name: Upload Release APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: iTamas-Android-Free-Release-APK
+          path: Android/app/build/outputs/apk/release/*.apk
+          retention-days: 14

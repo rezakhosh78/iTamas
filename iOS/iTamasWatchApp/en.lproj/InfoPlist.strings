@@ -1,0 +1,2 @@
+"NSMicrophoneUsageDescription" = "Uses the Apple Watch microphone to answer iTamas voice calls.";
+"NSLocalNetworkUsageDescription" = "Connects Apple Watch to your paired VoWLAN voice gateway for calls using the watch microphone and speaker.";

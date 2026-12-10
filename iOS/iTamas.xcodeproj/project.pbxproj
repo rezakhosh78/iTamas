@@ -1,0 +1,1179 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		F84A00000000000000000003 /* BridgeAssets.xcassets */ = {isa = PBXBuildFile; fileRef = F84A00000000000000000004; };
+		F84B00000000000000000001 /* SignalIcons.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = F84B00000000000000000002 /* SignalIcons.xcassets */; };
+		F84A00000000000000000001 /* BridgeDashboardView.swift */ = {isa = PBXBuildFile; fileRef = F84A00000000000000000002; };
+		D0A1F0000000000000000001 /* Vazirmatn-Regular.ttf in Resources */ = {isa = PBXBuildFile; fileRef = D0A1F0000000000000000003 /* Vazirmatn-Regular.ttf */; };
+		D0A1F0000000000000000002 /* Vazirmatn-Bold.ttf in Resources */ = {isa = PBXBuildFile; fileRef = D0A1F0000000000000000004 /* Vazirmatn-Bold.ttf */; };
+        AF0000000000000000000020 = {isa = PBXBuildFile; fileRef = BF0000000000000000000001; };
+        AF0000000000000000000021 = {isa = PBXBuildFile; fileRef = BF0000000000000000000002; };
+
+ AA3020000000000000000001 = {isa = PBXBuildFile; fileRef = BB3020000000000000000001; };
+ AA3020000000000000000002 = {isa = PBXBuildFile; fileRef = BB3020000000000000000002; };
+        AF0000000000000000000015 = {isa = PBXBuildFile; fileRef = BF0000000000000000000015; };
+        AF0000000000000000000014 = {isa = PBXBuildFile; fileRef = BF0000000000000000000014; };
+        AF0000000000000000000013 = {isa = PBXBuildFile; fileRef = BF0000000000000000000013; };
+        AF0000000000000000000012 = {isa = PBXBuildFile; fileRef = BF0000000000000000000012; };
+        AF0000000000000000000011 = {isa = PBXBuildFile; fileRef = BF0000000000000000000011; };
+        AF0000000000000000000010 = {isa = PBXBuildFile; fileRef = BF0000000000000000000010; };
+        AF0000000000000000000005 = {isa = PBXBuildFile; fileRef = BF0000000000000000000001; };
+        AF0000000000000000000006 = {isa = PBXBuildFile; fileRef = BF0000000000000000000002; };
+        AF0000000000000000000003 = {isa = PBXBuildFile; fileRef = BF0000000000000000000001; };
+        AF0000000000000000000004 = {isa = PBXBuildFile; fileRef = BF0000000000000000000002; };
+		AF0000000000000000000001 = {isa = PBXBuildFile; fileRef = BF0000000000000000000001; };
+		AF0000000000000000000002 = {isa = PBXBuildFile; fileRef = BF0000000000000000000002; };
+        ACF310000000000000000001 = {isa = PBXBuildFile; fileRef = BCF310000000000000000001; };
+        ACF310000000000000000002 = {isa = PBXBuildFile; fileRef = BCF310000000000000000001; };
+        AE2000000000000000000004 = {isa = PBXBuildFile; fileRef = BE2000000000000000000004; };
+        AE2000000000000000000001 = {isa = PBXBuildFile; fileRef = BE2000000000000000000001; };
+        AE1000000000000000000001 = {isa = PBXBuildFile; fileRef = BE1000000000000000000001; };
+        AE1000000000000000000002 = {isa = PBXBuildFile; fileRef = BE1000000000000000000002; };
+        AE1000000000000000000003 = {isa = PBXBuildFile; fileRef = BE1000000000000000000003; };
+        AE1100000000000000000001 = {isa = PBXBuildFile; fileRef = BE1100000000000000000001; };
+        AE1100000000000000000002 = {isa = PBXBuildFile; fileRef = BE1100000000000000000002; };
+        A1A990000000000000000001 /* AppReleasePolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1A990000000000000000001; };
+        A1A990000000000000000002 /* AppUpdateController.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1A990000000000000000002; };
+        A1A990000000000000000003 /* AppUpdateView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1A990000000000000000003; };
+        A5C0A1000000000000000001 /* SMSConversationPresentation.swift in Sources */ = {isa = PBXBuildFile; fileRef = B5C0A1000000000000000001; };
+        A7C0A1000000000000000001 /* PhoneNavigationPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7C0A1000000000000000001; };
+        A5C0A1000000000000000002 /* SMSConversationTimelineView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B5C0A1000000000000000002; };
+        A5C0A1000000000000000003 /* SMSConversationPresentationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B5C0A1000000000000000003; };
+        A5C0A1000000000000000004 /* SMSConversationInteractionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B5C0A1000000000000000004; };
+		AD0000000000000000000008 = {isa = PBXBuildFile; fileRef = BD0000000000000000000008; };
+		AD0000000000000000000009 = {isa = PBXBuildFile; fileRef = BD0000000000000000000009; };
+		AD000000000000000000000A = {isa = PBXBuildFile; fileRef = BD000000000000000000000A; };
+		AD000000000000000000000B = {isa = PBXBuildFile; fileRef = BD000000000000000000000B; };
+		AD0000000000000000000006 = {isa = PBXBuildFile; fileRef = BD0000000000000000000006; };
+		AD0000000000000000000007 = {isa = PBXBuildFile; fileRef = BD0000000000000000000007; };
+		AD0000000000000000000003 = {isa = PBXBuildFile; fileRef = BD0000000000000000000003; };
+		AD0000000000000000000004 = {isa = PBXBuildFile; fileRef = BD0000000000000000000004; };
+		AD0000000000000000000005 = {isa = PBXBuildFile; fileRef = BD0000000000000000000005; };
+		AD0000000000000000000001 /* DeviceCallRegistry.swift in Sources */ = {isa = PBXBuildFile; fileRef = BD0000000000000000000001; };
+		AD0000000000000000000002 /* DeviceCallRegistryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BD0000000000000000000002; };
+		A10000000000000000000001 /* iTamasIPadApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000001 /* iTamasIPadApp.swift */; };
+		A10000000000000000000002 /* APIModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000002 /* APIModels.swift */; };
+		A10000000000000000000003 /* iTamasAPI.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000003 /* iTamasAPI.swift */; };
+		A10000000000000000000004 /* AppSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000004 /* AppSettings.swift */; };
+		A10000000000000000000005 /* ContactStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000005 /* ContactStore.swift */; };
+		A10000000000000000000006 /* AudioSessionController.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000006 /* AudioSessionController.swift */; };
+		A10000000000000000000007 /* AppModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000007 /* AppModel.swift */; };
+		A1E2E0000000000000000001 /* E2ESMS.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1E2E0000000000000000001 /* E2ESMS.swift */; };
+		A1E2E0000000000000000003 /* E2EKeyStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1E2E0000000000000000003 /* E2EKeyStore.swift */; };
+		A1E2E0000000000000000004 /* E2ESMSPush.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1E2E0000000000000000004 /* E2ESMSPush.swift */; };
+		A1E2E0000000000000000006 /* E2EPairing.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1E2E0000000000000000006 /* E2EPairing.swift */; };
+		A1E2E0000000000000000007 /* NotificationService.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1E2E0000000000000000007 /* NotificationService.swift */; };
+		A1E2E0000000000000000008 /* E2ESMS.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1E2E0000000000000000001 /* E2ESMS.swift */; };
+		A1E2E0000000000000000009 /* E2EKeyStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1E2E0000000000000000003 /* E2EKeyStore.swift */; };
+		A1E2E000000000000000000A /* E2ESMSPush.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1E2E0000000000000000004 /* E2ESMSPush.swift */; };
+		A1E2E000000000000000000B /* iTamasNotificationService.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = B1E2E000000000000000000A /* iTamasNotificationService.appex */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
+		A10000000000000000000008 /* RootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000008 /* RootView.swift */; };
+		A10000000000000000000009 /* PhoneViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000009 /* PhoneViews.swift */; };
+		A1000000000000000000000A /* iTamasSetupView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000000A /* iTamasSetupView.swift */; };
+		A1000000000000000000000E /* CallKitController.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000010 /* CallKitController.swift */; };
+		A1000000000000000000000F /* WiredHTTPTransport.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000011 /* WiredHTTPTransport.swift */; };
+		A10000000000000000000010 /* BackgroundStandbyController.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000012 /* BackgroundStandbyController.swift */; };
+		A10000000000000000000044 /* CrashDiagnosticsStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000043 /* CrashDiagnosticsStore.swift */; };
+		A10000000000000000000011 /* iTamasLiveActivityShared.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000013 /* iTamasLiveActivityShared.swift */; };
+		A10000000000000000000012 /* LiveActivityController.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000014 /* LiveActivityController.swift */; };
+		A10000000000000000000013 /* iTamasLiveActivityWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000015 /* iTamasLiveActivityWidget.swift */; };
+		A10000000000000000000014 /* iTamasLiveActivityShared.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000013 /* iTamasLiveActivityShared.swift */; };
+		A10000000000000000000015 /* WiredHTTPTransport.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000011 /* WiredHTTPTransport.swift */; };
+		A10000000000000000000042 /* NetworkRoutePreferences.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000042 /* NetworkRoutePreferences.swift */; };
+		A10000000000000000000043 /* NetworkRoutePreferences.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000042 /* NetworkRoutePreferences.swift */; };
+		A10000000000000000000016 /* iTamasLiveActivityExtension.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = B10000000000000000000017 /* iTamasLiveActivityExtension.appex */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
+		A10000000000000000000017 /* LocalHistoryStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000018 /* LocalHistoryStore.swift */; };
+		A1000000000000000000001A /* VoIPPushController.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000001B /* VoIPPushController.swift */; };
+		A1000000000000000000001B /* WatchCallCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000001D /* WatchCallCoordinator.swift */; };
+		A1000000000000000000001C /* WatchCallPayload.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000001E /* WatchCallPayload.swift */; };
+		A1000000000000000000001D /* WatchCallPayload.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000001E /* WatchCallPayload.swift */; };
+		A1000000000000000000001E /* iTamasWatchApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000001F /* iTamasWatchApp.swift */; };
+		A1000000000000000000001F /* WatchCallSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000020 /* WatchCallSession.swift */; };
+		A10000000000000000000020 /* WatchCallView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000021 /* WatchCallView.swift */; };
+		A10000000000000000000021 /* iTamasWatchApp.app in Embed Watch Content */ = {isa = PBXBuildFile; fileRef = B10000000000000000000022 /* iTamasWatchApp.app */; settings = {ATTRIBUTES = (CodeSignOnCopy, ); }; };
+		A10000000000000000000024 /* IPhoneCloudCallSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000024 /* IPhoneCloudCallSession.swift */; };
+		A10000000000000000000025 /* VirtualCallTTSController.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000025 /* VirtualCallTTSController.swift */; };
+		A10000000000000000000029 /* AgentVerboseTrace.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000029 /* AgentVerboseTrace.swift */; };
+		A1000000000000000000002A /* AgentVerboseTraceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000002A /* AgentVerboseTraceView.swift */; };
+		A1000000000000000000002C /* SamsungPairingCrypto.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000002C /* SamsungPairingCrypto.swift */; };
+		A1000000000000000000002D /* SamsungPairingClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000002D /* SamsungPairingClient.swift */; };
+		A1000000000000000000002E /* SamsungPairingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000002E /* SamsungPairingView.swift */; };
+		A1000000000000000000002F /* VoWLANAuth.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000002F /* VoWLANAuth.swift */; };
+		A10000000000000000000030 /* VoWLANController.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000030 /* VoWLANController.swift */; };
+		A10000000000000000000031 /* ConnectionModePreference.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000031 /* ConnectionModePreference.swift */; };
+		A1C0A1000000000000000001 /* CloudAgentRouting.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1C0A1000000000000000001 /* CloudAgentRouting.swift */; };
+		A10000000000000000000032 /* VoBLEProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000032 /* VoBLEProtocol.swift */; };
+		A10000000000000000000033 /* VoBLEPairing.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000033 /* VoBLEPairing.swift */; };
+		A10000000000000000000034 /* VoBLECentralController.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000034 /* VoBLECentralController.swift */; };
+		A10000000000000000000035 /* VoBLEControlChannel.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000035 /* VoBLEControlChannel.swift */; };
+		A10000000000000000000036 /* VoBLEModeController.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000036 /* VoBLEModeController.swift */; };
+		A10000000000000000000037 /* VoBLEPairingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000037 /* VoBLEPairingView.swift */; };
+		A10000000000000000000038 /* VoBLEMediaTransport.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000038 /* VoBLEMediaTransport.swift */; };
+		A10000000000000000000039 /* VoBLEAudioEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000039 /* VoBLEAudioEngine.swift */; };
+		A1C9E0000000000000000001 /* ObjCExceptionGuard.m in Sources */ = {isa = PBXBuildFile; fileRef = B1C9E0000000000000000001 /* ObjCExceptionGuard.m */; settings = {COMPILER_FLAGS = "-fobjc-arc"; }; };
+		A10000000000000000000040 /* VoBLECallCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000040 /* VoBLECallCoordinator.swift */; };
+		A10000000000000000000041 /* VoBLEDiagnostics.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000041 /* VoBLEDiagnostics.swift */; };
+		A1000000000000000000002B /* CallLifecycleStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000002B /* CallLifecycleStore.swift */; };
+		A30000000000000000000001 /* iTamasTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B30000000000000000000001 /* iTamasTests.swift */; };
+		A1E2E0000000000000000002 /* E2ESMSTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1E2E0000000000000000002 /* E2ESMSTests.swift */; };
+		A1E2E0000000000000000005 /* E2ESMSAppTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1E2E0000000000000000005 /* E2ESMSAppTests.swift */; };
+		A30000000000000000000002 /* VoBLEMediaSchedulingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B30000000000000000000003 /* VoBLEMediaSchedulingTests.swift */; };
+		A71100000000000000000000 /* iTamasWidgetSnapshot.swift in Sources */ = {isa = PBXBuildFile; fileRef = B71100000000000000000000 /* iTamasWidgetSnapshot.swift */; };
+		A71100000000000000000001 /* iTamasWidgetSnapshot.swift in Sources */ = {isa = PBXBuildFile; fileRef = B71100000000000000000000 /* iTamasWidgetSnapshot.swift */; };
+		A71100000000000000000100 /* iTamasDeviceWidgetView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B71100000000000000000001 /* iTamasDeviceWidgetView.swift */; };
+		A71100000000000000000101 /* iTamasDeviceWidgetView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B71100000000000000000001 /* iTamasDeviceWidgetView.swift */; };
+		A71100000000000000000200 /* iTamasDeviceWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = B71100000000000000000002 /* iTamasDeviceWidget.swift */; };
+		C1D60DB315834729804A8991 /* iTamasTextTone.caf in Resources */ = {isa = PBXBuildFile; fileRef = AF31D633935E49C98D2DB89B /* iTamasTextTone.caf */; };
+		C1D60DB315834729804A9001 /* itell-bubble.caf in Resources */ = {isa = PBXBuildFile; fileRef = AF31D633935E49C98D2D9001 /* itell-bubble.caf */; };
+		C1D60DB315834729804A9002 /* itell-daf.caf in Resources */ = {isa = PBXBuildFile; fileRef = AF31D633935E49C98D2D9002 /* itell-daf.caf */; };
+		C1D60DB315834729804A9003 /* itell-drop.caf in Resources */ = {isa = PBXBuildFile; fileRef = AF31D633935E49C98D2D9003 /* itell-drop.caf */; };
+		C1D60DB315834729804A9004 /* itell-glass.caf in Resources */ = {isa = PBXBuildFile; fileRef = AF31D633935E49C98D2D9004 /* itell-glass.caf */; };
+		C1D60DB315834729804A9005 /* itell-kalimba.caf in Resources */ = {isa = PBXBuildFile; fileRef = AF31D633935E49C98D2D9005 /* itell-kalimba.caf */; };
+		C1D60DB315834729804A9006 /* itell-santur.caf in Resources */ = {isa = PBXBuildFile; fileRef = AF31D633935E49C98D2D9006 /* itell-santur.caf */; };
+		C1D60DB315834729804A9007 /* itell-space.caf in Resources */ = {isa = PBXBuildFile; fileRef = AF31D633935E49C98D2D9007 /* itell-space.caf */; };
+		C1D60DB315834729804A9008 /* itell-sparrow.caf in Resources */ = {isa = PBXBuildFile; fileRef = AF31D633935E49C98D2D9008 /* itell-sparrow.caf */; };
+		C1D60DB315834729804A9009 /* itell-tar.caf in Resources */ = {isa = PBXBuildFile; fileRef = AF31D633935E49C98D2D9009 /* itell-tar.caf */; };
+		C1D60DB315834729804A9010 /* itell-telegraph.caf in Resources */ = {isa = PBXBuildFile; fileRef = AF31D633935E49C98D2D9010 /* itell-telegraph.caf */; };
+		C2CC120BB7FF4F9F9BA8B8C4 /* IPhoneSMSNotificationSound.swift in Sources */ = {isa = PBXBuildFile; fileRef = 028D27ECCFDF42A385A7D2BB /* IPhoneSMSNotificationSound.swift */; };
+		B763B2C5A20C4629B9BFD3C6 /* IPhoneSMSNotificationSound.swift in Sources */ = {isa = PBXBuildFile; fileRef = 028D27ECCFDF42A385A7D2BB /* IPhoneSMSNotificationSound.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		G1E2E0000000000000000001 /* PBXContainerItemProxy */ = {isa = PBXContainerItemProxy; containerPortal = E10000000000000000000002 /* Project object */; proxyType = 1; remoteGlobalIDString = E1E2E0000000000000000001; remoteInfo = iTamasNotificationService; };
+        GE2000000000000000000001 = {isa = PBXContainerItemProxy; containerPortal = E10000000000000000000002; proxyType = 1; remoteGlobalIDString = E10000000000000000000001; remoteInfo = iTamas; };
+		G10000000000000000000001 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = E10000000000000000000002 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = E10000000000000000000003;
+			remoteInfo = iTamasLiveActivityExtension;
+		};
+		G30000000000000000000001 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = E10000000000000000000002 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = E10000000000000000000001;
+			remoteInfo = "iTamas";
+		};
+		G10000000000000000000002 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = E10000000000000000000002 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = E10000000000000000000004;
+			remoteInfo = iTamasWatchApp;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		C10000000000000000000007 /* Embed App Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				A10000000000000000000016 /* iTamasLiveActivityExtension.appex in Embed App Extensions */,
+				A1E2E000000000000000000B /* iTamasNotificationService.appex in Embed App Extensions */,
+			);
+			name = "Embed App Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		C1000000000000000000000B /* Embed Watch Content */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "$(CONTENTS_FOLDER_PATH)/Watch";
+			dstSubfolderSpec = 16;
+			files = (
+				A10000000000000000000021 /* iTamasWatchApp.app in Embed Watch Content */,
+			);
+			name = "Embed Watch Content";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
+/* Begin PBXShellScriptBuildPhase section */
+/* End PBXShellScriptBuildPhase section */
+
+/* Begin PBXFileReference section */
+		F84A00000000000000000004 /* BridgeAssets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = BridgeAssets.xcassets; sourceTree = "<group>"; };
+		F84B00000000000000000002 /* SignalIcons.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = SignalIcons.xcassets; sourceTree = "<group>"; };
+		F84A00000000000000000002 /* BridgeDashboardView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BridgeDashboardView.swift; sourceTree = "<group>"; };
+		D0A1F0000000000000000003 /* Vazirmatn-Regular.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = Fonts/Vazirmatn-Regular.ttf; sourceTree = "<group>"; };
+		D0A1F0000000000000000004 /* Vazirmatn-Bold.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = Fonts/Vazirmatn-Bold.ttf; sourceTree = "<group>"; };
+ BB3020000000000000000001 = {isa = PBXFileReference; lastKnownFileType = folder; path = iTamas/PhoneRegionResources; sourceTree = SOURCE_ROOT; };
+ BB3020000000000000000002 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = iTamasTests/MinimalSMSAndHangupTests.swift; sourceTree = SOURCE_ROOT; };
+        BF0000000000000000000015 = {isa = PBXFileReference; lastKnownFileType = folder; path = iTamasLiveActivityExtension/fa.lproj; sourceTree = SOURCE_ROOT; };
+        BF0000000000000000000014 = {isa = PBXFileReference; lastKnownFileType = folder; path = iTamasLiveActivityExtension/en.lproj; sourceTree = SOURCE_ROOT; };
+        BF0000000000000000000013 = {isa = PBXFileReference; lastKnownFileType = folder; path = iTamasWatchApp/fa.lproj; sourceTree = SOURCE_ROOT; };
+        BF0000000000000000000012 = {isa = PBXFileReference; lastKnownFileType = folder; path = iTamasWatchApp/en.lproj; sourceTree = SOURCE_ROOT; };
+        BF0000000000000000000011 = {isa = PBXFileReference; lastKnownFileType = folder; path = iTamas/fa.lproj; sourceTree = SOURCE_ROOT; };
+        BF0000000000000000000010 = {isa = PBXFileReference; lastKnownFileType = folder; path = iTamas/en.lproj; sourceTree = SOURCE_ROOT; };
+		BF0000000000000000000001 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/PresentationLocalizer.swift; sourceTree = SOURCE_ROOT; };
+		BF0000000000000000000002 = {isa = PBXFileReference; lastKnownFileType = text.json; path = Shared/localization-fa.json; sourceTree = SOURCE_ROOT; };
+        BCF310000000000000000001 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CallKitNumberPresentation.swift; sourceTree = "<group>"; };
+        BE2000000000000000000004 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = iTamasUITests/Fixtures/SMSNavigationFixture.swift; sourceTree = SOURCE_ROOT; };
+        BE2000000000000000000001 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = iTamasUITests/SMSNavigationUITests.swift; sourceTree = "<group>"; };
+        BE2000000000000000000002 = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; path = iTamasUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+        BE1000000000000000000001 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PureLocalModePolicy.swift; sourceTree = "<group>"; };
+        BE1000000000000000000002 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PureLocalModeProtocol.swift; sourceTree = "<group>"; };
+        BE1000000000000000000003 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PureLocalModeTests.swift; sourceTree = "<group>"; };
+        BE1100000000000000000001 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RelayEgressGate.swift; sourceTree = "<group>"; };
+        BE1100000000000000000002 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RelayEgressGateTests.swift; sourceTree = "<group>"; };
+        B1A990000000000000000001 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppReleasePolicy.swift; sourceTree = "<group>"; };
+        B1A990000000000000000002 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppUpdateController.swift; sourceTree = "<group>"; };
+        B1A990000000000000000003 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppUpdateView.swift; sourceTree = "<group>"; };
+        B5C0A1000000000000000001 /* SMSConversationPresentation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SMSConversationPresentation.swift; sourceTree = "<group>"; };
+        B7C0A1000000000000000001 /* PhoneNavigationPolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneNavigationPolicy.swift; sourceTree = "<group>"; };
+        B5C0A1000000000000000002 /* SMSConversationTimelineView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SMSConversationTimelineView.swift; sourceTree = "<group>"; };
+        B5C0A1000000000000000003 /* SMSConversationPresentationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SMSConversationPresentationTests.swift; sourceTree = "<group>"; };
+        B5C0A1000000000000000004 /* SMSConversationInteractionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SMSConversationInteractionTests.swift; sourceTree = "<group>"; };
+		BD0000000000000000000008 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceCallActionRouter.swift; sourceTree = "<group>"; };
+		BD0000000000000000000009 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceCallActionRouterTests.swift; sourceTree = "<group>"; };
+		BD000000000000000000000A = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OtherDeviceCallReminderTests.swift; sourceTree = "<group>"; };
+		BD000000000000000000000B = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OtherDeviceCallReminder.swift; sourceTree = "<group>"; };
+		BD0000000000000000000006 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalDeviceDirectory.swift; sourceTree = "<group>"; };
+		BD0000000000000000000007 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalDeviceDirectoryTests.swift; sourceTree = "<group>"; };
+		BD0000000000000000000003 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoBLERadioController.swift; sourceTree = "<group>"; };
+		BD0000000000000000000004 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoBLEDeviceHub.swift; sourceTree = "<group>"; };
+		BD0000000000000000000005 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoBLEMultiDeviceTests.swift; sourceTree = "<group>"; };
+		BD0000000000000000000001 /* DeviceCallRegistry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceCallRegistry.swift; sourceTree = "<group>"; };
+		BD0000000000000000000002 /* DeviceCallRegistryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceCallRegistryTests.swift; sourceTree = "<group>"; };
+		B10000000000000000000001 /* iTamasIPadApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = iTamasIPadApp.swift; sourceTree = "<group>"; };
+		B10000000000000000000002 /* APIModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = APIModels.swift; sourceTree = "<group>"; };
+		B10000000000000000000003 /* iTamasAPI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = iTamasAPI.swift; sourceTree = "<group>"; };
+		B10000000000000000000004 /* AppSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppSettings.swift; sourceTree = "<group>"; };
+		B10000000000000000000005 /* ContactStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContactStore.swift; sourceTree = "<group>"; };
+		B10000000000000000000006 /* AudioSessionController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioSessionController.swift; sourceTree = "<group>"; };
+		B10000000000000000000007 /* AppModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppModel.swift; sourceTree = "<group>"; };
+		B1E2E0000000000000000001 /* E2ESMS.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = E2ESMS.swift; sourceTree = "<group>"; };
+		B1E2E0000000000000000003 /* E2EKeyStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = E2EKeyStore.swift; sourceTree = "<group>"; };
+		B1E2E0000000000000000004 /* E2ESMSPush.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = E2ESMSPush.swift; sourceTree = "<group>"; };
+		B1E2E0000000000000000006 /* E2EPairing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = E2EPairing.swift; sourceTree = "<group>"; };
+		B1E2E0000000000000000007 /* NotificationService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotificationService.swift; sourceTree = "<group>"; };
+		B1E2E0000000000000000008 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		B1E2E0000000000000000009 /* iTamasNotificationService.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = iTamasNotificationService.entitlements; sourceTree = "<group>"; };
+		B1E2E000000000000000000A /* iTamasNotificationService.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = iTamasNotificationService.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		B10000000000000000000008 /* RootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RootView.swift; sourceTree = "<group>"; };
+		B10000000000000000000009 /* PhoneViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneViews.swift; sourceTree = "<group>"; };
+		B1000000000000000000000A /* iTamasSetupView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = iTamasSetupView.swift; sourceTree = "<group>"; };
+		B1000000000000000000000B /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		B1000000000000000000000C /* iTamas.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = iTamas.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		B10000000000000000000010 /* CallKitController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CallKitController.swift; sourceTree = "<group>"; };
+		B10000000000000000000011 /* WiredHTTPTransport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WiredHTTPTransport.swift; sourceTree = "<group>"; };
+		B10000000000000000000042 /* NetworkRoutePreferences.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NetworkRoutePreferences.swift; sourceTree = "<group>"; };
+		B10000000000000000000012 /* BackgroundStandbyController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackgroundStandbyController.swift; sourceTree = "<group>"; };
+		B10000000000000000000043 /* CrashDiagnosticsStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrashDiagnosticsStore.swift; sourceTree = "<group>"; };
+		B10000000000000000000013 /* iTamasLiveActivityShared.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = iTamasLiveActivityShared.swift; sourceTree = "<group>"; };
+		B10000000000000000000014 /* LiveActivityController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveActivityController.swift; sourceTree = "<group>"; };
+		B10000000000000000000015 /* iTamasLiveActivityWidget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = iTamasLiveActivityWidget.swift; sourceTree = "<group>"; };
+		B10000000000000000000016 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		B10000000000000000000017 /* iTamasLiveActivityExtension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = iTamasLiveActivityExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		B10000000000000000000018 /* LocalHistoryStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalHistoryStore.swift; sourceTree = "<group>"; };
+		B1000000000000000000001B /* VoIPPushController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoIPPushController.swift; sourceTree = "<group>"; };
+		B1000000000000000000001C /* iTamas.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = iTamas.entitlements; sourceTree = "<group>"; };
+		B1000000000000000000001D /* WatchCallCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchCallCoordinator.swift; sourceTree = "<group>"; };
+		B1000000000000000000001E /* WatchCallPayload.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchCallPayload.swift; sourceTree = "<group>"; };
+		B1000000000000000000001F /* iTamasWatchApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = iTamasWatchApp.swift; sourceTree = "<group>"; };
+		B10000000000000000000020 /* WatchCallSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchCallSession.swift; sourceTree = "<group>"; };
+		B10000000000000000000021 /* WatchCallView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchCallView.swift; sourceTree = "<group>"; };
+		B10000000000000000000022 /* iTamasWatchApp.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = iTamasWatchApp.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		B10000000000000000000023 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		B10000000000000000000024 /* IPhoneCloudCallSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IPhoneCloudCallSession.swift; sourceTree = "<group>"; };
+		B1000000000000000000002B /* CallLifecycleStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CallLifecycleStore.swift; sourceTree = "<group>"; };
+		B10000000000000000000025 /* VirtualCallTTSController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VirtualCallTTSController.swift; sourceTree = "<group>"; };
+		B10000000000000000000029 /* AgentVerboseTrace.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentVerboseTrace.swift; sourceTree = "<group>"; };
+		B1000000000000000000002A /* AgentVerboseTraceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentVerboseTraceView.swift; sourceTree = "<group>"; };
+		B1000000000000000000002C /* SamsungPairingCrypto.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SamsungPairingCrypto.swift; sourceTree = "<group>"; };
+		B1000000000000000000002D /* SamsungPairingClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SamsungPairingClient.swift; sourceTree = "<group>"; };
+		B1000000000000000000002E /* SamsungPairingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SamsungPairingView.swift; sourceTree = "<group>"; };
+		B1000000000000000000002F /* VoWLANAuth.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoWLANAuth.swift; sourceTree = "<group>"; };
+		B10000000000000000000030 /* VoWLANController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoWLANController.swift; sourceTree = "<group>"; };
+		B10000000000000000000031 /* ConnectionModePreference.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectionModePreference.swift; sourceTree = "<group>"; };
+		B1C0A1000000000000000001 /* CloudAgentRouting.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudAgentRouting.swift; sourceTree = "<group>"; };
+		B10000000000000000000032 /* VoBLEProtocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoBLEProtocol.swift; sourceTree = "<group>"; };
+		B10000000000000000000033 /* VoBLEPairing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoBLEPairing.swift; sourceTree = "<group>"; };
+		B10000000000000000000034 /* VoBLECentralController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoBLECentralController.swift; sourceTree = "<group>"; };
+		B10000000000000000000035 /* VoBLEControlChannel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoBLEControlChannel.swift; sourceTree = "<group>"; };
+		B10000000000000000000036 /* VoBLEModeController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoBLEModeController.swift; sourceTree = "<group>"; };
+		B10000000000000000000037 /* VoBLEPairingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoBLEPairingView.swift; sourceTree = "<group>"; };
+		B10000000000000000000038 /* VoBLEMediaTransport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoBLEMediaTransport.swift; sourceTree = "<group>"; };
+		B10000000000000000000039 /* VoBLEAudioEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoBLEAudioEngine.swift; sourceTree = "<group>"; };
+		B1C9E0000000000000000001 /* ObjCExceptionGuard.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = ObjCExceptionGuard.m; sourceTree = "<group>"; };
+		B1C9E0000000000000000002 /* ObjCExceptionGuard.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = ObjCExceptionGuard.h; sourceTree = "<group>"; };
+		B1C9E0000000000000000003 /* iTamas-Bridging-Header.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "iTamas-Bridging-Header.h"; sourceTree = "<group>"; };
+		B10000000000000000000040 /* VoBLECallCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoBLECallCoordinator.swift; sourceTree = "<group>"; };
+		B10000000000000000000041 /* VoBLEDiagnostics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoBLEDiagnostics.swift; sourceTree = "<group>"; };
+		B30000000000000000000001 /* iTamasTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = iTamasTests.swift; sourceTree = "<group>"; };
+		B1E2E0000000000000000002 /* E2ESMSTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = E2ESMSTests.swift; sourceTree = "<group>"; };
+		B1E2E0000000000000000005 /* E2ESMSAppTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = E2ESMSAppTests.swift; sourceTree = "<group>"; };
+		B30000000000000000000003 /* VoBLEMediaSchedulingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoBLEMediaSchedulingTests.swift; sourceTree = "<group>"; };
+		B30000000000000000000002 /* iTamasTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = iTamasTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		B71100000000000000000000 /* iTamasWidgetSnapshot.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = iTamasWidgetSnapshot.swift; sourceTree = "<group>"; };
+		B71100000000000000000001 /* iTamasDeviceWidgetView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = iTamasDeviceWidgetView.swift; sourceTree = "<group>"; };
+		B71100000000000000000002 /* iTamasDeviceWidget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = iTamasDeviceWidget.swift; sourceTree = "<group>"; };
+		AF31D633935E49C98D2DB89B /* iTamasTextTone.caf */ = {isa = PBXFileReference; lastKnownFileType = file; path = iTamasTextTone.caf; sourceTree = "<group>"; };
+		AF31D633935E49C98D2D9001 /* itell-bubble.caf */ = {isa = PBXFileReference; lastKnownFileType = file; path = itell-bubble.caf; sourceTree = "<group>"; };
+		AF31D633935E49C98D2D9002 /* itell-daf.caf */ = {isa = PBXFileReference; lastKnownFileType = file; path = itell-daf.caf; sourceTree = "<group>"; };
+		AF31D633935E49C98D2D9003 /* itell-drop.caf */ = {isa = PBXFileReference; lastKnownFileType = file; path = itell-drop.caf; sourceTree = "<group>"; };
+		AF31D633935E49C98D2D9004 /* itell-glass.caf */ = {isa = PBXFileReference; lastKnownFileType = file; path = itell-glass.caf; sourceTree = "<group>"; };
+		AF31D633935E49C98D2D9005 /* itell-kalimba.caf */ = {isa = PBXFileReference; lastKnownFileType = file; path = itell-kalimba.caf; sourceTree = "<group>"; };
+		AF31D633935E49C98D2D9006 /* itell-santur.caf */ = {isa = PBXFileReference; lastKnownFileType = file; path = itell-santur.caf; sourceTree = "<group>"; };
+		AF31D633935E49C98D2D9007 /* itell-space.caf */ = {isa = PBXFileReference; lastKnownFileType = file; path = itell-space.caf; sourceTree = "<group>"; };
+		AF31D633935E49C98D2D9008 /* itell-sparrow.caf */ = {isa = PBXFileReference; lastKnownFileType = file; path = itell-sparrow.caf; sourceTree = "<group>"; };
+		AF31D633935E49C98D2D9009 /* itell-tar.caf */ = {isa = PBXFileReference; lastKnownFileType = file; path = itell-tar.caf; sourceTree = "<group>"; };
+		AF31D633935E49C98D2D9010 /* itell-telegraph.caf */ = {isa = PBXFileReference; lastKnownFileType = file; path = itell-telegraph.caf; sourceTree = "<group>"; };
+		028D27ECCFDF42A385A7D2BB /* IPhoneSMSNotificationSound.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/IPhoneSMSNotificationSound.swift; sourceTree = SOURCE_ROOT; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		C1E2E0000000000000000002 /* Frameworks */ = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		C10000000000000000000001 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		C10000000000000000000004 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		C30000000000000000000001 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		C10000000000000000000008 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		D1E2E0000000000000000001 /* iTamasNotificationService */ = {isa = PBXGroup; children = (B1E2E0000000000000000007 /* NotificationService.swift */, B1E2E0000000000000000008 /* Info.plist */, B1E2E0000000000000000009 /* iTamasNotificationService.entitlements */, ); path = iTamasNotificationService; sourceTree = "<group>"; };
+		D10000000000000000000001 = {
+			isa = PBXGroup;
+			children = (
+				D10000000000000000000002 /* iTamas */,
+				D10000000000000000000004 /* Shared */,
+				D10000000000000000000005 /* iTamasLiveActivityExtension */,
+				D1E2E0000000000000000001 /* iTamasNotificationService */,
+				D10000000000000000000006 /* iTamasWatchApp */,
+				D30000000000000000000001 /* iTamasTests */,
+                BE2000000000000000000001,
+                BE2000000000000000000002,
+				D10000000000000000000003 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		D10000000000000000000002 /* iTamas */ = {
+			isa = PBXGroup;
+			children = (
+				B10000000000000000000001 /* iTamasIPadApp.swift */,
+                BE2000000000000000000004,
+				B10000000000000000000002 /* APIModels.swift */,
+				B10000000000000000000003 /* iTamasAPI.swift */,
+				B10000000000000000000011 /* WiredHTTPTransport.swift */,
+				B10000000000000000000042 /* NetworkRoutePreferences.swift */,
+				B10000000000000000000012 /* BackgroundStandbyController.swift */,
+				B10000000000000000000043 /* CrashDiagnosticsStore.swift */,
+				B10000000000000000000014 /* LiveActivityController.swift */,
+				B10000000000000000000004 /* AppSettings.swift */,
+                BF0000000000000000000001,
+                BF0000000000000000000002,
+                B1A990000000000000000001,
+                B1A990000000000000000002,
+                B1A990000000000000000003,
+				B10000000000000000000005 /* ContactStore.swift */,
+				B10000000000000000000006 /* AudioSessionController.swift */,
+				B10000000000000000000007 /* AppModel.swift */,
+				BD0000000000000000000001 /* DeviceCallRegistry.swift */,
+				BD0000000000000000000003,
+				BD0000000000000000000004,
+				BD0000000000000000000006,
+				BD0000000000000000000008,
+				BD000000000000000000000B,
+				B10000000000000000000010 /* CallKitController.swift */,
+				B1000000000000000000001B /* VoIPPushController.swift */,
+				B10000000000000000000024 /* IPhoneCloudCallSession.swift */,
+				B1000000000000000000002B /* CallLifecycleStore.swift */,
+				B10000000000000000000025 /* VirtualCallTTSController.swift */,
+				B10000000000000000000029 /* AgentVerboseTrace.swift */,
+				B1000000000000000000002A /* AgentVerboseTraceView.swift */,
+				B1000000000000000000002C /* SamsungPairingCrypto.swift */,
+				B1000000000000000000002D /* SamsungPairingClient.swift */,
+				B1E2E0000000000000000001 /* E2ESMS.swift */,
+				B1E2E0000000000000000003 /* E2EKeyStore.swift */,
+				B1E2E0000000000000000004 /* E2ESMSPush.swift */,
+				B1E2E0000000000000000006 /* E2EPairing.swift */,
+				B1000000000000000000002E /* SamsungPairingView.swift */,
+				B1000000000000000000002F /* VoWLANAuth.swift */,
+				B10000000000000000000030 /* VoWLANController.swift */,
+				B10000000000000000000031 /* ConnectionModePreference.swift */,
+                BE1000000000000000000001,
+                BE1000000000000000000002,
+                BE1100000000000000000001,
+				B1C0A1000000000000000001 /* CloudAgentRouting.swift */,
+				B10000000000000000000032 /* VoBLEProtocol.swift */,
+				B10000000000000000000033 /* VoBLEPairing.swift */,
+				B10000000000000000000034 /* VoBLECentralController.swift */,
+				B10000000000000000000035 /* VoBLEControlChannel.swift */,
+				B10000000000000000000036 /* VoBLEModeController.swift */,
+				B10000000000000000000037 /* VoBLEPairingView.swift */,
+				B10000000000000000000038 /* VoBLEMediaTransport.swift */,
+				B10000000000000000000039 /* VoBLEAudioEngine.swift */,
+				B1C9E0000000000000000001 /* ObjCExceptionGuard.m */,
+				B1C9E0000000000000000002 /* ObjCExceptionGuard.h */,
+				B1C9E0000000000000000003 /* iTamas-Bridging-Header.h */,
+				B10000000000000000000040 /* VoBLECallCoordinator.swift */,
+				B10000000000000000000041 /* VoBLEDiagnostics.swift */,
+				B1000000000000000000001D /* WatchCallCoordinator.swift */,
+				F84A00000000000000000002 /* BridgeDashboardView.swift */,
+				F84A00000000000000000004 /* BridgeAssets.xcassets */,
+				B10000000000000000000008 /* RootView.swift */,
+				B10000000000000000000009 /* PhoneViews.swift */,
+                B5C0A1000000000000000001 /* SMSConversationPresentation.swift */,
+                B7C0A1000000000000000001 /* PhoneNavigationPolicy.swift */,
+                B5C0A1000000000000000002 /* SMSConversationTimelineView.swift */,
+				B1000000000000000000000A /* iTamasSetupView.swift */,
+				D0A1F0000000000000000003 /* Vazirmatn-Regular.ttf */,
+				D0A1F0000000000000000004 /* Vazirmatn-Bold.ttf */,
+				B10000000000000000000018 /* LocalHistoryStore.swift */,
+                AF31D633935E49C98D2DB89B /* iTamasTextTone.caf */,
+				AF31D633935E49C98D2D9001 /* itell-bubble.caf */,
+				AF31D633935E49C98D2D9002 /* itell-daf.caf */,
+				AF31D633935E49C98D2D9003 /* itell-drop.caf */,
+				AF31D633935E49C98D2D9004 /* itell-glass.caf */,
+				AF31D633935E49C98D2D9005 /* itell-kalimba.caf */,
+				AF31D633935E49C98D2D9006 /* itell-santur.caf */,
+				AF31D633935E49C98D2D9007 /* itell-space.caf */,
+				AF31D633935E49C98D2D9008 /* itell-sparrow.caf */,
+				AF31D633935E49C98D2D9009 /* itell-tar.caf */,
+				AF31D633935E49C98D2D9010 /* itell-telegraph.caf */,
+				B1000000000000000000000B /* Info.plist */,
+				B1000000000000000000001C /* iTamas.entitlements */,
+			);
+			path = "iTamas";
+			sourceTree = "<group>";
+		};
+		D10000000000000000000003 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				B1000000000000000000000C /* iTamas.app */,
+				B10000000000000000000017 /* iTamasLiveActivityExtension.appex */,
+				B1E2E000000000000000000A /* iTamasNotificationService.appex */,
+				B30000000000000000000002 /* iTamasTests.xctest */,
+				B10000000000000000000022 /* iTamasWatchApp.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		D10000000000000000000004 /* Shared */ = {
+			isa = PBXGroup;
+			children = (
+                B71100000000000000000001 /* iTamasDeviceWidgetView.swift */,
+                B71100000000000000000000 /* iTamasWidgetSnapshot.swift */,
+                BCF310000000000000000001 /* CallKitNumberPresentation.swift */,
+				B10000000000000000000013 /* iTamasLiveActivityShared.swift */,
+                028D27ECCFDF42A385A7D2BB /* IPhoneSMSNotificationSound.swift */,
+				B1000000000000000000001E /* WatchCallPayload.swift */,
+			);
+			path = Shared;
+			sourceTree = "<group>";
+		};
+		D10000000000000000000005 /* iTamasLiveActivityExtension */ = {
+			isa = PBXGroup;
+			children = (
+                B71100000000000000000002 /* iTamasDeviceWidget.swift */,
+				B10000000000000000000015 /* iTamasLiveActivityWidget.swift */,
+				B10000000000000000000016 /* Info.plist */,
+				F84B00000000000000000002 /* SignalIcons.xcassets */,
+			);
+			path = iTamasLiveActivityExtension;
+			sourceTree = "<group>";
+		};
+		D30000000000000000000001 /* iTamasTests */ = {
+			isa = PBXGroup;
+			children = (
+				B30000000000000000000001 /* iTamasTests.swift */,
+                BE1000000000000000000003,
+                BE1100000000000000000002,
+                B5C0A1000000000000000003 /* SMSConversationPresentationTests.swift */,
+                B5C0A1000000000000000004 /* SMSConversationInteractionTests.swift */,
+				BD0000000000000000000002 /* DeviceCallRegistryTests.swift */,
+				BD0000000000000000000005,
+				BD0000000000000000000007,
+				BD0000000000000000000009,
+				BD000000000000000000000A,
+				B30000000000000000000003 /* VoBLEMediaSchedulingTests.swift */,
+				B1E2E0000000000000000002 /* E2ESMSTests.swift */,
+				B1E2E0000000000000000005 /* E2ESMSAppTests.swift */,
+			);
+			path = "iTamasTests";
+			sourceTree = "<group>";
+		};
+		D10000000000000000000006 /* iTamasWatchApp */ = {
+			isa = PBXGroup;
+			children = (
+				B10000000000000000000023 /* Assets.xcassets */,
+				B1000000000000000000001F /* iTamasWatchApp.swift */,
+				B10000000000000000000020 /* WatchCallSession.swift */,
+				B10000000000000000000021 /* WatchCallView.swift */,
+			);
+			path = iTamasWatchApp;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		E1E2E0000000000000000001 /* iTamasNotificationService */ = {isa = PBXNativeTarget; buildConfigurationList = F1E2E0000000000000000001 /* Build configuration list for PBXNativeTarget "iTamasNotificationService" */; buildPhases = (C1E2E0000000000000000001 /* Sources */, C1E2E0000000000000000002 /* Frameworks */, C1E2E0000000000000000003 /* Resources */, ); buildRules = (); dependencies = (); name = iTamasNotificationService; productName = iTamasNotificationService; productReference = B1E2E000000000000000000A /* iTamasNotificationService.appex */; productType = "com.apple.product-type.app-extension"; };
+        EE2000000000000000000001 = {
+            isa = PBXNativeTarget;
+            buildConfigurationList = FE2000000000000000000001;
+            buildPhases = (CE2000000000000000000001,);
+            buildRules = ();
+            dependencies = (HE2000000000000000000001,);
+            name = iTamasUITests; productName = iTamasUITests;
+            productReference = BE2000000000000000000002;
+            productType = "com.apple.product-type.bundle.ui-testing";
+        };
+		E10000000000000000000001 /* iTamas */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = F10000000000000000000002 /* Build configuration list for PBXNativeTarget "iTamas" */;
+			buildPhases = (
+				C10000000000000000000002 /* Sources */,
+				C10000000000000000000001 /* Frameworks */,
+				C10000000000000000000003 /* Resources */,
+				C10000000000000000000007 /* Embed App Extensions */,
+				C1000000000000000000000B /* Embed Watch Content */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				H10000000000000000000001 /* PBXTargetDependency */,
+				H1E2E0000000000000000001 /* PBXTargetDependency */,
+				H10000000000000000000002 /* PBXTargetDependency */,
+			);
+			name = "iTamas";
+			productName = iTamas;
+			productReference = B1000000000000000000000C /* iTamas.app */;
+			productType = "com.apple.product-type.application";
+		};
+		E10000000000000000000003 /* iTamasLiveActivityExtension */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = F10000000000000000000003 /* Build configuration list for PBXNativeTarget "iTamasLiveActivityExtension" */;
+			buildPhases = (
+				C10000000000000000000005 /* Sources */,
+				C10000000000000000000004 /* Frameworks */,
+				C10000000000000000000006 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = iTamasLiveActivityExtension;
+			productName = iTamasLiveActivityExtension;
+			productReference = B10000000000000000000017 /* iTamasLiveActivityExtension.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
+		E30000000000000000000001 /* iTamasTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = F30000000000000000000001 /* Build configuration list for PBXNativeTarget "iTamasTests" */;
+			buildPhases = (
+				C30000000000000000000003 /* Sources */,
+				C30000000000000000000001 /* Frameworks */,
+				C30000000000000000000002 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				H30000000000000000000001 /* PBXTargetDependency */,
+			);
+			name = iTamasTests;
+			productName = iTamasTests;
+			productReference = B30000000000000000000002 /* iTamasTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+		E10000000000000000000004 /* iTamasWatchApp */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = F10000000000000000000004 /* Build configuration list for PBXNativeTarget "iTamasWatchApp" */;
+			buildPhases = (
+				C10000000000000000000009 /* Sources */,
+				C10000000000000000000008 /* Frameworks */,
+				C1000000000000000000000A /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = iTamasWatchApp;
+			productName = iTamasWatchApp;
+			productReference = B10000000000000000000022 /* iTamasWatchApp.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		E10000000000000000000002 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 2600;
+				LastUpgradeCheck = 2600;
+				TargetAttributes = {
+					E1E2E0000000000000000001 = {CreatedOnToolsVersion = 26.0; };
+					E10000000000000000000001 = {
+						CreatedOnToolsVersion = 26.0;
+                        SystemCapabilities = { com.apple.ApplicationGroups.iOS = { enabled = 1; }; };
+					};
+					E10000000000000000000003 = {
+						CreatedOnToolsVersion = 26.0;
+                        SystemCapabilities = { com.apple.ApplicationGroups.iOS = { enabled = 1; }; };
+					};
+					E10000000000000000000004 = {
+						CreatedOnToolsVersion = 26.0;
+					};
+				};
+			};
+			buildConfigurationList = F10000000000000000000001 /* Build configuration list for PBXProject "iTamas" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				fa,
+				Base,
+			);
+			mainGroup = D10000000000000000000001;
+			productRefGroup = D10000000000000000000003 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+                EE2000000000000000000001,
+				E10000000000000000000001 /* iTamas */,
+				E10000000000000000000003 /* iTamasLiveActivityExtension */,
+				E1E2E0000000000000000001 /* iTamasNotificationService */,
+				E30000000000000000000001 /* iTamasTests */,
+				E10000000000000000000004 /* iTamasWatchApp */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		C1E2E0000000000000000003 /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (AF0000000000000000000021, ); runOnlyForDeploymentPostprocessing = 0; };
+		C10000000000000000000003 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+                AF0000000000000000000011,
+                AF0000000000000000000010,
+				F84A00000000000000000003 /* BridgeAssets.xcassets */,
+                C1D60DB315834729804A8991 /* iTamasTextTone.caf in Resources */,
+				C1D60DB315834729804A9001 /* itell-bubble.caf in Resources */,
+				C1D60DB315834729804A9002 /* itell-daf.caf in Resources */,
+				C1D60DB315834729804A9003 /* itell-drop.caf in Resources */,
+				C1D60DB315834729804A9004 /* itell-glass.caf in Resources */,
+				C1D60DB315834729804A9005 /* itell-kalimba.caf in Resources */,
+				C1D60DB315834729804A9006 /* itell-santur.caf in Resources */,
+				C1D60DB315834729804A9007 /* itell-space.caf in Resources */,
+				C1D60DB315834729804A9008 /* itell-sparrow.caf in Resources */,
+				C1D60DB315834729804A9009 /* itell-tar.caf in Resources */,
+				C1D60DB315834729804A9010 /* itell-telegraph.caf in Resources */,
+				D0A1F0000000000000000001 /* Vazirmatn-Regular.ttf in Resources */,
+				D0A1F0000000000000000002 /* Vazirmatn-Bold.ttf in Resources */,
+ AA3020000000000000000001,
+                AF0000000000000000000002,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		C10000000000000000000006 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+                AF0000000000000000000015,
+                AF0000000000000000000014,
+                AF0000000000000000000004,
+				F84B00000000000000000001 /* SignalIcons.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		C30000000000000000000002 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		C1000000000000000000000A /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+                AF0000000000000000000013,
+                AF0000000000000000000012,
+                AF0000000000000000000006,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		C1E2E0000000000000000001 /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (AF0000000000000000000020, B763B2C5A20C4629B9BFD3C6 /* IPhoneSMSNotificationSound.swift in Sources */, A1E2E0000000000000000007 /* NotificationService.swift in Sources */, A1E2E0000000000000000008 /* E2ESMS.swift in Sources */, A1E2E0000000000000000009 /* E2EKeyStore.swift in Sources */, A1E2E000000000000000000A /* E2ESMSPush.swift in Sources */, ); runOnlyForDeploymentPostprocessing = 0; };
+        CE2000000000000000000001 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (AE2000000000000000000001,); runOnlyForDeploymentPostprocessing = 0; };
+		C10000000000000000000002 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+                A71100000000000000000100 /* iTamasDeviceWidgetView.swift in Sources */,
+                A71100000000000000000000 /* iTamasWidgetSnapshot.swift in Sources */,
+				A10000000000000000000001 /* iTamasIPadApp.swift in Sources */,
+                AE2000000000000000000004,
+				A10000000000000000000002 /* APIModels.swift in Sources */,
+				A10000000000000000000003 /* iTamasAPI.swift in Sources */,
+				A1000000000000000000000F /* WiredHTTPTransport.swift in Sources */,
+				A10000000000000000000042 /* NetworkRoutePreferences.swift in Sources */,
+				A10000000000000000000010 /* BackgroundStandbyController.swift in Sources */,
+				A10000000000000000000044 /* CrashDiagnosticsStore.swift in Sources */,
+				A10000000000000000000011 /* iTamasLiveActivityShared.swift in Sources */,
+				A10000000000000000000012 /* LiveActivityController.swift in Sources */,
+				A10000000000000000000004 /* AppSettings.swift in Sources */,
+                C2CC120BB7FF4F9F9BA8B8C4 /* IPhoneSMSNotificationSound.swift in Sources */,
+                AF0000000000000000000001,
+                A1A990000000000000000001,
+                A1A990000000000000000002,
+                A1A990000000000000000003,
+				A10000000000000000000005 /* ContactStore.swift in Sources */,
+				A10000000000000000000006 /* AudioSessionController.swift in Sources */,
+				A10000000000000000000007 /* AppModel.swift in Sources */,
+				AD0000000000000000000001 /* DeviceCallRegistry.swift in Sources */,
+				AD0000000000000000000003,
+				AD0000000000000000000004,
+				AD0000000000000000000006,
+				AD0000000000000000000008,
+				AD000000000000000000000B,
+				F84A00000000000000000001 /* BridgeDashboardView.swift */,
+				A10000000000000000000008 /* RootView.swift in Sources */,
+				A10000000000000000000009 /* PhoneViews.swift in Sources */,
+                A5C0A1000000000000000001 /* SMSConversationPresentation.swift in Sources */,
+                A7C0A1000000000000000001 /* PhoneNavigationPolicy.swift in Sources */,
+                A5C0A1000000000000000002 /* SMSConversationTimelineView.swift in Sources */,
+				A1000000000000000000000A /* iTamasSetupView.swift in Sources */,
+				A1000000000000000000000E /* CallKitController.swift in Sources */,
+                ACF310000000000000000001 /* CallKitNumberPresentation.swift in Sources */,
+				A1000000000000000000001A /* VoIPPushController.swift in Sources */,
+				A10000000000000000000024 /* IPhoneCloudCallSession.swift in Sources */,
+				A1000000000000000000002B /* CallLifecycleStore.swift in Sources */,
+				A10000000000000000000025 /* VirtualCallTTSController.swift in Sources */,
+				A10000000000000000000029 /* AgentVerboseTrace.swift in Sources */,
+				A1000000000000000000002A /* AgentVerboseTraceView.swift in Sources */,
+				A1000000000000000000002C /* SamsungPairingCrypto.swift in Sources */,
+				A1000000000000000000002D /* SamsungPairingClient.swift in Sources */,
+				A1E2E0000000000000000001 /* E2ESMS.swift in Sources */,
+				A1E2E0000000000000000003 /* E2EKeyStore.swift in Sources */,
+				A1E2E0000000000000000004 /* E2ESMSPush.swift in Sources */,
+				A1E2E0000000000000000006 /* E2EPairing.swift in Sources */,
+				A1000000000000000000002E /* SamsungPairingView.swift in Sources */,
+				A1000000000000000000002F /* VoWLANAuth.swift in Sources */,
+				A10000000000000000000030 /* VoWLANController.swift in Sources */,
+				A10000000000000000000031 /* ConnectionModePreference.swift in Sources */,
+                AE1000000000000000000001,
+                AE1000000000000000000002,
+                AE1100000000000000000001,
+				A1C0A1000000000000000001 /* CloudAgentRouting.swift in Sources */,
+				A10000000000000000000032 /* VoBLEProtocol.swift in Sources */,
+				A10000000000000000000033 /* VoBLEPairing.swift in Sources */,
+				A10000000000000000000034 /* VoBLECentralController.swift in Sources */,
+				A10000000000000000000035 /* VoBLEControlChannel.swift in Sources */,
+				A10000000000000000000036 /* VoBLEModeController.swift in Sources */,
+				A10000000000000000000037 /* VoBLEPairingView.swift in Sources */,
+				A10000000000000000000038 /* VoBLEMediaTransport.swift in Sources */,
+				A10000000000000000000039 /* VoBLEAudioEngine.swift in Sources */,
+				A1C9E0000000000000000001 /* ObjCExceptionGuard.m in Sources */,
+				A10000000000000000000040 /* VoBLECallCoordinator.swift in Sources */,
+				A10000000000000000000041 /* VoBLEDiagnostics.swift in Sources */,
+				A1000000000000000000001B /* WatchCallCoordinator.swift in Sources */,
+				A1000000000000000000001C /* WatchCallPayload.swift in Sources */,
+				A10000000000000000000017 /* LocalHistoryStore.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		C10000000000000000000005 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+                AF0000000000000000000003,
+                A71100000000000000000200 /* iTamasDeviceWidget.swift in Sources */,
+                A71100000000000000000101 /* iTamasDeviceWidgetView.swift in Sources */,
+                A71100000000000000000001 /* iTamasWidgetSnapshot.swift in Sources */,
+				A10000000000000000000013 /* iTamasLiveActivityWidget.swift in Sources */,
+				A10000000000000000000014 /* iTamasLiveActivityShared.swift in Sources */,
+				A10000000000000000000015 /* WiredHTTPTransport.swift in Sources */,
+				A10000000000000000000043 /* NetworkRoutePreferences.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		C30000000000000000000003 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+ AA3020000000000000000002,
+				A30000000000000000000001 /* iTamasTests.swift in Sources */,
+                AE1000000000000000000003,
+                AE1100000000000000000002,
+                A5C0A1000000000000000003 /* SMSConversationPresentationTests.swift in Sources */,
+                A5C0A1000000000000000004 /* SMSConversationInteractionTests.swift in Sources */,
+				AD0000000000000000000002 /* DeviceCallRegistryTests.swift in Sources */,
+				AD0000000000000000000005,
+				AD0000000000000000000007,
+				AD0000000000000000000009,
+				AD000000000000000000000A,
+				A30000000000000000000002 /* VoBLEMediaSchedulingTests.swift in Sources */,
+				A1E2E0000000000000000002 /* E2ESMSTests.swift in Sources */,
+				A1E2E0000000000000000005 /* E2ESMSAppTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		C10000000000000000000009 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+                AF0000000000000000000005,
+				A1000000000000000000001D /* WatchCallPayload.swift in Sources */,
+				A1000000000000000000001E /* iTamasWatchApp.swift in Sources */,
+				A1000000000000000000001F /* WatchCallSession.swift in Sources */,
+                ACF310000000000000000002 /* CallKitNumberPresentation.swift in Sources */,
+				A10000000000000000000020 /* WatchCallView.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		H1E2E0000000000000000001 /* PBXTargetDependency */ = {isa = PBXTargetDependency; target = E1E2E0000000000000000001 /* iTamasNotificationService */; targetProxy = G1E2E0000000000000000001 /* PBXContainerItemProxy */; };
+        HE2000000000000000000001 = {isa = PBXTargetDependency; target = E10000000000000000000001; targetProxy = GE2000000000000000000001; };
+		H10000000000000000000001 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = E10000000000000000000003 /* iTamasLiveActivityExtension */;
+			targetProxy = G10000000000000000000001 /* PBXContainerItemProxy */;
+		};
+		H10000000000000000000002 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = E10000000000000000000004 /* iTamasWatchApp */;
+			targetProxy = G10000000000000000000002 /* PBXContainerItemProxy */;
+		};
+		H30000000000000000000001 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = E10000000000000000000001 /* iTamas */;
+			targetProxy = G30000000000000000000001 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		F2E2E0000000000000000001 /* Debug */ = {isa = XCBuildConfiguration; buildSettings = {APPLICATION_EXTENSION_API_ONLY = YES; CODE_SIGN_ENTITLEMENTS = iTamasNotificationService/iTamasNotificationService.entitlements; CODE_SIGN_STYLE = Automatic; CURRENT_PROJECT_VERSION = 217; DEVELOPMENT_TEAM = ""; GENERATE_INFOPLIST_FILE = NO; INFOPLIST_FILE = iTamasNotificationService/Info.plist; IPHONEOS_DEPLOYMENT_TARGET = 16.3; LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", "@executable_path/../../Frameworks", ); MARKETING_VERSION = 1.1.3; PRODUCT_BUNDLE_IDENTIFIER = com.itamas.notificationservice; PRODUCT_NAME = iTamasNotificationService; SKIP_INSTALL = YES; SUPPORTED_PLATFORMS = "iphoneos iphonesimulator"; SWIFT_EMIT_LOC_STRINGS = YES; SWIFT_VERSION = 5.0; TARGETED_DEVICE_FAMILY = "1,2"; }; name = Debug; };
+		F2E2E0000000000000000002 /* Release */ = {isa = XCBuildConfiguration; buildSettings = {APPLICATION_EXTENSION_API_ONLY = YES; CODE_SIGN_ENTITLEMENTS = iTamasNotificationService/iTamasNotificationService.entitlements; CODE_SIGN_STYLE = Automatic; CURRENT_PROJECT_VERSION = 217; DEVELOPMENT_TEAM = ""; GENERATE_INFOPLIST_FILE = NO; INFOPLIST_FILE = iTamasNotificationService/Info.plist; IPHONEOS_DEPLOYMENT_TARGET = 16.3; LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", "@executable_path/../../Frameworks", ); MARKETING_VERSION = 1.1.3; PRODUCT_BUNDLE_IDENTIFIER = com.itamas.notificationservice; PRODUCT_NAME = iTamasNotificationService; SKIP_INSTALL = YES; SUPPORTED_PLATFORMS = "iphoneos iphonesimulator"; SWIFT_EMIT_LOC_STRINGS = YES; SWIFT_VERSION = 5.0; TARGETED_DEVICE_FAMILY = "1,2"; }; name = Release; };
+        FE2000000000000000000002 = {isa = XCBuildConfiguration; name = Debug; buildSettings = {
+            GENERATE_INFOPLIST_FILE = YES; PRODUCT_BUNDLE_IDENTIFIER = com.itamas.uitests;
+            PRODUCT_NAME = "$(TARGET_NAME)"; SWIFT_VERSION = 5.0; IPHONEOS_DEPLOYMENT_TARGET = 16.3;
+            TEST_TARGET_NAME = iTamas; TARGETED_DEVICE_FAMILY = "1,2";
+        }; };
+        FE2000000000000000000003 = {isa = XCBuildConfiguration; name = Release; buildSettings = {
+            GENERATE_INFOPLIST_FILE = YES; PRODUCT_BUNDLE_IDENTIFIER = com.itamas.uitests;
+            PRODUCT_NAME = "$(TARGET_NAME)"; SWIFT_VERSION = 5.0; IPHONEOS_DEPLOYMENT_TARGET = 16.3;
+            TEST_TARGET_NAME = iTamas; TARGETED_DEVICE_FAMILY = "1,2";
+        }; };
+		F20000000000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+                AIRSIM_WIDGET_APP_GROUP = group.com.example.airsim.widgets;
+				CLANG_ENABLE_MODULES = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_TESTABILITY = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu17;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.3;
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+			};
+			name = Debug;
+		};
+		F20000000000000000000002 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+                AIRSIM_WIDGET_APP_GROUP = group.com.example.airsim.widgets;
+				CLANG_ENABLE_MODULES = YES;
+				COPY_PHASE_STRIP = YES;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				GCC_C_LANGUAGE_STANDARD = gnu17;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.3;
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+			};
+			name = Release;
+		};
+		F20000000000000000000003 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APS_ENVIRONMENT = development;
+				ASSETCATALOG_COMPILER_APPICON_NAME = iTamasCharcoalIcon;
+				CODE_SIGN_ENTITLEMENTS = "$(AIRSIM_PUSH_ENTITLEMENTS)";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 217;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				DEVELOPMENT_TEAM = "";
+				AIRSIM_APNS_ENVIRONMENT = sandbox;
+				AIRSIM_PUSH_ENTITLEMENTS = "iTamas/iTamas.entitlements";
+				AIRSIM_PUSH_RELAY_URL = "";
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = "iTamas/Info.plist";
+				IPHONEOS_DEPLOYMENT_TARGET = 16.3;
+				MARKETING_VERSION = 1.1.3;
+				PRODUCT_BUNDLE_IDENTIFIER = com.itamas;
+				PRODUCT_NAME = iTamas;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_OBJC_BRIDGING_HEADER = "iTamas/iTamas-Bridging-Header.h";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		F20000000000000000000004 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APS_ENVIRONMENT = production;
+				ASSETCATALOG_COMPILER_APPICON_NAME = iTamasCharcoalIcon;
+				CODE_SIGN_ENTITLEMENTS = "$(AIRSIM_PUSH_ENTITLEMENTS)";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 217;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				DEVELOPMENT_TEAM = "";
+				AIRSIM_APNS_ENVIRONMENT = production;
+				AIRSIM_PUSH_ENTITLEMENTS = "iTamas/iTamas.entitlements";
+				AIRSIM_PUSH_RELAY_URL = "";
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = "iTamas/Info.plist";
+				IPHONEOS_DEPLOYMENT_TARGET = 16.3;
+				MARKETING_VERSION = 1.1.3;
+				PRODUCT_BUNDLE_IDENTIFIER = com.itamas;
+				PRODUCT_NAME = iTamas;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_OBJC_BRIDGING_HEADER = "iTamas/iTamas-Bridging-Header.h";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		F20000000000000000000005 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+                CODE_SIGN_ENTITLEMENTS = iTamasLiveActivityExtension/iTamasWidgets.entitlements;
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 217;
+				DEVELOPMENT_TEAM = "";
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = iTamasLiveActivityExtension/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.3;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 1.1.3;
+				PRODUCT_BUNDLE_IDENTIFIER = com.itamas.liveactivity;
+				PRODUCT_NAME = iTamasLiveActivityExtension;
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		F20000000000000000000006 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+                CODE_SIGN_ENTITLEMENTS = iTamasLiveActivityExtension/iTamasWidgets.entitlements;
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 217;
+				DEVELOPMENT_TEAM = "";
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = iTamasLiveActivityExtension/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.3;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 1.1.3;
+				PRODUCT_BUNDLE_IDENTIFIER = com.itamas.liveactivity;
+				PRODUCT_NAME = iTamasLiveActivityExtension;
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		F30000000000000000000002 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = "";
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.3;
+				PRODUCT_BUNDLE_IDENTIFIER = com.itamas.tests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/iTamas.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/iTamas";
+			};
+			name = Debug;
+		};
+		F30000000000000000000003 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = "";
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.3;
+				PRODUCT_BUNDLE_IDENTIFIER = com.itamas.tests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/iTamas.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/iTamas";
+			};
+			name = Release;
+		};
+		F20000000000000000000007 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APS_ENVIRONMENT = development;
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = "iTamasWatchApp/iTamasWatchApp.entitlements";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 217;
+				DEVELOPMENT_TEAM = "";
+				ENABLE_PREVIEWS = YES;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = "iTamasWatchApp/Info.plist";
+				INFOPLIST_KEY_CFBundleDisplayName = iTamas;
+				INFOPLIST_KEY_CFBundleIconName = AppIcon;
+				INFOPLIST_KEY_WKCompanionAppBundleIdentifier = com.itamas;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
+				MARKETING_VERSION = 1.1.3;
+				PRODUCT_BUNDLE_IDENTIFIER = com.itamas.watchkitapp;
+				PRODUCT_NAME = iTamasWatchApp;
+				SDKROOT = watchos;
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "watchos watchsimulator";
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 4;
+				WATCHOS_DEPLOYMENT_TARGET = 10.0;
+			};
+			name = Debug;
+		};
+		F20000000000000000000008 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APS_ENVIRONMENT = production;
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = "iTamasWatchApp/iTamasWatchApp.entitlements";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 217;
+				DEVELOPMENT_TEAM = "";
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = "iTamasWatchApp/Info.plist";
+				INFOPLIST_KEY_CFBundleDisplayName = iTamas;
+				INFOPLIST_KEY_CFBundleIconName = AppIcon;
+				INFOPLIST_KEY_WKCompanionAppBundleIdentifier = com.itamas;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
+				MARKETING_VERSION = 1.1.3;
+				PRODUCT_BUNDLE_IDENTIFIER = com.itamas.watchkitapp;
+				PRODUCT_NAME = iTamasWatchApp;
+				SDKROOT = watchos;
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "watchos watchsimulator";
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 4;
+				VALIDATE_PRODUCT = YES;
+				WATCHOS_DEPLOYMENT_TARGET = 10.0;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		F1E2E0000000000000000001 /* Build configuration list for PBXNativeTarget "iTamasNotificationService" */ = {isa = XCConfigurationList; buildConfigurations = (F2E2E0000000000000000001 /* Debug */, F2E2E0000000000000000002 /* Release */, ); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+        FE2000000000000000000001 = {isa = XCConfigurationList; buildConfigurations = (FE2000000000000000000002, FE2000000000000000000003,); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+		F10000000000000000000001 /* Build configuration list for PBXProject "iTamas" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				F20000000000000000000001 /* Debug */,
+				F20000000000000000000002 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		F10000000000000000000002 /* Build configuration list for PBXNativeTarget "iTamas" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				F20000000000000000000003 /* Debug */,
+				F20000000000000000000004 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		F10000000000000000000003 /* Build configuration list for PBXNativeTarget "iTamasLiveActivityExtension" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				F20000000000000000000005 /* Debug */,
+				F20000000000000000000006 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		F30000000000000000000001 /* Build configuration list for PBXNativeTarget "iTamasTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				F30000000000000000000002 /* Debug */,
+				F30000000000000000000003 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		F10000000000000000000004 /* Build configuration list for PBXNativeTarget "iTamasWatchApp" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				F20000000000000000000007 /* Debug */,
+				F20000000000000000000008 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = E10000000000000000000002 /* Project object */;
+}

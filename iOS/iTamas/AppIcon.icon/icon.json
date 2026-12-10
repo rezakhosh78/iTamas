@@ -1,0 +1,37 @@
+{
+  "fill": {
+    "automatic-gradient": "display-p3:0.039,0.094,0.235,1.0"
+  },
+  "groups": [
+    {
+      "layers": [
+        {
+          "image-name": "itamas-icon.png",
+          "name": "iTamas",
+          "position": {
+            "scale": 1.0,
+            "translation-in-points": [
+              0,
+              0
+            ]
+          }
+        }
+      ],
+      "name": "App Icon",
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0
+      },
+      "translucency": {
+        "enabled": false,
+        "value": 0
+      }
+    }
+  ],
+  "supported-platforms": {
+    "circles": [
+      "watchOS"
+    ],
+    "squares": "shared"
+  }
+}

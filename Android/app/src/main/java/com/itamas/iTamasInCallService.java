@@ -1,0 +1,315 @@
+package com.itamas;
+
+import android.content.Intent;
+import android.net.Uri;
+import android.telecom.Call;
+import android.telecom.DisconnectCause;
+import android.telecom.InCallService;
+import android.os.Handler;
+import android.os.Looper;
+
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicLong;
+
+public final class iTamasInCallService extends InCallService {
+    private static volatile iTamasInCallService instance;
+    private static final Handler MAIN = new Handler(Looper.getMainLooper());
+    private final ExecutorService network = Executors.newSingleThreadExecutor();
+    private final Map<Call, Call.Callback> callbacks = new ConcurrentHashMap<>();
+	private final Map<Call, String> callStates = new ConcurrentHashMap<>();
+    private final AtomicLong events = new AtomicLong();
+    private final CallEventDeduplicator deduplicator = new CallEventDeduplicator();
+	private LocalCallAudioController localAudio;
+
+    private final RemoteOutputTail outputTail = new RemoteOutputTail();
+    private long scheduledTailDeadline;
+    private boolean remoteMicMutedByService;
+    private String lastSleptCallId = "";
+    private String lastActiveReassertCallId = "";
+    private int lastAudioRoute = -1;
+
+    @Override public void onCallAudioStateChanged(android.telecom.CallAudioState state) {
+        super.onCallAudioStateChanged(state);
+        if (instance != this || localAudio == null) return;
+        boolean micUnexpectedlyUnmuted = remoteMicMutedByService && state != null && !state.isMuted();
+        boolean speakerActive = state != null && state.getRoute() == android.telecom.CallAudioState.ROUTE_SPEAKER;
+        if (state != null && state.getRoute() == lastAudioRoute && !micUnexpectedlyUnmuted && !speakerActive) return;
+        if (state != null) lastAudioRoute = state.getRoute();
+        if (micUnexpectedlyUnmuted) {
+            try { setMuted(true); } catch (RuntimeException ignored) { }
+            localAudio.setMicMuted(true);
+            BridgeLog.info("local_mic_remuted_after_audio_state_change");
+        }
+        updateLocalAudioPolicy();
+        // Reassert only the selected capture-safe policy, through the same
+        // Root/iTamas coordinator.
+        localAudio.reassertIfSilencing();
+    }
+
+    @Override
+    public void onCallAdded(Call call) {
+        super.onCallAdded(call);
+		instance = this;
+		if (localAudio == null) localAudio = new LocalCallAudioController(this);
+        String callId = CallRepository.add(call);
+        BridgeLog.info("telecom_call_added call_id=" + DebugRedactor.safeIdentifier(callId)
+                + " direction=" + direction(call) + " state=" + TelecomStateMapper.toWireState(call.getState()));
+        Call.Callback callback = new Call.Callback() {
+            @Override public void onStateChanged(Call changed, int state) { emit(changed, state); }
+            @Override public void onDetailsChanged(Call changed, Call.Details details) { emit(changed, changed.getState()); }
+        };
+        callbacks.put(call, callback);
+        call.registerCallback(callback);
+        StandaloneAgentService.start(this);
+        emit(call, call.getState());
+        if ("incoming".equals(direction(call)) && call.getState() == Call.STATE_RINGING) {
+            showFullScreenIncoming(callId);
+        }
+    }
+
+    @Override
+    public void onCallRemoved(Call call) {
+        String callId = CallRepository.id(call);
+        CallRepository.revokeEarlyMedia(callId);
+        Call.Details details = call.getDetails();
+        DisconnectCause disconnect = details == null ? null : details.getDisconnectCause();
+        BridgeLog.info("telecom_call_removed call_id=" + DebugRedactor.safeIdentifier(callId)
+                + " raw_state=" + call.getState()
+                + " connect_time_ms=" + (details == null ? 0 : details.getConnectTimeMillis())
+                + " disconnect_code=" + (disconnect == null ? "none" : disconnect.getCode()));
+        boolean missed = "incoming".equals(direction(call))
+                && (details == null || details.getConnectTimeMillis() == 0);
+        emit(callId, direction(call), "ended", number(call), slotIndex(call), missed);
+		deduplicator.remove(callId);
+		callStates.remove(call);
+		updateLocalAudioPolicy();
+        Call.Callback callback = callbacks.remove(call);
+        if (callback != null) call.unregisterCallback(callback);
+        CallRepository.remove(call);
+        BridgeNotification.clearCall(this, callId);
+        super.onCallRemoved(call);
+    }
+
+    private void emit(Call call, int state) {
+        CallRepository.earlyMediaCallStateChanged(CallRepository.id(call), state);
+        String wireState = TelecomStateMapper.toWireState(state);
+		callStates.put(call, wireState);
+		updateLocalAudioPolicy();
+        String callId = CallRepository.id(call);
+        String callDirection = direction(call);
+        String callNumber = number(call);
+        BridgeNotification.showCall(this, callId, callDirection,
+                AppConfig.mode(this), wireState, callNumber);
+        Call.Details details = call.getDetails();
+        DisconnectCause disconnect = details == null ? null : details.getDisconnectCause();
+        BridgeLog.debug("telecom_state_changed call_id=" + DebugRedactor.safeIdentifier(callId)
+                + " direction=" + callDirection + " state=" + wireState
+                + " raw_state=" + state
+                + " connect_time_ms=" + (details == null ? 0 : details.getConnectTimeMillis())
+                + " disconnect_code=" + (disconnect == null ? "none" : disconnect.getCode()));
+        if (!"unknown".equals(wireState) && deduplicator.shouldSend(callId, callDirection, wireState, callNumber)) {
+			boolean missed = "incoming".equals(callDirection)
+                    && (wireState.equals("ended") || wireState.equals("ending"))
+                    && (details == null || details.getConnectTimeMillis() == 0);
+			emit(callId, callDirection, wireState, callNumber, slotIndex(call), missed);
+		}
+    }
+
+	private void updateLocalAudioPolicy() {
+		if (localAudio == null || instance != this) return;
+        java.util.List<String> liveCalls = new java.util.ArrayList<>();
+        boolean relayingAudio = false;
+        for (Map.Entry<Call, String> item : callStates.entrySet()) {
+            if (!"ended".equals(item.getValue())) liveCalls.add(CallRepository.id(item.getKey()));
+            // A prepared incoming PCM connection is not an answered call. Also do not
+            // treat STATE_DISCONNECTING (mapped to dialing by the legacy wire protocol)
+            // as permission to re-mute while hangup/media cleanup is still asynchronous.
+            if (item.getKey().getState() != Call.STATE_DISCONNECTING
+                    && ("dialing".equals(item.getValue()) || "active".equals(item.getValue())
+                    || "held".equals(item.getValue()))) relayingAudio = true;
+        }
+        java.util.Collections.sort(liveCalls);
+        String transports = RemoteAudioSessionRegistry.diagnostic();
+        boolean ownsRemoteCall = RemoteAudioSessionRegistry.ownsCall(liveCalls);
+        // Notification presentation mode never proves remote audio ownership. Only
+        // the unique, authenticated call with a ready PCM owner may silence output.
+        // Media loss while the carrier call is active restores local audio. A
+        // confirmed teardown may retain the existing policy for at most two seconds.
+        // Microphone and PCM gain remain untouched.
+        // Audio ownership is independent of the presentation mode: when the
+        // authenticated iPhone owns the media, Android must mute its local output
+        // in both remote_silent and local_and_push. The mode controls presentation
+        // and is persisted/forwarded separately.
+        boolean shouldSilence = relayingAudio && ownsRemoteCall;
+        String policyTransport = RemoteAudioSessionRegistry.streamPolicy();
+        Call sole = callStates.size() == 1 ? callStates.keySet().iterator().next() : null;
+        boolean terminal = sole != null && (sole.getState() == Call.STATE_DISCONNECTING
+                || sole.getState() == Call.STATE_DISCONNECTED);
+        boolean retaining = outputTail.update(sole == null ? "" : CallRepository.id(sole),
+                terminal, shouldSilence, policyTransport, System.nanoTime() / 1_000_000L);
+        if (retaining) {
+            shouldSilence = true;
+            policyTransport = outputTail.transport();
+            if (scheduledTailDeadline != outputTail.deadline()) {
+                scheduledTailDeadline = outputTail.deadline();
+                MAIN.postDelayed(this::updateLocalAudioPolicy, RemoteOutputTail.MAX_MILLIS);
+            }
+        } else if (!terminal) { scheduledTailDeadline = 0; }
+        BridgeLog.info("local_audio_policy mode=" + AppConfig.mode(this)
+                + " silence=" + shouldSilence);
+        if (shouldSilence && !terminal) {
+            enforceSilentCallAudioRoute();
+        }
+        localAudio.update(shouldSilence, policyTransport);
+        boolean muteMicPref = getSharedPreferences("call_audio_prefs", MODE_PRIVATE)
+                .getBoolean("mute_android_mic_on_remote_call", true);
+        boolean wantMicMute = shouldSilence && muteMicPref && !terminal;
+        if (wantMicMute && !remoteMicMutedByService) {
+            try { setMuted(true); } catch (RuntimeException ignored) { }
+            localAudio.setMicMuted(true);
+            remoteMicMutedByService = true;
+            BridgeLog.info("local_mic_muted_for_remote_call muted=true");
+        } else if (wantMicMute) {
+            try { setMuted(true); } catch (RuntimeException ignored) { }
+        } else if (!wantMicMute && remoteMicMutedByService) {
+            try { setMuted(false); } catch (RuntimeException ignored) { }
+            localAudio.setMicMuted(false);
+            remoteMicMutedByService = false;
+            BridgeLog.info("local_mic_muted_for_remote_call muted=false");
+        }
+        if (shouldSilence && !terminal) {
+            CallScreenActivity.dismissForRemoteCall();
+            String activeCallId = sole != null ? CallRepository.id(sole) : (liveCalls.isEmpty() ? "" : liveCalls.get(0));
+            if (!activeCallId.isEmpty() && !activeCallId.equals(lastSleptCallId)) {
+                lastSleptCallId = activeCallId;
+                MAIN.postDelayed(() -> {
+                    if (instance == this && localAudio != null && activeCallId.equals(lastSleptCallId)) {
+                        enforceSilentCallAudioRoute();
+                        localAudio.reassertIfSilencing();
+                        localAudio.sleepScreen();
+                    }
+                }, 350L);
+            }
+            if (sole != null && sole.getState() == Call.STATE_ACTIVE
+                    && !activeCallId.isEmpty() && !activeCallId.equals(lastActiveReassertCallId)) {
+                lastActiveReassertCallId = activeCallId;
+                reassertAudioSilence();
+            }
+        } else if (!shouldSilence || terminal) {
+            lastSleptCallId = "";
+            lastActiveReassertCallId = "";
+        }
+        // Multiple native calls cannot safely share a global mute-repair decision.
+        localAudio.updateWatchdog(shouldSilence,
+                liveCalls.toString() + transports, transports);
+	}
+
+    private void showFullScreenIncoming(String callId) {
+        try {
+            Intent intent = new Intent(this, CallScreenActivity.class)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                            | Intent.FLAG_ACTIVITY_CLEAR_TOP
+                            | Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                    .putExtra(CallScreenActivity.EXTRA_CALL_ID, callId);
+            startActivity(intent);
+            BridgeLog.info("incoming_full_screen_requested");
+        } catch (RuntimeException error) {
+            BridgeLog.error("incoming_full_screen_failed", error);
+        }
+    }
+
+    public static void refreshAudioPolicy() {
+        iTamasInCallService active = instance;
+        if (active != null) MAIN.post(active::updateLocalAudioPolicy);
+    }
+
+    public static void reassertAudioSilence() {
+        iTamasInCallService active = instance;
+        if (active == null) return;
+        Runnable reapply = () -> {
+            if (instance != active || active.localAudio == null) return;
+            active.updateLocalAudioPolicy();
+            active.enforceSilentCallAudioRoute();
+            active.localAudio.reassertIfSilencing();
+        };
+        MAIN.post(reapply);
+        MAIN.postDelayed(reapply, 300L);
+    }
+
+    private void enforceSilentCallAudioRoute() {
+        try {
+            android.telecom.CallAudioState audioState = getCallAudioState();
+            if (audioState == null) return;
+            int supported = audioState.getSupportedRouteMask();
+            int route = audioState.getRoute();
+            if ((supported & android.telecom.CallAudioState.ROUTE_WIRED_HEADSET) != 0) {
+                if (route != android.telecom.CallAudioState.ROUTE_WIRED_HEADSET) {
+                    setAudioRoute(android.telecom.CallAudioState.ROUTE_WIRED_HEADSET);
+                    BridgeLog.info("local_route_switched_to_virtual_headphone");
+                }
+            } else if (route == android.telecom.CallAudioState.ROUTE_SPEAKER) {
+                setAudioRoute(android.telecom.CallAudioState.ROUTE_EARPIECE);
+                BridgeLog.info("local_speaker_forced_off_for_remote_call");
+            }
+        } catch (RuntimeException ignored) { }
+    }
+
+    private int slotIndex(Call call) {
+        Call.Details details = call.getDetails();
+        return details == null ? -1 : DefaultCallAccount.slotIndex(this, details.getAccountHandle());
+    }
+
+    private void emit(String callId, String direction, String state, String number, int slotIndex) {
+        emit(callId, direction, state, number, slotIndex, false);
+    }
+
+    private void emit(String callId, String direction, String state, String number, int slotIndex,
+                      boolean missed) {
+        com.itamas.voble.VoBLEGatewayService.publishCallState(
+                this, callId, direction, state, number, slotIndex);
+        String eventId = Long.toString(System.currentTimeMillis()) + "-" + events.incrementAndGet();
+        String json = WireJson.callEvent(eventId, callId, direction, state, number, AppConfig.mode(this),
+                slotIndex, missed);
+        network.execute(() -> {
+            try {
+                new AgentClient(this).sendEvent(json);
+                BridgeLog.info("call_event_sent state=" + state + " call_id=" + DebugRedactor.safeIdentifier(callId));
+            } catch (Exception error) {
+                BridgeLog.error("call_event_failed state=" + state, error);
+            }
+        });
+    }
+
+    private static String direction(Call call) {
+        if (call.getState() == Call.STATE_RINGING) return "incoming";
+        Call.Details details = call.getDetails();
+        return details != null && details.getCallDirection() == Call.Details.DIRECTION_INCOMING ? "incoming" : "outgoing";
+    }
+
+    private static String number(Call call) {
+        Call.Details details = call.getDetails();
+        Uri handle = details == null ? null : details.getHandle();
+        return handle == null || handle.getSchemeSpecificPart() == null ? "" : handle.getSchemeSpecificPart();
+    }
+
+    @Override public void onDestroy() {
+        outputTail.clear();
+		BridgeLog.info("incall_service_destroyed");
+        if (remoteMicMutedByService) {
+            try { setMuted(false); } catch (RuntimeException ignored) { }
+            if (localAudio != null) localAudio.setMicMuted(false);
+            remoteMicMutedByService = false;
+        }
+        lastSleptCallId = "";
+		if (localAudio != null) {
+            localAudio.updateWatchdog(false, "", "");
+            localAudio.update(false);
+        }
+        if (instance == this) instance = null;
+        network.shutdownNow();
+        super.onDestroy();
+    }
+}

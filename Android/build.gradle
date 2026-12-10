@@ -1,0 +1,8 @@
+plugins { id 'com.android.application' version '8.7.3' apply false }
+
+// Some IDE Gradle importers request this Kotlin DSL preparation task even
+// though both Android modules use Groovy build scripts. There is no Kotlin
+// script model to prepare here; allow the import to proceed to Android sync.
+subprojects {
+    tasks.register('prepareKotlinBuildScriptModel')
+}

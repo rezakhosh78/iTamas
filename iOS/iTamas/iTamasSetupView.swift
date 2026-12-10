@@ -1,0 +1,3125 @@
+import AudioToolbox
+import SwiftUI
+import UIKit
+import UserNotifications
+import Vision
+import VisionKit
+
+/// iTamas only guides Android pairing; it does not inspect legacy module firmware or networks.
+struct iTamasFirstConnectionView: View {
+    @EnvironmentObject private var model: AppModel
+    @AppStorage("airsim.first-connection-complete") private var completed = false
+    @AppStorage(ConnectionModePreference.key) private var connectionModeRaw = ConnectionModePreference.selected().rawValue
+    @State private var showingPairing = false
+
+    var body: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 24) {
+                Image(systemName: "iphone.radiowaves.left.and.right")
+                    .font(.system(size: 42, weight: .medium))
+                    .foregroundStyle(.blue)
+                    .frame(width: 76, height: 76)
+                    .background(.blue.opacity(0.1), in: RoundedRectangle(cornerRadius: 22))
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(L10n.t("Connect Android Phone"))
+                        .font(.largeTitle.bold())
+                    Text(L10n.t("iTamas connects to Android phones through Bluetooth or cloud Relay."))
+                        .foregroundStyle(.secondary)
+                }
+
+                VStack(alignment: .leading, spacing: 18) {
+                    Label(L10n.t("Launch iTamas and Audio Bridge on Android Phone"), systemImage: "1.circle.fill")
+                    Label(selectedMode == .bluetooth ? L10n.t("Turn on Bluetooth for both devices") : L10n.t("Prepare network or Bluetooth by selected mode"), systemImage: "2.circle.fill")
+                    Label(L10n.t("Check pairing security codes and complete certification"), systemImage: "3.circle.fill")
+                }
+                .font(.body.weight(.medium))
+                .padding(20)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 24))
+
+                Picker(L10n.t("Connection mode"), selection: $connectionModeRaw) {
+                    ForEach(iTamasConnectionMode.availableModes) { mode in
+                        Text(mode.title).tag(mode.rawValue)
+                    }
+                }
+                .pickerStyle(.menu)
+                .onChange(of: connectionModeRaw) { rawValue in
+                    guard let mode = iTamasConnectionMode(rawValue: rawValue) else { return }
+                    model.resumeBridgeConnection(mode)
+                }
+                Text(selectedMode.detail)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                Spacer()
+
+                Button(L10n.t("Start pairing"), systemImage: "lock.shield") {
+                    showingPairing = true
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+                .frame(maxWidth: .infinity)
+
+                if selectedMode == .localDual {
+                    NavigationLink(L10n.t("Add a Bluetooth device")) { VoBLEPairingView().environmentObject(model) }
+                        .frame(maxWidth: .infinity)
+                }
+
+                Button(L10n.t("Pair later in the settings")) { completed = true }
+                    .frame(maxWidth: .infinity)
+            }
+            .padding(24)
+            .navigationTitle("iTamas")
+            .navigationBarTitleDisplayMode(.inline)
+            .sheet(isPresented: $showingPairing, onDismiss: {
+                if model.vowlan.availability.isOnlineForDisplay || model.voble.state == .ready { completed = true }
+            }) {
+                NavigationStack {
+                    Group {
+                        if selectedMode == .bluetooth {
+                            VoBLEPairingView()
+                        } else {
+                            SamsungPairingView()
+                        }
+                    }
+                        .environmentObject(model)
+                        .toolbar {
+                            ToolbarItem(placement: .confirmationAction) {
+                                Button(L10n.t("Done")) { showingPairing = false }
+                            }
+                        }
+                }
+            }
+        }
+    }
+
+    private var selectedMode: iTamasConnectionMode {
+        iTamasConnectionMode(rawValue: connectionModeRaw) ?? .automatic
+    }
+}
+
+#Preview(L10n.t("Paired Devices · Empty List")) {
+    Form { Section(L10n.t("Android Connect")) { PairedAndroidDeviceRows(devices: [], onDelete: { _ in }) } }
+}
+
+#Preview(L10n.t("Paired Devices · Online and Offline")) {
+    Form {
+        Section(L10n.t("Android Connect")) {
+            PairedAndroidDeviceRows(devices: [
+                .init(id: "preview-flip", deviceName: L10n.t("Samsung Flip7"), phoneNumber: "+10000000001",
+                      agentKind: "standalone", cloudOnline: false, vowlanOnline: false,
+                      bluetoothOnline: true, isCurrent: true),
+                .init(id: "preview-vivo", deviceName: L10n.t("vivo X60"), phoneNumber: nil,
+                      agentKind: "standalone", cloudOnline: false, vowlanOnline: false, isCurrent: false)
+            ], onDelete: { _ in })
+        }
+    }
+}
+
+private struct PairedAndroidDeviceRows: View {
+    let devices: [AndroidAgentPresentation]
+    let onDelete: (AndroidAgentPresentation) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(L10n.t("Paired Device")).font(.subheadline.weight(.semibold))
+            if devices.isEmpty {
+                Text(L10n.t("No matchmaking record yet")).font(.caption).foregroundStyle(.secondary)
+            }
+            ForEach(devices) { device in
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(device.deviceName).font(.subheadline.weight(.medium))
+                        Text(device.phoneNumber ?? L10n.t("Number not provided")).font(.caption).foregroundStyle(.secondary)
+                        Text(connectionText(device)).font(.caption2).foregroundStyle(.secondary)
+                        if let pairing = VoWLANPairingRecordStore.records()
+                            .first(where: { $0.agentID == device.id }) {
+                            Text(L10n.t("Native Pair Record · \(pairing.id.prefix(8)) · \(pairing.endpoints.count) An address"))
+                                .font(.caption2.monospaced())
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    Spacer(minLength: 8)
+                    Button(role: .destructive) { onDelete(device) } label: {
+                        Image(systemName: "trash").padding(10)
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel(L10n.t("Delete  \(device.deviceName) Pairing records"))
+                }
+            }
+            Text(L10n.t("Re-read current information when reconnecting, offline records do not save number."))
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        .padding(.vertical, 4)
+    }
+
+    private func connectionText(_ device: AndroidAgentPresentation) -> String {
+        let routes = [device.vowlanOnline ? L10n.t("VoWLAN Online") : nil,
+                      device.bluetoothOnline ? L10n.t("VoBLE Online") : nil,
+                      device.cloudOnline ? L10n.t("Cloud Online") : nil].compactMap { $0 }
+        return routes.isEmpty ? L10n.t("Offline · Re-read next connection") : routes.joined(separator: " · ")
+    }
+}
+
+private struct PureLocalSlideControl: View {
+    let enabled: Bool
+    let busy: Bool
+    let blockedByCall: Bool
+    let action: (Bool) -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @GestureState private var dragTranslation: CGFloat = 0
+    @Namespace private var glassNamespace
+
+    private var isInteractive: Bool { !busy && !blockedByCall }
+    private var title: String {
+        if busy { return L10n.t("Switching Connection Policy") }
+        if blockedByCall { return L10n.t("Non-switchable on call") }
+        return enabled ? L10n.t("Pure local mode is on") : L10n.t("Slide to open pure local mode")
+    }
+
+    private var statusText: String { enabled ? L10n.t("Local connection only · Cloud is deactivated") : L10n.t("Run by Connection Preference") }
+    private var tint: Color { enabled ? .green : .blue }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 12) {
+                Image(systemName: enabled ? "network.badge.shield.half.filled" : "network")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(tint)
+                    .frame(width: 30, height: 30)
+                    .background(tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(.body.weight(.semibold))
+                    Text(statusText).font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 8)
+                if busy { ProgressView().controlSize(.small) }
+                else {
+                    Text(L10n.t(enabled ? "It’s on" : "Closed"))
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(enabled ? Color.green : Color.secondary)
+                        .padding(.horizontal, 9).padding(.vertical, 5)
+                        .background((enabled ? Color.green : Color.secondary).opacity(0.1), in: Capsule())
+                }
+            }
+
+            // Keep instructions above the glass surface so material blending
+            // and the moving thumb cannot obscure them in either appearance.
+            slideInstruction
+
+            GeometryReader { proxy in
+                let knob: CGFloat = 48
+                let inset: CGFloat = 4
+                let travel = max(1, proxy.size.width - knob - inset * 2)
+                let directionalDrag = enabled ? -dragTranslation : dragTranslation
+                let progress = min(1, max(0, directionalDrag / travel))
+                let restingOffset = enabled ? travel : 0
+                let movingOffset = enabled ? restingOffset - progress * travel : progress * travel
+
+                Group {
+                    if #available(iOS 26.0, *), !reduceTransparency {
+                        GlassEffectContainer(spacing: 6) {
+                            ZStack(alignment: .leading) {
+                                Capsule(style: .continuous)
+                                    .fill(.clear)
+                                    .glassEffect(
+                                        .regular.tint(tint.opacity(0.12)),
+                                        in: .capsule
+                                    )
+                                    .glassEffectID("pure-local-track", in: glassNamespace)
+
+                                sliderThumb(knob: knob)
+                                    .glassEffect(
+                                        .regular.tint(tint.opacity(enabled ? 0.72 : 0.58)).interactive(),
+                                        in: .circle
+                                    )
+                                    .glassEffectID("pure-local-thumb", in: glassNamespace)
+                                    .offset(x: inset + movingOffset)
+                            }
+                        }
+                    } else {
+                        ZStack(alignment: .leading) {
+                            Capsule(style: .continuous)
+                                .fill(reduceTransparency ? AnyShapeStyle(Color(uiColor: .secondarySystemGroupedBackground)) : AnyShapeStyle(.ultraThinMaterial))
+                                .overlay {
+                                    Capsule(style: .continuous)
+                                        .fill(tint.opacity(0.12))
+                                }
+                            sliderThumb(knob: knob)
+                                .background(tint, in: Circle())
+                                .shadow(color: .black.opacity(0.14), radius: 3, y: 1)
+                                .offset(x: inset + movingOffset)
+                        }
+                    }
+                }
+                .contentShape(Capsule())
+                .gesture(
+                    DragGesture(minimumDistance: 6)
+                        .updating($dragTranslation) { value, state, _ in
+                            guard isInteractive else { return }
+                            state = value.translation.width
+                        }
+                        .onEnded { value in
+                            guard isInteractive else { return }
+                            let distance = enabled ? -value.translation.width : value.translation.width
+                            guard distance >= travel * 0.78 else { return }
+                            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                            action(enabled)
+                        }
+                )
+                .animation(reduceMotion ? nil : .interactiveSpring(response: 0.32, dampingFraction: 0.82), value: dragTranslation)
+            }
+            .frame(height: 56)
+        }
+        .padding(.vertical, 4)
+        .opacity(isInteractive ? 1 : 0.62)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(L10n.t("Local Only Mode"))
+        .accessibilityValue(L10n.t("\(enabled ? "It's on" : "Closed"), \(statusText)"))
+        .accessibilityHint(blockedByCall ? L10n.t("You can switch after ending the call") : (enabled ? L10n.t("Double click to turn off Pure Local Mode") : L10n.t("Double click to open pure local mode")))
+        .accessibilityAddTraits(isInteractive ? .isButton : [])
+        .accessibilityAction {
+            guard isInteractive else { return }
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            action(enabled)
+        }
+        .accessibilityIdentifier("pureLocalModeSlider")
+    }
+
+    private var slideInstruction: some View {
+        Text(busy ? L10n.t("Is switching, please wait") : blockedByCall ? L10n.t("Please end the current call") : (enabled ? L10n.t("Swipe left to close") : L10n.t("Swipe right to open")))
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(.primary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .fixedSize(horizontal: false, vertical: true)
+            .contentTransition(.opacity)
+    }
+
+    private func sliderThumb(knob: CGFloat) -> some View {
+        Circle()
+            .fill(.clear)
+            .frame(width: knob, height: knob)
+            .overlay {
+                if busy { ProgressView().tint(.white) }
+                else {
+                    Image(systemName: enabled ? "chevron.left.2" : "chevron.right.2")
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundStyle(.white)
+                }
+            }
+    }
+}
+
+private struct RemoteDirectSettingsView: View {
+    @EnvironmentObject private var model: AppModel
+    @State private var agentID = ""
+    @State private var enabled = false
+    @State private var host = ""
+    @State private var controlPort = "443"
+    @State private var pcmPort = "7593"
+    @State private var message = ""
+    @State private var saving = false
+    @State private var saveTask: Task<Void, Never>?
+
+    var body: some View {
+        Form {
+            Section {
+                RemoteDirectGuideEntry(context: .existingDevice)
+            }
+
+            Section {
+                Picker(L10n.t("Paired Device"), selection: $agentID) {
+                    Text(L10n.t("Select Android Phone")).tag("")
+                    ForEach(model.pairedDeviceHistory) { device in
+                        Text(device.deviceName).tag(device.id)
+                    }
+                }
+                Toggle(L10n.t("Enable self-built domain direct connection"), isOn: $enabled)
+                    .disabled(agentID.isEmpty)
+            } footer: {
+                Text(L10n.t("Experimental feature, real public pairing and two-way audio are still pending real acceptance. Configure NAS or soft route encryption entry for phones that have been paired with private or public domain names."))
+            }
+            .disabled(saving || model.vowlan.callInProgress() || model.activeCall != nil || model.remoteCall != nil || model.pendingOutgoingCall != nil)
+            if enabled {
+                Section(L10n.t("Remote entry")) {
+                    TextField(L10n.t("DDNS domain names such as phone.example.com"), text: $host)
+                        .keyboardType(.URL)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    TextField(L10n.t("HTTPS control port"), text: $controlPort).keyboardType(.numberPad)
+                    TextField(L10n.t("TLS audio port"), text: $pcmPort).keyboardType(.numberPad)
+                }
+                .disabled(saving || model.vowlan.callInProgress() || model.activeCall != nil || model.remoteCall != nil || model.pendingOutgoingCall != nil)
+            }
+            Section {
+                Button(enabled ? L10n.t("Verify and Save") : L10n.t("Save Close")) {
+                    saving = true
+                    let target = agentID
+                    saveTask = Task { @MainActor in
+                        defer { saving = false }
+                        do {
+                            let route = enabled ? try RemoteDirectConfiguration.route(agentID: target,
+                                host: host, controlPort: controlPort, pcmPort: pcmPort) : nil
+                            try await model.configureRemoteDirect(agentID: target, route: route)
+                            message = route == nil ? L10n.t("Self-built domain direct connection for this device has been turned off.") :
+                                L10n.t("Control entry and device authentication passed, saved. Audio entry must be verified on actual call.")
+                        } catch is CancellationError {
+                            message = L10n.t("The configuration has been cancelled, please re-verify.")
+                        } catch { message = error.localizedDescription }
+                    }
+                }
+                .disabled(agentID.isEmpty || saving || model.vowlan.callInProgress() || model.activeCall != nil || model.remoteCall != nil || model.pendingOutgoingCall != nil)
+                if saving { ProgressView(L10n.t("Is verifying the remote device...")) }
+                if !message.isEmpty { Text(L10n.t(message)).font(.footnote) }
+            } footer: {
+                Text(L10n.t("When you select VoWLAN or Auto mode, the LAN takes priority and try to build your own domain name when not available. NAS requires TLS forwarding for control and audio separately; only reverse proxy for web pages is insufficient to transmit audio."))
+            }
+        }
+        .navigationTitle(L10n.t("Own Domain Name Direct (Trial)"))
+        .onAppear {
+            if agentID.isEmpty { agentID = model.pairedDeviceHistory.first?.id ?? "" }
+            load()
+        }
+        .onChange(of: agentID) { _ in load() }
+        .onDisappear { saveTask?.cancel() }
+    }
+
+    private func load() {
+        let route = VoWLANManualRouteStore.routes().first { $0.agentID == agentID && $0.isRemote }
+        enabled = route != nil
+        host = route?.host ?? ""
+        controlPort = route.map { String($0.controlPort) } ?? "443"
+        pcmPort = route.map { String($0.pcmPort) } ?? "7593"
+        message = ""
+    }
+}
+
+/// Typed navigation keeps drafts in the settings owner while details come and go.
+enum iTamasSettingsPage: Hashable, Identifiable {
+    case home, advanced, local, connections, mode, add, pairAuto, pairManual, pairDomain, pairingQR
+    case device(String), deviceInfo(String)
+    case status, network, prefixes, bluetooth, bluetoothPair, bluetoothStatus, relay, tls, tlsGuide
+    case audioBuffer, importCallHistory, importSMSHistory
+    case calls, background, widgets, order, widgetGuide, islandGuide
+    case preferences, accessibility, help, diagnostics, localCheck, cloudCheck, permissions
+    case logs, feedback, feedbackPreview, guide, networkGuide, about
+
+    var id: String {
+        switch self {
+        case .device(let id): return "device-\(id)"
+        case .deviceInfo(let id): return "deviceInfo-\(id)"
+        default: return String(describing: self)
+        }
+    }
+    var title: String {
+        switch self {
+        case .home: return L10n.t("Settings")
+        case .advanced: return dashboardText("More settings", "تنظیمات بیشتر")
+        case .local: return L10n.t("Local Only Mode")
+        case .connections: return L10n.t("Connect with Device")
+        case .mode: return L10n.t("Call connection method")
+        case .add: return L10n.t("Add a device")
+        case .pairingQR: return dashboardText("QR pairing", "جفت‌سازی با QR")
+        case .pairAuto: return L10n.t("Auto-Discover Pairings")
+        case .pairManual: return L10n.t("Pair by Address")
+        case .pairDomain: return L10n.t("Public Domain Matching")
+        case .device: return L10n.t("Equipment details")
+        case .deviceInfo: return L10n.t("Address and Matchmaking Information")
+        case .status: return L10n.t("Current Connection Details")
+        case .network: return L10n.t("Local Area Network and VPN")
+        case .prefixes: return L10n.t("Custom Private Network Segment")
+        case .bluetooth: return L10n.t("Bluetooth Connection")
+        case .bluetoothPair: return L10n.t("Bluetooth pairing")
+        case .bluetoothStatus: return L10n.t("Bluetooth Link Status")
+        case .relay: return L10n.t("Cloud Relay")
+        case .tls: return L10n.t("Public Domain Direct")
+        case .tlsGuide: return L10n.t("Domain Name Direct Tutorial")
+        case .calls: return L10n.t("Call and Text")
+        case .background: return L10n.t("Running in the background")
+        case .widgets: return L10n.t("Dynamic Island")
+        case .order: return L10n.t("Device display order")
+        case .widgetGuide: return L10n.t("Desktop widget")
+        case .islandGuide: return L10n.t("Lock Screen and Spirit Island")
+        case .preferences: return L10n.t("Appearance")
+        case .accessibility: return L10n.t("Language and Accessibility")
+        case .help: return L10n.t("Help and Diagnosis")
+        case .diagnostics: return L10n.t("Check the connection")
+        case .localCheck: return L10n.t("Local connection check")
+        case .cloudCheck: return L10n.t("Cloud Connect Self Inspection")
+        case .permissions: return L10n.t("System Permissions")
+        case .logs: return L10n.t("Detailed Log and Technical Information")
+        case .feedback: return L10n.t("Submit feedback")
+        case .feedbackPreview: return L10n.t("Upload Content Range")
+        case .guide: return L10n.t("How to Use")
+        case .networkGuide: return L10n.t("Connecting Ready with Barricades")
+        case .audioBuffer: return L10n.t("Audio buffering")
+        case .importCallHistory: return dashboardText("Import Android Call History", "انتقال تاریخچهٔ تماس اندروید")
+        case .importSMSHistory: return dashboardText("Import Android SMS History", "انتقال تاریخچهٔ پیامک اندروید")
+        case .about: return L10n.t("About iTamas")
+        }
+    }
+}
+
+enum iTamasSettingsPolicy {
+    static func canSelect(_ mode: iTamasConnectionMode, pureLocal: Bool, callBusy: Bool) -> Bool {
+        !callBusy && !(pureLocal && mode == .cloud)
+    }
+
+    /// Accept existing self-hosted HTTP deployments as well as HTTPS. Never
+    /// silently replace invalid input with the maintainer's default Relay.
+    static func validRelayURL(_ input: String) -> String? {
+        let value = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URLComponents(string: value),
+              ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
+              let host = url.host, !host.isEmpty,
+              !host.contains(where: { $0.isWhitespace }),
+              url.user == nil, url.password == nil, url.query == nil, url.fragment == nil,
+              url.port.map({ (1...65535).contains($0) }) ?? true else { return nil }
+        return value
+    }
+}
+
+
+/// Only visible home values participate in diffing. PCM counters, history updates
+/// and unrelated AppModel publications do not invalidate the scrolling sections.
+struct iTamasSettingsHomeSnapshot: Equatable {
+    let deviceID: String?
+    let deviceName: String
+    let connectionDetail: String
+    var battery: AndroidBatteryReading? = nil
+    let modeTitle: String
+    let version: String
+    let pureLocalEnabled: Bool
+    let pureLocalBusy: Bool
+    let callBusy: Bool
+    let pureLocalError: String?
+    let language: String
+}
+
+private struct AndroidDeviceBatteryLabel: View {
+    let reading: AndroidBatteryReading?
+    var body: some View {
+        Label {
+            if let reading {
+                Text("\(reading.percent)%" + (reading.charging ? " · " + L10n.t("Charging") : ""))
+                    .environment(\.layoutDirection, .leftToRight)
+            } else { Text(L10n.t("Electricity to be refreshed")) }
+        } icon: {
+            Image(systemName: reading?.symbol ?? "battery.0percent")
+                .foregroundStyle(reading.map { $0.charging ? Color.green : $0.percent <= 20 ? .red : .secondary } ?? .secondary)
+        }
+        .accessibilityLabel(reading.map { L10n.t("Android Power  \($0.percent)%, \($0.charging ? "It's charging" : "Uncharged")") } ?? L10n.t("Android power to refresh"))
+    }
+}
+
+private struct iTamasSettingsLink: View {
+    let page: iTamasSettingsPage
+    let icon: String
+    var detail: String? = nil
+
+    var body: some View {
+        NavigationLink(value: page) {
+            Label {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(page.title).foregroundStyle(.primary)
+                    if let detail { Text(L10n.t(detail)).font(.caption).foregroundStyle(.secondary) }
+                }
+            } icon: {
+                Image(systemName: icon).foregroundStyle(.blue).frame(width: 26)
+            }
+            .frame(minHeight: 44)
+        }
+        .accessibilityIdentifier("settings.link.\(page.id)")
+    }
+}
+
+// Keep the Form inside the equality boundary so its Sections retain native
+// row identity, hit testing and value-based navigation registration.
+private struct iTamasSettingsHomeContent: View, Equatable {
+    let snapshot: iTamasSettingsHomeSnapshot
+    // This binding addresses stable owner state, not a closure capturing an old
+    // model snapshot. The owner rechecks live call/busy state before any action.
+    @Binding var requestedPureLocalMode: Bool?
+
+    static func == (lhs: Self, rhs: Self) -> Bool { lhs.snapshot == rhs.snapshot }
+
+    private func link(_ page: iTamasSettingsPage, _ icon: String, detail: String? = nil) -> some View {
+        iTamasSettingsLink(page: page, icon: icon, detail: detail)
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                PureLocalSlideControl(enabled: snapshot.pureLocalEnabled,
+                    busy: snapshot.pureLocalBusy, blockedByCall: snapshot.callBusy) { current in
+                    requestedPureLocalMode = !current
+                }
+                if let error = snapshot.pureLocalError { Text(L10n.t(error)).font(.footnote).foregroundStyle(.red) }
+            }
+            Section {
+                if let deviceID = snapshot.deviceID {
+                    NavigationLink(value: iTamasSettingsPage.device(deviceID)) {
+                        Label {
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text(snapshot.deviceName).font(.headline)
+                                Text(L10n.t(snapshot.connectionDetail))
+                                    .font(.subheadline).foregroundStyle(.secondary)
+                                AndroidDeviceBatteryLabel(reading: snapshot.battery).font(.caption)
+                            }
+                        } icon: { Image(systemName: "iphone.radiowaves.left.and.right").foregroundStyle(.blue) }
+                        .padding(.vertical, 6)
+                    }
+                } else {
+                    link(.add, "iphone.badge.plus", detail: L10n.t("Connect your Android phone or U30 Air"))
+                }
+            }
+            Section {
+                link(.bluetoothPair, "wave.3.right", detail: "Bluetooth")
+                link(.calls, "phone", detail: L10n.t("Call and Text"))
+                link(.widgets, "platter.filled.top.iphone", detail: "Connection status at a glance")
+                link(.preferences, "paintpalette", detail: "Theme, appearance and language")
+            }
+            Section {
+                link(.logs, "doc.text.magnifyingglass", detail: L10n.t("Calls, Bluetooth and notification diagnostics"))
+                link(.about, "info.circle", detail: "Project information and app version")
+            }
+        }
+    }
+}
+
+struct iTamasSettingsView: View {
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var airplaneBusy = false
+    @State private var airplaneFailed = false
+    @State private var hotspotBusy = false
+    @State private var mobileDataBusy = false
+    let dashboard: BridgeDashboardView
+    private enum SelfTestPhase {
+        case idle
+        case running
+        case completed
+    }
+
+    @EnvironmentObject private var model: AppModel
+    @EnvironmentObject private var settings: AppSettings
+    @EnvironmentObject private var appUpdates: AppUpdateController
+    @Environment(\.scenePhase) private var updateScenePhase
+    @State private var appUpdatePresentation: AppUpdatePresentation?
+    @State private var appUpdateInbox = AppUpdateResultInbox()
+    @State private var updateViewVisible = false
+    @AppStorage(ConnectionModePreference.key) private var connectionModeRaw = ConnectionModePreference.selected().rawValue
+    @AppStorage(CloudSignalingPreference.key) private var cloudSignalingEnabled = CloudSignalingPreference.isEnabled()
+    @AppStorage(CarrierRingbackPreference.key) private var carrierRingbackEnabled = true
+    @AppStorage(CloudAudioBufferPolicy.modeKey) private var cloudAudioBufferMode = "automatic"
+    @AppStorage(CloudAudioBufferPolicy.millisecondsKey) private var cloudAudioBufferMilliseconds = 720
+    @AppStorage(BackgroundStandbyPreference.key) private var backgroundStandbyEnabled = false
+    @AppStorage(LiveActivityVisibilityPreference.key) private var liveActivityEnabled = true
+    @AppStorage(SMSVerificationCodeClipboard.enabledKey) private var autoCopySMSCode = true
+    @AppStorage(UnknownSendersPreference.filterKey) private var filterUnknownSenders = false
+    @AppStorage(IPhoneSMSNotificationSound.preferenceKey, store: IPhoneSMSNotificationSound.sharedDefaults)
+    private var smsNotificationSound = IPhoneSMSNotificationSound.defaultValue
+    @AppStorage(FeedbackUploader.descriptionKey) private var feedbackDescription = ""
+    @AppStorage(FeedbackUploader.remarkKey) private var feedbackRemark = ""
+    @State private var feedbackUploadStatus = ""
+    @State private var feedbackUploading = false
+    @State private var relayURL = RelayConfiguration.effectiveURL(
+        stored: UserDefaults.standard.string(forKey: "airsim.push-relay-url"),
+        buildSetting: Bundle.main.object(forInfoDictionaryKey: "iTamasPushRelayURL") as? String,
+        bundleID: Bundle.main.bundleIdentifier
+    )
+    @State private var message: String?
+    @State private var selfTestPhase: SelfTestPhase = .idle
+    @State private var selfTestReport: CloudSelfTestReport?
+    @State private var selfTestTask: Task<Void, Never>?
+    @State private var deletingImportedSMS = false
+    @State private var showingHistoryDeletion = false
+    @State private var deletingDevice: AndroidAgentPresentation?
+    @State private var deviceDeletionInProgress = false
+    @State private var deviceDeletionError: String?
+    @State private var networkPrefixesText = NetworkRoutePreferences.storedText()
+    @State private var networkPrefixError: String?
+    @AppStorage(RelayEgressGate.persistenceKey) private var pureLocalEnabled = false
+    @State private var pureLocalBusy = false
+    @State private var pureLocalError: String?
+    @State private var requestedPureLocalMode: Bool?
+    @State private var diagnosticCloudOnline: Bool?
+    @FocusState private var networkPrefixesFocused: Bool
+    @FocusState private var feedbackFocusedField: FeedbackFocusedField?
+
+    private enum FeedbackFocusedField: Hashable {
+        case description
+        case remark
+    }
+
+    @State private var path: [iTamasSettingsPage] = []
+    @State private var testNotificationResult: String?
+    @State private var showingPairingScanner = false
+    @State private var scannedPairing: iTamasPairingQR?
+    @State private var qrError: String?
+    @State private var pendingQRError: String?
+    @State private var localCheckRunning = false
+    @State private var localCheckDate: Date?
+    @State private var localCheckStatus: String?
+    @State private var notificationPermission = L10n.t("It is being read")
+    @State private var relaySaving = false
+    @State private var selfTestCopied = false
+
+    var body: some View {
+        NavigationStack(path: $path) {
+            settingsForm(.home)
+                .navigationDestination(for: iTamasSettingsPage.self) { page in
+                    destination(page)
+                }
+        }
+        // Keep lifecycle ownership outside the root Form: pushing a detail must
+        // not cancel a diagnostic or discard the user's pending update result.
+        .task { await model.refreshPairedDeviceInformation() }
+        .fullScreenCover(item: $appUpdatePresentation, onDismiss: presentManualAppUpdateIfIdle) { presentation in
+            AppUpdateSheet(presentation: presentation, updates: appUpdates)
+        }
+        .onAppear { updateViewVisible = true; presentManualAppUpdateIfIdle() }
+        .onChange(of: requestedPureLocalMode) { requested in
+            guard let requested else { return }
+            requestedPureLocalMode = nil
+            Task { @MainActor in await setPureLocalMode(requested) }
+        }
+        .onChange(of: model.activeCall?.id) { _ in handleUpdateCallChange() }
+        .onChange(of: model.remoteCall?.id) { _ in handleUpdateCallChange() }
+        .onChange(of: model.pendingOutgoingCall?.id) { _ in handleUpdateCallChange() }
+        .onChange(of: updateScenePhase) { phase in
+            presentManualAppUpdateIfIdle()
+            if phase == .active { Task { await readNotificationPermission() } }
+        }
+        .onChange(of: model.errorMessage) { _ in presentManualAppUpdateIfIdle() }
+        .confirmationDialog(L10n.t("Forget about this device?"),
+            isPresented: Binding(get: { deletingDevice != nil }, set: { if !$0 { deletingDevice = nil } }),
+            titleVisibility: .visible, presenting: deletingDevice) { device in
+            Button(L10n.t("Forget \(device.deviceName)"), role: .destructive) {
+                deviceDeletionInProgress = true
+                Task {
+                    defer { deviceDeletionInProgress = false }
+                    do {
+                        try await model.forgetAndroidDevice(device.id)
+                        if case .device = path.last { path.removeLast() }
+                    } catch { deviceDeletionError = error.localizedDescription }
+                }
+            }
+            Button(L10n.t("Cancel"), role: .cancel) {}
+        }
+        .confirmationDialog(dashboardText("Delete imported history?", "تاریخچهٔ منتقل‌شده حذف شود؟"),
+            isPresented: $showingHistoryDeletion,
+            titleVisibility: .visible) {
+            Button(dashboardText("Delete", "حذف"), role: .destructive) {
+                model.removeImportedAndroidHistory(sms: deletingImportedSMS)
+            }
+            Button(L10n.t("Cancel"), role: .cancel) {}
+        } message: {
+            Text(dashboardText("Deletes imported records from iTamas on this iPhone. Android history is kept.",
+                "تاریخچهٔ منتقل‌شده از iTamas این آیفون حذف می‌شود. تاریخچهٔ اندروید حفظ می‌شود."))
+        }
+        .onDisappear {
+            updateViewVisible = false
+            selfTestTask?.cancel()
+            selfTestTask = nil
+            if selfTestPhase == .running { selfTestPhase = .idle }
+        }
+    }
+
+    @ViewBuilder
+    private func destination(_ page: iTamasSettingsPage) -> some View {
+        switch page {
+        case .pairingQR:
+            if let qr = scannedPairing {
+                if qr.mode == "vowlan" {
+                    SamsungPairingView(initialMethod: .privateIP, scannedQR: qr)
+                } else {
+                    VoBLEPairingView(scannedQR: qr)
+                }
+            }
+        case .pairAuto: SamsungPairingView(initialMethod: .automatic)
+        case .pairManual: SamsungPairingView(initialMethod: .privateIP)
+        case .pairDomain: SamsungPairingView(initialMethod: .publicDomain)
+        case .bluetoothPair: VoBLEPairingView()
+        case .tls: RemoteDirectSettingsView()
+        case .tlsGuide: RemoteDirectGuideView(context: .firstPairing, embedded: true)
+        case .logs: AgentVerboseTraceView(api: model.verboseDiagnosticsAPI)
+        default: settingsForm(page)
+        }
+    }
+
+    private func settingsForm(_ page: iTamasSettingsPage) -> some View {
+        Group {
+            if page == .home {
+                bridgeSettingsHome
+            } else if page == .advanced {
+                iTamasSettingsHomeContent(snapshot: homeSnapshot,
+                    requestedPureLocalMode: $requestedPureLocalMode).equatable()
+            } else {
+                Form { pageContent(page) }
+            }
+        }
+            .id(settings.language.rawValue)
+            .onChange(of: settings.language) { _ in
+                Task { await model.refreshLiveActivityForLanguageChange() }
+            }
+            .formStyle(.grouped)
+            .scrollContentBackground(.hidden)
+            .background(PhoneBackdrop())
+            .settingsSoftScrollEdge()
+            .scrollDismissesKeyboard(.interactively)
+
+            .navigationTitle(page == .home ? dashboardText("Settings", "تنظیمات") : page.title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar(.visible, for: .navigationBar)
+            .accessibilityIdentifier("settings.page.\(page.id)")
+            .toolbar {
+                if page == .home {
+                    if #available(iOS 26.0, *) {
+                        settingsLogoItem.sharedBackgroundVisibility(.hidden)
+                    } else {
+                        settingsLogoItem
+                    }
+                }
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button(L10n.t("Done")) { feedbackFocusedField = nil; networkPrefixesFocused = false }
+                }
+            }
+    }
+
+    private var settingsLogoItem: some ToolbarContent {
+        ToolbarItem(placement: .topBarLeading) {
+            HStack(spacing: 5) {
+                Image("iTamasHeaderAppIcon")
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: 22, height: 22)
+                    .clipShape(RoundedRectangle(cornerRadius: 5.5, style: .continuous))
+                Image(colorScheme == .dark ? "iTamasHeaderLogoOnLight" : "iTamasHeaderLogoOnDark")
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 100, height: 18)
+            }
+            .environment(\.layoutDirection, .leftToRight)
+            .accessibilityHidden(true)
+        }
+    }
+
+    private var bridgeSettingsHome: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                dashboard
+                bridgeSettingsGroup("Cellular", "شبکهٔ همراه") {
+                    Toggle(isOn: Binding(get: { model.androidAirplaneMode ?? false }, set: { enabled in
+                        guard !airplaneBusy else { return }
+                        airplaneBusy = true
+                        airplaneFailed = false
+                        Task {
+                            airplaneFailed = !(await model.changeAndroidAirplaneMode(enabled))
+                            airplaneBusy = false
+                        }
+                    })) {
+                        bridgeSettingsRow(dashboardText("Airplane Mode", "حالت پرواز"), "airplane", .orange) {
+                            if airplaneBusy { ProgressView() }
+                        }
+                    }.disabled(!model.canChangeAndroidAirplaneMode || airplaneBusy)
+                    if airplaneFailed {
+                        Text(dashboardText("Change unconfirmed. Check the Android privileged bridge.",
+                            "تغییر تأیید نشد. دسترسی سیستمی اندروید را بررسی کنید.")).font(.footnote)
+                    }
+                    if let agent = model.currentAndroidAgent {
+                        Divider().padding(.leading, 42)
+                        androidHotspotRow(agentID: agent.id)
+                        Divider().padding(.leading, 42)
+                        androidMobileDataRow(agentID: agent.id)
+                        androidDataSimRow(agentID: agent.id)
+                    }
+                }
+                bridgeSettingsGroup("Call", "تماس") {
+                    bridgeSettingsSIMRow(sms: false)
+                    Divider().padding(.leading, 42)
+                    Toggle(isOn: $carrierRingbackEnabled) {
+                        bridgeSettingsRow(dashboardText("Early Ringback", "صدای بوق پیش از وصل"), "speaker.wave.2", .green) { EmptyView() }
+                    }
+                    .disabled(updateCallBusy)
+                    Divider().padding(.leading, 42)
+                    Toggle(isOn: $backgroundStandbyEnabled) {
+                        bridgeSettingsRow(L10n.t("Silent Audio Maintenance"), "waveform", .indigo) { EmptyView() }
+                    }
+                    .onChange(of: backgroundStandbyEnabled) { model.setBackgroundStandbyEnabled($0) }
+                    Divider().padding(.leading, 42)
+                    bridgeSettingsLink(.audioBuffer, dashboardText("Audio buffering", "بافر صدا"), "waveform", .orange)
+                    Divider().padding(.leading, 42)
+                    bridgeSettingsLink(.importCallHistory,
+                        dashboardText("Import Android Call History", "انتقال تاریخچهٔ تماس اندروید"),
+                        "phone.arrow.down.left", .green)
+                }
+
+                bridgeSettingsGroup("SMS", "پیامک") {
+                    bridgeSettingsSIMRow(sms: true)
+                    Divider().padding(.leading, 42)
+                    NavigationLink {
+                        UnknownSendersSettingsView()
+                    } label: {
+                        bridgeSettingsRow(dashboardText("Unknown Senders", "فرستندگان ناشناس"),
+                            "person.crop.circle.badge.questionmark", .indigo) {
+                            HStack(spacing: 6) {
+                                Text(filterUnknownSenders
+                                    ? dashboardText("On", "فعال")
+                                    : dashboardText("Off", "غیرفعال"))
+                                    .font(.caption.bold())
+                                    .foregroundStyle(filterUnknownSenders ? .blue : .secondary)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 5)
+                                    .background((filterUnknownSenders ? Color.blue : Color.secondary).opacity(0.09), in: Capsule())
+                                Image(systemName: "chevron.forward")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.tertiary)
+                            }
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    Divider().padding(.leading, 42)
+                    Toggle(isOn: $autoCopySMSCode) {
+                        bridgeSettingsRow(dashboardText("Auto-Copy OTP", "کپی خودکار کد تأیید"),
+                            "key.fill", .purple) { EmptyView() }
+                    }
+                    Divider().padding(.leading, 42)
+                    bridgeSettingsLink(.importSMSHistory,
+                        dashboardText("Import Android SMS History", "انتقال تاریخچهٔ پیامک اندروید"),
+                        "message.fill", .blue)
+                }
+
+                bridgeSettingsGroup("Notification", "اعلان‌ها") {
+                    NavigationLink {
+                        SMSNotificationSoundPickerView(selectedSound: $smsNotificationSound)
+                    } label: {
+                        let currentOpt = IPhoneSMSNotificationSound.option(for: smsNotificationSound)
+                        bridgeSettingsRow(dashboardText("Notification Sound", "صدای اعلان"),
+                            "bell.badge.fill", .orange) {
+                            HStack(spacing: 6) {
+                                Text(dashboardText(currentOpt.englishTitle, currentOpt.persianTitle))
+                                    .font(.caption.bold())
+                                    .foregroundStyle(.blue)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 5)
+                                    .background(Color.blue.opacity(0.09), in: Capsule())
+                                Image(systemName: "chevron.forward")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.tertiary)
+                            }
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("settings.smsNotificationSound")
+                    Divider().padding(.leading, 42)
+                    Button(action: testBridgeNotification) {
+                        bridgeSettingsRow(dashboardText("Send test notification", "ارسال اعلان آزمایشی"),
+                            "bell.badge", .orange) { EmptyView() }
+                    }
+                    .disabled(localCheckRunning || updateCallBusy)
+                    Divider().padding(.leading, 42)
+                    NavigationLink {
+                        AlertsAndShortcutsView().environmentObject(model)
+                    } label: {
+                        bridgeSettingsRow(dashboardText("Alert", "هشدارها"),
+                            "bell.and.waves.left.and.right.fill", .indigo) {
+                            Image(systemName: "chevron.forward")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.tertiary)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                bridgeSettingsGroup("Live Activity", "فعالیت زنده") {
+                    Toggle(isOn: Binding(get: { liveActivityEnabled }, set: { model.setLiveActivityEnabled($0) })) {
+                        bridgeSettingsRow(dashboardText("Dynamic Island", "داینامیک آیلند"),
+                            "sparkles", .indigo,
+                            detail: dashboardText("Signal and bridge status", "آنتن و وضعیت اتصال")) { EmptyView() }
+                    }
+
+
+                }
+
+                bridgeSettingsGroup("More settings", "تنظیمات بیشتر") {
+                    bridgeSettingsLink(.preferences, dashboardText("Appearance and language", "ظاهر و زبان"), "paintpalette", .indigo)
+                    Divider().padding(.leading, 42)
+                    bridgeSettingsLink(.logs, dashboardText("Diagnostics", "عیب‌یابی"), "questionmark.circle", .blue)
+                    Divider().padding(.leading, 42)
+                    bridgeSettingsLink(.about, dashboardText("About iTamas", "دربارهٔ iTamas"),
+                        "info.circle", .blue)
+                }
+
+                if let agent = model.currentAndroidAgent {
+                    Button(role: .destructive) { deletingDevice = agent } label: {
+                        Label(dashboardText("Disconnect and forget device", "قطع اتصال و لغو جفت‌سازی دستگاه"),
+                            systemImage: "link.badge.minus")
+                            .font(.subheadline.bold())
+                            .frame(maxWidth: .infinity).padding(12)
+                            .background(Color.red.opacity(0.10), in: RoundedRectangle(cornerRadius: 15))
+                    }
+                    .disabled(deviceDeletionInProgress || updateCallBusy)
+                    if let deviceDeletionError {
+                        Text(deviceDeletionError).font(.caption).foregroundStyle(.red)
+                    }
+                }
+                Text(dashboardText("All rights reserved. Copyright © ReZa Kh (RKh)",
+                                   "تمامی حقوق برنامه و کپی‌رایت برای ReZa Kh (RKh) است"))
+                    .font(.caption2).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity)
+                let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
+                let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""
+                Text("iTamas for iOS · \(version) (\(build))")
+                    .font(.caption2.monospaced()).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.plain)
+            .frame(maxWidth: 540)
+            .padding(16)
+            .frame(maxWidth: .infinity)
+        }
+        .background(Color(uiColor: .systemGroupedBackground))
+        .overlay(alignment: .bottomTrailing) {
+            DashboardConnectionIconButton(
+                canDisconnect: dashboardCanDisconnect,
+                isConnected: model.dialPadTransportPresentation != nil,
+                accessibilityTitle: dashboardText("Bluetooth Pairing", "جفت‌سازی بلوتوث"),
+                action: { path.append(.bluetoothPair) }
+            )
+            .padding(16)
+        }
+        .sheet(isPresented: $showingPairingScanner, onDismiss: openScannedPairing) {
+            NavigationStack {
+                BridgePairingScanner { result in
+                    do { scannedPairing = try iTamasPairingQR.decode(result.get()) }
+                    catch { pendingQRError = error.localizedDescription }
+                    showingPairingScanner = false
+                }
+                .navigationTitle(dashboardText("Scan Android QR", "اسکن کد QR اندروید"))
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button(L10n.t("Cancel")) { showingPairingScanner = false }
+                    }
+                }
+            }
+        }
+        .alert(dashboardText("QR pairing", "جفت‌سازی با QR"),
+            isPresented: Binding(get: { qrError != nil }, set: { if !$0 { qrError = nil } })) {
+            Button(L10n.t("OK")) { qrError = nil }
+        } message: {
+            Text(qrError ?? "")
+        }
+        .alert(dashboardText("Test notification", "اعلان آزمایشی"),
+            isPresented: Binding(get: { testNotificationResult != nil }, set: { if !$0 { testNotificationResult = nil } })) {
+            Button(L10n.t("OK")) { testNotificationResult = nil }
+        } message: {
+            Text(testNotificationResult ?? "")
+        }
+    }
+
+    private var dashboardCanDisconnect: Bool {
+        !BridgeUserConnection.paused
+            && (model.dialPadTransportPresentation != nil
+                || (model.currentAndroidAgent != nil && model.isReconnecting))
+    }
+
+    private var dashboardConnectionTitle: String {
+        if dashboardCanDisconnect { return dashboardText("Disconnect", "قطع اتصال") }
+        if model.currentAndroidAgent != nil { return dashboardText("Connect", "اتصال") }
+        return dashboardText("Pair device", "جفت‌سازی دستگاه")
+    }
+
+    private func toggleDashboardConnection() {
+        if dashboardCanDisconnect {
+            model.disconnectBridgeConnection()
+        } else if model.currentAndroidAgent != nil {
+            model.resumeBridgeConnection(ConnectionModePreference.selected())
+        } else {
+            path.append(.bluetoothPair)
+        }
+    }
+
+    private func openScannedPairing() {
+        if let pendingQRError {
+            qrError = pendingQRError
+            self.pendingQRError = nil
+        } else if scannedPairing != nil, !updateCallBusy {
+            path.append(.pairingQR)
+        }
+    }
+
+    private func bridgeSettingsGroup<Content: View>(_ english: String, _ persian: String,
+        @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            Text(dashboardText(english, persian))
+                .font(.caption.bold()).foregroundStyle(.secondary)
+                .padding(.horizontal, 5)
+                .accessibilityAddTraits(.isHeader)
+            VStack(alignment: .leading, spacing: 9, content: content)
+                .bridgeCard()
+        }
+    }
+
+    private func simSlotDisplayTitle(_ slot: AndroidSIMSlot) -> String {
+        if let carrier = slot.carrierName, !carrier.isEmpty {
+            return "\(slot.label) · \(carrier)"
+        }
+        return slot.label
+    }
+
+    @ViewBuilder
+    private func androidHotspotRow(agentID: String) -> some View {
+        HStack(spacing: 12) {
+            NavigationLink {
+                AndroidHotspotSettingsView(agentID: agentID).environmentObject(model)
+            } label: {
+                bridgeSettingsRow(dashboardText("Android Hotspot", "هات‌اسپات اندروید"),
+                    "personalhotspot", .green) {
+                    if hotspotBusy {
+                        ProgressView()
+                    } else {
+                        Image(systemName: "chevron.forward")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+            }
+            .buttonStyle(.plain)
+            Toggle("", isOn: Binding(get: {
+                model.androidHotspotEnabled(for: agentID) ?? false
+            }, set: { enabled in
+                guard !hotspotBusy else { return }
+                hotspotBusy = true
+                Task {
+                    _ = await model.changeAndroidHotspot(enabled, agentID: agentID)
+                    hotspotBusy = false
+                }
+            }))
+            .labelsHidden()
+            .disabled(!model.canChangeAndroidHotspot(for: agentID) || hotspotBusy)
+        }
+    }
+
+    @ViewBuilder
+    private func androidMobileDataRow(agentID: String) -> some View {
+        Toggle(isOn: Binding(get: {
+            model.androidMobileDataEnabled(for: agentID) ?? false
+        }, set: { enabled in
+            guard !mobileDataBusy else { return }
+            mobileDataBusy = true
+            Task {
+                _ = await model.changeAndroidMobileData(enabled, agentID: agentID)
+                mobileDataBusy = false
+            }
+        })) {
+            bridgeSettingsRow(dashboardText("Android Mobile Data", "اینترنت اندروید"),
+                "antenna.radiowaves.left.and.right", .blue) {
+                if mobileDataBusy { ProgressView() }
+            }
+        }
+        .disabled(!model.canChangeAndroidHotspot(for: agentID) || mobileDataBusy)
+    }
+
+    @ViewBuilder
+    private func androidDataSimRow(agentID: String) -> some View {
+        let dataSlots: [AndroidSIMSlot] = model.radioSlots(for: agentID)
+        if !dataSlots.isEmpty {
+            let currentDataSlot: AndroidSIMSlot? = dataSlots.first(where: { $0.defaultData == true })
+            let currentLabel: String = currentDataSlot.map(simSlotDisplayTitle) ?? L10n.t("Switch SIM")
+            Divider().padding(.leading, 42)
+            bridgeSettingsRow(dashboardText("Default data SIM", "سیم‌کارت اینترنت"),
+                "simcard.2", .teal) {
+                CompactSIMPicker(
+                    slots: dataSlots,
+                    selectedID: currentDataSlot?.id,
+                    select: { slot in
+                        Task { await model.selectDataSIM(slot, agentID: agentID) }
+                    }
+                ) {
+                    Text(currentLabel)
+                        .font(.caption.bold()).foregroundStyle(.blue)
+                        .padding(6).background(Color.blue.opacity(0.09), in: Capsule())
+                }
+                .disabled(!model.canChangeAndroidHotspot(for: agentID))
+            }
+        }
+    }
+
+    private func bridgeSettingsRow<Trailing: View>(_ title: String, _ symbol: String, _ color: Color,
+        detail: String? = nil, @ViewBuilder trailing: () -> Trailing) -> some View {
+        HStack(spacing: 10) {
+            DashboardIcon(symbol: symbol, color: color)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).font(.subheadline.weight(.medium))
+                if let detail { Text(detail).font(.caption2).foregroundStyle(.secondary) }
+            }
+            Spacer(minLength: 0)
+            trailing()
+        }
+        .frame(minHeight: 40)
+        .contentShape(Rectangle())
+    }
+
+    private func bridgeSettingsLink(_ page: iTamasSettingsPage, _ title: String, _ symbol: String,
+        _ color: Color) -> some View {
+        NavigationLink(value: page) {
+            bridgeSettingsRow(title, symbol, color) {
+                Image(systemName: "chevron.forward").font(.caption.bold()).foregroundStyle(.tertiary)
+            }
+        }
+        .accessibilityIdentifier("settings.link.\(page.id)")
+    }
+
+
+    @ViewBuilder
+    private func androidHistoryControls(sms: Bool) -> some View {
+        let kind = sms ? "sms" : "calls"
+        let active = model.historyTransferKind == kind
+        Section {
+            Button { model.beginAndroidHistoryTransfer(sms: sms) } label: {
+                bridgeSettingsRow(sms
+                    ? dashboardText("Import Android SMS history", "انتقال تاریخچهٔ پیامک اندروید")
+                    : dashboardText("Import Android call history", "انتقال تاریخچهٔ تماس اندروید"),
+                    sms ? "message.fill" : "phone.arrow.down.left",
+                    sms ? .blue : .green,
+                    detail: dashboardText("Over paired Bluetooth", "از طریق بلوتوث جفت‌شده")) {
+                    Image(systemName: "arrow.down.circle").foregroundStyle(.blue)
+                }
+            }
+            .disabled(model.historyTransferKind != nil || updateCallBusy)
+            if active {
+                HStack {
+                    ProgressView(value: model.historyTransferProgress)
+                    Text("\(Int(model.historyTransferProgress * 100))%")
+                        .font(.caption.monospacedDigit())
+                    Button(L10n.t("Cancel")) { model.cancelAndroidHistoryTransfer() }
+                        .buttonStyle(.borderless)
+                        .font(.caption)
+                }
+            }
+            if let status = model.historyTransferStatus[kind] {
+                Text(status).font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        Section {
+            Button(role: .destructive) {
+                deletingImportedSMS = sms
+                showingHistoryDeletion = true
+            } label: {
+                bridgeSettingsRow(dashboardText("Delete imported history", "حذف تاریخچهٔ منتقل‌شده"),
+                    "trash", .red) { EmptyView() }
+            }
+            .disabled(model.historyTransferKind != nil)
+        }
+    }
+
+    private func bridgeSettingsSIMRow(sms: Bool) -> some View {
+        let title = sms ? dashboardText("Default SMS SIM", "سیم‌کارت ارسال پیامک") :
+            dashboardText("Default call SIM", "سیم‌کارت پیش‌فرض تماس")
+        return bridgeSettingsRow(title, sms ? "paperplane.fill" : "simcard.fill", sms ? .blue : .indigo) {
+            if let agent = model.currentAndroidAgent {
+                let slots = sms ? model.smsSIMSlots(for: agent.id) : model.simSlots(for: agent.id)
+                if !slots.isEmpty {
+                    CompactSIMPicker(slots: slots,
+                        selectedID: sms ? model.selectedSMSSlotID(for: agent.id) : model.selectedSIMSlotID(for: agent.id),
+                        select: { slot in
+                            if sms { model.selectSMSSlot(slot.id, for: agent.id) }
+                            else { model.selectSIMSlot(slot.id, for: agent.id) }
+                        }) {
+                            Text(L10n.t(slots.first { $0.id == (sms ? model.selectedSMSSlotID(for: agent.id)
+                                : model.selectedSIMSlotID(for: agent.id)) }?.label ?? "Switch SIM"))
+                                .font(.caption.bold()).foregroundStyle(.blue)
+                                .padding(6).background(Color.blue.opacity(0.09), in: Capsule())
+                        }
+                }
+            }
+        }
+    }
+
+    private func testBridgeNotification() {
+        localCheckStatus = nil
+        if model.dialPadTransportPresentation?.transport == .vowlan { checkLocalConnection() }
+        Task { @MainActor in
+            let center = UNUserNotificationCenter.current()
+            do {
+                let permission = await center.notificationSettings().authorizationStatus
+                let allowed: Bool
+                if permission == .notDetermined {
+                    allowed = try await center.requestAuthorization(options: [.alert, .sound, .badge])
+                } else {
+                    allowed = [.authorized, .provisional, .ephemeral].contains(permission)
+                }
+                guard allowed else {
+                    testNotificationResult = dashboardText("Allow notifications in iOS Settings to run this test.",
+                        "برای اجرای آزمایش، اعلان‌ها را در تنظیمات آیفون اجازه بدهید.")
+                    return
+                }
+                let content = UNMutableNotificationContent()
+                content.title = "iTamas"
+                let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?"
+                content.body = dashboardText("Test notification from iTamas", "اعلان آزمایشی آی‌تماس")
+                    + " · build \(build)"
+                content.sound = IPhoneSMSNotificationSound.selectedSound
+                try await center.add(UNNotificationRequest(identifier: "itamas.settings.notification-test",
+                    content: content, trigger: nil))
+            } catch {
+                testNotificationResult = error.localizedDescription
+            }
+        }
+    }
+
+    private func link(_ page: iTamasSettingsPage, _ icon: String, detail: String? = nil) -> some View {
+        iTamasSettingsLink(page: page, icon: icon, detail: detail)
+    }
+
+    @ViewBuilder
+    private func pageContent(_ page: iTamasSettingsPage) -> some View {
+        switch page {
+        case .home, .advanced, .pairingQR:
+            EmptyView() // The home Form owns its value-based update boundary.
+        case .local:
+            Section { pureLocalControl }
+            Section(L10n.t("After opening")) {
+                Label(L10n.t("Pass only VoWLANBluetooth or VPN Straight"), systemImage: "checkmark.shield")
+                Label(L10n.t("Blocking iTamas Cloud notification,Relay Upload with feedback"), systemImage: "cloud.slash")
+                Text(L10n.t("Does not fall back to when local links are not available Relay.GitHub Version check is not affected, Android third-party notification forwarding is still controlled by its independent settings."))
+                Text(L10n.t("Android offline can not confirm cross-end policy synced, check Android status after reconnecting."))
+            }
+        case .connections:
+            Section {
+                link(.mode, "arrow.triangle.branch", detail: selectedMode.title)
+                link(.add, "plus.circle")
+            }
+            deviceListSection
+            Section { link(.status, "waveform.path.ecg") }
+        case .mode:
+            Section {
+                ForEach(iTamasConnectionMode.availableModes) { mode in
+                    Button { selectMode(mode) } label: {
+                        HStack(alignment: .top, spacing: 12) {
+                            Image(systemName: modeIcon(mode)).frame(width: 24).foregroundStyle(.blue)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(mode.title).foregroundStyle(.primary)
+                                Text(mode.detail).font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer(minLength: 4)
+                            if selectedMode == mode { Image(systemName: "checkmark").foregroundStyle(.blue) }
+                        }.padding(.vertical, 6)
+                    }
+                    .disabled(!iTamasSettingsPolicy.canSelect(mode, pureLocal: pureLocalEnabled, callBusy: updateCallBusy))
+                    .accessibilityIdentifier("settings.mode.\(mode.rawValue)")
+                    .accessibilityAddTraits(selectedMode == mode ? .isSelected : [])
+                }
+            } footer: {
+                Text(updateCallBusy ? L10n.t("Switchable after the call.") : pureLocalEnabled
+                    ? L10n.t("Pure local is on, auto mode only tries local links.") : L10n.t("This is connection preference, the actual link is based on device status; does not affect manual cloud self-testing."))
+            }
+            cloudAudioBufferSection
+        case .add:
+            Section {
+                Text(L10n.t("First on Android iTamas Open the one-time pairing window and select the connection method."))
+                link(.pairAuto, "wifi", detail: L10n.t("The same Wi-Fi Or Android Hotspot"))
+                link(.pairManual, "network", detail: L10n.t("Manual IPtheTailscale Or other VPN"))
+                link(.bluetoothPair, "wave.3.right", detail: L10n.t("Check the security code at both ends"))
+                link(.pairDomain, "lock.shield", detail: L10n.t("Experimental · Need to be credible TLS Certificates"))
+            }
+        case .device(let id): deviceSections(id)
+        case .deviceInfo(let id): deviceInformation(id)
+        case .status: connectionStatusSection
+        case .network:
+            Section {
+                LabeledContent("VoWLAN", value: VoWLANStatusCopy.text(for: model.vowlan.availability))
+                Button(L10n.t("Rediscover and Validate"), systemImage: "arrow.clockwise") { checkLocalConnection() }
+                    .disabled(localCheckRunning || updateCallBusy)
+                if localCheckRunning { ProgressView(L10n.t("Checking Direct Gateway…")) }
+                if let localCheckStatus { Text(localCheckStatus).font(.footnote).foregroundStyle(.secondary) }
+            }
+            Section {
+                link(.pairManual, "network")
+                link(.prefixes, "slider.horizontal.3", detail: L10n.t("The network needs to be modified."))
+                link(.networkGuide, "book")
+            }
+        case .prefixes: networkPrefixesSection
+        case .bluetooth:
+            bluetoothSection
+            Section { link(.bluetoothStatus, "waveform.path.ecg") }
+        case .bluetoothStatus:
+            Section { LabeledContent(L10n.t("Connection status"), value: voBLEStatus) }
+            bluetoothDiagnosticsSection
+            Section {
+                Text(L10n.t("These are the current Bluetooth status, not a full call test. Control certification is not the audio has been tested."))
+                link(.bluetoothPair, "wave.3.right")
+                link(.permissions, "hand.raised")
+            }
+        case .relay: relaySections
+        case .audioBuffer: cloudAudioBufferSection
+        case .importCallHistory:
+            androidHistoryControls(sms: false)
+        case .importSMSHistory:
+            androidHistoryControls(sms: true)
+        case .calls:
+            Section {
+                Toggle(isOn: Binding(get: { !pureLocalEnabled && cloudSignalingEnabled }, set: {
+                    cloudSignalingEnabled = $0
+                    model.setCloudSignalingEnabled($0)
+                })) { Label(L10n.t("Cloud Notification"), systemImage: "bell") }
+                    .disabled(pureLocalEnabled || pureLocalBusy)
+                    .accessibilityIdentifier("cloudSignaling")
+                settingHint("Receive incoming call alerts while iTamas is in the background. Requires notification permission and an available connection.")
+            }
+            Section {
+                Toggle(isOn: $carrierRingbackEnabled) { Label(L10n.t("Voice before operator switch-on"), systemImage: "speaker.wave.2") }
+                    .disabled(model.callLifecycleSnapshot.state != .idle && !model.callLifecycleSnapshot.state.isTerminal)
+                    .accessibilityIdentifier("carrierRingback")
+                settingHint("Play the carrier’s ringing and connection audio before the other person answers. This does not start the connected call timer.")
+            }
+            Section {
+                Toggle(isOn: $backgroundStandbyEnabled) { Label(L10n.t("Silent Audio Maintenance"), systemImage: "waveform") }
+                    .onChange(of: backgroundStandbyEnabled) { model.setBackgroundStandbyEnabled($0) }
+                    .accessibilityIdentifier("backgroundStandby")
+                settingHint("Use silent audio to help maintain the background connection. Keeping this enabled may increase battery use.")
+            }
+        case .background: backgroundSection
+        case .widgets:
+            liveActivitySection
+            Section {
+                link(.order, "list.number")
+                link(.widgetGuide, "square.grid.2x2")
+                link(.islandGuide, "platter.filled.top.iphone")
+            }
+        case .order:
+            if model.liveActivityOrderedAgents.isEmpty {
+                Section { Text(L10n.t("The display order can be adjusted after pairing the device.")).foregroundStyle(.secondary); link(.add, "plus.circle") }
+            } else { deviceOrderSection }
+        case .preferences:
+            Section {
+                Picker(L10n.t("Theme"), selection: $settings.theme) {
+                    ForEach(AppTheme.allCases) { theme in Text(L10n.t(theme.title)).tag(theme) }
+                }
+                Picker(L10n.t("Appearance"), selection: $settings.appearance) {
+                    ForEach(AppAppearance.allCases) { Text($0.title).tag($0) }
+                }
+            }
+            Section {
+                Picker(L10n.t("Language"), selection: $settings.language) {
+                    ForEach(AppLanguage.allCases) { Text($0.title).tag($0) }
+                }
+            }
+        case .help:
+            Section { link(.diagnostics, "stethoscope", detail: L10n.t("Local, Bluetooth and Cloud Status")); link(.permissions, "hand.raised") }
+            Section { link(.logs, "doc.text.magnifyingglass"); link(.feedback, "bubble.left.and.bubble.right") }
+            Section { link(.guide, "book") }
+        case .diagnostics:
+            Section {
+                link(.localCheck, "wifi")
+                link(.bluetoothStatus, "wave.3.right")
+                link(.cloudCheck, "cloud", detail: pureLocalEnabled ? L10n.t("Not run in pure local mode") : nil)
+            }
+        case .localCheck:
+            Section {
+                Button(L10n.t("Check Local Connections"), systemImage: "stethoscope") { checkLocalConnection() }
+                    .disabled(localCheckRunning || updateCallBusy)
+                if localCheckRunning { ProgressView(L10n.t("Validating the gateway…")) }
+                if let localCheckStatus {
+                    Text(localCheckStatus)
+                    if let localCheckDate { Text(localCheckDate, style: .time).font(.caption).foregroundStyle(.secondary) }
+                } else { Text(L10n.t("Click to verify that the paired gateway is not dialing or reading audio.")).foregroundStyle(.secondary) }
+            }
+            Section {
+                Text(updateCallBusy ? L10n.t("Connections can be rechecked after the call.") : L10n.t("gateway verification only confirms the control link,Audio Bridge Two-way audio requires call real-time testing."))
+                link(.network, "wifi"); link(.permissions, "hand.raised"); link(.logs, "doc.text")
+            }
+        case .cloudCheck:
+            cloudSelfTestSection
+            if selfTestPhase == .completed, selfTestReport?.allPassed == false {
+                Section(L10n.t("Next Next Next")) {
+                    link(.relay, "cloud")
+                    link(.permissions, "hand.raised")
+                    link(.logs, "doc.text.magnifyingglass")
+                }
+            }
+        case .permissions: permissionSections
+        case .feedback:
+            feedbackSection
+            Section { link(.feedbackPreview, "hand.raised") }
+        case .feedbackPreview:
+            Section(L10n.t("Range of manual uploads")) {
+                Text(L10n.t("Upload app and system version, device model, connection status, diagnostics, and readable Android logs."))
+                Text(L10n.t("No audio is recorded or uploaded. Do not paste passwords, captchas, pair keys or other personal information in descriptions and notes."))
+                Text(L10n.t("Log Handling vs Original TXT Export is different flow; original export please check the content first, then share."))
+            }
+            Section(L10n.t("Your text")) {
+                Text(feedbackDescription.isEmpty ? L10n.t("No description filled") : feedbackDescription).textSelection(.enabled)
+                Text(feedbackRemark.isEmpty ? L10n.t("Not filled in") : feedbackRemark).textSelection(.enabled)
+            }
+            Section { Text(L10n.t("Just tap“Upload feedback”Only submit; fail to keep drafts. This page shows only upload ranges, not a full preview of what the server actually receives.")).font(.footnote) }
+        case .about: aboutSection
+        case .guide:
+            Section {
+                link(.add, "iphone.badge.plus")
+                link(.networkGuide, "network")
+                link(.tlsGuide, "lock.shield")
+                link(.background, "moon")
+                link(.widgetGuide, "rectangle.on.rectangle")
+            }
+        case .networkGuide:
+            guideSection(L10n.t("Local Area Network and Hotspot"), steps: [L10n.t("Two devices connected to the same Wi-Fi, Or let iPhone Connect the Android hotspot."), L10n.t("Android Opens One-Time Pairing Window; Automatically Unavailable When Use Android IP Pair port with the current."), L10n.t("Pair authentication and audio preparation are different steps. Calls are still required after the gateway has been authenticated.")])
+            guideSection(L10n.t("Tailscale With other VPN"), steps: [L10n.t("Both ends join the same tunnel and allow mutual access."), L10n.t("Fill in the android in VPN The address is not. iPhone Address. Pairing ports and controls, audio ports are required."), L10n.t("Tailscale the 100.64/10 Built-in support, no need to open iTamas Call in the cloud.")])
+            Section { link(.pairManual, "network"); link(.localCheck, "stethoscope") }
+        case .widgetGuide:
+            guideSection(L10n.t("Add small components"), steps: [L10n.t("Long press the home screen blank and select Edit → Add small components."), L10n.t("Search iTamas, Choose a size and add."), L10n.t("Large size recent calls and texts appear up to per bar 5 Bars; Medium Size Display Summary by Space."), L10n.t("The device along with the mode button can be switched within the widget; the record entry opens corresponding.")])
+            Section { Text(L10n.t("Widget displays recently synchronized information, update frequency is scheduled by the system. Pair data with unread corners need to be opened App Sync.")); link(.order, "arrow.up.arrow.down") }
+        case .islandGuide:
+            guideSection(L10n.t("Spirit Island and Lock Screen"), steps: [L10n.t("On“Show Spirit Island”Post display device status."), L10n.t("The system limits the live activity duration and expiration does not mean the device is offline."), L10n.t("Back to iTamas Front desk will resume showing; caller PushKit／CallKit The link is independent of real-time activity.")])
+            Section { Text(L10n.t("Don't treat backstage maintenance or live activity as forced exit App Then you will receive a call.")) }
+        case .accessibility:
+            guideSection(L10n.t("Follow iPhone Set up"), steps: [L10n.t("In the system settings → Resize text, reduce dynamic effects, or reduce transparency in accessibility."), L10n.t("iTamas Lists and forms follow system text size, important states use both text and icons."), L10n.t("Slider also supports VoiceOver On/off operation without precise dragging.")])
+        default: EmptyView()
+        }
+    }
+
+    private var homeSnapshot: iTamasSettingsHomeSnapshot {
+        let devices = model.pairedDeviceHistory
+        let device = devices.first(where: \.isCurrent) ?? devices.first
+        let connection = model.connectionModePresentation
+        return iTamasSettingsHomeSnapshot(deviceID: device?.id,
+            deviceName: device?.deviceName ?? "", connectionDetail: L10n.t(connection.status) + " · " + L10n.t(connection.title),
+            battery: device.flatMap { model.androidBattery(for: $0.id) },
+            modeTitle: selectedMode.title, version: AppInformation.version,
+            pureLocalEnabled: pureLocalEnabled, pureLocalBusy: pureLocalBusy,
+            callBusy: updateCallBusy, pureLocalError: pureLocalError,
+            language: settings.language.rawValue)
+    }
+
+    private var pureLocalControl: some View {
+        PureLocalSlideControl(enabled: pureLocalEnabled, busy: pureLocalBusy, blockedByCall: updateCallBusy) { current in
+            Task { @MainActor in await setPureLocalMode(!current) }
+        }
+    }
+
+    private var deviceListSection: some View {
+        Section(L10n.t("Paired Device")) {
+            ForEach(model.pairedDeviceHistory) { device in
+                NavigationLink(value: iTamasSettingsPage.device(device.id)) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(device.deviceName)
+                        Text(device.isCurrent ? L10n.t("Current device") : L10n.t("Pairings saved")).font(.caption).foregroundStyle(.secondary)
+                    }.padding(.vertical, 4)
+                }
+            }
+            link(.add, "plus.circle")
+        }
+    }
+
+    @ViewBuilder
+    private func deviceSections(_ id: String) -> some View {
+        if let device = model.pairedDeviceHistory.first(where: { $0.id == id }) {
+            Section {
+                Text(device.deviceName).font(.title2.bold())
+                HStack {
+                    Text(L10n.t("Battery"))
+                    Spacer()
+                    AndroidDeviceBatteryLabel(reading: model.androidBattery(for: id))
+                        .labelStyle(.titleAndIcon)
+                        .foregroundStyle(.secondary)
+                }
+                LabeledContent(L10n.t("Bluetooth"), value: device.bluetoothOnline ? L10n.t("Online") : L10n.t("Disconnected"))
+            }
+            Section {
+                Button(L10n.t("Forget this device"), role: .destructive) { deviceDeletionError = nil; deletingDevice = device }
+                    .disabled(deviceDeletionInProgress || updateCallBusy)
+                if let deviceDeletionError { Text(deviceDeletionError).font(.footnote).foregroundStyle(.red) }
+            }
+        } else {
+            Section { Text(L10n.t("The native pairing record for this device has been removed.")); link(.add, "plus.circle") }
+        }
+    }
+
+    @ViewBuilder
+    private func deviceInformation(_ id: String) -> some View {
+        Section(L10n.t("Device Identity")) { Text(L10n.t("Identity …\(id.suffix(8))")).font(.body.monospaced()).textSelection(.enabled) }
+        if let record = VoWLANPairingRecordStore.records().first(where: { $0.agentID == id }) {
+            Section {
+                LabeledContent(L10n.t("Native Record"), value: String(record.id.prefix(8)))
+                LabeledContent(L10n.t("Endpoints saved"), value: "\(record.endpoints.count)")
+                ForEach(Array(record.endpoints.enumerated()), id: \.offset) { _, endpoint in
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(endpoint.host).textSelection(.enabled)
+                        Text(L10n.t("Control \(endpoint.controlPort) · Audio \(endpoint.pcmPort) · \(endpoint.tls == true ? "TLS" : "Private Network Direct")"))
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                Text(L10n.t("The pairing key is stored locally securely and is not displayed on the page.")).font(.footnote)
+            }
+        }
+    }
+
+    private var relaySections: some View {
+        Group {
+            Section {
+                LabeledContent(L10n.t("Cloud call"), value: pureLocalEnabled ? L10n.t("Pure Local Has Blocked") : runtimePolicy.startsCloud ? L10n.t("Current Mode Enabled") : L10n.t("Not currently in use"))
+                TextField("https://relay.example.com", text: $relayURL)
+                    .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    .accessibilityIdentifier("settings.relayURL")
+                Button(relaySaving ? L10n.t("It is being saved…") : L10n.t("Save Relay Address Address")) { saveRelay() }
+                    .disabled(pureLocalEnabled || updateCallBusy || relaySaving)
+                if let message { Text(L10n.t(message)).font(.footnote).foregroundStyle(.secondary) }
+            } footer: {
+                Text(pureLocalEnabled ? L10n.t("Pure local mode is blocked Relay, Please turn off pure local mode first.") : L10n.t("Save address and device registration are different steps."))
+            }
+            cloudAudioBufferSection
+            Section { link(.cloudCheck, "stethoscope") }
+        }
+    }
+
+    private var cloudAudioBufferSection: some View {
+        Section {
+            Picker(L10n.t("Audio buffering"), selection: $cloudAudioBufferMode) {
+                ForEach(CloudAudioBufferMode.allCases, id: \.rawValue) { mode in
+                    Text(mode.title).tag(mode.rawValue)
+                }
+            }
+            .accessibilityIdentifier("settings.cloudAudioBufferMode")
+            .disabled(updateCallBusy)
+            if cloudAudioBufferMode == "manual" {
+                Picker(L10n.t("Cushion duration"), selection: $cloudAudioBufferMilliseconds) {
+                    ForEach(CloudAudioBufferPolicy.manualChoices, id: \.self) { milliseconds in
+                        Text(L10n.t("\(milliseconds) ms")).tag(milliseconds)
+                    }
+                }
+                .accessibilityIdentifier("settings.cloudAudioBufferMilliseconds")
+                .disabled(updateCallBusy)
+            }
+        } header: { Text(L10n.t("Cloud Audio")) } footer: {
+            Text(L10n.t("Automatically maintain existing adaptive policies; stable prioritization 240–720 ms Buffer. Manual 720 ms Can be used for weak network testing. The larger the buffer, the more obvious the conversation wait, and the persistent disconnect cannot be resolved. Only affect cloud playback, effective from the next call; new Android sync app, old Agent This machine is valid only."))
+        }
+    }
+
+    private var permissionSections: some View {
+        Group {
+            Section {
+                LabeledContent(L10n.t("Notification Permissions"), value: notificationPermission)
+                Text(L10n.t("Check local network and Bluetooth permissions in system settings.iOS No unified query interface is provided, and unconnected is not necessarily permission denied."))
+                Button(L10n.t("Open iTamas System Setup"), systemImage: "gearshape") {
+                    if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+                }
+            }
+            Section {
+                Text(L10n.t("Android also needs to check phone, text and iTamas／Root Audio Bridge Authorization. Verify on Call Audio Bridge Two way audio."))
+                link(.diagnostics, "stethoscope")
+            }
+        }.task { await readNotificationPermission() }
+    }
+
+    private func guideSection(_ title: String, steps: [String]) -> some View {
+        Section(title) {
+            ForEach(Array(steps.enumerated()), id: \.offset) { index, text in
+                Label(text, systemImage: "\(index + 1).circle").padding(.vertical, 6)
+            }
+        }
+    }
+
+    private func selectMode(_ mode: iTamasConnectionMode) {
+        guard iTamasSettingsPolicy.canSelect(mode, pureLocal: pureLocalEnabled, callBusy: updateCallBusy) else { return }
+        connectionModeRaw = mode.rawValue
+        model.resumeBridgeConnection(mode)
+        // Mode changes do not invalidate read-only cloud diagnostic results.
+    }
+
+    private func checkLocalConnection() {
+        guard !localCheckRunning, !updateCallBusy else { return }
+        localCheckRunning = true
+        Task { @MainActor in
+            defer { localCheckRunning = false }
+            model.vowlan.restartBrowsing()
+            await model.vowlan.probeNow()
+            localCheckDate = Date()
+            localCheckStatus = VoWLANStatusCopy.text(for: model.vowlan.availability)
+        }
+    }
+
+    private func saveRelay() {
+        guard !pureLocalEnabled, !updateCallBusy, !relaySaving else { return }
+        guard let value = iTamasSettingsPolicy.validRelayURL(relayURL) else {
+            message = "Please enter full http:// Or https:// Address, no account number, password, query parameters or fragment."
+            return
+        }
+        relaySaving = true
+        VoIPPushController.shared.updateRelayURL(value)
+        relayURL = VoIPPushController.shared.configuredRelayURL()
+        selfTestTask?.cancel(); selfTestReport = nil; selfTestPhase = .idle
+        diagnosticCloudOnline = nil
+        message = L10n.t("The address is saved; please run self-check to confirm.")
+        Task { @MainActor in
+            defer { relaySaving = false }
+            if let (api, _) = await model.readyVoWLANRoute() {
+                await VoIPPushController.shared.syncRegistration(with: api)
+            }
+            if !pureLocalEnabled { await model.refreshCloudStatusForDiagnostics() }
+        }
+    }
+
+    private func readNotificationPermission() async {
+        let value = await UNUserNotificationCenter.current().notificationSettings()
+        switch value.authorizationStatus {
+        case .authorized: notificationPermission = L10n.t("It has allowed")
+        case .provisional, .ephemeral: notificationPermission = L10n.t("Temporary Allowance")
+        case .denied: notificationPermission = L10n.t("Not allowed")
+        case .notDetermined: notificationPermission = L10n.t("No request yet")
+        @unknown default: notificationPermission = L10n.t("Please confirm in system settings")
+        }
+    }
+
+    private var backgroundSection: some View {
+        Section {
+            Toggle(isOn: $backgroundStandbyEnabled) { Label(L10n.t("Silent Audio Maintenance"), systemImage: "waveform") }
+                .onChange(of: backgroundStandbyEnabled) { enabled in
+                    model.setBackgroundStandbyEnabled(enabled)
+                }
+                .accessibilityIdentifier("backgroundStandby")
+            Text(backgroundStandbyEnabled
+                 ? L10n.t("It's turned on:App Play mute audio when backstage, try to keep polling,CallKit With Push processing; will significantly increase power consumption.")
+                 : L10n.t("Closed: no background mute audio, reduce power consumption;iOS Still available through PushKit Wake, but backstage polling may be hung."))
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+        } header: {
+            Text(L10n.t("Backstage Care"))
+        } footer: {
+            Text(L10n.t("This is the global switch, all background mute audio retention paths will stop after shutdown; will not turn off VoWLANBluetooth or Cloud Push Features."))
+        }
+    }
+
+    private var connectionStatusSection: some View {
+        Section(L10n.t("Current Connection")) {
+            LabeledContent(L10n.t("Current Mode"), value: model.connectionModePresentation.title)
+            LabeledContent(L10n.t("Connection status"), value: model.connectionModePresentation.status)
+            LabeledContent("VoWLAN", value: VoWLANStatusCopy.text(for: model.vowlan.availability))
+            LabeledContent(
+                L10n.t("Cloud Relay"),
+                value: CloudRelayStatusCopy.text(pureLocal: pureLocalEnabled,
+                    cloudOnline: runtimePolicy.startsCloud ? model.cloudAgentStatus?.cloudOnline : diagnosticCloudOnline,
+                    usesCloudCalls: runtimePolicy.startsCloud)
+            )
+            if !pureLocalEnabled && !runtimePolicy.startsCloud {
+                Text(L10n.t("Current call uses local link; cloud call is not enabled but can still be checked manually RelayRegister and Agent Heartbeat."))
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+            Text(model.connectionModePresentation.detail)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+            if let connectionMessage = model.connectionMessage, !connectionMessage.isEmpty {
+                Text(connectionMessage)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private var networkPrefixesSection: some View {
+        Section {
+            // Single line input + Default enter key: press“Back”Put away the keyboard directly, multi-line input will turn the return into a newline.
+            TextField(L10n.t("For example, 30.0.0.0/8, 100.64.0.0/10"), text: $networkPrefixesText)
+                .keyboardType(.numbersAndPunctuation)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .submitLabel(.done)
+                .focused($networkPrefixesFocused)
+                .onSubmit {
+                    networkPrefixesFocused = false
+                    saveNetworkPrefixes()
+                }
+                .accessibilityIdentifier("privateNetworkPrefixes")
+            if let networkPrefixError {
+                Text(networkPrefixError).font(.footnote).foregroundStyle(.red)
+            } else {
+                Text(L10n.t("separating multiple net segments with commas, such as 30.0.0.0/8, 100.64.0.0/10.Repair or rediscover after saving to use."))
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+            Button(L10n.t("Save Private Net Segment")) {
+                networkPrefixesFocused = false
+                saveNetworkPrefixes()
+            }
+            .accessibilityIdentifier("savePrivateNetworkPrefixes")
+        } header: {
+            Text(L10n.t("Private Network"))
+        } footer: {
+            Text(L10n.t("Built-in support 10/8the172.16/12the192.168/16the169.254/16 With 100.64/10（Tailscale）.")
+                + L10n.t("Public addresses are never considered private."))
+        }
+    }
+
+    private var bluetoothSection: some View {
+        Section(L10n.t("Bluetooth Connection")) {
+            LabeledContent("VoBLE", value: voBLEStatus)
+            link(.bluetoothPair, "wave.3.right")
+            Button(L10n.t("Rescan Bluetooth Agent"), systemImage: "arrow.clockwise") {
+                model.vobleHub.radio.rescan()
+            }
+            .disabled(!runtimePolicy.startsBluetooth)
+        }
+    }
+
+    private var bluetoothDiagnosticsSection: some View {
+        Section(L10n.t("Bluetooth Diagnostic (Desensitized)")) {
+            let diagnostics = model.vobleDiagnostics
+            LabeledContent(L10n.t("Certification"), value: diagnostics.peerAuthenticated ? "By" : L10n.t("Unfinished"))
+            LabeledContent("Audio Bridge", value: diagnostics.pcmReady ? L10n.t("Running") : L10n.t("Not started"))
+            LabeledContent(L10n.t("Coding"), value: diagnostics.codec)
+            LabeledContent(L10n.t("Send Queue"), value: L10n.t("\(diagnostics.queuedFrames) / 8 Frame"))
+            LabeledContent(L10n.t("Losing frames"), value: "\(diagnostics.droppedFrames)")
+            LabeledContent(L10n.t("Jitter buffer"), value: L10n.t("\(diagnostics.jitterFrames) Frame"))
+            LabeledContent(L10n.t("Recent Errors"), value: diagnostics.lastError.rawValue)
+            Text(L10n.t("The diagnosis will not show the number, the key,nonce, certification label or audio content."))
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private var liveActivitySection: some View {
+        Section {
+            Toggle(isOn: $liveActivityEnabled) {
+                Label(L10n.t("Show Dynamic Island"), systemImage: "platter.filled.top.iphone")
+            }
+            .onChange(of: liveActivityEnabled) { enabled in
+                model.setLiveActivityEnabled(enabled)
+            }
+        }
+    }
+
+    private var deviceOrderSection: some View {
+        Section {
+            ForEach(model.liveActivityOrderedAgents) { agent in
+                HStack(spacing: 8) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(agent.deviceName)
+                            .fixedSize(horizontal: false, vertical: true)
+                        if let number = agent.phoneNumber, !number.isEmpty {
+                            Text(number)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    Spacer(minLength: 4)
+                    Button {
+                        model.toggleLiveActivityAgentPin(agent.id)
+                    } label: {
+                        Image(systemName: LiveActivityAgentOrder.isPinned(agent.id)
+                            ? "pin.fill" : "pin")
+                    }
+                    .buttonStyle(.borderless)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .accessibilityLabel(LiveActivityAgentOrder.isPinned(agent.id)
+                        ? L10n.t("Remove the top \(agent.deviceName)") : L10n.t("Set top \(agent.deviceName)"))
+                    Button {
+                        model.moveLiveActivityAgent(agent.id, by: -1)
+                    } label: {
+                        Image(systemName: "chevron.up")
+                    }
+                    .buttonStyle(.borderless)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .accessibilityLabel(L10n.t("Move up \(agent.deviceName)"))
+                    Button {
+                        model.moveLiveActivityAgent(agent.id, by: 1)
+                    } label: {
+                        Image(systemName: "chevron.down")
+                    }
+                    .buttonStyle(.borderless)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .accessibilityLabel(L10n.t("Downshift \(agent.deviceName)"))
+                }
+            }
+        } header: {
+            Text(L10n.t("Device display order"))
+        } footer: {
+            Text(L10n.t("The top is fixed in front; the rest is sorted here. 5 Turn to the next page."))
+        }
+    }
+
+    private var cloudSelfTestSection: some View {
+        Section {
+            Button {
+                startCloudSelfTest()
+            } label: {
+                HStack {
+                    Label(L10n.t("Run cloud mode self-test"), systemImage: "stethoscope")
+                    Spacer()
+                    if selfTestPhase == .running {
+                        ProgressView()
+                    }
+                }
+            }
+            .disabled(pureLocalEnabled || selfTestPhase == .running)
+
+            if let report = selfTestReport {
+                ForEach(report.steps) { step in
+                    HStack(alignment: .top, spacing: 12) {
+                        Image(systemName: selfTestSymbol(for: step.state))
+                            .foregroundStyle(selfTestColor(for: step.state))
+                            .frame(width: 20)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(step.title)
+                                .textSelection(.enabled)
+                            Text(step.detail)
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                                .textSelection(.enabled)
+                        }
+                    }
+                }
+                if selfTestPhase == .completed {
+                    Text(report.allPassed ? L10n.t("Cloud mode self test pass") : L10n.t("Self-test not passed, please try again after failure."))
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(report.allPassed ? .green : .orange)
+                    Button {
+                        UIPasteboard.general.string = report.copyText
+                        selfTestCopied = true
+                    } label: {
+                        Label(selfTestCopied ? L10n.t("Self-test results have been copied") : L10n.t("Copy the self-test results"), systemImage: "doc.on.doc")
+                    }
+                    .font(.footnote)
+                }
+            }
+        } header: {
+            Text(L10n.t("Cloud Connect Self Inspection"))
+        } footer: {
+            Text(pureLocalEnabled
+                ? L10n.t("Pure local mode is turned on, access is prohibited Relay; Manual self-test after closing.")
+                : L10n.t("Verify native machine in turn Push Credentials,Relay identity, device registration,Agent The record,150 Seconds heartbeat and command routing; failure step gives specific card points and will not dial or send text messages."))
+        }
+    }
+
+    private func settingHint(_ text: String) -> some View {
+        Text(L10n.t(text))
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .listRowSeparator(.hidden)
+    }
+
+    private var smsSection: some View {
+        Section(L10n.t("Messages")) {
+            Toggle(L10n.t("Automatically copy captcha to clipboard"), isOn: $autoCopySMSCode)
+            settingHint("Automatically copy verification codes from newly received text messages so you can paste them into apps and websites.")
+        }
+    }
+
+    private var aboutSection: some View {
+        Section(L10n.t("About")) {
+            LabeledContent(L10n.t("Project"), value: "iTamas")
+            LabeledContent(L10n.t("Version"), value: AppInformation.version).textSelection(.enabled)
+            LabeledContent(dashboardText("Developer", "توسعه‌دهنده"), value: "ReZa Kh (RKh)")
+        }
+    }
+
+    private var feedbackSection: some View {
+        Section(L10n.t("Feedback")) {
+            TextField(L10n.t("User description (optional)"), text: $feedbackDescription, axis: .vertical)
+                .accessibilityIdentifier("settings.feedbackDescription")
+                .lineLimit(2...4)
+                .focused($feedbackFocusedField, equals: .description)
+                .submitLabel(.done)
+                .onSubmit { feedbackFocusedField = nil }
+            TextField(L10n.t("Remarks (optional)"), text: $feedbackRemark, axis: .vertical)
+                .lineLimit(2...4)
+                .focused($feedbackFocusedField, equals: .remark)
+                .submitLabel(.done)
+                .onSubmit { feedbackFocusedField = nil }
+            Button {
+                guard !pureLocalEnabled else { return }
+                feedbackFocusedField = nil
+                feedbackUploading = true
+                feedbackUploadStatus = L10n.t("It is being collected and uploaded…")
+                Task {
+                    defer { feedbackUploading = false }
+                    let result = await FeedbackUploader.shared.upload(
+                        trigger: "manual",
+                        eventID: UUID().uuidString,
+                        api: model.verboseDiagnosticsAPI,
+                        model: model
+                    )
+                    feedbackUploadStatus = result
+                }
+            } label: {
+                Label(feedbackUploading ? L10n.t("Self-test results have been copied") : L10n.t("Upload feedback"), systemImage: "paperplane")
+            }
+            .disabled(feedbackUploading || pureLocalEnabled)
+            if pureLocalEnabled { Text(L10n.t("Pure local mode has blocked uploads and drafts remain.")).font(.footnote) }
+            if !feedbackUploadStatus.isEmpty {
+                Text(feedbackUploadStatus)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+            Text(L10n.t("Only upload diagnostics manually. Check the scope of the upload to avoid including personal information in text."))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    @MainActor
+    private func setPureLocalMode(_ enabled: Bool) async {
+        guard !pureLocalBusy else { return }
+        selfTestTask?.cancel()
+        selfTestPhase = .idle
+        selfTestReport = nil
+        diagnosticCloudOnline = nil
+        guard !updateCallBusy else { pureLocalError = L10n.t("Can't switch pure local mode on calls"); return }
+        pureLocalBusy = true; pureLocalError = nil
+        defer { pureLocalBusy = false }
+        if enabled {
+            UserDefaults.standard.set(connectionModeRaw, forKey: "airsim.pure-local.prior-mode")
+            UserDefaults.standard.set(cloudSignalingEnabled, forKey: "airsim.pure-local.prior-cloud")
+            RelayEgressGate.shared.setPersistentBlocked(true)
+            pureLocalEnabled = true
+            guard await RelayEgressGate.shared.disableAndDrain() else {
+                pureLocalError = L10n.t("Cloud connection is not empty, please try again later")
+                return
+            }
+            cloudSignalingEnabled = false
+            model.setCloudSignalingEnabled(false)
+            connectionModeRaw = iTamasConnectionMode.localDual.rawValue
+            model.setConnectionMode(.localDual)
+        } else {
+            do {
+                try RelayEgressGate.shared.enableAfterRestore()
+                RelayEgressGate.shared.setPersistentBlocked(false)
+                pureLocalEnabled = false
+                let raw = UserDefaults.standard.string(forKey: "airsim.pure-local.prior-mode") ?? iTamasConnectionMode.automatic.rawValue
+                let cloud = UserDefaults.standard.object(forKey: "airsim.pure-local.prior-cloud") as? Bool ?? true
+                connectionModeRaw = raw
+                cloudSignalingEnabled = cloud
+                model.setCloudSignalingEnabled(cloud)
+                model.setConnectionMode(iTamasConnectionMode(rawValue: raw) ?? .automatic)
+            } catch { pureLocalError = L10n.t("Local exit is not complete:\(error.localizedDescription)") }
+        }
+    }
+
+    private var updateCallBusy: Bool {
+        model.activeCall != nil || model.remoteCall != nil || model.pendingOutgoingCall != nil
+    }
+
+    private func handleUpdateCallChange() {
+        if updateCallBusy { appUpdatePresentation = nil }
+        else { presentManualAppUpdateIfIdle() }
+    }
+
+    private func presentManualAppUpdateIfIdle() {
+        if let result = appUpdateInbox.takeIfIdle(isActive: updateViewVisible && updateScenePhase == .active,
+            callBusy: updateCallBusy, hasModal: appUpdatePresentation != nil || model.errorMessage != nil) {
+            appUpdatePresentation = .result(result)
+        }
+    }
+
+    private func startCloudSelfTest() {
+        guard !pureLocalEnabled, !RelayEgressGate.shared.isBlocked else { return }
+        selfTestTask?.cancel()
+        selfTestCopied = false
+        selfTestPhase = .running
+        selfTestReport = .initial
+        selfTestTask = Task { @MainActor in
+            let report = await VoIPPushController.shared.runCloudSelfTest { update in
+                guard !Task.isCancelled else { return }
+                selfTestReport = update
+            }
+            guard !Task.isCancelled else { return }
+            selfTestReport = report
+            selfTestPhase = .completed
+            if runtimePolicy.startsCloud {
+                await model.refreshCloudStatusForDiagnostics()
+            } else {
+                // Explicit diagnostics must not use the automatic cloud-mode fetch guard.
+                let status = try? await VoIPPushController.shared.fetchCloudAgentStatusForDiagnostics(allowLocalMode: true)
+                guard !Task.isCancelled, !pureLocalEnabled else { return }
+                diagnosticCloudOnline = status?.cloudOnline
+            }
+        }
+    }
+
+    private var selectedMode: iTamasConnectionMode {
+        iTamasConnectionMode(rawValue: connectionModeRaw) ?? .automatic
+    }
+
+    private var runtimePolicy: ConnectionModeRuntimePolicy {
+        ConnectionModeRuntimePolicy(mode: selectedMode)
+    }
+
+    private func saveNetworkPrefixes() {
+        // Treat pasted newlines in single-line input as separators.
+        let invalid = networkPrefixesText
+            .split { $0 == "," || $0 == ";" || $0.isWhitespace }
+            .map(String.init)
+            .filter { NetworkRoutePreferences.parse($0) == nil }
+        guard invalid.isEmpty else {
+            networkPrefixError = L10n.t("Network segment format is invalid:\(invalid.joined(separator: "the"))")
+            return
+        }
+        NetworkRoutePreferences.save(networkPrefixesText)
+        networkPrefixError = nil
+        // Reload endpoint allowlists on connection; restart discovery to apply changes.
+        model.vowlan.restartBrowsing()
+    }
+
+    private var voBLEStatus: String {
+        switch model.vobleHub.pairingState {
+        case .stopped: return runtimePolicy.startsBluetooth ? L10n.t("Not started") : L10n.t("Current mode is off")
+        case .bluetoothUnavailable: return L10n.t("Bluetooth not available")
+        case .scanning: return L10n.t("It is being found")
+        case .connecting, .connected: return L10n.t("Being connected")
+        case .authenticating: return L10n.t("Being certified")
+        case .ready: return L10n.t("Certified")
+        case .failed(let message): return "Failure:\(message)"
+        }
+    }
+
+    private func modeIcon(_ mode: iTamasConnectionMode) -> String {
+        switch mode {
+        case .localDual: return "wifi.circle"
+        case .vowlan: return "wifi"
+        case .bluetooth: return "wave.3.right"
+        case .cloud: return "cloud"
+        case .automatic: return "arrow.triangle.branch"
+        }
+    }
+
+    private func selfTestSymbol(for state: CloudSelfTestStepState) -> String {
+        switch state {
+        case .pending: return "circle"
+        case .running: return "arrow.triangle.2.circlepath"
+        case .passed: return "checkmark.circle.fill"
+        case .failed: return "xmark.circle.fill"
+        }
+    }
+
+    private func selfTestColor(for state: CloudSelfTestStepState) -> Color {
+        switch state {
+        case .pending: return .secondary
+        case .running: return .blue
+        case .passed: return .green
+        case .failed: return .red
+        }
+    }
+}
+
+import Foundation
+import SwiftUI
+
+private struct BridgePairingScanner: UIViewControllerRepresentable {
+    let onResult: (Result<String, Error>) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(onResult: onResult) }
+
+    func makeUIViewController(context: Context) -> DataScannerViewController {
+        let scanner = DataScannerViewController(recognizedDataTypes: [.barcode(symbologies: [.qr])],
+            recognizesMultipleItems: false, isGuidanceEnabled: true, isHighlightingEnabled: true)
+        let coordinator = context.coordinator
+        scanner.delegate = coordinator
+        Task { @MainActor [weak scanner] in
+            guard let scanner else { return }
+            do { try scanner.startScanning() }
+            catch { coordinator.finish(.failure(error)) }
+        }
+        return scanner
+    }
+
+    func updateUIViewController(_ scanner: DataScannerViewController, context: Context) {}
+
+    static func dismantleUIViewController(_ scanner: DataScannerViewController, coordinator: Coordinator) {
+        scanner.stopScanning()
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, DataScannerViewControllerDelegate {
+        let onResult: (Result<String, Error>) -> Void
+        private var finished = false
+
+        init(onResult: @escaping (Result<String, Error>) -> Void) { self.onResult = onResult }
+
+        func dataScanner(_ scanner: DataScannerViewController,
+                         didAdd addedItems: [RecognizedItem], allItems: [RecognizedItem]) {
+            for item in addedItems {
+                guard case let .barcode(barcode) = item, let value = barcode.payloadStringValue else { continue }
+                scanner.stopScanning()
+                finish(.success(value))
+                return
+            }
+        }
+
+        func dataScanner(_ scanner: DataScannerViewController,
+                         becameUnavailableWithError error: DataScannerViewController.ScanningUnavailable) {
+            finish(.failure(error))
+        }
+
+        func finish(_ result: Result<String, Error>) {
+            guard !finished else { return }
+            finished = true
+            onResult(result)
+        }
+    }
+}
+
+@MainActor
+final class FeedbackUploader {
+    static let shared = FeedbackUploader()
+    static let descriptionKey = "airsim.feedback-description"
+    static let remarkKey = "airsim.feedback-remark"
+    private static let endpoint = URL(string: "https://airsim-push.remotepilot.site/v1/feedback")!
+
+    private init() {}
+
+    static func permitsUpload(trigger: String) -> Bool { trigger == "manual" }
+
+    func upload(trigger: String, eventID: String, api: iTamasAPI?, model: AppModel?) async -> String {
+        // Reject before collecting Android logs or contacting either endpoint.
+        guard Self.permitsUpload(trigger: trigger) else { return L10n.t("Automatic feedback upload is off, please upload manually") }
+        guard !RelayEgressGate.shared.isBlocked else { return L10n.t("Pure local mode is on, feedback upload is off") }
+
+        let snapshot: AgentFeedbackSnapshot?
+        if let api {
+            snapshot = try? await api.feedbackSnapshot()
+        } else {
+            snapshot = nil
+        }
+        let trace = await AgentVerboseTraceRecorder.shared.exportText(agentEvents: [])
+        // Keep the newest Android rows; a prefix loses the call/crash window that
+        // triggered this feedback.
+        let androidLog = String((snapshot?.bridgeLog ?? "").suffix(400_000))
+        let pcm = Self.pcm(from: androidLog)
+        let audio = Self.audioDiagnostics(trace: trace, snapshot: snapshot)
+        let mode = ConnectionModePreference.selected()
+        let modeValue: String
+        switch mode {
+        case .vowlan, .localDual: modeValue = "vowlan"
+        case .bluetooth: modeValue = "voble"
+        case .cloud: modeValue = "cloud"
+        case .automatic: modeValue = "auto"
+        }
+        let device = UIDevice.current
+        let body: [String: Any] = [
+            "feedback_id": UUID().uuidString,
+            "trigger": trigger,
+            "platform": snapshot == nil ? "iOS" : L10n.t("Both"),
+            "app_version": AppInformation.version,
+            "ios_version": device.systemVersion,
+            "iphone_model": device.model,
+            "android_model": snapshot?.model ?? "",
+            "android_sdk": snapshot?.sdk ?? 0,
+            "connection_mode": modeValue,
+            "route": mode.title,
+            "relay_status": "unknown",
+            "pcm": pcm,
+            "audio": audio,
+            "crash": CrashDiagnosticsStore.shared.recent(),
+            "error_summary": "",
+            "description": UserDefaults.standard.string(forKey: Self.descriptionKey) ?? "",
+            "remark": UserDefaults.standard.string(forKey: Self.remarkKey) ?? "",
+            "ios_trace": String(trace.prefix(250_000)),
+            "android_log": androidLog,
+        ]
+        guard let data = try? JSONSerialization.data(withJSONObject: body) else {
+            return L10n.t("Feedback Data Generation Failure")
+        }
+        var request = URLRequest(url: Self.endpoint)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 25
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = data
+        do {
+            let (responseData, response) = try await RelayEgressGate.shared.send(request)
+            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+                return L10n.t("Failed to upload (HTTP \( (response as? HTTPURLResponse)?.statusCode ?? 0))")
+            }
+            if let object = try? JSONSerialization.jsonObject(with: responseData) as? [String: Any],
+               let url = object["url"] as? String, !url.isEmpty {
+                return L10n.t("It has been uploaded:\(url)")
+            }
+            return L10n.t("It has been uploaded to Notion")
+        } catch {
+            return L10n.t("Failed to upload:\(error.localizedDescription)")
+        }
+    }
+
+    private static func audioDiagnostics(trace: String, snapshot: AgentFeedbackSnapshot?) -> [String: Any] {
+        let lines = trace.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        let start = lines.lastIndex { $0.contains("phase=answer_observed") } ?? 0
+        let relevant = lines[start...]
+        var stages: [String] = []
+        var startupMilliseconds = 0
+        for line in relevant {
+            // Trace lines are formatted as "[APP] ... AUDIO Call Audio Launch".
+            guard line.contains("AUDIO Call Audio Startup") else { continue }
+            if let phase = Self.value(after: "phase=", in: line), !phase.isEmpty,
+               !stages.contains(phase) { stages.append(phase) }
+            let phase = Self.value(after: "phase=", in: line) ?? ""
+            if phase != "stopped", phase != "failed",
+               let duration = Int(Self.value(after: "duration_ms=", in: line) ?? "") {
+                startupMilliseconds = max(startupMilliseconds, duration)
+            }
+        }
+        let expected = ["answer_observed", "phone_start", "engine_ready", "agent_register",
+                        "pcm_ready", "first_downlink", "agent_ready", "stopped"]
+        let missing = expected.filter { !stages.contains($0) }
+        let telecom = snapshot?.audio?.telecomState ?? ""
+        let clientClosed = snapshot?.audio?.pcmClientClosed ?? false
+        let pcmHealth = String((snapshot?.audio?.pcmHealth ?? "").prefix(500))
+        let summary = L10n.t("stages=\(stages.joined(separator: ",")); missing=\(missing.joined(separator: ",")); ")
+            + "telecom=\(telecom); pcm_client_closed=\(clientClosed); pcm=\(pcmHealth)"
+        return [
+            "stages": stages,
+            "missing": missing,
+            "startup_ms": startupMilliseconds,
+            "pcm_client_closed": clientClosed,
+            "telecom_state": telecom,
+            "summary": summary,
+        ]
+    }
+
+    private static func value(after marker: String, in line: String) -> String? {
+        guard let range = line.range(of: marker) else { return nil }
+        return line[range.upperBound...].split(whereSeparator: { $0 == " " || $0 == "\t" }).first.map(String.init)
+    }
+
+    private static func pcm(from log: String) -> [String: Any] {
+        let route = value("pcm_route", in: log)
+        let capture = value("pcm_capture", in: log)
+        let initialized = value("pcm_initialized", in: log) == "true"
+        let verified = route == "verified"
+        let down = Int(value("pcm_down_peak", in: log)) ?? 0
+        let up = Int(value("pcm_up_peak", in: log)) ?? 0
+        let downBytes = Int(value("pcm_down_bytes", in: log)) ?? 0
+        let upBytes = Int(value("pcm_up_bytes", in: log)) ?? 0
+        let mode: String
+        if !initialized || route.isEmpty {
+            mode = "not_connected"
+        } else if route == "verified" && down > 0 && up > 0 {
+            mode = "vowlan_direct_full_duplex"
+        } else if route == "verified" && down > 0 {
+            mode = "vowlan_direct_downlink_only"
+        } else if route == "verified" && up > 0 {
+            mode = "vowlan_direct_uplink_only"
+        } else {
+            mode = "vowlan_direct_silent"
+        }
+        return [
+            "mode": mode,
+            "route": route,
+            "capture_source": capture.isEmpty ? "" : "voice_downlink",
+            "initialized": initialized,
+            "route_verified": verified,
+            "capture": capture.isEmpty ? "unverified" : capture,
+            "down_peak": down,
+            "up_peak": up,
+            "down_bytes": downBytes,
+            "up_bytes": upBytes,
+            "failure": value("pcm_failure", in: log),
+        ]
+    }
+
+    private static func value(_ key: String, in log: String) -> String {
+        guard let expression = try? NSRegularExpression(pattern: "\\b" + NSRegularExpression.escapedPattern(for: key) + "=([^\\s]+)") else { return "" }
+        let range = NSRange(log.startIndex..<log.endIndex, in: log)
+        guard let match = expression.firstMatch(in: log, range: range),
+              let valueRange = Range(match.range(at: 1), in: log) else { return "" }
+        return String(log[valueRange])
+    }
+}
+
+
+enum SIMCustomNameStore {
+    private static func key(for slot: AndroidSIMSlot) -> String {
+        "itamas.sim.custom_name.\(slot.subID ?? slot.slotIndex ?? -1).\(slot.id)"
+    }
+
+    static func customName(for slot: AndroidSIMSlot) -> String {
+        UserDefaults.standard.string(forKey: key(for: slot))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    }
+
+    static func setCustomName(_ name: String, for slot: AndroidSIMSlot) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            UserDefaults.standard.removeObject(forKey: key(for: slot))
+        } else {
+            UserDefaults.standard.set(trimmed, forKey: key(for: slot))
+        }
+    }
+
+    static func displayName(for slot: AndroidSIMSlot) -> String {
+        let custom = customName(for: slot)
+        return custom.isEmpty ? slot.label : custom
+    }
+}
+
+struct AndroidSIMNetworkSettings: View {
+    @EnvironmentObject private var model: AppModel
+    let slot: AndroidSIMSlot
+    @State private var simName: String
+
+    init(slot: AndroidSIMSlot) {
+        self.slot = slot
+        _simName = State(initialValue: SIMCustomNameStore.customName(for: slot))
+    }
+
+    private var liveSlot: AndroidSIMSlot {
+        guard let agent = model.currentAndroidAgent else { return slot }
+        return model.radioSlots(for: agent.id).first(where: { $0.id == slot.id && $0.subID == slot.subID }) ?? slot
+    }
+
+    var body: some View {
+        Form {
+            Section(dashboardText("SIM Label", "نام سیم‌کارت")) {
+                TextField(liveSlot.label, text: $simName)
+                    .onChange(of: simName) { newValue in
+                        SIMCustomNameStore.setCustomName(newValue, for: slot)
+                        model.objectWillChange.send()
+                    }
+                if let level = liveSlot.signalLevel {
+                    LabeledContent(dashboardText("Signal", "آنتن"), value: "\(level)/4")
+                }
+                if let dbm = liveSlot.signalDBM {
+                    LabeledContent(dashboardText("Strength", "قدرت سیگنال"), value: "\(dbm) dBm")
+                }
+                LabeledContent(dashboardText("Current network", "شبکهٔ فعلی"), value: liveSlot.networkMode ?? "—")
+            }
+
+            Section(dashboardText("Network Settings", "تنظیمات شبکه")) {
+                NavigationLink {
+                    AndroidSIMPreferredNetworkView(slot: liveSlot).environmentObject(model)
+                } label: {
+                    HStack(spacing: 12) {
+                        DashboardIcon(symbol: "antenna.radiowaves.left.and.right", color: .blue)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(dashboardText("Preferred Network", "نوع شبکهٔ ترجیحی"))
+                                .font(.body)
+                            let shownMode = AndroidSIMPreferredNetworkView.savedPreferredNetwork(for: liveSlot)
+                                ?? liveSlot.networkMode
+                            if let mode = shownMode, !mode.isEmpty {
+                                Text(mode)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+
+                NavigationLink {
+                    AndroidSIMAPNListView(slot: liveSlot).environmentObject(model)
+                } label: {
+                    HStack(spacing: 12) {
+                        DashboardIcon(symbol: "network", color: .teal)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("APN")
+                                .font(.body)
+                            Text(dashboardText("Access Point Names", "نام نقاط دسترسی"))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+        }
+        .navigationTitle(SIMCustomNameStore.displayName(for: liveSlot))
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+private struct AndroidSIMPreferredNetworkView: View {
+    @EnvironmentObject private var model: AppModel
+    let slot: AndroidSIMSlot
+    @State private var selectedNetwork: String
+    @State private var working = false
+    @State private var status: String?
+
+    static func preferredNetworkKey(subID: Int?) -> String {
+        "itamas.preferred_network.\(subID ?? -1)"
+    }
+
+    static func savedPreferredNetwork(for slot: AndroidSIMSlot) -> String? {
+        let saved = UserDefaults.standard.string(forKey: preferredNetworkKey(subID: slot.subID))
+        return (saved?.isEmpty == false) ? saved : nil
+    }
+
+    init(slot: AndroidSIMSlot) {
+        self.slot = slot
+        let saved = Self.savedPreferredNetwork(for: slot)
+        _selectedNetwork = State(initialValue: saved ?? (slot.networkMode ?? ""))
+    }
+
+    var body: some View {
+        Form {
+            Section(dashboardText("Preferred Network", "نوع شبکهٔ ترجیحی")) {
+                ForEach(["5g", "lte", "3g"], id: \.self) { mode in
+                    Button {
+                        applyNetwork(mode)
+                    } label: {
+                        HStack {
+                            Text(mode.uppercased())
+                                .foregroundStyle(.primary)
+                            Spacer()
+                            if isSelected(mode) {
+                                Image(systemName: "checkmark")
+                                    .font(.body.weight(.semibold))
+                                    .foregroundStyle(.blue)
+                            }
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .disabled(working || slot.subID == nil)
+                }
+            }
+            if let status {
+                Section {
+                    Text(status).font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+        }
+        .navigationTitle(dashboardText("Preferred Network", "نوع شبکهٔ ترجیحی"))
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            if let saved = Self.savedPreferredNetwork(for: slot) {
+                selectedNetwork = saved
+            }
+        }
+    }
+
+    private func isSelected(_ mode: String) -> Bool {
+        let current = selectedNetwork.uppercased()
+        if mode == "5g" { return current.contains("NR") || current.contains("5G") }
+        if mode == "lte" { return (current.contains("LTE") || current.contains("4G")) && !current.contains("5G") && !current.contains("NR") }
+        return ["3G", "UMTS", "HSPA", "HSDPA", "HSUPA", "WCDMA"].contains { current.contains($0) }
+    }
+
+    private func applyNetwork(_ mode: String) {
+        let target = mode == "5g" ? "5G" : mode.uppercased()
+        let previous = selectedNetwork
+        // Optimistically update the checkmark and persisted preference immediately on iPhone.
+        selectedNetwork = target
+        UserDefaults.standard.set(target, forKey: Self.preferredNetworkKey(subID: slot.subID))
+        working = true
+        status = nil
+        Task { @MainActor in
+            do {
+                _ = try await model.androidNetworkCommand("network_set", slot: slot, value: mode)
+                selectedNetwork = target
+                UserDefaults.standard.set(target, forKey: Self.preferredNetworkKey(subID: slot.subID))
+                if let agentID = model.currentAndroidAgent?.id,
+                   let central = model.vobleHub.session(for: agentID) {
+                    for _ in 0..<2 {
+                        try? await Task.sleep(for: .milliseconds(700))
+                        await central.refreshDeviceInformation(preserveCachedUntilResponse: true)
+                    }
+                }
+                status = dashboardText("Applied on Android", "روی اندروید اعمال شد")
+            } catch {
+                // Keep the selected target if Android already applied it but timed out on reply;
+                // only revert on explicit non-timeout failure.
+                let msg = error.localizedDescription
+                if msg.localizedCaseInsensitiveContains("connect") {
+                    selectedNetwork = previous
+                    UserDefaults.standard.set(previous, forKey: Self.preferredNetworkKey(subID: slot.subID))
+                }
+                status = msg
+            }
+            working = false
+        }
+    }
+}
+
+private struct APNProfile: Identifiable, Codable, Equatable {
+    var id: String = ""
+    var name: String = ""
+    var apn: String = ""
+    var proxy: String = ""
+    var port: String = ""
+    var user: String = ""
+    var password: String = ""
+    var mmsc: String = ""
+    var type: String = ""
+    var protocolName: String = ""
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, apn, proxy, port, user, password, mmsc, type
+        case protocolName = "protocol"
+    }
+
+    init(id: String = "", name: String = "", apn: String = "", proxy: String = "", port: String = "",
+         user: String = "", password: String = "", mmsc: String = "", type: String = "", protocolName: String = "") {
+        self.id = id
+        self.name = name
+        self.apn = apn
+        self.proxy = proxy
+        self.port = port
+        self.user = user
+        self.password = password
+        self.mmsc = mmsc
+        self.type = type
+        self.protocolName = protocolName
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = (try? c.decode(String.self, forKey: .id)) ?? UUID().uuidString
+        name = (try? c.decode(String.self, forKey: .name)) ?? ""
+        apn = (try? c.decode(String.self, forKey: .apn)) ?? ""
+        proxy = (try? c.decode(String.self, forKey: .proxy)) ?? ""
+        port = (try? c.decode(String.self, forKey: .port)) ?? ""
+        user = (try? c.decode(String.self, forKey: .user)) ?? ""
+        password = (try? c.decode(String.self, forKey: .password)) ?? ""
+        mmsc = (try? c.decode(String.self, forKey: .mmsc)) ?? ""
+        type = (try? c.decode(String.self, forKey: .type)) ?? ""
+        protocolName = (try? c.decode(String.self, forKey: .protocolName)) ?? ""
+    }
+}
+
+private struct AndroidSIMAPNListView: View {
+    @EnvironmentObject private var model: AppModel
+    let slot: AndroidSIMSlot
+    @State private var apnEntries: [APNProfile] = []
+    @State private var loading = false
+    @State private var errorMessage: String?
+
+    var body: some View {
+        List {
+            if loading && apnEntries.isEmpty {
+                HStack {
+                    ProgressView()
+                    Text(dashboardText("Loading APNs…", "در حال بارگذاری APNها…"))
+                        .foregroundStyle(.secondary)
+                }
+            } else if apnEntries.isEmpty {
+                Text(dashboardText("No APNs found. Tap + to add one.", "APNای یافت نشد. برای افزودن + را بزنید."))
+                    .foregroundStyle(.secondary)
+            } else {
+                Section("APN") {
+                    ForEach(apnEntries) { entry in
+                        NavigationLink {
+                            AndroidSIMAPNEditView(slot: slot, profile: entry, onSaved: { loadAPNs() })
+                                .environmentObject(model)
+                        } label: {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(entry.name.isEmpty ? entry.apn : entry.name)
+                                    .font(.body)
+                                if !entry.apn.isEmpty {
+                                    Text(entry.apn)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if let errorMessage {
+                Section {
+                    Text(errorMessage).font(.footnote).foregroundStyle(.red)
+                }
+            }
+        }
+        .navigationTitle("APN")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                NavigationLink {
+                    AndroidSIMAPNEditView(slot: slot, profile: APNProfile(), onSaved: { loadAPNs() })
+                        .environmentObject(model)
+                } label: {
+                    Image(systemName: "plus")
+                }
+                .accessibilityLabel(dashboardText("Add APN", "افزودن APN"))
+            }
+        }
+        .task { loadAPNs() }
+        .refreshable { loadAPNs() }
+    }
+
+    private struct APNListEnvelope: Decodable {
+        let active: String?
+        let profiles: [String]?
+        let entries: [APNProfile]?
+    }
+
+    private func loadAPNs() {
+        loading = true
+        errorMessage = nil
+        Task {
+            defer { loading = false }
+            do {
+                let raw = try await model.androidNetworkCommand("apn", slot: slot, value: ":list")
+                guard let data = raw.data(using: .utf8) else { return }
+                if let envelope = try? JSONDecoder().decode(APNListEnvelope.self, from: data) {
+                    if let entries = envelope.entries, !entries.isEmpty {
+                        apnEntries = entries
+                    } else if let profiles = envelope.profiles, !profiles.isEmpty {
+                        apnEntries = profiles.map { APNProfile(id: $0, name: $0, apn: $0) }
+                    } else if let active = envelope.active, !active.isEmpty {
+                        apnEntries = [APNProfile(id: active, name: active, apn: active)]
+                    }
+                } else if let decoded = try? JSONDecoder().decode([APNProfile].self, from: data) {
+                    apnEntries = decoded
+                }
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+}
+
+private struct AndroidSIMAPNEditView: View {
+    @EnvironmentObject private var model: AppModel
+    @Environment(\.dismiss) private var dismiss
+    let slot: AndroidSIMSlot
+    @State var profile: APNProfile
+    var onSaved: () -> Void
+    @State private var saving = false
+    @State private var status: String?
+
+    var body: some View {
+        Form {
+            Section(dashboardText("APN Details", "مشخصات APN")) {
+                TextField(dashboardText("Name", "نام"), text: $profile.name)
+                TextField("APN", text: $profile.apn)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                TextField(dashboardText("Proxy", "پراکسی"), text: $profile.proxy)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                TextField(dashboardText("Port", "پورت"), text: $profile.port)
+                    .keyboardType(.numberPad)
+                TextField(dashboardText("Username", "نام کاربری"), text: $profile.user)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                TextField(dashboardText("Password", "رمز عبور"), text: $profile.password)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                TextField("MMSC", text: $profile.mmsc)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                TextField("APN Type", text: $profile.type)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                TextField("Protocol", text: $profile.protocolName)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+            }
+
+            Section {
+                Button {
+                    saveAPN()
+                } label: {
+                    HStack {
+                        Spacer()
+                        if saving {
+                            ProgressView()
+                        } else {
+                            Text(dashboardText("Save APN", "ذخیرهٔ APN"))
+                                .font(.headline)
+                        }
+                        Spacer()
+                    }
+                }
+                .disabled(saving || profile.apn.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+
+            if let status {
+                Section {
+                    Text(status).font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+        }
+        .navigationTitle(profile.id.isEmpty ? dashboardText("New APN", "APN جدید") : (profile.name.isEmpty ? profile.apn : profile.name))
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func saveAPN() {
+        saving = true
+        status = nil
+        Task {
+            defer { saving = false }
+            do {
+                let encoded = (try? JSONEncoder().encode(profile)).flatMap { String(data: $0, encoding: .utf8) } ?? profile.apn
+                _ = try await model.androidNetworkCommand("apn", slot: slot, value: encoded)
+                status = dashboardText("Saved on Android", "روی اندروید ذخیره شد")
+                onSaved()
+                dismiss()
+            } catch {
+                status = error.localizedDescription
+            }
+        }
+    }
+}
+
+struct AndroidHotspotSettingsView: View {
+    @EnvironmentObject private var model: AppModel
+    let agentID: String
+    @State private var config = AndroidHotspotConfig()
+    @State private var loading = false
+    @State private var saving = false
+    @State private var statusMessage: String?
+
+    var body: some View {
+        Form {
+            Section(dashboardText("Hotspot Status", "وضعیت هات‌اسپات")) {
+                Toggle(dashboardText("Android Hotspot", "هات‌اسپات اندروید"), isOn: Binding(get: {
+                    model.androidHotspotEnabled(for: agentID) ?? false
+                }, set: { enabled in
+                    Task { _ = await model.changeAndroidHotspot(enabled, agentID: agentID) }
+                }))
+                .disabled(!model.canChangeAndroidHotspot(for: agentID))
+            }
+            Section(dashboardText("Hotspot Settings", "تنظیمات هات‌اسپات")) {
+                TextField(dashboardText("Network Name (SSID)", "نام شبکه (SSID)"), text: $config.ssid)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                TextField(dashboardText("Password (min 8 chars, empty = Open)", "رمز عبور (حداقل ۸ کاراکتر، خالی = بدون رمز)"), text: $config.password)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                Picker(dashboardText("Frequency Band", "باند فرکانسی"), selection: $config.band) {
+                    Text("2.4 GHz").tag(1)
+                    Text("5 GHz").tag(2)
+                }
+                Button {
+                    saveConfig()
+                } label: {
+                    HStack {
+                        Text(dashboardText("Save Hotspot Settings", "ذخیره تنظیمات هات‌اسپات"))
+                        Spacer()
+                        if saving { ProgressView() }
+                    }
+                }
+                .disabled(loading || saving || config.ssid.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                          || (!config.password.isEmpty && config.password.count < 8))
+            }
+            if let statusMessage {
+                Section {
+                    Text(statusMessage).font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+        }
+        .navigationTitle(dashboardText("Hotspot Settings", "تنظیمات هات‌اسپات"))
+        .task { await loadConfig() }
+    }
+
+    private func loadConfig() async {
+        loading = true
+        defer { loading = false }
+        do {
+            config = try await model.fetchAndroidHotspotConfig(agentID: agentID)
+        } catch {
+            statusMessage = error.localizedDescription
+        }
+    }
+
+    private func saveConfig() {
+        saving = true
+        statusMessage = nil
+        Task {
+            defer { saving = false }
+            do {
+                config = try await model.saveAndroidHotspotConfig(config, agentID: agentID)
+                statusMessage = dashboardText("Hotspot settings saved on Android", "تنظیمات هات‌اسپات روی اندروید ذخیره شد")
+            } catch {
+                statusMessage = error.localizedDescription
+            }
+        }
+    }
+}
+
+private extension View {
+    @ViewBuilder
+    func settingsSoftScrollEdge() -> some View {
+        if #available(iOS 26.0, *) {
+            // Let the system blend scrolling content into the navigation chrome,
+            // including Duo's changing safe area and accessibility settings.
+            scrollEdgeEffectStyle(.soft, for: .top)
+        } else {
+            self
+        }
+    }
+}
+
+
+enum AlertsAndShortcutsPreferences {
+    static let leftBehindEnabledKey = "itamas.alerts.left_behind"
+    static let lowBatteryEnabledKey = "itamas.alerts.low_battery"
+    static let lowBatteryThresholdKey = "itamas.alerts.low_battery_threshold"
+
+    static var leftBehindEnabled: Bool {
+        if UserDefaults.standard.object(forKey: leftBehindEnabledKey) == nil { return true }
+        return UserDefaults.standard.bool(forKey: leftBehindEnabledKey)
+    }
+
+    static var lowBatteryEnabled: Bool {
+        if UserDefaults.standard.object(forKey: lowBatteryEnabledKey) == nil { return true }
+        return UserDefaults.standard.bool(forKey: lowBatteryEnabledKey)
+    }
+
+    static var lowBatteryThreshold: Int {
+        let saved = UserDefaults.standard.integer(forKey: lowBatteryThresholdKey)
+        return saved > 0 ? saved : 20
+    }
+}
+
+private struct SMSNotificationSoundPickerView: View {
+    @Binding var selectedSound: String
+
+    var body: some View {
+        List {
+            Section(dashboardText("Text Tone", "صدای پیامک")) {
+                ForEach(IPhoneSMSNotificationSound.options) { option in
+                    Button {
+                        selectedSound = option.id
+                        previewSound(option)
+                    } label: {
+                        HStack {
+                            Text(dashboardText(option.englishTitle, option.persianTitle))
+                                .foregroundStyle(.primary)
+                            Spacer()
+                            if selectedSound == option.id {
+                                Image(systemName: "checkmark")
+                                    .font(.body.weight(.semibold))
+                                    .foregroundStyle(.blue)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .navigationTitle(dashboardText("SMS notification sound", "صدای اعلان پیامک"))
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func previewSound(_ option: IPhoneSMSNotificationSound.Option) {
+        guard let fileName = option.fileName else {
+            if option.id == "system" {
+                AudioServicesPlaySystemSound(1007)
+            }
+            return
+        }
+        let base = (fileName as NSString).deletingPathExtension
+        let ext = (fileName as NSString).pathExtension
+        guard let url = Bundle.main.url(forResource: base, withExtension: ext) else { return }
+        var soundID: SystemSoundID = 0
+        if AudioServicesCreateSystemSoundID(url as CFURL, &soundID) == kAudioServicesNoError {
+            AudioServicesPlaySystemSoundWithCompletion(soundID) {
+                AudioServicesDisposeSystemSoundID(soundID)
+            }
+        }
+    }
+}
+
+private struct AlertsAndShortcutsView: View {
+    @EnvironmentObject private var model: AppModel
+    @AppStorage(AlertsAndShortcutsPreferences.leftBehindEnabledKey) private var leftBehindEnabled = true
+    @AppStorage(AlertsAndShortcutsPreferences.lowBatteryEnabledKey) private var lowBatteryEnabled = true
+    @AppStorage(AlertsAndShortcutsPreferences.lowBatteryThresholdKey) private var lowBatteryThreshold = 20
+    @State private var testSent = false
+
+    var body: some View {
+        List {
+            Section {
+                Text(dashboardText(
+                    "Your Android phone is in your bag, out of sight. iTamas lets you know here on the iPhone if it's getting left behind or its battery is low. If you wear an Apple Watch, these notices show on it too while the iPhone is locked.",
+                    "گوشی اندرویدتان توی کیف است و آن را نمی‌بینید. اگر دارد جا می‌ماند یا شارژش کم شده، آی‌تماس همین‌جا روی آیفون خبرتان می‌کند. اگر اپل واچ دارید، این خبرها وقتی آیفون قفل است روی ساعت هم می‌آیند."
+                ))
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+            }
+
+            Section(dashboardText("Android Phone Alerts", "هشدارهای گوشی اندروید")) {
+                Toggle(isOn: $leftBehindEnabled) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(dashboardText("Left-behind alert", "هشدار جا ماندن گوشی"))
+                        Text(dashboardText(
+                            "Notify if the Bluetooth link to your Android phone drops unexpectedly.",
+                            "اگر ارتباط بلوتوث با گوشی اندروید به‌طور ناگهانی قطع شد، اعلان بفرستد."
+                        ))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    }
+                }
+                .onChange(of: leftBehindEnabled) { enabled in
+                    if enabled { requestNotificationPermission() }
+                    model.resetAndroidAlertCooldowns()
+                }
+
+                Toggle(isOn: $lowBatteryEnabled) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(dashboardText("Low battery alert", "هشدار شارژ کم اندروید"))
+                        Text(dashboardText(
+                            "Notify when the Android phone battery drops below the threshold.",
+                            "وقتی شارژ گوشی اندروید از حد تعیین‌شده کمتر شد، خبر بدهد."
+                        ))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    }
+                }
+                .onChange(of: lowBatteryEnabled) { enabled in
+                    if enabled { requestNotificationPermission() }
+                    model.resetAndroidAlertCooldowns()
+                }
+
+                if lowBatteryEnabled {
+                    Picker(dashboardText("Battery threshold", "حد هشدار باتری"), selection: $lowBatteryThreshold) {
+                        Text("10%").tag(10)
+                        Text("15%").tag(15)
+                        Text("20%").tag(20)
+                        Text("25%").tag(25)
+                    }
+                    .onChange(of: lowBatteryThreshold) { _ in
+                        model.resetAndroidAlertCooldowns()
+                    }
+                }
+
+                Button {
+                    sendTestAlert()
+                } label: {
+                    Label(
+                        testSent
+                            ? dashboardText("Test alert sent", "هشدار آزمایشی ارسال شد")
+                            : dashboardText("Send test alert", "ارسال هشدار آزمایشی"),
+                        systemImage: testSent ? "checkmark.circle.fill" : "bell.badge"
+                    )
+                }
+            }
+
+            Section(dashboardText("Shortcuts", "میان‌برها")) {
+                Button {
+                    if let url = URL(string: "shortcuts://") {
+                        UIApplication.shared.open(url)
+                    }
+                } label: {
+                    Label(dashboardText("Open Apple Shortcuts", "باز کردن برنامه Shortcuts"),
+                          systemImage: "square.stack.3d.up.fill")
+                }
+
+                Button {
+                    if let url = URL(string: UIApplication.openSettingsURLString) {
+                        UIApplication.shared.open(url)
+                    }
+                } label: {
+                    Label(dashboardText("Open iPhone Settings for iTamas", "باز کردن تنظیمات آیفون برای آی‌تماس"),
+                          systemImage: "gear")
+                }
+            }
+        }
+        .navigationTitle(dashboardText("Alert", "هشدارها"))
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            if leftBehindEnabled || lowBatteryEnabled {
+                requestNotificationPermission()
+            }
+        }
+    }
+
+    private func requestNotificationPermission() {
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
+    }
+
+    private func sendTestAlert() {
+        requestNotificationPermission()
+        let content = UNMutableNotificationContent()
+        content.title = dashboardText("iTamas Alert Test", "آزمایش هشدار آی‌تماس")
+        content.body = dashboardText(
+            "Android phone alerts are active on this iPhone.",
+            "هشدارهای گوشی اندروید روی این آیفون فعال هستند."
+        )
+        content.sound = .default
+        if #available(iOS 15.0, *) {
+            content.interruptionLevel = .timeSensitive
+        }
+        let trigger = UNTimeIntervalNotificationTrigger(timeInterval: 1, repeats: false)
+        let request = UNNotificationRequest(identifier: "itamas.alert.test", content: content, trigger: trigger)
+        UNUserNotificationCenter.current().add(request)
+        testSent = true
+    }
+}
+
+
+private struct UnknownSendersSettingsView: View {
+    @AppStorage(UnknownSendersPreference.filterKey) private var filterEnabled = false
+    @AppStorage(UnknownSendersPreference.silenceNotificationsKey) private var silenceNotifications = false
+
+    var body: some View {
+        Form {
+            Section {
+                Toggle(isOn: $filterEnabled) {
+                    Label(
+                        dashboardText("Filter Unknown Senders", "فیلتر فرستندگان ناشناس"),
+                        systemImage: "line.3.horizontal.decrease.circle"
+                    )
+                }
+            } footer: {
+                Text(dashboardText(
+                    "Sort messages from people who are not in your Contacts into a separate Unknown Senders list in Messages.",
+                    "پیامک‌های افرادی که در مخاطبین شما ذخیره نشده‌اند را در بخش جداگانهٔ فرستندگان ناشناس در پیام‌ها دسته‌بندی می‌کند."
+                ))
+            }
+
+            if filterEnabled {
+                Section {
+                    Toggle(isOn: $silenceNotifications) {
+                        Label(
+                            dashboardText("Silence Notifications", "بی‌صدا کردن اعلان‌ها"),
+                            systemImage: "bell.slash"
+                        )
+                    }
+                } footer: {
+                    Text(dashboardText(
+                        "Turn off notification alerts for incoming messages from unknown senders. Messages will still appear in the Unknown Senders list.",
+                        "اعلان پیامک‌های ورودی از شماره‌های ناشناس را خاموش می‌کند. پیام‌ها همچنان در لیست فرستندگان ناشناس ذخیره می‌شوند."
+                    ))
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .scrollContentBackground(.hidden)
+        .background(PhoneBackdrop())
+        .navigationTitle(dashboardText("Unknown Senders", "فرستندگان ناشناس"))
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+
+private struct DashboardConnectionIconButton: View {
+    let canDisconnect: Bool
+    let isConnected: Bool
+    let accessibilityTitle: String
+    let action: () -> Void
+    @State private var pulse = false
+
+    private var tint: Color { canDisconnect ? .red : .green }
+
+    var body: some View {
+        Button(action: action) {
+            ZStack {
+                Circle()
+                    .stroke(tint.opacity(pulse ? 0.0 : 0.45), lineWidth: 2.2)
+                    .frame(width: 48, height: 48)
+                    .scaleEffect(pulse ? 1.32 : 1.0)
+                Circle()
+                    .fill(.regularMaterial)
+                    .frame(width: 48, height: 48)
+                    .overlay(
+                        Circle().stroke(tint.opacity(0.35), lineWidth: 1.2)
+                    )
+                    .shadow(color: .black.opacity(0.14), radius: 8, y: 3)
+                Image(systemName: isConnected ? "antenna.radiowaves.left.and.right" : "link")
+                    .font(.system(size: 19, weight: .bold))
+                    .foregroundStyle(tint)
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(accessibilityTitle)
+        .onAppear {
+            withAnimation(.easeOut(duration: 1.8).repeatForever(autoreverses: false)) {
+                pulse = true
+            }
+        }
+    }
+}

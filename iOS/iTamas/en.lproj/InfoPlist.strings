@@ -1,0 +1,4 @@
+"NSContactsUsageDescription" = "Displays contact names in the dialer, recent calls, and messages, and lets you call directly from your contacts.";
+"NSBluetoothAlwaysUsageDescription" = "Connects to Android iTamas Agent and carries call controls and encrypted audio over Bluetooth.";
+"NSLocalNetworkUsageDescription" = "Discovers and securely pairs with the iTamas phone bridge on your local network or Samsung hotspot.";
+"NSMicrophoneUsageDescription" = "Uses your microphone for two-way voice calls over iTamas VoWLAN or cloud mode.";
