@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="./app-icon.png" alt="iTamas Logo" width="96" height="96" />
+<img src="./assets/app-icon.png" alt="iTamas Logo" width="96" height="96" />
 
 # iTamas — پل هوشمند بلوتوثی اندروید و آیفون
 
