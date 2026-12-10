@@ -1,11 +1,10 @@
 # ==============================================================================
-# iTamas Standard Play-Protect-Safe R8 Release Configuration
-# Avoids aggressive single-letter repackaging ('o') and debug-attribute stripping
-# that trigger Google Play Protect false positives on telecom/SMS apps.
+# iTamas Transparent Play-Protect-Friendly ProGuard/R8 Rules
+# Obfuscation is disabled so static security scanners (Google Play Protect) can
+# inspect legitimate Telecom / SMS / Bluetooth classes without false positives.
 # ==============================================================================
 
--optimizationpasses 3
--allowaccessmodification
+-dontobfuscate
 -keepattributes SourceFile,LineNumberTable
 -keeppackagenames com.itamas,com.itamas.voble,com.airsim.bridge
 
@@ -41,7 +40,6 @@
 -keep class org.bouncycastle.asn1.** { *; }
 -keep class org.bouncycastle.util.** { *; }
 
-# Suppress harmless missing-desktop-JDK warnings from BouncyCastle / libadb
 -dontwarn org.bouncycastle.**
 -dontwarn io.github.muntashirakon.adb.**
 -dontwarn javax.naming.**

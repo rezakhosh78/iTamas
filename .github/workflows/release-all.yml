@@ -1,0 +1,274 @@
+name: Build & Release All (Android APK + iOS IPA)
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: 'شماره تگ ریلیز (مثلاً v1.1.3)'
+        required: true
+        default: 'v1.1.3'
+        type: string
+      release_name:
+        description: 'نام ریلیز (Release Name)'
+        required: true
+        default: 'iTamas v1.1.3'
+        type: string
+      apk_name:
+        description: 'نام فایل خروجی APK (مثلاً iTamas-Android-v1.1.3.apk)'
+        required: true
+        default: 'iTamas-Android-Free.apk'
+        type: string
+      ipa_name:
+        description: 'نام فایل خروجی IPA (مثلاً iTamas-iOS-v1.1.3.ipa)'
+        required: true
+        default: 'iTamas-iOS-unsigned.ipa'
+        type: string
+      publish_release:
+        description: 'ساخت یا بروزرسانی خودکار GitHub Release با هر دو فایل APK و IPA؟'
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-all-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  prepare:
+    name: Prepare Release Metadata
+    runs-on: ubuntu-latest
+    outputs:
+      tag_name: ${{ steps.meta.outputs.tag_name }}
+      release_name: ${{ steps.meta.outputs.release_name }}
+      apk_name: ${{ steps.meta.outputs.apk_name }}
+      ipa_name: ${{ steps.meta.outputs.ipa_name }}
+      should_publish: ${{ steps.meta.outputs.should_publish }}
+
+    steps:
+      - name: Validate & Sanitize Inputs
+        id: meta
+        env:
+          IN_TAG: ${{ inputs.tag_name }}
+          IN_RELEASE: ${{ inputs.release_name }}
+          IN_APK: ${{ inputs.apk_name }}
+          IN_IPA: ${{ inputs.ipa_name }}
+          IN_PUBLISH: ${{ inputs.publish_release }}
+        run: |
+          set -euo pipefail
+          TAG="$(printf '%s' "$IN_TAG" | tr -d ' \r\n')"
+          if [ -z "$TAG" ]; then
+            echo "::error::Tag name cannot be empty."
+            exit 1
+          fi
+          RNAME="${IN_RELEASE:-iTamas $TAG}"
+
+          CLEAN_APK="$(basename "${IN_APK:-iTamas-Android-Free.apk}" | tr ' ' '-' | tr -cd 'A-Za-z0-9._-')"
+          if [ -z "$CLEAN_APK" ]; then
+            CLEAN_APK="iTamas-Android-Free.apk"
+          fi
+          case "$CLEAN_APK" in
+            *.apk) ;;
+            *) CLEAN_APK="${CLEAN_APK}.apk" ;;
+          esac
+
+          CLEAN_IPA="$(basename "${IN_IPA:-iTamas-iOS-unsigned.ipa}" | tr ' ' '-' | tr -cd 'A-Za-z0-9._-')"
+          if [ -z "$CLEAN_IPA" ]; then
+            CLEAN_IPA="iTamas-iOS-unsigned.ipa"
+          fi
+          case "$CLEAN_IPA" in
+            *.ipa) ;;
+            *) CLEAN_IPA="${CLEAN_IPA}.ipa" ;;
+          esac
+
+          SHOULD_PUB="${IN_PUBLISH:-true}"
+
+          echo "tag_name=$TAG" >> "$GITHUB_OUTPUT"
+          echo "release_name=$RNAME" >> "$GITHUB_OUTPUT"
+          echo "apk_name=$CLEAN_APK" >> "$GITHUB_OUTPUT"
+          echo "ipa_name=$CLEAN_IPA" >> "$GITHUB_OUTPUT"
+          echo "should_publish=$SHOULD_PUB" >> "$GITHUB_OUTPUT"
+
+          echo "Tag:          $TAG"
+          echo "Release Name: $RNAME"
+          echo "APK File:     $CLEAN_APK"
+          echo "IPA File:     $CLEAN_IPA"
+          echo "Publish Rel:  $SHOULD_PUB"
+
+  build-android:
+    name: Build Signed Android APK
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Setup Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Decode Android Keystore from GitHub Secrets
+        env:
+          KEYSTORE_B64: ${{ secrets.ITAMAS_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.ITAMAS_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ITAMAS_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ITAMAS_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "$KEYSTORE_B64" ] || [ -z "$KEYSTORE_PASS" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASS" ]; then
+            echo "::error::Missing signing secrets! Set ITAMAS_KEYSTORE_BASE64, ITAMAS_KEYSTORE_PASSWORD, ITAMAS_KEY_ALIAS, and ITAMAS_KEY_PASSWORD in Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+          KS_FILE="$RUNNER_TEMP/itamas-release.jks"
+          printf '%s' "$KEYSTORE_B64" | tr -d '\r\n ' | base64 --decode > "$KS_FILE"
+          chmod 600 "$KS_FILE"
+          echo "ITAMAS_KEYSTORE_PATH=$KS_FILE" >> "$GITHUB_ENV"
+
+      - name: Grant gradlew permission
+        run: chmod +x Android/gradlew
+
+      - name: Build Signed Release APK
+        working-directory: Android
+        env:
+          ITAMAS_KEYSTORE_PASSWORD: ${{ secrets.ITAMAS_KEYSTORE_PASSWORD }}
+          ITAMAS_KEY_ALIAS: ${{ secrets.ITAMAS_KEY_ALIAS }}
+          ITAMAS_KEY_PASSWORD: ${{ secrets.ITAMAS_KEY_PASSWORD }}
+        run: ./gradlew :app:assembleRelease --no-daemon
+
+      - name: Verify APK Signature & Rename Output
+        env:
+          OUT_APK_NAME: ${{ needs.prepare.outputs.apk_name }}
+        run: |
+          set -euo pipefail
+          APK_SRC="Android/app/build/outputs/apk/release/app-release.apk"
+          if [ ! -f "$APK_SRC" ]; then
+            echo "::error::Signed APK not found at $APK_SRC"
+            ls -la Android/app/build/outputs/apk/release/ || true
+            exit 1
+          fi
+          APKSIGNER="$(find "${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [ -n "$APKSIGNER" ]; then
+            "$APKSIGNER" verify --verbose --print-certs "$APK_SRC"
+          fi
+          mkdir -p "$RUNNER_TEMP/apk"
+          cp "$APK_SRC" "$RUNNER_TEMP/apk/$OUT_APK_NAME"
+          ls -lh "$RUNNER_TEMP/apk/$OUT_APK_NAME"
+
+      - name: Clean up temporary keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/itamas-release.jks"
+
+      - name: Upload Signed Release APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: iTamas-All-Android-${{ github.run_id }}
+          path: ${{ runner.temp }}/apk/${{ needs.prepare.outputs.apk_name }}
+          if-no-files-found: error
+          retention-days: 14
+
+  build-ios:
+    name: Archive & Package iOS IPA
+    needs: prepare
+    runs-on: macos-26
+    timeout-minutes: 90
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Show Apple build tools
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+
+      - name: Archive iTamas for iOS
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project iOS/iTamas.xcodeproj \
+            -scheme iTamas \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/iTamas.xcarchive" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            archive
+
+      - name: Package complete unsigned IPA
+        env:
+          OUT_IPA_NAME: ${{ needs.prepare.outputs.ipa_name }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/ipa"
+          bash iOS/scripts/package-unsigned.sh \
+            "$RUNNER_TEMP/iTamas.xcarchive" \
+            "$RUNNER_TEMP/ipa/$OUT_IPA_NAME" \
+            full
+          ls -lh "$RUNNER_TEMP/ipa/$OUT_IPA_NAME"
+
+      - name: Upload IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: iTamas-All-iOS-${{ github.run_id }}
+          path: ${{ runner.temp }}/ipa/${{ needs.prepare.outputs.ipa_name }}
+          if-no-files-found: error
+          retention-days: 14
+
+  publish-release:
+    name: Publish Unified GitHub Release (APK + IPA)
+    if: needs.prepare.outputs.should_publish == 'true' && needs.prepare.outputs.tag_name != ''
+    needs: [prepare, build-android, build-ios]
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+
+    steps:
+      - name: Download Signed Android APK Artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: iTamas-All-Android-${{ github.run_id }}
+          path: release-assets
+
+      - name: Download iOS IPA Artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: iTamas-All-iOS-${{ github.run_id }}
+          path: release-assets
+
+      - name: Create or Update Unified GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag_name }}
+          RELEASE_NAME: ${{ needs.prepare.outputs.release_name }}
+          APK_NAME: ${{ needs.prepare.outputs.apk_name }}
+          IPA_NAME: ${{ needs.prepare.outputs.ipa_name }}
+          TARGET_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          APK_PATH="release-assets/$APK_NAME"
+          IPA_PATH="release-assets/$IPA_NAME"
+          ls -lh "$APK_PATH" "$IPA_PATH"
+
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            echo "Release $RELEASE_TAG already exists — uploading $APK_NAME and $IPA_NAME..."
+            gh release upload "$RELEASE_TAG" "$APK_PATH" "$IPA_PATH" --clobber
+            if [ -n "$RELEASE_NAME" ]; then
+              gh release edit "$RELEASE_TAG" --title "$RELEASE_NAME"
+            fi
+          else
+            echo "Creating unified release $RELEASE_TAG ($RELEASE_NAME)..."
+            gh release create "$RELEASE_TAG" "$APK_PATH" "$IPA_PATH" \
+              --title "$RELEASE_NAME" \
+              --target "$TARGET_SHA" \
+              --generate-notes
+          fi

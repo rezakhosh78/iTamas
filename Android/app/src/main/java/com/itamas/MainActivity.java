@@ -245,6 +245,12 @@ public final class MainActivity extends Activity {
         getWindow().getDecorView().setLayoutDirection(AppLocalization.isPersian() ? View.LAYOUT_DIRECTION_RTL : View.LAYOUT_DIRECTION_LTR);
         appUpdates = new AppUpdatePresenter(this, () -> resumed && startupSetupCompleted
                 && !startupSetupPending && !startupSetupInFlight && CallRepository.firstId().isEmpty());
+        appUpdates.setOnStateChanged(() -> {
+            if (currentPage == Page.SETTINGS && (settingsSection == 8 || settingsSection < 0)) {
+                showPage(Page.SETTINGS);
+            }
+        });
+        appUpdates.setOnPopupRequested(this::showAppUpdatePopup);
         donationManager = new DonationManager();
         pcmStatusPoller = new LiveStatusPoller(() -> {
             ItamasBridgeManager bridge = ItamasBridgeManager.get(this);
@@ -1927,7 +1933,7 @@ public final class MainActivity extends Activity {
                 Color.rgb(99, 102, 241)   // 11: About
         };
         boolean fa = AppLocalization.isPersian();
-        if (settingsSection == 0 || settingsSection == 8) settingsSection = -1;
+        if (settingsSection == 0) settingsSection = -1;
         if (settingsSection < 0) {
             LinearLayout settingsHeaderRow = row();
             settingsHeaderRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -1981,7 +1987,7 @@ public final class MainActivity extends Activity {
             int[][] groupItems = {
                     {1, 2},
                     {3, 5, 7},
-                    {6, 10, 11}
+                    {6, 8, 10, 11}
             };
             int animOrder = 0;
             for (int g = 0; g < groupItems.length; g++) {
@@ -2013,22 +2019,36 @@ public final class MainActivity extends Activity {
 
                     LinearLayout copy = column(0);
                     TextView name = label(section == 7 && fa ? "راهنمای راه‌اندازی"
+                            : section == 8 && fa ? "بروزرسانی برنامه"
                             : section == 9 && fa ? "حمایت مالی"
                             : section == 10 && fa ? "پشتیبانی"
                             : section == 11 && fa ? "درباره برنامه"
                             : AppLocalization.t(SETTINGS_TITLES[section]), 15, TEXT, Gravity.START);
                     name.setTypeface(uiTypeface(true));
                     copy.addView(name);
+                    boolean updAvail = (section == 8 && appUpdates != null && appUpdates.hasUpdate());
                     TextView sub = label(section == 7 && fa ? "مراحل راه‌اندازی اندروید و اتصال آیفون"
+                            : section == 8 ? (appUpdates != null ? appUpdates.status() : AppLocalization.t(SETTINGS_SUMMARIES[section]))
                             : section == 9 && fa ? "حمایت داوطلبانه با هر مبلغ دلخواه"
                             : section == 10 && fa ? "کانال رسمی تلگرام و اطلاع‌رسانی iTamas"
                             : section == 11 && fa ? "معرفی گیت‌هاب پروژه، وب‌سایت رسمی و اطلاعات برنامه"
-                            : AppLocalization.t(SETTINGS_SUMMARIES[section]), 12, MUTED, Gravity.START);
+                            : AppLocalization.t(SETTINGS_SUMMARIES[section]), 12, updAvail ? PRIMARY : MUTED, Gravity.START);
+                    if (updAvail) sub.setTypeface(uiTypeface(true));
                     copy.addView(sub, matchWithTop(2));
 
                     LinearLayout.LayoutParams nameParams = weighted();
                     nameParams.setMarginStart(dp(12));
                     entry.addView(copy, nameParams);
+
+                    if (updAvail) {
+                        TextView newTag = label(fa ? "جدید" : "NEW", 10, Color.WHITE, Gravity.CENTER);
+                        newTag.setTypeface(uiTypeface(true));
+                        newTag.setPadding(dp(8), dp(3), dp(8), dp(3));
+                        newTag.setBackground(rounded(PRIMARY, 999, 0, 0));
+                        LinearLayout.LayoutParams ntLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                        ntLp.setMarginEnd(dp(4));
+                        entry.addView(newTag, ntLp);
+                    }
 
                     TextView chevron = label(fa ? "‹" : "›", 22, accent, Gravity.CENTER);
                     chevron.setTypeface(uiTypeface(true));
@@ -2044,6 +2064,9 @@ public final class MainActivity extends Activity {
                         } else {
                             settingsSection = section;
                             showPage(Page.SETTINGS);
+                            if (section == 8 && appUpdates != null && appUpdates.latestRelease() == null && !appUpdates.isChecking()) {
+                                appUpdates.check(false);
+                            }
                         }
                     });
                     groupCard.addView(entry);
@@ -2101,7 +2124,10 @@ public final class MainActivity extends Activity {
             animateButton(tgChip);
             tgChip.addView(new MiniSocialIconView(this, MiniSocialIconView.ICON_TELEGRAM, tgBlue),
                     new LinearLayout.LayoutParams(dp(16), dp(16)));
-            TextView tgChipTxt = label(DonationManager.TELEGRAM_CHANNEL_ID, 11, darkMode ? Color.rgb(125, 211, 252) : Color.rgb(2, 132, 199), Gravity.CENTER);
+            String tgFooterLabel = DonationManager.TELEGRAM_CHANNEL_ID.startsWith("@")
+                    ? DonationManager.TELEGRAM_CHANNEL_ID.substring(1)
+                    : DonationManager.TELEGRAM_CHANNEL_ID;
+            TextView tgChipTxt = label(tgFooterLabel, 11, darkMode ? Color.rgb(125, 211, 252) : Color.rgb(2, 132, 199), Gravity.CENTER);
             tgChipTxt.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
             tgChipTxt.setSingleLine(true);
             LinearLayout.LayoutParams tgTxtLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -2139,13 +2165,14 @@ public final class MainActivity extends Activity {
             return scroll(root);
         }
         String currentSecTitle = fa && settingsSection == 7
-                ? "راهنمای راه‌اندازی" : fa && settingsSection == 9
+                ? "راهنمای راه‌اندازی" : fa && settingsSection == 8
+                ? "بروزرسانی برنامه" : fa && settingsSection == 9
                 ? "حمایت مالی" : fa && settingsSection == 10
                 ? "پشتیبانی" : fa && settingsSection == 11
                 ? "درباره برنامه" : AppLocalization.t(SETTINGS_TITLES[settingsSection]);
         root.addView(pageTitle(currentSecTitle, null));
-        // Modern hero banner for all subsections EXCEPT System Health (5), Setup Guide (7), Support (10) and About (11)
-        if (settingsSection != 5 && settingsSection != 7 && settingsSection != 10 && settingsSection != 11) {
+        // Modern hero banner for all subsections EXCEPT System Health (5), Setup Guide (7), App Updates (8), Support (10) and About (11)
+        if (settingsSection != 5 && settingsSection != 7 && settingsSection != 8 && settingsSection != 10 && settingsSection != 11) {
             int secAccent = sectionColors[settingsSection % sectionColors.length];
             LinearLayout banner = new LinearLayout(this);
             banner.setOrientation(LinearLayout.HORIZONTAL);
@@ -2364,6 +2391,260 @@ public final class MainActivity extends Activity {
         TextView agent = secondaryButton(AppLocalization.t("Refresh Agent Status"));
         agent.setOnClickListener(ignored -> refreshAgent(true));
         root.addView(agent, matchWithTop(10));
+        }
+        if (settingsSection == 8) {
+            AppUpdatePresenter.ReleaseInfo info = appUpdates != null ? appUpdates.latestRelease() : null;
+            boolean isCheckingNow = appUpdates != null && appUpdates.isChecking();
+            boolean hasNew = info != null && info.updateAvailable;
+            String errMsg = appUpdates != null ? appUpdates.lastError() : "";
+            String installedVer = AppUpdatePresenter.currentVersionName(this);
+            long installedCode = AppUpdatePresenter.currentVersionCode(this);
+
+            int heroAccent = hasNew ? PRIMARY
+                    : (!errMsg.isEmpty() ? WARNING : Color.rgb(59, 130, 246));
+
+            // 1. Modern Gradient Hero Status Card
+            LinearLayout updHero = new LinearLayout(this);
+            updHero.setOrientation(LinearLayout.VERTICAL);
+            updHero.setGravity(Gravity.CENTER_HORIZONTAL);
+            updHero.setPadding(dp(20), dp(24), dp(20), dp(22));
+            GradientDrawable heroBg = new GradientDrawable(
+                    GradientDrawable.Orientation.TL_BR,
+                    hasNew
+                            ? (darkMode ? new int[]{Color.rgb(10, 44, 42), Color.rgb(15, 28, 48), Color.rgb(10, 14, 24)}
+                                        : new int[]{Color.rgb(209, 250, 229), Color.rgb(224, 242, 254), Color.WHITE})
+                            : (darkMode ? new int[]{Color.rgb(16, 30, 56), Color.rgb(15, 23, 42), Color.rgb(10, 14, 24)}
+                                        : new int[]{Color.rgb(219, 234, 254), Color.rgb(240, 249, 255), Color.WHITE}));
+            heroBg.setCornerRadius(dp(26));
+            heroBg.setStroke(dp(1), Color.argb(darkMode ? 120 : 100, Color.red(heroAccent), Color.green(heroAccent), Color.blue(heroAccent)));
+            updHero.setBackground(heroBg);
+            updHero.setElevation(dp(4));
+
+            // Glowing Cloud Icon Halo
+            FrameLayout cloudHalo = new FrameLayout(this);
+            GradientDrawable haloBg = new GradientDrawable();
+            haloBg.setShape(GradientDrawable.OVAL);
+            haloBg.setColor(Color.argb(darkMode ? 48 : 30, Color.red(heroAccent), Color.green(heroAccent), Color.blue(heroAccent)));
+            cloudHalo.setBackground(haloBg);
+            cloudHalo.setPadding(dp(10), dp(10), dp(10), dp(10));
+            cloudHalo.addView(new SettingsCategoryIcon(this, 8, heroAccent),
+                    new FrameLayout.LayoutParams(dp(58), dp(58), Gravity.CENTER));
+            updHero.addView(cloudHalo, new LinearLayout.LayoutParams(dp(78), dp(78)));
+
+            // Status Badge Pill
+            String statusPillText = isCheckingNow
+                    ? (fa ? "در حال بررسی گیت‌هاب…" : "CHECKING GITHUB…")
+                    : hasNew
+                    ? (fa ? "نسخه جدید منتشر شد!" : "NEW UPDATE AVAILABLE")
+                    : (!errMsg.isEmpty()
+                    ? (fa ? "خطا در اتصال" : "CONNECTION ERROR")
+                    : (info != null
+                    ? (fa ? "برنامه به‌روز است" : "UP TO DATE")
+                    : (fa ? "آماده بررسی" : "READY TO CHECK")));
+            TextView statusPill = label(statusPillText, 10, heroAccent, Gravity.CENTER);
+            statusPill.setTypeface(uiTypeface(true));
+            statusPill.setPadding(dp(12), dp(4), dp(12), dp(4));
+            statusPill.setBackground(rounded(
+                    Color.argb(darkMode ? 52 : 26, Color.red(heroAccent), Color.green(heroAccent), Color.blue(heroAccent)),
+                    999, Color.argb(100, Color.red(heroAccent), Color.green(heroAccent), Color.blue(heroAccent)), 1));
+            LinearLayout.LayoutParams spLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            spLp.topMargin = dp(14);
+            updHero.addView(statusPill, spLp);
+
+            // Hero Headline
+            String heroTitleTxt = isCheckingNow
+                    ? (fa ? "در حال بررسی آخرین نسخه…" : "Checking for updates…")
+                    : hasNew
+                    ? (fa ? ("نسخه " + info.tagName + " آماده دریافت است") : ("Version " + info.tagName + " is ready"))
+                    : (!errMsg.isEmpty()
+                    ? (fa ? "بررسی بروزرسانی ناموفق بود" : "Update check failed")
+                    : (fa ? "شما از آخرین نسخه استفاده می‌کنید" : "You're on the latest version"));
+            TextView hTitle = label(heroTitleTxt, 18, TEXT, Gravity.CENTER);
+            hTitle.setTypeface(uiTypeface(true));
+            updHero.addView(hTitle, matchWithTop(10));
+
+            String heroSubTxt = isCheckingNow
+                    ? (fa ? "در حال دریافت اطلاعات آخرین ریلیز از مخزن رسمی گیت‌هاب…" : "Fetching latest release metadata from GitHub…")
+                    : hasNew
+                    ? (fa ? "برای دریافت بهبودها، امکانات جدید و رفع اشکالات، آخرین نسخه را دانلود و نصب کنید." : "Download and install the latest release for new features and fixes.")
+                    : (!errMsg.isEmpty()
+                    ? errMsg
+                    : (fa ? "به‌محض انتشار نسخه جدید در گیت‌هاب، به‌صورت خودکار به شما اطلاع داده می‌شود." : "You will be notified automatically as soon as a new release is published."));
+            TextView hSub = label(heroSubTxt, 12, MUTED, Gravity.CENTER);
+            hSub.setLineSpacing(dp(3), 1f);
+            updHero.addView(hSub, matchWithTop(6));
+
+            // Version Comparison Chips Row
+            LinearLayout verStrip = row();
+            verStrip.setGravity(Gravity.CENTER);
+            verStrip.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
+
+            TextView curPill = label("v" + installedVer + " (" + installedCode + ")", 11, TEXT, Gravity.CENTER);
+            curPill.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+            curPill.setPadding(dp(11), dp(6), dp(11), dp(6));
+            curPill.setBackground(rounded(
+                    darkMode ? Color.argb(70, 15, 23, 42) : Color.WHITE,
+                    12, BORDER, 1));
+            verStrip.addView(curPill, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+            if (hasNew && info != null) {
+                TextView arrow = label("→", 15, PRIMARY, Gravity.CENTER);
+                arrow.setTypeface(uiTypeface(true));
+                arrow.setPadding(dp(8), 0, dp(8), 0);
+                verStrip.addView(arrow, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+                TextView newPill = label(info.tagName, 11, PRIMARY, Gravity.CENTER);
+                newPill.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+                newPill.setPadding(dp(11), dp(6), dp(11), dp(6));
+                newPill.setBackground(rounded(
+                        darkMode ? Color.argb(58, 16, 185, 129) : Color.argb(28, 16, 185, 129),
+                        12, Color.argb(120, 52, 211, 153), 1));
+                verStrip.addView(newPill, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            }
+            updHero.addView(verStrip, matchWithTop(14));
+
+            // Meta details (APK Size + Release Date) when update info is available
+            if (info != null && (!info.formattedSize().isEmpty() || !info.publishedDate.isEmpty())) {
+                StringBuilder metaSb = new StringBuilder();
+                if (!info.formattedSize().isEmpty()) {
+                    metaSb.append(fa ? "حجم فایل: " : "Size: ").append(info.formattedSize());
+                }
+                if (!info.publishedDate.isEmpty()) {
+                    if (metaSb.length() > 0) metaSb.append("  ·  ");
+                    metaSb.append(fa ? "تاریخ انتشار: " : "Published: ").append(info.publishedDate);
+                }
+                TextView metaTxt = label(metaSb.toString(), 11, MUTED, Gravity.CENTER);
+                updHero.addView(metaTxt, matchWithTop(8));
+            }
+
+            // Primary CTA Button
+            if (hasNew && info != null) {
+                TextView dlBtn = primaryButton(
+                        fa ? ("⬇️ دانلود نسخه جدید (" + info.tagName + ")") : ("⬇️ Download " + info.tagName),
+                        PRIMARY);
+                GradientDrawable dlGrad = new GradientDrawable(
+                        GradientDrawable.Orientation.LEFT_RIGHT,
+                        new int[]{Color.rgb(16, 185, 129), Color.rgb(14, 165, 233)});
+                dlGrad.setCornerRadius(dp(18));
+                dlBtn.setBackground(dlGrad);
+                dlBtn.setOnClickListener(v -> openProjectURL(info.bestDownloadUrl()));
+                updHero.addView(dlBtn, matchWithTop(16));
+
+                TextView relPageBtn = secondaryButton(fa ? "مشاهده صفحه انتشار در گیت‌هاب" : "View Release on GitHub");
+                relPageBtn.setOnClickListener(v -> openProjectURL(info.htmlUrl));
+                updHero.addView(relPageBtn, matchWithTop(8));
+            } else {
+                TextView chkBtn = primaryButton(
+                        isCheckingNow
+                                ? (fa ? "در حال بررسی…" : "Checking…")
+                                : (fa ? "↻ بررسی بروزرسانی جدید" : "↻ Check for Updates"),
+                        Color.rgb(59, 130, 246));
+                GradientDrawable chkGrad = new GradientDrawable(
+                        GradientDrawable.Orientation.LEFT_RIGHT,
+                        new int[]{Color.rgb(59, 130, 246), Color.rgb(99, 102, 241)});
+                chkGrad.setCornerRadius(dp(18));
+                chkBtn.setBackground(chkGrad);
+                chkBtn.setEnabled(!isCheckingNow);
+                chkBtn.setAlpha(isCheckingNow ? 0.65f : 1f);
+                chkBtn.setOnClickListener(v -> {
+                    if (appUpdates != null) appUpdates.check(true);
+                });
+                updHero.addView(chkBtn, matchWithTop(16));
+            }
+            root.addView(updHero, matchWithTop(10));
+
+            // 2. Release Notes / Changelog Card (if notes exist)
+            if (info != null && info.notes != null && !info.notes.isEmpty()) {
+                LinearLayout notesCard = card(SURFACE, 22);
+                notesCard.setOrientation(LinearLayout.VERTICAL);
+                notesCard.setPadding(dp(16), dp(16), dp(16), dp(16));
+
+                LinearLayout nHead = row();
+                nHead.setGravity(Gravity.CENTER_VERTICAL);
+                TextView nTitle = label(
+                        fa ? ("تغییرات نسخه " + info.tagName) : ("What's New in " + info.tagName),
+                        15, TEXT, Gravity.START);
+                nTitle.setTypeface(uiTypeface(true));
+                nHead.addView(nTitle, weighted());
+                if (!info.publishedDate.isEmpty()) {
+                    TextView dChip = label(info.publishedDate, 10, MUTED, Gravity.CENTER);
+                    dChip.setTextDirection(View.TEXT_DIRECTION_LTR);
+                    dChip.setTypeface(Typeface.MONOSPACE);
+                    dChip.setPadding(dp(8), dp(3), dp(8), dp(3));
+                    dChip.setBackground(rounded(SURFACE_HIGH, 999, BORDER, 1));
+                    nHead.addView(dChip);
+                }
+                notesCard.addView(nHead);
+
+                if (info.title != null && !info.title.isEmpty() && !info.title.equalsIgnoreCase(info.tagName)) {
+                    TextView rTitle = label(info.title, 13, PRIMARY, Gravity.START);
+                    rTitle.setTypeface(uiTypeface(true));
+                    notesCard.addView(rTitle, matchWithTop(6));
+                }
+
+                TextView notesBody = label(info.notes, 12, MUTED, Gravity.START);
+                notesBody.setLineSpacing(dp(4), 1f);
+                notesBody.setPadding(dp(12), dp(12), dp(12), dp(12));
+                notesBody.setBackground(rounded(SURFACE_HIGH, 14, BORDER, 1));
+                notesCard.addView(notesBody, matchWithTop(10));
+                root.addView(notesCard, matchWithTop(12));
+            }
+
+            // 3. Auto-Check Settings & GitHub Source Card
+            LinearLayout optsCard = card(SURFACE, 22);
+            optsCard.setOrientation(LinearLayout.VERTICAL);
+            optsCard.setPadding(dp(16), dp(14), dp(16), dp(14));
+
+            LinearLayout autoRow = row();
+            autoRow.setGravity(Gravity.CENTER_VERTICAL);
+            LinearLayout autoCopy = column(0);
+            TextView autoLbl = label(fa ? "بررسی خودکار هنگام باز کردن برنامه" : "Auto-check on app launch", 14, TEXT, Gravity.START);
+            autoLbl.setTypeface(uiTypeface(true));
+            autoCopy.addView(autoLbl);
+            autoCopy.addView(label(fa ? "نمایش پاپ‌آپ به‌محض انتشار نسخه جدید در گیت‌هاب" : "Show popup automatically when a new GitHub release appears",
+                    11, MUTED, Gravity.START), matchWithTop(2));
+            autoRow.addView(autoCopy, weighted());
+
+            Switch autoSw = new Switch(this);
+            autoSw.setChecked(appUpdates == null || appUpdates.isAutoCheckEnabled());
+            autoSw.setOnCheckedChangeListener((b, isChecked) -> {
+                if (appUpdates != null) appUpdates.setAutoCheckEnabled(isChecked);
+            });
+            autoRow.addView(autoSw);
+            optsCard.addView(autoRow);
+
+            View div1 = new View(this);
+            div1.setBackgroundColor(BORDER);
+            LinearLayout.LayoutParams d1Lp = matchWithTop(12);
+            d1Lp.height = dp(1);
+            optsCard.addView(div1, d1Lp);
+
+            LinearLayout srcRow = row();
+            srcRow.setGravity(Gravity.CENTER_VERTICAL);
+            srcRow.setPadding(0, dp(10), 0, dp(4));
+            srcRow.addView(new MiniSocialIconView(this, MiniSocialIconView.ICON_GITHUB, darkMode ? Color.rgb(203, 213, 225) : Color.rgb(30, 41, 59)),
+                    new LinearLayout.LayoutParams(dp(20), dp(20)));
+            LinearLayout srcCopy = column(0);
+            TextView srcName = label(fa ? "منبع رسمی انتشارها" : "Official Release Source", 13, TEXT, Gravity.START);
+            srcName.setTypeface(uiTypeface(true));
+            srcCopy.addView(srcName);
+            srcCopy.addView(label("github.com/rezakhosh78/iTamas/releases", 11, Color.rgb(56, 189, 248), Gravity.START), matchWithTop(2));
+            srcRow.addView(srcCopy, weightedWithStart(10));
+            optsCard.addView(srcRow);
+
+            LinearLayout bottomBtns = row();
+            TextView recheckBtn = secondaryButton(fa ? "↻ بررسی مجدد" : "↻ Re-check");
+            recheckBtn.setEnabled(!isCheckingNow);
+            recheckBtn.setOnClickListener(v -> {
+                if (appUpdates != null) appUpdates.check(true);
+            });
+            TextView allRelBtn = secondaryButton(fa ? "همه نسخه‌ها" : "All Releases");
+            allRelBtn.setOnClickListener(v -> openProjectURL(AppUpdatePresenter.RELEASES_WEB_URL));
+            bottomBtns.addView(recheckBtn, weightedWithEnd(5));
+            bottomBtns.addView(allRelBtn, weightedWithStart(5));
+            optsCard.addView(bottomBtns, matchWithTop(10));
+
+            root.addView(optsCard, matchWithTop(12));
         }
         if (settingsSection == 9) {
             LinearLayout heroDon = new LinearLayout(this);
@@ -4750,6 +5031,7 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        if (activeUpdateDialog != null) { try { activeUpdateDialog.dismiss(); } catch (Exception ignored) {} activeUpdateDialog = null; }
         if (appUpdates != null) appUpdates.destroy();
         if (donationManager != null) donationManager.destroy();
         handler.removeCallbacks(startupSetup);
@@ -4772,6 +5054,126 @@ public final class MainActivity extends Activity {
                        : "💚 Thank you so much for supporting iTamas!",
                     Toast.LENGTH_LONG).show();
         }
+    }
+
+
+    private AlertDialog activeUpdateDialog;
+
+    private void showAppUpdatePopup(AppUpdatePresenter.ReleaseInfo info) {
+        if (info == null || !info.updateAvailable || isFinishing() || isDestroyed()) return;
+        if (activeUpdateDialog != null && activeUpdateDialog.isShowing()) return;
+        boolean fa = AppLocalization.isPersian();
+
+        LinearLayout sheet = new LinearLayout(this);
+        sheet.setOrientation(LinearLayout.VERTICAL);
+        sheet.setGravity(Gravity.CENTER_HORIZONTAL);
+        sheet.setPadding(dp(20), dp(22), dp(20), dp(18));
+        sheet.setLayoutDirection(fa ? View.LAYOUT_DIRECTION_RTL : View.LAYOUT_DIRECTION_LTR);
+        GradientDrawable bg = new GradientDrawable(
+                GradientDrawable.Orientation.TL_BR,
+                darkMode ? new int[]{Color.rgb(14, 34, 46), Color.rgb(15, 23, 42)}
+                         : new int[]{Color.rgb(240, 253, 244), Color.WHITE});
+        bg.setCornerRadius(dp(26));
+        bg.setStroke(dp(1), Color.argb(darkMode ? 120 : 95, 16, 185, 129));
+        sheet.setBackground(bg);
+
+        FrameLayout halo = new FrameLayout(this);
+        GradientDrawable hBg = new GradientDrawable();
+        hBg.setShape(GradientDrawable.OVAL);
+        hBg.setColor(Color.argb(darkMode ? 48 : 28, 16, 185, 129));
+        halo.setBackground(hBg);
+        halo.setPadding(dp(8), dp(8), dp(8), dp(8));
+        halo.addView(new SettingsCategoryIcon(this, 8, PRIMARY),
+                new FrameLayout.LayoutParams(dp(50), dp(50), Gravity.CENTER));
+        sheet.addView(halo, new LinearLayout.LayoutParams(dp(66), dp(66)));
+
+        TextView badge = label(fa ? "نسخه جدید iTamas منتشر شد!" : "NEW VERSION AVAILABLE", 10, PRIMARY, Gravity.CENTER);
+        badge.setTypeface(uiTypeface(true));
+        badge.setPadding(dp(12), dp(4), dp(12), dp(4));
+        badge.setBackground(rounded(Color.argb(darkMode ? 52 : 24, 16, 185, 129), 999, Color.argb(95, 52, 211, 153), 1));
+        LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        bLp.topMargin = dp(12);
+        sheet.addView(badge, bLp);
+
+        TextView title = label(
+                fa ? ("آپدیت " + info.tagName + " آماده نصب است") : ("Update " + info.tagName + " is ready"),
+                17, TEXT, Gravity.CENTER);
+        title.setTypeface(uiTypeface(true));
+        sheet.addView(title, matchWithTop(8));
+
+        // Version arrow strip
+        LinearLayout verRow = row();
+        verRow.setGravity(Gravity.CENTER);
+        verRow.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
+        TextView oldV = label("v" + AppUpdatePresenter.currentVersionName(this), 11, MUTED, Gravity.CENTER);
+        oldV.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        oldV.setPadding(dp(9), dp(4), dp(9), dp(4));
+        oldV.setBackground(rounded(SURFACE_HIGH, 10, BORDER, 1));
+        TextView arr = label("→", 14, PRIMARY, Gravity.CENTER);
+        arr.setPadding(dp(8), 0, dp(8), 0);
+        TextView newV = label(info.tagName, 11, PRIMARY, Gravity.CENTER);
+        newV.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        newV.setPadding(dp(9), dp(4), dp(9), dp(4));
+        newV.setBackground(rounded(Color.argb(darkMode ? 52 : 24, 16, 185, 129), 10, Color.argb(110, 52, 211, 153), 1));
+        verRow.addView(oldV, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        verRow.addView(arr, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        verRow.addView(newV, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        sheet.addView(verRow, matchWithTop(10));
+
+        if (!info.formattedSize().isEmpty()) {
+            sheet.addView(label((fa ? "حجم فایل نصبی: " : "APK size: ") + info.formattedSize(), 11, MUTED, Gravity.CENTER), matchWithTop(6));
+        }
+
+        if (info.notes != null && !info.notes.isEmpty()) {
+            ScrollView notesScroll = new ScrollView(this);
+            notesScroll.setVerticalScrollBarEnabled(true);
+            TextView notesTxt = label(info.notes, 12, MUTED, Gravity.START);
+            notesTxt.setLineSpacing(dp(3), 1f);
+            notesTxt.setPadding(dp(12), dp(10), dp(12), dp(10));
+            notesScroll.addView(notesTxt);
+            notesScroll.setBackground(rounded(SURFACE_HIGH, 14, BORDER, 1));
+            LinearLayout.LayoutParams nsLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(130));
+            nsLp.topMargin = dp(12);
+            sheet.addView(notesScroll, nsLp);
+        }
+
+        AlertDialog dialog = new AlertDialog.Builder(this).setView(sheet).create();
+        if (dialog.getWindow() != null) dialog.getWindow().setBackgroundDrawableResource(android.R.color.transparent);
+
+        TextView dlBtn = primaryButton(fa ? "⬇️ دانلود نسخه جدید" : "⬇️ Download Update", PRIMARY);
+        GradientDrawable dlGrad = new GradientDrawable(
+                GradientDrawable.Orientation.LEFT_RIGHT,
+                new int[]{Color.rgb(16, 185, 129), Color.rgb(14, 165, 233)});
+        dlGrad.setCornerRadius(dp(16));
+        dlBtn.setBackground(dlGrad);
+        dlBtn.setOnClickListener(v -> {
+            dialog.dismiss();
+            openProjectURL(info.bestDownloadUrl());
+        });
+        sheet.addView(dlBtn, matchWithTop(16));
+
+        LinearLayout subBtns = row();
+        TextView detailsBtn = secondaryButton(fa ? "جزئیات در بروزرسانی" : "Update Page");
+        detailsBtn.setOnClickListener(v -> {
+            dialog.dismiss();
+            settingsSection = 8;
+            showPage(Page.SETTINGS);
+        });
+        TextView laterBtn = secondaryButton(fa ? "فعلاً نه" : "Later");
+        laterBtn.setOnClickListener(v -> {
+            if (appUpdates != null) appUpdates.markDismissedForNow(info.tagName);
+            dialog.dismiss();
+        });
+        subBtns.addView(detailsBtn, weightedWithEnd(5));
+        subBtns.addView(laterBtn, weightedWithStart(5));
+        sheet.addView(subBtns, matchWithTop(8));
+
+        dialog.setOnDismissListener(d -> {
+            if (activeUpdateDialog == dialog) activeUpdateDialog = null;
+        });
+        applyPersianTypeface(sheet);
+        activeUpdateDialog = dialog;
+        dialog.show();
     }
 
     /** Crisp transparent-background vector Telegram & GitHub icons for Settings footer and cards. */

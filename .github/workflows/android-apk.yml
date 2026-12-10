@@ -2,6 +2,27 @@ name: Build Signed Release APK (Free Edition)
 
 on:
   workflow_dispatch:
+    inputs:
+      tag_name:
+        description: 'شماره تگ ریلیز (مثلاً v1.1.3)'
+        required: true
+        default: 'v1.1.3'
+        type: string
+      release_name:
+        description: 'نام ریلیز (Release Name)'
+        required: true
+        default: 'iTamas v1.1.3'
+        type: string
+      apk_name:
+        description: 'نام فایل خروجی APK (مثلاً iTamas-Android-v1.1.3.apk)'
+        required: true
+        default: 'iTamas-Android-Free.apk'
+        type: string
+      publish_release:
+        description: 'ساخت یا بروزرسانی خودکار GitHub Release با این تگ و پیوست APK؟'
+        required: false
+        default: true
+        type: boolean
   push:
     tags:
       - 'v*'
@@ -17,11 +38,66 @@ concurrency:
 
 jobs:
   build-android:
-    name: Build Signed & Obfuscated Release APK
+    name: Build Signed Release APK
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    outputs:
+      tag_name: ${{ steps.meta.outputs.tag_name }}
+      release_name: ${{ steps.meta.outputs.release_name }}
+      apk_name: ${{ steps.meta.outputs.apk_name }}
+      should_publish: ${{ steps.meta.outputs.should_publish }}
 
     steps:
+      - name: Resolve Build & Release Metadata
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          IN_TAG: ${{ inputs.tag_name }}
+          IN_RELEASE: ${{ inputs.release_name }}
+          IN_APK: ${{ inputs.apk_name }}
+          IN_PUBLISH: ${{ inputs.publish_release }}
+          REL_TAG: ${{ github.event.release.tag_name }}
+          REL_NAME: ${{ github.event.release.name }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            TAG="$IN_TAG"
+            RNAME="${IN_RELEASE:-iTamas $TAG}"
+            RAW_APK="${IN_APK:-iTamas-Android-Free.apk}"
+            SHOULD_PUB="${IN_PUBLISH:-true}"
+          elif [ "$EVENT_NAME" = "release" ]; then
+            TAG="$REL_TAG"
+            RNAME="${REL_NAME:-iTamas $TAG}"
+            RAW_APK="iTamas-Android-Free.apk"
+            SHOULD_PUB="true"
+          else
+            TAG="$REF_NAME"
+            RNAME="iTamas $TAG"
+            RAW_APK="iTamas-Android-Free.apk"
+            SHOULD_PUB="false"
+          fi
+
+          # Sanitize APK filename and guarantee .apk suffix
+          CLEAN_APK="$(basename "$RAW_APK" | tr ' ' '-' | tr -cd 'A-Za-z0-9._-')"
+          if [ -z "$CLEAN_APK" ]; then
+            CLEAN_APK="iTamas-Android-Free.apk"
+          fi
+          case "$CLEAN_APK" in
+            *.apk) ;;
+            *) CLEAN_APK="${CLEAN_APK}.apk" ;;
+          esac
+
+          echo "tag_name=$TAG" >> "$GITHUB_OUTPUT"
+          echo "release_name=$RNAME" >> "$GITHUB_OUTPUT"
+          echo "apk_name=$CLEAN_APK" >> "$GITHUB_OUTPUT"
+          echo "should_publish=$SHOULD_PUB" >> "$GITHUB_OUTPUT"
+
+          echo "Tag:          $TAG"
+          echo "Release Name: $RNAME"
+          echo "APK File:     $CLEAN_APK"
+          echo "Publish Rel:  $SHOULD_PUB"
+
       - name: Checkout source
         uses: actions/checkout@v4
 
@@ -54,7 +130,7 @@ jobs:
       - name: Grant gradlew permission
         run: chmod +x Android/gradlew
 
-      - name: Build Hardened Signed Release APK
+      - name: Build Signed Release APK
         working-directory: Android
         env:
           ITAMAS_KEYSTORE_PASSWORD: ${{ secrets.ITAMAS_KEYSTORE_PASSWORD }}
@@ -63,6 +139,8 @@ jobs:
         run: ./gradlew :app:assembleRelease --no-daemon
 
       - name: Verify APK Signature & Rename Output
+        env:
+          OUT_APK_NAME: ${{ steps.meta.outputs.apk_name }}
         run: |
           set -euo pipefail
           APK_SRC="Android/app/build/outputs/apk/release/app-release.apk"
@@ -73,11 +151,11 @@ jobs:
           fi
           APKSIGNER="$(find "${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)"
           if [ -n "$APKSIGNER" ]; then
-            "$APKSIGNER" verify --verbose "$APK_SRC"
+            "$APKSIGNER" verify --verbose --print-certs "$APK_SRC"
           fi
           mkdir -p "$RUNNER_TEMP/apk"
-          cp "$APK_SRC" "$RUNNER_TEMP/apk/iTamas-Android-Free.apk"
-          ls -lh "$RUNNER_TEMP/apk/iTamas-Android-Free.apk"
+          cp "$APK_SRC" "$RUNNER_TEMP/apk/$OUT_APK_NAME"
+          ls -lh "$RUNNER_TEMP/apk/$OUT_APK_NAME"
 
       - name: Clean up temporary keystore
         if: always()
@@ -86,14 +164,14 @@ jobs:
       - name: Upload Signed Release APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: iTamas-Android-Free-${{ github.sha }}
-          path: ${{ runner.temp }}/apk/iTamas-Android-Free.apk
+          name: iTamas-Android-APK-${{ github.run_id }}
+          path: ${{ runner.temp }}/apk/${{ steps.meta.outputs.apk_name }}
           if-no-files-found: error
           retention-days: 14
 
   attach-to-release:
-    name: Attach Signed APK to GitHub Release
-    if: github.event_name == 'release'
+    name: Create or Update GitHub Release with APK
+    if: needs.build-android.outputs.should_publish == 'true' && needs.build-android.outputs.tag_name != ''
     needs: build-android
     runs-on: ubuntu-latest
     permissions:
@@ -103,11 +181,30 @@ jobs:
       - name: Download Signed APK artifact
         uses: actions/download-artifact@v4
         with:
-          name: iTamas-Android-Free-${{ github.sha }}
+          name: iTamas-Android-APK-${{ github.run_id }}
           path: release-assets
 
-      - name: Attach APK to GitHub Release
+      - name: Publish or Attach APK to GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
-        run: gh release upload "$RELEASE_TAG" release-assets/iTamas-Android-Free.apk --clobber
+          RELEASE_TAG: ${{ needs.build-android.outputs.tag_name }}
+          RELEASE_NAME: ${{ needs.build-android.outputs.release_name }}
+          APK_NAME: ${{ needs.build-android.outputs.apk_name }}
+          TARGET_SHA: ${{ github.sha }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          ASSET_PATH="release-assets/$APK_NAME"
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            echo "Release $RELEASE_TAG already exists — uploading $APK_NAME..."
+            gh release upload "$RELEASE_TAG" "$ASSET_PATH" --clobber
+            if [ -n "$RELEASE_NAME" ] && [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+              gh release edit "$RELEASE_TAG" --title "$RELEASE_NAME"
+            fi
+          else
+            echo "Creating new release $RELEASE_TAG ($RELEASE_NAME)..."
+            gh release create "$RELEASE_TAG" "$ASSET_PATH" \
+              --title "$RELEASE_NAME" \
+              --target "$TARGET_SHA" \
+              --generate-notes
+          fi
