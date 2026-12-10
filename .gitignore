@@ -1,0 +1,7 @@
+*.apk
+*.ipa
+*.keystore
+*.jks
+keystore.properties
+.DS_Store
+Thumbs.db

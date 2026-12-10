@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="320" height="56" viewBox="0 0 320 56" role="img" aria-label="حمایت مالی از iTamas با درگاه تتراپی">
+  <defs>
+    <linearGradient id="tpBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#e11d48"/>
+      <stop offset="55%" stop-color="#f43f5e"/>
+      <stop offset="100%" stop-color="#f97316"/>
+    </linearGradient>
+  </defs>
+  <rect x="1" y="1" width="318" height="54" rx="14" fill="url(#tpBg)"/>
+  <rect x="12" y="9" width="38" height="38" rx="10" fill="rgba(255,255,255,0.2)"/>
+  <!-- Heart Icon -->
+  <path d="M31 37.5c-6.2-4.6-9.5-8.1-9.5-11.6 0-2.9 2.2-5 5-5 1.9 0 3.5 1 4.5 2.5 1-1.5 2.6-2.5 4.5-2.5 2.8 0 5 2.1 5 5 0 3.5-3.3 7-9.5 11.6z" fill="#ffffff"/>
+  <text x="64" y="23" fill="#ffe4e6" font-family="Tahoma, Segoe UI, Arial, sans-serif" font-size="11" font-weight="600">کمک داوطلبانه با هر مبلغ دلخواه (درگاه تتراپی)</text>
+  <text x="64" y="42" fill="#ffffff" font-family="Tahoma, Segoe UI, Arial, sans-serif" font-size="15.5" font-weight="800">حمایت مالی از توسعه رایگان iTamas</text>
+</svg>
