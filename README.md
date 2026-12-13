@@ -120,7 +120,7 @@
   </a>
   &nbsp;&nbsp;
   <a href="https://sibapp.com/applications/itamas" target="_blank">
-    <img src="./assets/sibapp-badge.png" alt="دریافت از سیب‌اپ" height="46" />
+    <img src="./assets/sibapp-badge.jpeg" alt="دریافت از سیب‌اپ" height="46" />
   </a>
 </p>
 
