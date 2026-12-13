@@ -15,6 +15,10 @@
 <a href="https://app.appleapps.ir/id/2611516/" target="_blank">
   <img src="./assets/AppleApps-Download-Badge-01.svg" alt="دریافت نسخه iOS از اپل اپس" height="46" />
 </a>
+&nbsp;&nbsp;
+<a href="https://sibapp.com/applications/itamas" target="_blank">
+  <img src="./assets/sibapp-badge.svg" alt="دریافت نسخه iOS از سیب‌اپ" height="46" />
+</a>
 
 <br/><br/>
 
@@ -108,17 +112,22 @@
 
 برای نصب iTamas روی آیفون، دو روش ساده در اختیار دارید:
 
-### روش اول (پیشنهادی و بدون نیاز به کامپیوتر): دریافت از اپل اپس استور
+### روش اول (پیشنهادی و بدون نیاز به کامپیوتر): دریافت از اپل اپس استور یا سیب‌اپ
 
 <p align="right">
   <a href="https://app.appleapps.ir/id/2611516/" target="_blank">
     <img src="./assets/AppleApps-Download-Badge-01.svg" alt="دریافت از اپل اپس استور" height="46" />
   </a>
+  &nbsp;&nbsp;
+  <a href="https://sibapp.com/applications/itamas" target="_blank">
+    <img src="./assets/sibapp-badge.svg" alt="دریافت از سیب‌اپ" height="46" />
+  </a>
 </p>
 
-1. با مرورگر `Safari` روی آیفون خود وارد لینک مستقیم برنامه در **اپل اپس استور** شوید:  
-   👉 [**https://app.appleapps.ir/id/2611516/**](https://app.appleapps.ir/id/2611516/)
-2. اگر اپ‌استور `AppleApps` روی آیفون شما نصب است، دکمه **نصب / دریافت** را لمس کنید تا iTamas مستقیم روی آیفون نصب و امضا شود (نیازی به کامپیوتر و تمدید هفتگی ندارد).
+1. با مرورگر `Safari` روی آیفون خود وارد یکی از لینک‌های مستقیم زیر شوید:
+   * 🍎 **اپل اپس استور:** [**https://app.appleapps.ir/id/2611516/**](https://app.appleapps.ir/id/2611516/)
+   * 🍏 **سیب‌اپ (SibApp):** [**https://sibapp.com/applications/itamas**](https://sibapp.com/applications/itamas)
+2. دکمه **نصب / دریافت** را لمس کنید تا iTamas مستقیم روی آیفون نصب و امضا شود (نیازی به کامپیوتر و تمدید هفتگی ندارد).
 3. پس از پایان نصب، برنامه را باز کرده و دسترسی‌های `Bluetooth` و `Notifications` را اجازه دهید.
 
 ---
@@ -159,7 +168,7 @@
 
    </div>
 
-> ⚠️ **نکته درباره اپل‌آیدی رایگان:** در روش `Sideloadly` با اپل‌آیدی عادی، اپل هر **۷ روز** یک‌بار نیاز به امضای مجدد دارد (اگر گزینه `Auto Refresh` در `Sideloadly` روشن باشد و آیفون و کامپیوتر به یک `Wi-Fi` وصل باشند، این تمدید به‌صورت خودکار انجام می‌شود). برای نصب بدون نیاز به تمدید ۷ روزه، از **روش اول (اپل اپس استور)** استفاده کنید.
+> ⚠️ **نکته درباره اپل‌آیدی رایگان:** در روش `Sideloadly` با اپل‌آیدی عادی، اپل هر **۷ روز** یک‌بار نیاز به امضای مجدد دارد (اگر گزینه `Auto Refresh` در `Sideloadly` روشن باشد و آیفون و کامپیوتر به یک `Wi-Fi` وصل باشند، این تمدید به‌صورت خودکار انجام می‌شود). برای نصب بدون نیاز به تمدید ۷ روزه، از **روش اول (اپل اپس استور یا سیب‌اپ)** استفاده کنید.
 
 ---
 
@@ -259,6 +268,7 @@
 * 🌍 **وب‌سایت رسمی و آموزش‌های ویدیویی:** <https://itamas.ir>
 * ❤️ **حمایت مالی (مبلغ دلخواه):** <https://itamas.ir/donate.php>
 * 🍎 **دریافت نسخه آیفون از اپل اپس استور:** <https://app.appleapps.ir/id/2611516/>
+* 🍏 **دریافت نسخه آیفون از سیب‌اپ (SibApp):** <https://sibapp.com/applications/itamas>
 * 🚀 **صفحه انتشارها (`Releases`):** <https://github.com/rezakhosh78/iTamas/releases>
 * ✈️ **کانال رسمی تلگرام:** [@pingplas_channel](https://t.me/pingplas_channel)
 
