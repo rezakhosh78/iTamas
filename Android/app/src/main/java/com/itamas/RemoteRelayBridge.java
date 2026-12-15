@@ -193,6 +193,38 @@ public final class RemoteRelayBridge {
         }
     }
 
+    public static void replayLiveCallsToRemote(Context context) {
+        try {
+            Context app = context.getApplicationContext();
+            RemoteRelayClient relay = RemoteRelayClient.get(app);
+            if (!relay.isPartnerOnline()) return;
+            for (String callId : CallRepository.callIDs()) {
+                int st = CallRepository.state(callId);
+                String wireState = null;
+                String direction = "incoming";
+                if (st == android.telecom.Call.STATE_RINGING) {
+                    wireState = "incoming";
+                    direction = "incoming";
+                } else if (st == android.telecom.Call.STATE_DIALING || st == android.telecom.Call.STATE_CONNECTING) {
+                    wireState = "dialing";
+                    direction = "outgoing";
+                } else if (st == android.telecom.Call.STATE_ACTIVE || st == android.telecom.Call.STATE_HOLDING) {
+                    wireState = "active";
+                    direction = CallRepository.isOutgoing(callId) ? "outgoing" : "incoming";
+                }
+                if (wireState != null) {
+                    JSONObject callBody = new JSONObject()
+                            .put("direction", direction)
+                            .put("state", wireState)
+                            .put("number", CallRepository.number(callId))
+                            .put("slot_index", CallRepository.slotIndex(app, callId));
+                    relay.publishEvent("call_state", callId, 1, callBody);
+                    BridgeLog.info("remote_relay_replayed_live_call call_id=" + callId + " state=" + wireState);
+                }
+            }
+        } catch (Exception ignored) { }
+    }
+
     public static void onCallEnded(Context context, String callId) {
         if (callId != null && (callId.equals(activeCallId) || activeCallId.isEmpty() || "remote-call".equals(activeCallId))) {
             stopMedia(context);

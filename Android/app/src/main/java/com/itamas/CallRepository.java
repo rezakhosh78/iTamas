@@ -153,6 +153,12 @@ public final class CallRepository {
         return call == null ? -1 : call.getState();
     }
 
+    public static boolean isOutgoing(String callId) {
+        Call call = CALLS.get(callId);
+        Call.Details details = call == null ? null : call.getDetails();
+        return details != null && details.getCallDirection() == Call.Details.DIRECTION_OUTGOING;
+    }
+
     /** Privacy-safe Telecom state for feedback diagnostics; never includes numbers or IDs. */
     public static String diagnosticState() {
         for (Call call : CALLS.values()) {

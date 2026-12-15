@@ -87,7 +87,9 @@ final class RemoteRelayAudioEngine {
         }
         guard granted, desiredActive else { return }
 
-        if !managedByCallKit {
+        // Always configure & activate playAndRecord/voiceChat when CallKit audio is not active yet,
+        // so both incoming & outgoing Remote calls always have active mic + earpiece/speaker audio.
+        if !managedByCallKit || !callKitAudioActive {
             let session = AVAudioSession.sharedInstance()
             try? session.setCategory(.playAndRecord, mode: .voiceChat, options: [.allowBluetoothHFP])
             try? session.setPreferredSampleRate(48_000)
@@ -95,8 +97,12 @@ final class RemoteRelayAudioEngine {
             try? session.setActive(true)
             appOwnedAudioSession = true
         }
-        if callKitAudioActive || appOwnedAudioSession {
-            startEngineIfNeeded()
+        startEngineIfNeeded()
+        // Re-verify engine startup after 350ms in case AVAudioSession route settled asynchronously.
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(350))
+            guard let self, self.desiredActive, !self.running else { return }
+            self.startEngineIfNeeded()
         }
     }
 
@@ -297,6 +303,8 @@ final class RemoteRelayController: ObservableObject {
     private static let roomIDKey = "itamas.remote_relay.room_id"
     private static let secretKey = "itamas.remote_relay.secret"
     private static let authTokenKey = "itamas.remote_relay.auth_token"
+    private static let barkEnabledKey = "itamas.remote_relay.bark_enabled"
+    private static let barkURLKey = "itamas.remote_relay.bark_url"
     private static let audioMagic: UInt8 = 0xA1
     private static let audioDirUplink: UInt8 = 0x02
 
@@ -314,6 +322,12 @@ final class RemoteRelayController: ObservableObject {
     }
     @Published var authToken: String {
         didSet { UserDefaults.standard.set(authToken, forKey: Self.authTokenKey) }
+    }
+    @Published var barkEnabled: Bool {
+        didSet { UserDefaults.standard.set(barkEnabled, forKey: Self.barkEnabledKey) }
+    }
+    @Published var barkURL: String {
+        didSet { UserDefaults.standard.set(barkURL, forKey: Self.barkURLKey) }
     }
 
     @Published private(set) var isConnected = false
@@ -386,6 +400,8 @@ final class RemoteRelayController: ObservableObject {
         roomID = d.string(forKey: Self.roomIDKey) ?? ""
         secret = d.string(forKey: Self.secretKey) ?? ""
         authToken = d.string(forKey: Self.authTokenKey) ?? ""
+        barkEnabled = d.object(forKey: Self.barkEnabledKey) as? Bool ?? true
+        barkURL = d.string(forKey: Self.barkURLKey) ?? ""
         audioEngine.onCapturedPCM = { [weak self] pcm in
             self?.sendAudioPCM(pcm)
         }
@@ -485,18 +501,45 @@ final class RemoteRelayController: ObservableObject {
         if wasConnected { onConnectionChanged?() }
     }
 
-    func applyConfig(enabled: Bool, url: String, room: String, secret: String, token: String) {
+    func applyConfig(enabled: Bool, url: String, room: String, secret: String, token: String, barkOn: Bool? = nil, bark: String? = nil) {
         var cleanURL = url.trimmingCharacters(in: .whitespacesAndNewlines)
         while cleanURL.hasSuffix("/") { cleanURL.removeLast() }
         self.serverURL = cleanURL
         self.roomID = room.trimmingCharacters(in: .whitespacesAndNewlines)
         self.secret = secret.trimmingCharacters(in: .whitespacesAndNewlines)
         self.authToken = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let barkOn {
+            self.barkEnabled = barkOn
+        }
+        if let bark {
+            var cleanBark = bark.trimmingCharacters(in: .whitespacesAndNewlines)
+            while cleanBark.hasSuffix("/") { cleanBark.removeLast() }
+            if !cleanBark.isEmpty && !cleanBark.hasPrefix("http://") && !cleanBark.hasPrefix("https://") {
+                cleanBark = "https://api.day.app/" + cleanBark
+            }
+            self.barkURL = cleanBark
+        }
         self.enabled = enabled
         if enabled && !cleanURL.isEmpty {
             restart()
         } else {
             stop()
+        }
+    }
+
+    func syncBarkConfigToServer() {
+        guard isConnected, let socket = socketTask else { return }
+        var cleaned = barkURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        while cleaned.hasSuffix("/") { cleaned.removeLast() }
+        let payload: [String: Any] = [
+            "relay_config": [
+                "bark_enabled": barkEnabled && !cleaned.isEmpty,
+                "bark_url": cleaned
+            ]
+        ]
+        if let data = try? JSONSerialization.data(withJSONObject: payload),
+           let str = String(data: data, encoding: .utf8) {
+            socket.send(.string(str)) { _ in }
         }
     }
 
@@ -645,6 +688,7 @@ final class RemoteRelayController: ObservableObject {
                     guard let self, let task, self.socketTask === task, openedTask === task else { return }
                     self.isConnected = true
                     self.lastError = nil
+                    self.syncBarkConfigToServer()
                     self.onConnectionChanged?()
                     await AgentVerboseTraceRecorder.shared.recordEvent(
                         source: "ios", category: "remote_relay", phase: "connected",

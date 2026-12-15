@@ -187,8 +187,9 @@ struct RootView: View {
 
             if let call = presentedCall {
                 ActiveCallView(call: call)
+                    .id(call.id)
                     .zIndex(1)
-                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.98)))
+                    .transition(.opacity)
             }
         }
         .background(PhoneBackdrop())
@@ -212,7 +213,7 @@ struct RootView: View {
         .onChange(of: model.callLifecycleSnapshot.state.representsCall) { inCall in
             if inCall { callbackSIMRequest = nil }
         }
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: model.inAppPresentedCall?.id)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: presentedCall != nil)
         .preferredColorScheme(settings.appearance.colorScheme)
         .safeAreaInset(edge: .top, spacing: 0) {
             if let reminder = model.otherDeviceCallReminders.first {

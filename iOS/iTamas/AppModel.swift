@@ -2054,6 +2054,9 @@ final class AppModel: ObservableObject {
         }
         remoteRelay.onConnectionChanged = { [weak self] in
             guard let self else { return }
+            if self.remoteRelay.isReadyForCommands {
+                Task { await self.remoteRelay.refreshDeviceInformation() }
+            }
             self.notifyObjectWillChangeOnMain()
             self.publishWidgetSnapshot()
             self.refreshVoBLELiveActivity(force: true, allowGraceBypass: true)
@@ -6067,10 +6070,11 @@ extension AppModel {
     }
 
     private func handleRemoteRelayCallState(_ event: RemoteRelayCallEvent) {
-        // Dual VoBLE + Remote priority: when Bluetooth is actively connected and we are NOT already
-        // in an active Remote call, let Bluetooth handle the call so iPhone never double-rings.
-        // The moment Bluetooth drops, Remote Server takes over seamlessly.
-        if boundBluetoothReady && !BridgeUserConnection.paused && !remoteRelay.hasActiveCall {
+        // Dual VoBLE + Remote priority: ONLY skip Remote call events when Bluetooth is ALREADY
+        // authenticated & ready (.ready) right now. During a cold launch (e.g. tapping a Bark wake
+        // notification), BLE takes several seconds to reconnect so Remote MUST handle the ringing call immediately!
+        let bleActuallyReadyNow = voble.state == .ready && !BridgeUserConnection.paused
+        if bleActuallyReadyNow && !remoteRelay.hasActiveCall {
             return
         }
         if boundBluetoothReady && (currentCallTransport == .bluetooth || deviceCalls.active != nil) {
@@ -6154,8 +6158,10 @@ extension AppModel {
             ))
             remoteCall = record
             callPresentationSurface = .app
+            IncomingCallPresentationRequest.markPending()
             let callerName = contacts.displayName(for: record.number)
             callKit.synchronize(call: record, previous: nil, callerName: callerName)
+            presentManagedCallAfterForegroundTransition()
             notifyObjectWillChangeOnMain()
             return
         }
@@ -6195,6 +6201,14 @@ extension AppModel {
             callPresentationSurface = .app
             callKit.synchronize(call: record, previous: nil, callerName: contacts.displayName(for: record.number))
             notifyObjectWillChangeOnMain()
+            if dir == "outgoing" {
+                Task {
+                    await remoteRelay.ensureRemoteAudioStarted(
+                        managedByCallKit: callKit.managesCurrentCall,
+                        callKitAudioActive: callKit.audioSessionIsActive
+                    )
+                }
+            }
             return
         }
 

@@ -48,3 +48,7 @@ http://YOUR_SERVER_IP:8787/health
 3. دکمه **کپی اطلاعات اتصال** را بزنید و در نسخه **آیفون** (مسیر **تنظیمات ← سرور ارتباط از راه دور**) روی **جای‌گذاری از اندروید (Paste)** بزنید و اتصال را فعال کنید.
 
 </div>
+
+## Offline Wake Alerts (Bark)
+
+Set `BARK_URL=https://api.day.app/YOUR_BARK_KEY` (or toggle and configure Bark directly inside the iOS app under **Settings → Remote Server**) to receive instant push alerts when iTamas was swiped closed from Recent Apps.

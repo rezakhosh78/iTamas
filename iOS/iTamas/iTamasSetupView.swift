@@ -3170,6 +3170,8 @@ struct RemoteRelaySettingsView: View {
     @State private var roomDraft: String
     @State private var secretDraft: String
     @State private var tokenDraft: String
+    @State private var barkEnabledDraft: Bool
+    @State private var barkDraft: String
     @State private var statusBanner: String?
     @State private var testing = false
     @State private var showingQRScanner = false
@@ -3181,6 +3183,8 @@ struct RemoteRelaySettingsView: View {
         _roomDraft = State(initialValue: relay.roomID)
         _secretDraft = State(initialValue: relay.secret)
         _tokenDraft = State(initialValue: relay.authToken)
+        _barkEnabledDraft = State(initialValue: relay.barkEnabled)
+        _barkDraft = State(initialValue: relay.barkURL)
     }
 
     var body: some View {
@@ -3259,14 +3263,31 @@ struct RemoteRelaySettingsView: View {
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .environment(\.layoutDirection, .leftToRight)
+
+                Toggle(dashboardText("Bark Offline Wake Alerts", "هشدار بیدارباش آفلاین Bark"), isOn: $barkEnabledDraft)
+                    .onChange(of: barkEnabledDraft) { newVal in
+                        relay.barkEnabled = newVal
+                        relay.syncBarkConfigToServer()
+                    }
+                if barkEnabledDraft {
+                    TextField(dashboardText("Bark URL or Key (e.g. https://api.day.app/KEY)", "لینک یا کلید Bark (مثلاً https://api.day.app/KEY)"), text: $barkDraft)
+                        .keyboardType(.URL)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .environment(\.layoutDirection, .leftToRight)
+                }
+
                 Button {
                     relay.applyConfig(
                         enabled: enabledDraft,
                         url: urlDraft,
                         room: roomDraft,
                         secret: secretDraft,
-                        token: tokenDraft
+                        token: tokenDraft,
+                        barkOn: barkEnabledDraft,
+                        bark: barkDraft
                     )
+                    barkDraft = relay.barkURL
                     statusBanner = enabledDraft
                         ? dashboardText("Saved. Connecting to remote server…", "ذخیره شد. در حال اتصال به سرور…")
                         : dashboardText("Remote server disabled.", "سرور از راه دور غیرفعال شد.")

@@ -644,6 +644,8 @@ public final class RemoteRelayClient {
                         if (h != null) {
                             commandQueue.execute(() -> {
                                 try {
+                                    // Replay any currently ringing/active call first so cold-launched iPhone shows the call immediately!
+                                    RemoteRelayBridge.replayLiveCallsToRemote(app);
                                     JSONObject info = h.handleRemoteCommand("device_info", "", 0, new JSONObject());
                                     if (info != null && info.optBoolean("ok", false)) {
                                         publishEvent("metrics_update", "", 0, new JSONObject(info.optString("detail", "{}")));

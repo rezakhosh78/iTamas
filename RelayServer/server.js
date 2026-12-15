@@ -16,12 +16,19 @@
 'use strict';
 
 const http = require('http');
+const https = require('https');
 const crypto = require('crypto');
 const { URL } = require('url');
 
 const PORT = parseInt(process.env.PORT || '8787', 10);
 const HOST = process.env.HOST || '0.0.0.0';
 const AUTH_TOKEN = (process.env.AUTH_TOKEN || '').trim();
+const BARK_URL = (process.env.BARK_URL || '').trim(); // e.g. https://api.day.app/YOUR_KEY
+const OFFLINE_ALERT_COOLDOWN_MS = 10_000;
+const PENDING_CALL_TTL_MS = 45_000;
+const lastOfflineAlertByRoom = new Map();
+const roomBarkConfig = new Map(); // roomId -> { enabled: boolean, url: string }
+const pendingRoomEvents = new Map(); // roomId -> { text: string, expiresAt: number }
 
 const MAX_FRAME_BYTES = 2 * 1024 * 1024; // 2 MB safety cap
 const PING_INTERVAL_MS = 20_000;
@@ -150,7 +157,89 @@ function notifyPresence(roomId) {
     ts: Date.now(),
   });
   if (androidOnline) room.android.sendText(msg);
-  if (iosOnline) room.ios.sendText(msg);
+  if (iosOnline) {
+    room.ios.sendText(msg);
+    const pending = pendingRoomEvents.get(roomId);
+    if (pending) {
+      pendingRoomEvents.delete(roomId);
+      if (Date.now() < pending.expiresAt) {
+        room.ios.sendText(pending.text);
+      }
+    }
+  }
+}
+
+function sendHttpsPost(targetUrl, headers, bodyStr) {
+  try {
+    const parsed = new URL(targetUrl);
+    const mod = parsed.protocol === 'https:' ? https : http;
+    const req = mod.request(
+      {
+        hostname: parsed.hostname,
+        port: parsed.port || (parsed.protocol === 'https:' ? 443 : 80),
+        path: parsed.pathname + parsed.search,
+        method: 'POST',
+        headers: Object.assign({ 'Content-Length': Buffer.byteLength(bodyStr) }, headers),
+        timeout: 6000,
+      },
+      (res) => { res.resume(); }
+    );
+    req.on('error', () => {});
+    req.write(bodyStr);
+    req.end();
+  } catch (_) {}
+}
+
+function notifyIosOfflineWake(roomId, rawText) {
+  let hint = '';
+  try {
+    const obj = JSON.parse(rawText);
+    if (obj && typeof obj.wake_hint === 'string') hint = obj.wake_hint;
+  } catch (_) {}
+  if (!hint) return; // Only alert/cache on real call/SMS events, never on background metrics
+
+  // Cache incoming call/SMS event for 45s so when user taps Bark notification and iTamas cold-starts,
+  // RelayServer delivers the ringing call event immediately upon WebSocket handshake!
+  if (hint === 'incoming_call' || hint === 'incoming_sms') {
+    pendingRoomEvents.set(roomId, {
+      text: rawText,
+      expiresAt: Date.now() + PENDING_CALL_TTL_MS,
+    });
+  }
+
+  const cfg = roomBarkConfig.get(roomId);
+  let effectiveBark = '';
+  if (cfg) {
+    effectiveBark = cfg.enabled ? cfg.url : '';
+  } else {
+    effectiveBark = BARK_URL;
+  }
+  effectiveBark = (effectiveBark || '').replace(/\/+$/, '');
+  if (!effectiveBark) return;
+
+  const now = Date.now();
+  const prev = lastOfflineAlertByRoom.get(roomId + ':' + hint) || 0;
+  if (now - prev < OFFLINE_ALERT_COOLDOWN_MS) return;
+  lastOfflineAlertByRoom.set(roomId + ':' + hint, now);
+
+  const isCall = hint === 'incoming_call';
+  const title = isCall ? 'iTamas · تماس ورودی جدید' : 'iTamas · پیامک جدید';
+  const body = isCall
+    ? 'یک تماس ورودی روی گوشی اندروید دارید. برای پاسخ، iTamas را باز کنید.'
+    : 'یک پیامک جدید روی گوشی اندروید دریافت شد. برای مشاهده، iTamas را باز کنید.';
+
+  const payload = JSON.stringify({
+    title,
+    body,
+    group: 'iTamas',
+    level: isCall ? 'timeSensitive' : 'active',
+    sound: isCall ? 'ringtone' : 'minuet',
+  });
+  sendHttpsPost(
+    effectiveBark,
+    { 'Content-Type': 'application/json; charset=utf-8' },
+    payload
+  );
 }
 
 function cleanupPeer(peer) {
@@ -175,6 +264,18 @@ function handleMessage(peer, opcode, payload) {
       peer.sendText(JSON.stringify({ relay_pong: true, ts: Date.now() }));
       return;
     }
+    if (text.startsWith('{"relay_config":')) {
+      try {
+        const cfg = JSON.parse(text).relay_config;
+        if (cfg && typeof cfg.bark_url === 'string') {
+          const cleaned = cfg.bark_url.trim().replace(/\/+$/, '');
+          const enabled = cfg.bark_enabled !== false && /^https?:\/\/.{4,256}$/i.test(cleaned);
+          roomBarkConfig.set(peer.roomId, { enabled, url: cleaned });
+          log(`Updated Bark wake config for room=${peer.roomId} enabled=${enabled}`);
+        }
+      } catch (_) {}
+      return;
+    }
 
     const partner = getPeerPartner(peer);
     if (partner && !partner.closed) {
@@ -186,7 +287,9 @@ function handleMessage(peer, opcode, payload) {
         target: peer.role === 'android' ? 'ios' : 'android',
         ts: Date.now(),
       }));
-
+      if (peer.role === 'android') {
+        notifyIosOfflineWake(peer.roomId, text);
+      }
     }
   } else if (opcode === 0x2) {
     const partner = getPeerPartner(peer);
