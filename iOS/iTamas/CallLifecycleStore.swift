@@ -113,10 +113,12 @@ struct CallLifecycleStore: Sendable {
             // VoBLE assigns a Telecom ID after dialing. It may replace only the
             // provisional ID within the SAME UUID and generation. After local
             // hangup only a terminal handoff is allowed, never a reopened call.
+            let sourceMatches = (event.source == .agent && snapshot.source == .agent)
+                || (event.source == .relay && snapshot.source == .relay)
             guard snapshot.callID == previousID, previousID != event.callID,
                   snapshot.callUUID == event.callUUID, snapshot.generation == event.generation,
-                  event.source == .agent else { return false }
-            let liveHandoff = snapshot.source == .agent && snapshot.state == .connecting
+                  sourceMatches else { return false }
+            let liveHandoff = snapshot.state == .connecting
                 && (event.state == .connecting || event.state == .active)
                 && !suppressesPresentation(callID: previousID)
             let terminalHandoff = (snapshot.state == .connecting || snapshot.state == .ending)

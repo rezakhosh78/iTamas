@@ -1132,6 +1132,11 @@ final class AppModel: ObservableObject {
     private let maxMessageCount = 2_000
 
     var inAppPresentedCall: CallRecord? {
+        if remoteRelay.hasActiveCall, let rc = remoteCall,
+           rc.endedAt == nil, !["ending", "ended", "failed"].contains(rc.state),
+           (callPresentationSurface == .app || appIsActive) {
+            return lifecycleRecord(from: rc) ?? rc
+        }
         return CallPresentationPolicy.inAppCall(
             surface: callPresentationSurface,
             local: lifecycleRecord(from: activeCall),
@@ -3525,7 +3530,7 @@ final class AppModel: ObservableObject {
             let answered = callKit.currentCallIsAnswered || IPhoneCloudCallSession.shared.answered
             remoteCall = Self.remoteCallRecord(from: incoming, state: answered ? "active" : "incoming")
         }
-        guard callLifecycleSnapshot.state.representsCall else { return }
+        guard callLifecycleSnapshot.state.representsCall || (remoteRelay.hasActiveCall && remoteCall != nil) else { return }
         _ = IncomingCallPresentationRequest.consume()
         callPresentationSurface = .app
     }
@@ -3537,7 +3542,7 @@ final class AppModel: ObservableObject {
               CallPresentationPolicy.shouldPresentWhenAppBecomesActive(
                   managesSystemCall: callKit.managesCurrentCall,
                   hasLocalCall: lifecycleRecord(from: activeCall) != nil,
-                  hasRemoteCall: lifecycleRecord(from: remoteCall) != nil
+                  hasRemoteCall: lifecycleRecord(from: remoteCall) != nil || (remoteRelay.hasActiveCall && remoteCall != nil)
               ) else { return }
         let answered = callKit.currentCallIsAnswered || IPhoneCloudCallSession.shared.answered
         if remoteCall == nil, let incoming = callKit.currentIncomingPush {
@@ -3908,6 +3913,33 @@ final class AppModel: ObservableObject {
             let startSlot = smsSlotLabel
             let startChars = body.count
             let startBound = boundAtStart != nil
+            let slotLabel: String? = smsAgentID.flatMap { id in
+                let slots = smsSIMSlots(for: id)
+                let chosen = slots.first { $0.id == smsSlot }
+                    ?? slots.first(where: { $0.isDefaultSMS == true || $0.isDefault == true })
+                    ?? slots.first
+                    ?? radioSlots(for: id).first
+                return chosen.map { slot in
+                    if let idx = slot.slotIndex, idx >= 0 { return "SIM \(idx + 1)" }
+                    return slot.label
+                }
+            }
+            // Show outgoing bubble IMMEDIATELY (optimistic UI) instead of waiting 3-10s for carrier/remote round-trip.
+            let optimisticDeliveryID = "out-\(UUID().uuidString.lowercased())"
+            let optimisticMessage = SMSMessage(
+                sender: target,
+                content: body,
+                code: nil,
+                timestamp: Date(),
+                deliveryID: optimisticDeliveryID,
+                direction: .outgoing,
+                sourceAgentID: smsAgentID,
+                simSlot: slotLabel
+            )
+            let canSendAnyRoute = localReachable || voBLEReady || remoteRelay.isReadyForCommands || CloudModePreference.isEnabled()
+            if canSendAnyRoute {
+                messages = normalizedMessages(messages + [optimisticMessage])
+            }
             Task {
                 await AgentVerboseTraceRecorder.shared.recordEvent(
                     source: "ios", category: "sms", phase: "send_start",
@@ -3989,22 +4021,18 @@ final class AppModel: ObservableObject {
                 if let smsAgentID, let smsSlot {
                     SMSSIMPreference.select(smsSlot, agentID: smsAgentID, recipient: target)
                 }
-                let slotLabel: String? = smsAgentID.flatMap { id in
-                    let slots = smsSIMSlots(for: id)
-                    let chosen = slots.first { $0.id == smsSlot }
-                        ?? slots.first(where: { $0.isDefaultSMS == true || $0.isDefault == true })
-                        ?? slots.first
-                        ?? radioSlots(for: id).first
-                    return chosen.map { slot in
-                        if let idx = slot.slotIndex, idx >= 0 { return "SIM \(idx + 1)" }
-                        return slot.label
-                    }
+                if !historyStore.saveMessages([optimisticMessage]) {
+                    errorMessage = "SMS sent but saved to this machine failed, please refresh confirmation later"
+                } else if let latest = historyStore.messageSnapshot() {
+                    messages = normalizedMessages(latest)
                 }
-                saveSentMessage(recipient: target, content: body, agentID: smsAgentID, simSlot: slotLabel)
+            } else {
+                messages.removeAll { $0.deliveryID == optimisticDeliveryID }
             }
             if localReachable { await refreshMessages(silently: true) }
             return result.sent
         } catch {
+            messages.removeAll { $0.deliveryID?.hasPrefix("out-") == true && $0.sender == target && $0.content == body && Date().timeIntervalSince($0.timestamp) < 60 }
             let failureDetail = error.localizedDescription
             let failureType = String(describing: type(of: error))
             let failureRoute = smsRoute
@@ -5336,15 +5364,18 @@ extension AppModel: CallKitActionHandling {
                 }
                 let now = Date()
                 let callUUID = callKit.currentSystemCallUUID ?? UUID()
+                let provisionalID = "pending-remote-\(callUUID.uuidString.lowercased())"
+                retireStaleRemoteLifecycleIfNeeded(beforeNewCallID: provisionalID, at: now)
                 remoteRelayCallUUID = callUUID
-                remoteRelay.beginCall(callID: "pending-remote", direction: "outgoing", number: number, state: "dialing")
+                remoteRelay.beginCall(callID: provisionalID, direction: "outgoing", number: number, state: "dialing")
                 let record = CallRecord(
-                    id: "pending-remote", index: 0, direction: "outgoing", state: "dialing",
+                    id: provisionalID, index: 0, direction: "outgoing", state: "dialing",
                     number: number, startedAt: now, updatedAt: now, endedAt: nil, missed: false,
                     sourceAgentID: agentID
                 )
+                let nextGen = max(1, callLifecycleSnapshot.generation + 1)
                 _ = applyCallLifecycle(CallLifecycleEvent(
-                    callID: "pending-remote", callUUID: callUUID, generation: 1,
+                    callID: provisionalID, callUUID: callUUID, generation: nextGen,
                     state: .connecting, source: .relay, timestamp: now,
                     traceID: "remote-dial", failure: nil
                 ))
@@ -5352,6 +5383,7 @@ extension AppModel: CallKitActionHandling {
                 remoteCall = record
                 callPresentationSurface = .app
                 consumeDialedInput()
+                notifyObjectWillChangeOnMain()
                 return
             }
             // Local commands above have an immutable source. Cloud fallback is
@@ -5483,7 +5515,7 @@ extension AppModel: CallKitActionHandling {
         guard !callAnswerInFlight else { return }
         callAnswerInFlight = true
         defer { callAnswerInFlight = false }
-        if remoteRelay.hasActiveCall && !boundBluetoothReady {
+        if remoteRelay.hasActiveCall && currentCallTransport != .bluetooth {
             let callID = remoteRelay.activeCallID ?? ""
             let callUUID = remoteRelayCallUUID ?? callKit.currentSystemCallUUID ?? UUID()
             remoteRelayCallUUID = callUUID
@@ -6095,7 +6127,8 @@ extension AppModel {
         }
 
         if normalizedState == "incoming" || normalizedState == "waiting" {
-            let callUUID = remoteRelayCallUUID ?? UUID()
+            retireStaleRemoteLifecycleIfNeeded(beforeNewCallID: event.callID, at: now)
+            let callUUID = (remoteRelay.activeCallID == event.callID ? remoteRelayCallUUID : nil) ?? UUID()
             remoteRelayCallUUID = callUUID
             let record = CallRecord(
                 id: event.callID,
@@ -6111,21 +6144,29 @@ extension AppModel {
                 slotIndex: slotIdx
             )
             remoteRelay.beginCall(callID: event.callID, direction: "incoming", number: displayNum, state: "incoming")
+            let incomingGen = callLifecycleSnapshot.callID == event.callID ? gen : max(gen, callLifecycleSnapshot.generation + 1)
             _ = applyCallLifecycle(CallLifecycleEvent(
-                callID: event.callID, callUUID: callUUID, generation: gen,
+                callID: event.callID, callUUID: callUUID, generation: incomingGen,
                 state: .ringing, source: .relay, timestamp: now,
                 traceID: "remote-incoming", failure: nil
             ))
             remoteCall = record
-            if appIsActive { callPresentationSurface = .app }
+            callPresentationSurface = .app
             let callerName = contacts.displayName(for: record.number)
             callKit.synchronize(call: record, previous: nil, callerName: callerName)
+            notifyObjectWillChangeOnMain()
             return
         }
 
         if normalizedState == "dialing" || normalizedState == "connecting" {
             let dir = remoteRelay.activeCallDirection ?? event.direction
-            let callUUID = remoteRelayCallUUID ?? callKit.currentSystemCallUUID ?? UUID()
+            let provisionalID = (callLifecycleSnapshot.callID?.hasPrefix("pending-remote") == true)
+                ? callLifecycleSnapshot.callID : nil
+            if provisionalID == nil {
+                retireStaleRemoteLifecycleIfNeeded(beforeNewCallID: event.callID, at: now)
+            }
+            let callUUID = (provisionalID != nil ? callLifecycleSnapshot.callUUID : nil)
+                ?? remoteRelayCallUUID ?? callKit.currentSystemCallUUID ?? UUID()
             remoteRelayCallUUID = callUUID
             let record = CallRecord(
                 id: event.callID,
@@ -6141,25 +6182,26 @@ extension AppModel {
                 slotIndex: slotIdx
             )
             remoteRelay.beginCall(callID: event.callID, direction: dir, number: displayNum, state: "dialing")
-            // Replace provisional "pending-remote" lifecycle ID with authoritative Telecom callID
-            if callLifecycleSnapshot.callID == "pending-remote" {
-                callLifecycleStore.retire(callID: "pending-remote", uuid: callUUID)
-            }
+            let dialGen = provisionalID != nil ? callLifecycleSnapshot.generation : max(gen, callLifecycleSnapshot.generation + 1)
             _ = applyCallLifecycle(CallLifecycleEvent(
-                callID: event.callID, callUUID: callUUID, generation: gen,
+                callID: event.callID, callUUID: callUUID, generation: dialGen,
                 state: .connecting, source: .relay, timestamp: now,
                 traceID: "remote-dialing", failure: nil
-            ))
+            ), replacingProvisionalCallID: provisionalID)
             pendingOutgoingCall = record
             remoteCall = record
             callPresentationSurface = .app
             callKit.synchronize(call: record, previous: nil, callerName: contacts.displayName(for: record.number))
+            notifyObjectWillChangeOnMain()
             return
         }
 
         if normalizedState == "active" {
             let dir = remoteRelay.activeCallDirection ?? event.direction
-            let callUUID = remoteRelayCallUUID ?? callKit.currentSystemCallUUID ?? UUID()
+            let provisionalID = (callLifecycleSnapshot.callID?.hasPrefix("pending-remote") == true)
+                ? callLifecycleSnapshot.callID : nil
+            let callUUID = (provisionalID != nil ? callLifecycleSnapshot.callUUID : nil)
+                ?? remoteRelayCallUUID ?? callKit.currentSystemCallUUID ?? UUID()
             remoteRelayCallUUID = callUUID
             let record = CallRecord(
                 id: event.callID,
@@ -6176,14 +6218,13 @@ extension AppModel {
                 slotIndex: slotIdx
             )
             remoteRelay.updateCallState(callID: event.callID, state: "active", number: displayNum)
-            if callLifecycleSnapshot.callID == "pending-remote" {
-                callLifecycleStore.retire(callID: "pending-remote", uuid: callUUID)
-            }
+            let activeGen = (provisionalID != nil || callLifecycleSnapshot.callID == event.callID)
+                ? callLifecycleSnapshot.generation : max(gen, callLifecycleSnapshot.generation + 1)
             _ = applyCallLifecycle(CallLifecycleEvent(
-                callID: event.callID, callUUID: callUUID, generation: gen,
+                callID: event.callID, callUUID: callUUID, generation: activeGen,
                 state: .active, source: .relay, timestamp: now,
                 traceID: "remote-active", failure: nil
-            ))
+            ), replacingProvisionalCallID: provisionalID)
             pendingOutgoingCall = nil
             remoteCall = record
             callPresentationSurface = .app
@@ -6191,6 +6232,7 @@ extension AppModel {
             if dir == "outgoing" {
                 callKit.reportCurrentOutgoingConnected()
             }
+            notifyObjectWillChangeOnMain()
             Task {
                 await remoteRelay.ensureRemoteAudioStarted(
                     managedByCallKit: callKit.managesCurrentCall,
@@ -6198,6 +6240,19 @@ extension AppModel {
                 )
             }
         }
+    }
+
+    private func retireStaleRemoteLifecycleIfNeeded(beforeNewCallID newID: String, at now: Date) {
+        let snap = callLifecycleSnapshot
+        guard snap.source == .relay,
+              snap.state.representsCall,
+              let oldID = snap.callID, oldID != newID,
+              let oldUUID = snap.callUUID else { return }
+        _ = applyCallLifecycle(CallLifecycleEvent(
+            callID: oldID, callUUID: oldUUID, generation: max(1, snap.generation),
+            state: .ended, source: .relay, timestamp: now,
+            traceID: "remote-stale-cleanup", failure: nil
+        ))
     }
 
     private var flightModeCentral: VoBLECentralController? {

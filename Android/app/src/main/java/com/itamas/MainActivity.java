@@ -135,7 +135,7 @@ public final class MainActivity extends Activity {
     private View wlanConnectionDot, bleConnectionDot;
     private BridgeAnimationView bridgeAnimation, pairingAnimation;
     private TextView pairingConnectionHint;
-    private TextView heroStatus, heroHint;
+    private TextView heroStatus, heroHint, heroTransportBadge;
     private final GuideCheckBadgeView[] guideChecks = new GuideCheckBadgeView[6];
     private final TextView[] guideActions = new TextView[6];
     private final TextView[] networkLabels = new TextView[2];
@@ -591,7 +591,7 @@ public final class MainActivity extends Activity {
         wlanConnectionDot = null; bleConnectionDot = null;
         bridgeAnimation = null;
         pairingAnimation = null; pairingConnectionHint = null;
-        heroStatus = null; heroHint = null;
+        heroStatus = null; heroHint = null; heroTransportBadge = null;
         callsFeatureStatus = null; messagesFeatureStatus = null; audioFeatureStatus = null;
         currentPage = page;
         int pageBackground = BG;
@@ -1068,6 +1068,15 @@ public final class MainActivity extends Activity {
         heroHint = label("", 12, MUTED, Gravity.CENTER);
         hero.addView(heroHint, matchWithTop(4));
 
+        heroTransportBadge = label("", 11, PRIMARY, Gravity.CENTER);
+        heroTransportBadge.setTypeface(uiTypeface(true));
+        heroTransportBadge.setPadding(dp(12), dp(5), dp(12), dp(5));
+        heroTransportBadge.setVisibility(View.GONE);
+        LinearLayout.LayoutParams badgeLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        badgeLp.topMargin = dp(8);
+        hero.addView(heroTransportBadge, badgeLp);
+
         bluetoothHeroButton = primaryButton(AppLocalization.t("Turn on Bluetooth"), DANGER);
         bluetoothHeroButton.setOnClickListener(v -> requestBluetoothEnable());
         animateButton(bluetoothHeroButton);
@@ -1101,7 +1110,15 @@ public final class MainActivity extends Activity {
                 darkMode ? Color.argb(38, 244, 63, 94) : Color.argb(22, 244, 63, 94),
                 16, Color.argb(darkMode ? 95 : 70, 244, 63, 94), 1));
         disconnect.setOnClickListener(ignored -> {
-            BridgeConnectionState.disconnect(this);
+            boolean bleOrWlan = BridgeConnectionState.wlanConnected()
+                    || com.itamas.voble.VoBLEGatewayService.isAuthenticated();
+            RemoteRelayClient relay = RemoteRelayClient.get(this);
+            if (bleOrWlan) {
+                BridgeConnectionState.disconnect(this);
+            }
+            if (relay.isEnabled() || relay.isConnected()) {
+                relay.disconnect();
+            }
             connectingUntil = 0;
             renderConnectionState();
         });
@@ -1548,24 +1565,88 @@ public final class MainActivity extends Activity {
     }
 
     private void renderConnectionState() {
+        boolean fa = AppLocalization.isPersian();
         boolean wlan = BridgeConnectionState.wlanConnected();
         boolean ble = com.itamas.voble.VoBLEGatewayService.isAuthenticated();
-        boolean connecting = !wlan && !ble && android.os.SystemClock.elapsedRealtime() < connectingUntil;
-        boolean bluetoothOff = !bluetoothEnabled() && !wlan && !ble;
+        RemoteRelayClient relay = RemoteRelayClient.get(this);
+        boolean remoteOnline = relay.isEnabled() && relay.isPartnerOnline();
+        boolean remoteServerUp = relay.isEnabled() && relay.isConnected() && !remoteOnline;
+        boolean bridgeConnected = wlan || ble || remoteOnline;
+        boolean connecting = !bridgeConnected && (remoteServerUp || android.os.SystemClock.elapsedRealtime() < connectingUntil);
+        boolean bluetoothOff = !bluetoothEnabled() && !bridgeConnected && !remoteServerUp;
         if (bluetoothHeroButton != null) bluetoothHeroButton.setVisibility(bluetoothOff ? View.VISIBLE : View.GONE);
-        if (bridgeAnimation != null) bridgeAnimation.setMode(wlan || ble
+        if (bridgeAnimation != null) bridgeAnimation.setMode(bridgeConnected
                 ? BridgeAnimationView.CONNECTED : connecting
                     ? BridgeAnimationView.CONNECTING : bluetoothOff
                         ? BridgeAnimationView.BLUETOOTH_OFF : BridgeAnimationView.OFFLINE);
         if (heroStatus != null) {
-            heroStatus.setText(AppLocalization.t(wlan || ble ? "Connected to iPhone"
-                    : connecting ? "Connecting to iPhone" : bluetoothOff ? "Bluetooth is off" : "Not connected to iPhone"));
-            heroStatus.setTextColor(wlan || ble ? PRIMARY : connecting ? WARNING : TEXT);
-            heroHint.setText(wlan || ble
-                    ? (AppLocalization.isPersian() ? "آیفون متصل: " : "Connected iPhone: ")
-                        + BridgeConnectionState.connectedIPhoneName(wlan, ble)
-                    : AppLocalization.t(connecting ? "Waiting for authentication"
+            heroStatus.setText(bridgeConnected
+                    ? (fa ? "متصل به آیفون" : "Connected to iPhone")
+                    : remoteServerUp
+                    ? (fa ? "سرور ریموت متصل · در انتظار آیفون" : "Remote Server · waiting for iPhone")
+                    : AppLocalization.t(connecting ? "Connecting to iPhone" : bluetoothOff ? "Bluetooth is off" : "Not connected to iPhone"));
+            heroStatus.setTextColor(bridgeConnected ? PRIMARY : connecting ? WARNING : TEXT);
+            if (bridgeConnected) {
+                String iPhoneName = (wlan || ble)
+                        ? BridgeConnectionState.connectedIPhoneName(wlan, ble)
+                        : "iPhone";
+                String routeText;
+                if (ble && remoteOnline) {
+                    routeText = fa ? "اتصال همزمان: بلوتوث + ریموت" : "Dual link: Bluetooth + Remote";
+                } else if (remoteOnline && !ble && !wlan) {
+                    routeText = fa ? "اتصال اینترنتی از طریق سرور ریموت" : "Connected via Remote Server";
+                } else if (ble) {
+                    routeText = (fa ? "آیفون متصل: " : "Connected iPhone: ") + iPhoneName;
+                } else {
+                    routeText = (fa ? "آیفون متصل (Wi-Fi): " : "Connected iPhone (Wi-Fi): ") + iPhoneName;
+                }
+                heroHint.setText(routeText);
+            } else if (remoteServerUp) {
+                heroHint.setText(fa ? "به سرور ریموت متصل است · در انتظار آنلاین شدن آیفون" : "Connected to Remote Server · waiting for iPhone");
+            } else {
+                heroHint.setText(AppLocalization.t(connecting ? "Waiting for authentication"
                         : bluetoothOff ? "Turn on Bluetooth to connect" : "Choose a connection to pair"));
+            }
+        }
+        if (heroTransportBadge != null) {
+            if (ble && remoteOnline) {
+                heroTransportBadge.setText(fa ? "🔗 بلوتوث + سرور ریموت (هر دو فعال)" : "🔗 Bluetooth + Remote (Both active)");
+                heroTransportBadge.setTextColor(SUCCESS);
+                heroTransportBadge.setBackground(rounded(
+                        darkMode ? Color.argb(42, 16, 185, 129) : Color.argb(26, 16, 185, 129),
+                        14, Color.argb(darkMode ? 110 : 80, 16, 185, 129), 1));
+                heroTransportBadge.setVisibility(View.VISIBLE);
+            } else if (remoteOnline) {
+                heroTransportBadge.setText(fa ? "🌐 متصل از طریق سرور ریموت" : "🌐 Connected via Remote Server");
+                heroTransportBadge.setTextColor(BLUE);
+                heroTransportBadge.setBackground(rounded(
+                        darkMode ? Color.argb(42, 47, 128, 237) : Color.argb(24, 47, 128, 237),
+                        14, Color.argb(darkMode ? 110 : 80, 47, 128, 237), 1));
+                heroTransportBadge.setVisibility(View.VISIBLE);
+            } else if (ble) {
+                heroTransportBadge.setText(fa ? "📶 متصل از طریق بلوتوث (VoBLE)" : "📶 Connected via Bluetooth (VoBLE)");
+                heroTransportBadge.setTextColor(PRIMARY);
+                heroTransportBadge.setBackground(rounded(
+                        darkMode ? Color.argb(42, 20, 157, 111) : Color.argb(24, 20, 157, 111),
+                        14, Color.argb(darkMode ? 110 : 80, 20, 157, 111), 1));
+                heroTransportBadge.setVisibility(View.VISIBLE);
+            } else if (wlan) {
+                heroTransportBadge.setText(fa ? "📡 متصل از طریق Wi-Fi محلی" : "📡 Connected via Local Wi-Fi");
+                heroTransportBadge.setTextColor(CYAN);
+                heroTransportBadge.setBackground(rounded(
+                        darkMode ? Color.argb(42, 0, 141, 166) : Color.argb(24, 0, 141, 166),
+                        14, Color.argb(darkMode ? 110 : 80, 0, 141, 166), 1));
+                heroTransportBadge.setVisibility(View.VISIBLE);
+            } else if (remoteServerUp) {
+                heroTransportBadge.setText(fa ? "🌐 سرور ریموت آماده (در انتظار آیفون)" : "🌐 Remote Server ready (waiting)");
+                heroTransportBadge.setTextColor(WARNING);
+                heroTransportBadge.setBackground(rounded(
+                        darkMode ? Color.argb(40, 255, 194, 105) : Color.argb(24, 176, 108, 12),
+                        14, Color.argb(darkMode ? 110 : 80, 176, 108, 12), 1));
+                heroTransportBadge.setVisibility(View.VISIBLE);
+            } else {
+                heroTransportBadge.setVisibility(View.GONE);
+            }
         }
         View[] dots = {wlanConnectionDot, bleConnectionDot};
         boolean[] connected = {wlan, ble};
@@ -1573,7 +1654,6 @@ public final class MainActivity extends Activity {
             if (dots[i] == null) continue;
             dots[i].setBackground(rounded(connected[i] ? PRIMARY : DANGER, 6, Color.TRANSPARENT, 0));
         }
-        boolean bridgeConnected = wlan || ble;
         if (homeAudioSetupButton != null)
             homeAudioSetupButton.setVisibility(pcmBridgeRunning() ? View.GONE : View.VISIBLE);
         renderFeatureState(callsFeatureStatus, bridgeConnected

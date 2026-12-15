@@ -23,12 +23,10 @@ const { URL } = require('url');
 const PORT = parseInt(process.env.PORT || '8787', 10);
 const HOST = process.env.HOST || '0.0.0.0';
 const AUTH_TOKEN = (process.env.AUTH_TOKEN || '').trim();
-const NTFY_URL = (process.env.NTFY_URL || '').trim(); // e.g. https://ntfy.sh/your-private-itamas-topic
-const TELEGRAM_BOT_TOKEN = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
-const TELEGRAM_CHAT_ID = (process.env.TELEGRAM_CHAT_ID || '').trim();
+const BARK_URL = (process.env.BARK_URL || '').trim(); // e.g. https://api.day.app/YOUR_KEY
 const OFFLINE_ALERT_COOLDOWN_MS = 10_000;
 const lastOfflineAlertByRoom = new Map();
-const roomNtfyUrl = new Map();
+const roomBarkUrl = new Map();
 const MAX_FRAME_BYTES = 2 * 1024 * 1024; // 2 MB safety cap
 const PING_INTERVAL_MS = 20_000;
 const STALE_TIMEOUT_MS = 65_000;
@@ -181,8 +179,8 @@ function sendHttpsPost(targetUrl, headers, bodyStr) {
 }
 
 function notifyIosOfflineWake(roomId, rawText) {
-  const effectiveNtfy = roomNtfyUrl.get(roomId) || NTFY_URL;
-  if (!effectiveNtfy && !(TELEGRAM_BOT_TOKEN && TELEGRAM_CHAT_ID)) return;
+  const effectiveBark = (roomBarkUrl.get(roomId) || BARK_URL).replace(/\/+$/, '');
+  if (!effectiveBark) return;
   let hint = '';
   try {
     const obj = JSON.parse(rawText);
@@ -195,30 +193,23 @@ function notifyIosOfflineWake(roomId, rawText) {
   lastOfflineAlertByRoom.set(roomId + ':' + hint, now);
 
   const isCall = hint === 'incoming_call';
-  const title = isCall ? 'iTamas: تماس ورودی جدید' : 'iTamas: پیامک جدید';
+  const title = isCall ? 'iTamas · تماس ورودی جدید' : 'iTamas · پیامک جدید';
   const body = isCall
-    ? 'یک تماس ورودی روی گوشی اندروید دارید. برای پاسخ، برنامه iTamas را روی آیفون باز کنید.'
-    : 'یک پیامک جدید روی گوشی اندروید دریافت شد. برای مشاهده، iTamas را روی آیفون باز کنید.';
+    ? 'یک تماس ورودی روی گوشی اندروید دارید. برای پاسخ، iTamas را باز کنید.'
+    : 'یک پیامک جدید روی گوشی اندروید دریافت شد. برای مشاهده، iTamas را باز کنید.';
 
-  if (effectiveNtfy) {
-    sendHttpsPost(effectiveNtfy, {
-      'Title': isCall ? 'iTamas Incoming Call' : 'iTamas New SMS',
-      'Priority': isCall ? 'urgent' : 'high',
-      'Tags': isCall ? 'telephone_receiver' : 'speech_balloon',
-      'Content-Type': 'text/plain; charset=utf-8',
-    }, body);
-  }
-  if (TELEGRAM_BOT_TOKEN && TELEGRAM_CHAT_ID) {
-    const payload = JSON.stringify({
-      chat_id: TELEGRAM_CHAT_ID,
-      text: `${title}\n${body}`,
-    });
-    sendHttpsPost(
-      `https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage`,
-      { 'Content-Type': 'application/json' },
-      payload
-    );
-  }
+  const payload = JSON.stringify({
+    title,
+    body,
+    group: 'iTamas',
+    level: isCall ? 'timeSensitive' : 'active',
+    sound: isCall ? 'ringtone' : 'minuet',
+  });
+  sendHttpsPost(
+    effectiveBark,
+    { 'Content-Type': 'application/json; charset=utf-8' },
+    payload
+  );
 }
 
 function cleanupPeer(peer) {
@@ -246,13 +237,13 @@ function handleMessage(peer, opcode, payload) {
     if (text.startsWith('{"relay_config":')) {
       try {
         const cfg = JSON.parse(text).relay_config;
-        if (cfg && typeof cfg.ntfy_url === 'string') {
-          const cleaned = cfg.ntfy_url.trim();
+        if (cfg && typeof cfg.bark_url === 'string') {
+          const cleaned = cfg.bark_url.trim().replace(/\/+$/, '');
           if (/^https?:\/\/.{4,256}$/i.test(cleaned)) {
-            roomNtfyUrl.set(peer.roomId, cleaned);
-            log(`Registered ntfy wake URL for room=${peer.roomId}`);
+            roomBarkUrl.set(peer.roomId, cleaned);
+            log(`Registered Bark wake URL for room=${peer.roomId}`);
           } else if (cleaned === '') {
-            roomNtfyUrl.delete(peer.roomId);
+            roomBarkUrl.delete(peer.roomId);
           }
         }
       } catch (_) {}

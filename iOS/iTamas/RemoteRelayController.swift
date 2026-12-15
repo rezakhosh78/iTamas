@@ -297,7 +297,7 @@ final class RemoteRelayController: ObservableObject {
     private static let roomIDKey = "itamas.remote_relay.room_id"
     private static let secretKey = "itamas.remote_relay.secret"
     private static let authTokenKey = "itamas.remote_relay.auth_token"
-    private static let ntfyURLKey = "itamas.remote_relay.ntfy_url"
+    private static let barkURLKey = "itamas.remote_relay.bark_url"
     private static let audioMagic: UInt8 = 0xA1
     private static let audioDirUplink: UInt8 = 0x02
 
@@ -316,8 +316,8 @@ final class RemoteRelayController: ObservableObject {
     @Published var authToken: String {
         didSet { UserDefaults.standard.set(authToken, forKey: Self.authTokenKey) }
     }
-    @Published var ntfyURL: String {
-        didSet { UserDefaults.standard.set(ntfyURL, forKey: Self.ntfyURLKey) }
+    @Published var barkURL: String {
+        didSet { UserDefaults.standard.set(barkURL, forKey: Self.barkURLKey) }
     }
 
     @Published private(set) var isConnected = false
@@ -390,7 +390,7 @@ final class RemoteRelayController: ObservableObject {
         roomID = d.string(forKey: Self.roomIDKey) ?? ""
         secret = d.string(forKey: Self.secretKey) ?? ""
         authToken = d.string(forKey: Self.authTokenKey) ?? ""
-        ntfyURL = d.string(forKey: Self.ntfyURLKey) ?? ""
+        barkURL = d.string(forKey: Self.barkURLKey) ?? ""
         audioEngine.onCapturedPCM = { [weak self] pcm in
             self?.sendAudioPCM(pcm)
         }
@@ -404,7 +404,7 @@ final class RemoteRelayController: ObservableObject {
     }
 
     func updateCallState(callID: String, state: String, number: String? = nil) {
-        if activeCallID == nil || activeCallID == "pending-remote" || activeCallID == callID {
+        if activeCallID == nil || (activeCallID?.hasPrefix("pending-remote") == true) || activeCallID == callID {
             activeCallID = callID
         }
         activeCallState = state
@@ -490,19 +490,20 @@ final class RemoteRelayController: ObservableObject {
         if wasConnected { onConnectionChanged?() }
     }
 
-    func applyConfig(enabled: Bool, url: String, room: String, secret: String, token: String, ntfy: String? = nil) {
+    func applyConfig(enabled: Bool, url: String, room: String, secret: String, token: String, bark: String? = nil) {
         var cleanURL = url.trimmingCharacters(in: .whitespacesAndNewlines)
         while cleanURL.hasSuffix("/") { cleanURL.removeLast() }
         self.serverURL = cleanURL
         self.roomID = room.trimmingCharacters(in: .whitespacesAndNewlines)
         self.secret = secret.trimmingCharacters(in: .whitespacesAndNewlines)
         self.authToken = token.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let ntfy {
-            var cleanNtfy = ntfy.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !cleanNtfy.isEmpty && !cleanNtfy.hasPrefix("http://") && !cleanNtfy.hasPrefix("https://") {
-                cleanNtfy = "https://ntfy.sh/" + cleanNtfy
+        if let bark {
+            var cleanBark = bark.trimmingCharacters(in: .whitespacesAndNewlines)
+            while cleanBark.hasSuffix("/") { cleanBark.removeLast() }
+            if !cleanBark.isEmpty && !cleanBark.hasPrefix("http://") && !cleanBark.hasPrefix("https://") {
+                cleanBark = "https://api.day.app/" + cleanBark
             }
-            self.ntfyURL = cleanNtfy
+            self.barkURL = cleanBark
         }
         self.enabled = enabled
         if enabled && !cleanURL.isEmpty {
@@ -512,10 +513,11 @@ final class RemoteRelayController: ObservableObject {
         }
     }
 
-    func syncNtfyConfigToServer() {
+    func syncBarkConfigToServer() {
         guard isConnected, let socket = socketTask else { return }
-        let cleaned = ntfyURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        let payload: [String: Any] = ["relay_config": ["ntfy_url": cleaned]]
+        var cleaned = barkURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        while cleaned.hasSuffix("/") { cleaned.removeLast() }
+        let payload: [String: Any] = ["relay_config": ["bark_url": cleaned]]
         if let data = try? JSONSerialization.data(withJSONObject: payload),
            let str = String(data: data, encoding: .utf8) {
             socket.send(.string(str)) { _ in }
@@ -667,7 +669,7 @@ final class RemoteRelayController: ObservableObject {
                     guard let self, let task, self.socketTask === task, openedTask === task else { return }
                     self.isConnected = true
                     self.lastError = nil
-                    self.syncNtfyConfigToServer()
+                    self.syncBarkConfigToServer()
                     self.onConnectionChanged?()
                     await AgentVerboseTraceRecorder.shared.recordEvent(
                         source: "ios", category: "remote_relay", phase: "connected",

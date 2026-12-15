@@ -3170,7 +3170,7 @@ struct RemoteRelaySettingsView: View {
     @State private var roomDraft: String
     @State private var secretDraft: String
     @State private var tokenDraft: String
-    @State private var ntfyDraft: String
+    @State private var barkDraft: String
     @State private var statusBanner: String?
     @State private var testing = false
     @State private var showingQRScanner = false
@@ -3182,7 +3182,7 @@ struct RemoteRelaySettingsView: View {
         _roomDraft = State(initialValue: relay.roomID)
         _secretDraft = State(initialValue: relay.secret)
         _tokenDraft = State(initialValue: relay.authToken)
-        _ntfyDraft = State(initialValue: relay.ntfyURL)
+        _barkDraft = State(initialValue: relay.barkURL)
     }
 
     var body: some View {
@@ -3261,7 +3261,7 @@ struct RemoteRelaySettingsView: View {
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .environment(\.layoutDirection, .leftToRight)
-                TextField(dashboardText("ntfy Wake Topic/URL (optional, e.g. itamas-mytopic)", "کانال بیدارباش ntfy (اختیاری، مثلاً itamas-mytopic)"), text: $ntfyDraft)
+                TextField(dashboardText("Bark Wake URL/Key (optional, e.g. https://api.day.app/KEY)", "لینک یا کلید بیدارباش Bark (اختیاری)"), text: $barkDraft)
                     .keyboardType(.URL)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
@@ -3274,9 +3274,9 @@ struct RemoteRelaySettingsView: View {
                         room: roomDraft,
                         secret: secretDraft,
                         token: tokenDraft,
-                        ntfy: ntfyDraft
+                        bark: barkDraft
                     )
-                    ntfyDraft = relay.ntfyURL
+                    barkDraft = relay.barkURL
                     statusBanner = enabledDraft
                         ? dashboardText("Saved. Connecting to remote server…", "ذخیره شد. در حال اتصال به سرور…")
                         : dashboardText("Remote server disabled.", "سرور از راه دور غیرفعال شد.")
