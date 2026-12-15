@@ -142,6 +142,13 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
     private volatile String outgoingOwnedCallId = "";
     private volatile VoBLEMediaSession media;
     private VoBLEMediaSession.Identity mediaIdentity;
+    private final Object remoteMediaLock = new Object();
+    private volatile VoBLEPCMBridgeSession remoteRelayPcm;
+    private volatile String remoteRelayCallId = "";
+    private volatile boolean remoteRelayMediaRunning;
+    private volatile ExecutorService remoteRelayMediaPumps;
+    private final java.util.concurrent.ArrayBlockingQueue<byte[]> remoteUplinkQueue =
+            new java.util.concurrent.ArrayBlockingQueue<>(4);
     private volatile SessionContext session;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private Runnable pendingBluetoothRestart;
@@ -878,6 +885,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
         }
         if (terminal) callGenerations.remove(callId);
         if (terminal) stopMedia(callId, generation);
+        if (terminal && callId.equals(remoteRelayCallId)) stopRemoteRelayMedia();
     }
 
     private void pushLiveMetricsTick() {
@@ -1290,10 +1298,35 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                 if (res.success() && !"apn".equals(action)) triggerInstantMetricsPush();
                 return new JSONObject().put("ok", res.success()).put("code", res.code()).put("detail", res.detail());
             }
+            if ("start_media".equals(action)) {
+                String activeId = (callId != null && !callId.isEmpty()) ? callId : CallRepository.firstId();
+                if (activeId == null || activeId.isEmpty()) activeId = "remote-call";
+                String mediaRes = startRemoteRelayMedia(activeId);
+                boolean ok = "media_ready".equals(mediaRes);
+                return new JSONObject().put("ok", ok)
+                        .put("code", ok ? "ok" : "pcm_unavailable")
+                        .put("detail", mediaRes);
+            }
+            if ("stop_media".equals(action)) {
+                stopRemoteRelayMedia();
+                return new JSONObject().put("ok", true).put("code", "ok").put("detail", "stopped");
+            }
             if ("dial".equals(action) || "answer".equals(action) || "reject".equals(action)
-                    || "hangup".equals(action) || "dtmf".equals(action)) {
+                    || "hangup".equals(action) || "end".equals(action) || "dtmf".equals(action)) {
+                String normalized = "hangup".equals(action) ? "end" : action;
+                String effectiveCallId = (callId != null && !callId.isEmpty()) ? callId : CallRepository.firstId();
+                if ("end".equals(normalized) || "reject".equals(normalized)) {
+                    stopRemoteRelayMedia();
+                } else if ("answer".equals(normalized) && effectiveCallId != null && !effectiveCallId.isEmpty()) {
+                    synchronized (remoteMediaLock) {
+                        remoteRelayCallId = effectiveCallId;
+                        RemoteAudioSessionRegistry.setCloud(remoteMediaLock, true, effectiveCallId);
+                    }
+                    com.itamas.iTamasInCallService.reassertAudioSilence();
+                }
                 CallRepository.ActionResult res = CallRepository.executeRemote(
-                        this, "relay-" + System.currentTimeMillis(), action, callId,
+                        this, "relay-" + System.currentTimeMillis(), normalized,
+                        effectiveCallId == null ? "" : effectiveCallId,
                         body.optString("number", ""), body.optString("sim_account", ""));
                 return new JSONObject().put("ok", res.success)
                         .put("code", res.success ? "ok" : "telecom_failed")
@@ -1302,6 +1335,132 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
             return new JSONObject().put("ok", false).put("code", "unsupported").put("detail", "Unknown command: " + action);
         } finally {
             releaseWakeLock(wl);
+        }
+    }
+
+    private String startRemoteRelayMedia(String callId) {
+        synchronized (remoteMediaLock) {
+            if (destroyed) return "service_destroyed";
+            if (remoteRelayMediaRunning && remoteRelayPcm != null && remoteRelayPcm.ready()) {
+                remoteRelayCallId = callId;
+                String ownId = CallRepository.callIDs().contains(callId) ? callId : CallRepository.firstId();
+                RemoteAudioSessionRegistry.setCloud(remoteMediaLock, true, ownId == null ? callId : ownId);
+                com.itamas.iTamasInCallService.reassertAudioSilence();
+                return "media_ready";
+            }
+            stopRemoteRelayMediaLocked();
+            stopMedia("", 0);
+            try {
+                InetSocketAddress endpoint = RuntimeMode.isStandalone(this)
+                        ? VoBLEPCMBackendResolver.resolve(VoBLEPCMBackendResolver.Runtime.STANDALONE, "")
+                        : VoBLEPCMBackendResolver.resolve(VoBLEPCMBackendResolver.Runtime.AVF, URI.create(AppConfig.endpoint(this)).getHost());
+                VoBLEPCMBridgeSession opened;
+                try {
+                    opened = VoBLEPCMBridgeSession.open(endpoint, VoBLEPCMBridgeSession.socketConnector(), false);
+                } catch (java.net.ConnectException pcmDown) {
+                    BridgeLog.info("remote_relay_media_reviving_pcm_bridge");
+                    if (com.itamas.ItamasBridgeManager.ensureAudioBridgeReady(this)) {
+                        try { Thread.sleep(350); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
+                        opened = VoBLEPCMBridgeSession.open(endpoint, VoBLEPCMBridgeSession.socketConnector(), false);
+                    } else {
+                        throw pcmDown;
+                    }
+                }
+                remoteRelayPcm = opened;
+                remoteRelayCallId = callId;
+                remoteRelayMediaRunning = true;
+                remoteUplinkQueue.clear();
+                RemoteRelayClient relay = RemoteRelayClient.get(this);
+                relay.clearAudioQueues();
+                relay.setAudioListener(pcm16 -> {
+                    if (!remoteRelayMediaRunning || pcm16 == null || pcm16.length == 0) return;
+                    while (!remoteUplinkQueue.offer(pcm16)) {
+                        remoteUplinkQueue.poll();
+                    }
+                });
+                String ownId = CallRepository.callIDs().contains(callId) ? callId : CallRepository.firstId();
+                RemoteAudioSessionRegistry.setCloud(remoteMediaLock, true,
+                        (ownId != null && !ownId.isEmpty()) ? ownId : callId);
+                com.itamas.iTamasInCallService.reassertAudioSilence();
+
+                final VoBLEPCMBridgeSession activeBridge = opened;
+                ExecutorService pool = Executors.newFixedThreadPool(2, r -> {
+                    Thread t = new Thread(r, "itamas-remote-media");
+                    t.setDaemon(true);
+                    return t;
+                });
+                remoteRelayMediaPumps = pool;
+                // Downlink pump: Android PSTN PCM -> RemoteRelayClient (G.711 mu-law + AES-GCM) -> iPhone
+                pool.execute(() -> {
+                    try { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO); } catch (Throwable ignored) { }
+                    byte[] frame = new byte[320];
+                    try {
+                        java.io.InputStream in = activeBridge.input();
+                        while (remoteRelayMediaRunning && activeBridge.ready()) {
+                            int off = 0;
+                            while (off < frame.length) {
+                                int n = in.read(frame, off, frame.length - off);
+                                if (n < 0) throw new java.io.EOFException("remote_pcm_eof");
+                                if (n > 0) off += n;
+                            }
+                            relay.sendAudioPcm(frame.clone());
+                        }
+                    } catch (Exception err) {
+                        if (remoteRelayMediaRunning) {
+                            BridgeLog.info("remote_relay_downlink_stopped reason=" + err.getClass().getSimpleName());
+                            stopRemoteRelayMedia();
+                        }
+                    }
+                });
+                // Uplink pump: iPhone -> RemoteRelayClient -> Android PSTN PCM
+                pool.execute(() -> {
+                    try { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO); } catch (Throwable ignored) { }
+                    try {
+                        java.io.OutputStream out = activeBridge.output();
+                        while (remoteRelayMediaRunning && activeBridge.ready()) {
+                            byte[] pcm = remoteUplinkQueue.take();
+                            out.write(pcm);
+                            out.flush();
+                        }
+                    } catch (InterruptedException ignored) {
+                        Thread.currentThread().interrupt();
+                    } catch (Exception err) {
+                        if (remoteRelayMediaRunning) {
+                            BridgeLog.info("remote_relay_uplink_stopped reason=" + err.getClass().getSimpleName());
+                            stopRemoteRelayMedia();
+                        }
+                    }
+                });
+                BridgeLog.info("remote_relay_media_started call_id=" + callId);
+                return "media_ready";
+            } catch (Exception err) {
+                BridgeLog.error("remote_relay_media_start_failed", err);
+                stopRemoteRelayMediaLocked();
+                return err.getClass().getSimpleName();
+            }
+        }
+    }
+
+    private void stopRemoteRelayMedia() {
+        synchronized (remoteMediaLock) {
+            stopRemoteRelayMediaLocked();
+        }
+    }
+
+    private void stopRemoteRelayMediaLocked() {
+        remoteRelayMediaRunning = false;
+        RemoteRelayClient.get(this).setAudioListener(null);
+        RemoteRelayClient.get(this).clearAudioQueues();
+        remoteUplinkQueue.clear();
+        RemoteAudioSessionRegistry.setCloud(remoteMediaLock, false, null);
+        remoteRelayCallId = "";
+        ExecutorService pool = remoteRelayMediaPumps;
+        remoteRelayMediaPumps = null;
+        if (pool != null) pool.shutdownNow();
+        VoBLEPCMBridgeSession b = remoteRelayPcm;
+        remoteRelayPcm = null;
+        if (b != null) {
+            try { b.close(); } catch (Exception ignored) { }
         }
     }
 
@@ -1621,6 +1780,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
             }
             stopMedia("", 0);
         }
+        stopRemoteRelayMedia();
         if (instance == this) instance = null;
         START_GATE.destroyed(this);
         pendingPairingCode = "";

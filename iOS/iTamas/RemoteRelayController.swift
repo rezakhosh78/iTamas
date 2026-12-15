@@ -1,3 +1,4 @@
+import AVFoundation
 import Combine
 import CryptoKit
 import Foundation
@@ -23,8 +24,272 @@ enum RemoteRelayError: LocalizedError {
     }
 }
 
+struct RemoteRelayCallEvent: Equatable, Sendable {
+    let callID: String
+    let direction: String
+    let state: String
+    let number: String
+    let slotIndex: Int
+    let generation: UInt64
+}
+
+/// Low-latency 8 kHz full-duplex AVAudioEngine for Remote Server voice calls (CallKit-compatible).
+@MainActor
+final class RemoteRelayAudioEngine {
+    private(set) var running = false
+    var onCapturedPCM: ((Data) -> Void)?
+
+    private var engine: AVAudioEngine?
+    private var player: AVAudioPlayerNode?
+    private var captureSink: AVAudioSinkNode?
+    private var encoder: VoicePCMEncoder?
+    private var playbackFormat: AVAudioFormat?
+    private var pendingCapture = Data()
+    private var downlinkQueue: [Data] = []
+    private var scheduledBuffers = 0
+    private var muted = false
+    private var desiredActive = false
+    private var callKitAudioActive = false
+    private var appOwnedAudioSession = false
+    private var configChangeObserver: NSObjectProtocol?
+    private var interruptionObserver: NSObjectProtocol?
+
+    init() {
+        interruptionObserver = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.interruptionNotification,
+            object: AVAudioSession.sharedInstance(),
+            queue: .main
+        ) { [weak self] notification in
+            let rawType = (notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt) ?? 0
+            guard rawType == AVAudioSession.InterruptionType.ended.rawValue else { return }
+            Task { @MainActor [weak self] in
+                guard let self, self.desiredActive else { return }
+                self.restartEngineIfReady()
+            }
+        }
+    }
+
+    deinit {
+        if let configChangeObserver { NotificationCenter.default.removeObserver(configChangeObserver) }
+        if let interruptionObserver { NotificationCenter.default.removeObserver(interruptionObserver) }
+    }
+
+    func prepareAndStart(managedByCallKit: Bool, callKitAudioActive: Bool) async {
+        desiredActive = true
+        self.callKitAudioActive = callKitAudioActive
+        let granted: Bool
+        if #available(iOS 17.0, *) {
+            granted = await AVAudioApplication.requestRecordPermission()
+        } else {
+            granted = await withCheckedContinuation { cont in
+                AVAudioSession.sharedInstance().requestRecordPermission { cont.resume(returning: $0) }
+            }
+        }
+        guard granted, desiredActive else { return }
+
+        if !managedByCallKit {
+            let session = AVAudioSession.sharedInstance()
+            try? session.setCategory(.playAndRecord, mode: .voiceChat, options: [.allowBluetoothHFP])
+            try? session.setPreferredSampleRate(48_000)
+            try? session.setPreferredIOBufferDuration(0.02)
+            try? session.setActive(true)
+            appOwnedAudioSession = true
+        }
+        if callKitAudioActive || appOwnedAudioSession {
+            startEngineIfNeeded()
+        }
+    }
+
+    func setCallKitAudioActive(_ active: Bool) {
+        callKitAudioActive = active
+        if active && desiredActive {
+            startEngineIfNeeded()
+        } else if !active && !appOwnedAudioSession {
+            teardownEngine()
+        }
+    }
+
+    func setMuted(_ value: Bool) {
+        muted = value
+        encoder?.setMuted(value)
+    }
+
+    func enqueueDownlinkPCM(_ pcm16: Data) {
+        guard desiredActive, !pcm16.isEmpty else { return }
+        // Keep max 8 frames (160ms) queued to absorb internet jitter without building latency.
+        if downlinkQueue.count >= 8 {
+            downlinkQueue.removeFirst(downlinkQueue.count - 5)
+        }
+        downlinkQueue.append(pcm16)
+        if running {
+            drainPlaybackQueue()
+        }
+    }
+
+    func stop() {
+        desiredActive = false
+        downlinkQueue.removeAll()
+        pendingCapture.removeAll()
+        teardownEngine()
+        if appOwnedAudioSession {
+            appOwnedAudioSession = false
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        }
+    }
+
+    private func restartEngineIfReady() {
+        teardownEngine()
+        if desiredActive && (callKitAudioActive || appOwnedAudioSession) {
+            startEngineIfNeeded()
+        }
+    }
+
+    private func startEngineIfNeeded() {
+        guard !running, desiredActive else { return }
+        do {
+            let engine = AVAudioEngine()
+            let player = AVAudioPlayerNode()
+            let encoder = VoicePCMEncoder()
+            encoder.setMuted(muted)
+
+            try ObjCExceptionBridge.run {
+                engine.attach(player)
+                try engine.inputNode.setVoiceProcessingEnabled(true)
+            }
+            guard let format = AVAudioFormat(
+                commonFormat: .pcmFormatFloat32, sampleRate: 8_000,
+                channels: 1, interleaved: false
+            ) else { return }
+            self.playbackFormat = format
+            try CallAudioGraph.connectPlayback(player, engine: engine, format: format)
+
+            let input = engine.inputNode
+            let inputFormat = input.outputFormat(forBus: 0)
+            guard inputFormat.channelCount > 0, inputFormat.sampleRate > 0 else { return }
+
+            if inputFormat.commonFormat == .pcmFormatFloat32 {
+                let rate = inputFormat.sampleRate
+                let channels = Int(inputFormat.channelCount)
+                let interleaved = inputFormat.isInterleaved
+                let sink = AVAudioSinkNode { [weak self, weak encoder] _, frameCount, audioBufferList in
+                    let count = Int(frameCount)
+                    guard count > 0, let encoder else { return noErr }
+                    let buffers = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: audioBufferList))
+                    guard let first = buffers.first, let rawData = first.mData else { return noErr }
+                    let strideChannels = (interleaved && channels > 1) ? channels : 1
+                    let requiredBytes = count * strideChannels * MemoryLayout<Float>.size
+                    guard requiredBytes > 0, Int(first.mDataByteSize) >= requiredBytes else { return noErr }
+                    let floats = rawData.assumingMemoryBound(to: Float.self)
+                    let copied: [Float]
+                    if interleaved && channels > 1 {
+                        var mono = [Float](repeating: 0, count: count)
+                        for idx in 0..<count { mono[idx] = floats[idx * channels] }
+                        copied = mono
+                    } else {
+                        copied = Array(UnsafeBufferPointer(start: floats, count: count))
+                    }
+                    let encoded = encoder.encodeSamples(copied, sampleRate: rate)
+                    if !encoded.isEmpty {
+                        Task { @MainActor [weak self] in self?.acceptCaptured(encoded) }
+                    }
+                    return noErr
+                }
+                try ObjCExceptionBridge.run {
+                    engine.attach(sink)
+                    engine.connect(input, to: sink, format: inputFormat)
+                }
+                self.captureSink = sink
+            } else {
+                try CallAudioGraph.installCapture(input, format: nil) { [weak self, weak encoder] buffer, _ in
+                    guard let encoded = encoder?.encode(buffer), !encoded.isEmpty else { return }
+                    Task { @MainActor [weak self] in self?.acceptCaptured(encoded) }
+                }
+            }
+
+            try ObjCExceptionBridge.run {
+                engine.prepare()
+                try engine.start()
+                player.play()
+            }
+
+            self.engine = engine
+            self.player = player
+            self.encoder = encoder
+            self.scheduledBuffers = 0
+            self.running = true
+
+            if let old = configChangeObserver { NotificationCenter.default.removeObserver(old) }
+            configChangeObserver = NotificationCenter.default.addObserver(
+                forName: .AVAudioEngineConfigurationChange,
+                object: engine,
+                queue: .main
+            ) { [weak self, weak engine] _ in
+                Task { @MainActor [weak self, weak engine] in
+                    guard let self, let engine, self.engine === engine, self.desiredActive else { return }
+                    self.restartEngineIfReady()
+                }
+            }
+            drainPlaybackQueue()
+        } catch {
+            teardownEngine()
+        }
+    }
+
+    private func teardownEngine() {
+        if let obs = configChangeObserver {
+            NotificationCenter.default.removeObserver(obs)
+            configChangeObserver = nil
+        }
+        player?.stop()
+        engine?.stop()
+        engine = nil
+        player = nil
+        captureSink = nil
+        encoder = nil
+        scheduledBuffers = 0
+        running = false
+    }
+
+    private func acceptCaptured(_ data: Data) {
+        guard running else { return }
+        pendingCapture.append(data)
+        while pendingCapture.count >= 320 {
+            let chunk = Data(pendingCapture.prefix(320))
+            pendingCapture.removeFirst(320)
+            onCapturedPCM?(chunk)
+        }
+    }
+
+    private func drainPlaybackQueue() {
+        guard running, let player, let format = playbackFormat else { return }
+        if !player.isPlaying { player.play() }
+        while scheduledBuffers < 6, !downlinkQueue.isEmpty {
+            let pcm = downlinkQueue.removeFirst()
+            let sampleCount = pcm.count / 2
+            guard sampleCount > 0,
+                  let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(sampleCount)),
+                  let channel = buffer.floatChannelData?[0] else { continue }
+            buffer.frameLength = AVAudioFrameCount(sampleCount)
+            pcm.withUnsafeBytes { raw in
+                let ints = raw.bindMemory(to: Int16.self)
+                for i in 0..<sampleCount {
+                    channel[i] = Float(Int16(littleEndian: ints[i])) / 32768.0
+                }
+            }
+            scheduledBuffers += 1
+            player.scheduleBuffer(buffer, completionCallbackType: .dataConsumed) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    self.scheduledBuffers = max(0, self.scheduledBuffers - 1)
+                    self.drainPlaybackQueue()
+                }
+            }
+        }
+    }
+}
+
 /// Zero-dependency WebSocket + AES-256-GCM E2EE Remote Relay client for iOS.
-/// Bridges SMS, metrics, and remote controls over the internet as a fallback or replacement for VoBLE.
+/// Bridges two-way CallKit voice calls, SMS, live metrics, and remote controls over the internet.
 @MainActor
 final class RemoteRelayController: ObservableObject {
     private static let enabledKey = "itamas.remote_relay.enabled"
@@ -32,6 +297,8 @@ final class RemoteRelayController: ObservableObject {
     private static let roomIDKey = "itamas.remote_relay.room_id"
     private static let secretKey = "itamas.remote_relay.secret"
     private static let authTokenKey = "itamas.remote_relay.auth_token"
+    private static let audioMagic: UInt8 = 0xA1
+    private static let audioDirUplink: UInt8 = 0x02
 
     @Published var enabled: Bool {
         didSet { UserDefaults.standard.set(enabled, forKey: Self.enabledKey) }
@@ -53,11 +320,22 @@ final class RemoteRelayController: ObservableObject {
     @Published private(set) var androidOnline = false
     @Published private(set) var lastError: String?
     @Published private(set) var deviceInformation: AndroidAgentMetadata?
+    @Published private(set) var activeCallID: String?
+    @Published private(set) var activeCallDirection: String?
+    @Published private(set) var activeCallNumber: String?
+    @Published private(set) var activeCallState: String?
+
+    var hasActiveCall: Bool { activeCallID != nil }
+    var isAudioRunning: Bool { audioEngine.running }
 
     var onSMS: ((VoBLEAndroidSMS, String?) -> Void)?
+    var onCallState: ((RemoteRelayCallEvent) -> Void)?
     var onMetricsUpdated: (() -> Void)?
     var onConnectionChanged: (() -> Void)?
 
+    private let audioEngine = RemoteRelayAudioEngine()
+    private var audioUplinkSeq: UInt32 = 0
+    private var mediaRequestedForCallID: String?
     private var socketTask: URLSessionWebSocketTask?
     private var loopTask: Task<Void, Never>?
     private var pingTask: Task<Void, Never>?
@@ -90,6 +368,55 @@ final class RemoteRelayController: ObservableObject {
         roomID = d.string(forKey: Self.roomIDKey) ?? ""
         secret = d.string(forKey: Self.secretKey) ?? ""
         authToken = d.string(forKey: Self.authTokenKey) ?? ""
+        audioEngine.onCapturedPCM = { [weak self] pcm in
+            self?.sendAudioPCM(pcm)
+        }
+    }
+
+    func beginCall(callID: String, direction: String, number: String, state: String) {
+        activeCallID = callID
+        activeCallDirection = direction
+        activeCallNumber = number
+        activeCallState = state
+    }
+
+    func updateCallState(callID: String, state: String, number: String? = nil) {
+        if activeCallID == nil || activeCallID == "pending-remote" || activeCallID == callID {
+            activeCallID = callID
+        }
+        activeCallState = state
+        if let number, !number.isEmpty { activeCallNumber = number }
+    }
+
+    func clearActiveCall() {
+        stopAudio()
+        activeCallID = nil
+        activeCallDirection = nil
+        activeCallNumber = nil
+        activeCallState = nil
+        mediaRequestedForCallID = nil
+    }
+
+    func ensureRemoteAudioStarted(managedByCallKit: Bool, callKitAudioActive: Bool) async {
+        let callID = activeCallID ?? "remote-call"
+        if mediaRequestedForCallID != callID {
+            mediaRequestedForCallID = callID
+            _ = try? await sendCommand("start_media", callID: callID, timeout: 10)
+        }
+        await audioEngine.prepareAndStart(managedByCallKit: managedByCallKit, callKitAudioActive: callKitAudioActive)
+    }
+
+    func setCallKitAudioActive(_ active: Bool) {
+        audioEngine.setCallKitAudioActive(active)
+    }
+
+    func setMuted(_ muted: Bool) {
+        audioEngine.setMuted(muted)
+    }
+
+    func stopAudio() {
+        audioEngine.stop()
+        audioUplinkSeq = 0
     }
 
     func startIfEnabled() {
@@ -112,6 +439,7 @@ final class RemoteRelayController: ObservableObject {
     }
 
     func stop() {
+        stopAudio()
         loopTask?.cancel(); loopTask = nil
         pingTask?.cancel(); pingTask = nil
         socketTask?.cancel(with: .normalClosure, reason: nil)
@@ -208,6 +536,23 @@ final class RemoteRelayController: ObservableObject {
         }
     }
 
+    private func sendAudioPCM(_ pcm16: Data) {
+        guard isReadyForCommands, let socket = socketTask else { return }
+        let mulaw = VoBLEMULaw.encode(pcm16)
+        guard !mulaw.isEmpty else { return }
+        let seq = audioUplinkSeq
+        audioUplinkSeq &+= 1
+        guard let packet = try? encryptBinaryAudio(direction: Self.audioDirUplink, seq: seq, mulaw: mulaw) else { return }
+        socket.send(.data(packet)) { _ in }
+    }
+
+    private func handleIncomingBinary(_ data: Data) {
+        guard data.count >= 34, data[data.startIndex] == Self.audioMagic else { return }
+        guard let mulaw = try? decryptBinaryAudio(data) else { return }
+        let pcm16 = VoBLEMULaw.decode(mulaw)
+        audioEngine.enqueueDownlinkPCM(pcm16)
+    }
+
     private func buildWebSocketURL() -> URL? {
         var raw = serverURL.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !raw.isEmpty else { return nil }
@@ -265,7 +610,9 @@ final class RemoteRelayController: ObservableObject {
                     case .string(let text):
                         handleIncomingText(text)
                     case .data(let data):
-                        if let text = String(data: data, encoding: .utf8) {
+                        if data.first == Self.audioMagic {
+                            handleIncomingBinary(data)
+                        } else if let text = String(data: data, encoding: .utf8) {
                             handleIncomingText(text)
                         }
                     @unknown default:
@@ -348,6 +695,18 @@ final class RemoteRelayController: ObservableObject {
                     simSlot: body["sim_slot"] as? String ?? ""
                 )
                 onSMS?(sms, deviceInformation?.agentID)
+            } else if cmd == "call_state" {
+                let callID = envelope["call_id"] as? String ?? ""
+                let gen = (envelope["generation"] as? NSNumber)?.uint64Value ?? 0
+                let event = RemoteRelayCallEvent(
+                    callID: callID,
+                    direction: body["direction"] as? String ?? "incoming",
+                    state: body["state"] as? String ?? "",
+                    number: body["number"] as? String ?? "",
+                    slotIndex: (body["slot_index"] as? NSNumber)?.intValue ?? -1,
+                    generation: gen
+                )
+                onCallState?(event)
             }
         }
     }
@@ -372,6 +731,31 @@ final class RemoteRelayController: ObservableObject {
         let material = Data("\(secret.trimmingCharacters(in: .whitespacesAndNewlines)):itamas-relay-v1".utf8)
         let hash = SHA256.hash(data: material)
         return SymmetricKey(data: hash)
+    }
+
+    private func encryptBinaryAudio(direction: UInt8, seq: UInt32, mulaw: Data) throws -> Data {
+        let nonce = AES.GCM.Nonce()
+        let sealed = try AES.GCM.seal(mulaw, using: derivedKey(), nonce: nonce)
+        var out = Data(capacity: 18 + sealed.ciphertext.count + 16)
+        out.append(Self.audioMagic)
+        out.append(direction)
+        var seqBE = seq.bigEndian
+        withUnsafeBytes(of: &seqBE) { out.append(contentsOf: $0) }
+        out.append(contentsOf: Data(nonce))
+        out.append(sealed.ciphertext)
+        out.append(sealed.tag)
+        return out
+    }
+
+    private func decryptBinaryAudio(_ packet: Data) throws -> Data {
+        guard packet.count >= 34 else { throw RemoteRelayError.invalidResponse }
+        let iv = packet.subdata(in: 6..<18)
+        let ctEnd = packet.count - 16
+        let ct = packet.subdata(in: 18..<ctEnd)
+        let tag = packet.subdata(in: ctEnd..<packet.count)
+        let nonce = try AES.GCM.Nonce(data: iv)
+        let box = try AES.GCM.SealedBox(nonce: nonce, ciphertext: ct, tag: tag)
+        return try AES.GCM.open(box, using: derivedKey())
     }
 
     private func encryptJSON(_ object: [String: Any]) throws -> String {

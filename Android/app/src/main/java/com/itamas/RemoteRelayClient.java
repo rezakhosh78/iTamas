@@ -38,6 +38,14 @@ public final class RemoteRelayClient {
         JSONObject handleRemoteCommand(String action, String callId, long generation, JSONObject body) throws Exception;
     }
 
+    public interface BinaryAudioListener {
+        void onAudioFrame(byte[] pcm16);
+    }
+
+    private static final byte AUDIO_MAGIC = (byte) 0xA1;
+    private static final byte AUDIO_DIR_DOWNLINK = 0x01;
+    private static final byte AUDIO_DIR_UPLINK = 0x02;
+
     private static final String PREFS = "remote_relay_prefs";
     private static final String KEY_ENABLED = "enabled";
     private static final String KEY_SERVER_URL = "server_url";
@@ -74,6 +82,11 @@ public final class RemoteRelayClient {
         t.setDaemon(true);
         return t;
     });
+    private final java.util.concurrent.ArrayBlockingQueue<byte[]> audioOutQueue =
+            new java.util.concurrent.ArrayBlockingQueue<>(4);
+    private final java.util.concurrent.atomic.AtomicInteger audioOutSeq = new java.util.concurrent.atomic.AtomicInteger();
+    private volatile Thread audioSendThread;
+    private volatile BinaryAudioListener audioListener;
     private final Object socketLock = new Object();
     private final AtomicBoolean running = new AtomicBoolean(false);
     private volatile Thread loopThread;
@@ -169,6 +182,49 @@ public final class RemoteRelayClient {
         this.commandHandler = handler;
     }
 
+    public void setAudioListener(BinaryAudioListener listener) {
+        this.audioListener = listener;
+    }
+
+    public void sendAudioPcm(byte[] pcm16) {
+        if (!connected || !partnerOnline || !isEnabled() || pcm16 == null || pcm16.length == 0) return;
+        // Keep queue tightly bounded (max 4 x 20ms = 80ms) to guarantee low voice latency.
+        while (!audioOutQueue.offer(pcm16)) {
+            audioOutQueue.poll();
+        }
+        ensureAudioSendThread();
+    }
+
+    public void clearAudioQueues() {
+        audioOutQueue.clear();
+        audioOutSeq.set(0);
+    }
+
+    private synchronized void ensureAudioSendThread() {
+        Thread existing = audioSendThread;
+        if (existing != null && existing.isAlive()) return;
+        Thread t = new Thread(() -> {
+            try { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO); } catch (Throwable ignored) { }
+            while (running.get()) {
+                try {
+                    byte[] pcm16 = audioOutQueue.take();
+                    if (!connected || !partnerOnline) continue;
+                    byte[] mulaw = com.itamas.voble.VoBLEMediaSession.encodeMuLaw(pcm16);
+                    int seq = audioOutSeq.getAndIncrement();
+                    byte[] packet = encryptBinaryAudio(AUDIO_DIR_DOWNLINK, seq, mulaw);
+                    sendWsFrame(0x2, packet);
+                } catch (InterruptedException interrupted) {
+                    break;
+                } catch (Exception ignored) {
+                    // Transient send failure; loop continues on reconnect.
+                }
+            }
+        }, "itamas-relay-audio-tx");
+        t.setDaemon(true);
+        audioSendThread = t;
+        t.start();
+    }
+
     public void startIfEnabled() {
         if (isEnabled() && !serverUrl().isEmpty()) {
             start();
@@ -199,7 +255,11 @@ public final class RemoteRelayClient {
         connected = false;
         partnerOnline = false;
         statusText = "Disconnected";
+        audioOutQueue.clear();
         closeActiveSocket();
+        Thread at = audioSendThread;
+        audioSendThread = null;
+        if (at != null) at.interrupt();
         Thread t = loopThread;
         loopThread = null;
         if (t != null) t.interrupt();
@@ -376,12 +436,21 @@ public final class RemoteRelayClient {
                     byte[] full = fragBuf.toByteArray();
                     fragBuf.reset();
                     if (fragOpcode == 0x1) onTextFrame(new String(full, StandardCharsets.UTF_8));
+                    else if (fragOpcode == 0x2) onBinaryFrame(full);
                 }
             } else if (opcode == 0x1) {
                 if (fin) {
                     onTextFrame(new String(payload, StandardCharsets.UTF_8));
                 } else {
                     fragOpcode = 0x1;
+                    fragBuf.reset();
+                    fragBuf.write(payload);
+                }
+            } else if (opcode == 0x2) {
+                if (fin) {
+                    onBinaryFrame(payload);
+                } else {
+                    fragOpcode = 0x2;
                     fragBuf.reset();
                     fragBuf.write(payload);
                 }
@@ -476,6 +545,41 @@ public final class RemoteRelayClient {
                 .put("iv", Base64.getEncoder().encodeToString(iv))
                 .put("ct", Base64.getEncoder().encodeToString(ct));
         sendWsFrame(0x1, wrapped.toString().getBytes(StandardCharsets.UTF_8));
+    }
+
+    private void onBinaryFrame(byte[] packet) {
+        if (packet == null || packet.length < 34 || packet[0] != AUDIO_MAGIC) return;
+        BinaryAudioListener listener = audioListener;
+        if (listener == null) return;
+        try {
+            byte[] iv = java.util.Arrays.copyOfRange(packet, 6, 18);
+            byte[] ct = java.util.Arrays.copyOfRange(packet, 18, packet.length);
+            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+            cipher.init(Cipher.DECRYPT_MODE, deriveAesKey(), new GCMParameterSpec(128, iv));
+            byte[] mulaw = cipher.doFinal(ct);
+            byte[] pcm16 = com.itamas.voble.VoBLEMediaSession.decodeMuLaw(mulaw);
+            listener.onAudioFrame(pcm16);
+        } catch (Exception ignored) {
+            // Drop corrupted or mismatched-key audio frame silently.
+        }
+    }
+
+    private byte[] encryptBinaryAudio(byte direction, int seq, byte[] mulaw) throws Exception {
+        byte[] iv = new byte[12];
+        random.nextBytes(iv);
+        Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+        cipher.init(Cipher.ENCRYPT_MODE, deriveAesKey(), new GCMParameterSpec(128, iv));
+        byte[] ct = cipher.doFinal(mulaw);
+        byte[] packet = new byte[18 + ct.length];
+        packet[0] = AUDIO_MAGIC;
+        packet[1] = direction;
+        packet[2] = (byte) ((seq >>> 24) & 0xff);
+        packet[3] = (byte) ((seq >>> 16) & 0xff);
+        packet[4] = (byte) ((seq >>> 8) & 0xff);
+        packet[5] = (byte) (seq & 0xff);
+        System.arraycopy(iv, 0, packet, 6, 12);
+        System.arraycopy(ct, 0, packet, 18, ct.length);
+        return packet;
     }
 
     private JSONObject decryptJson(String ivB64, String ctB64) throws Exception {
