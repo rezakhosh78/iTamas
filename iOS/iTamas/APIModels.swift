@@ -29,11 +29,22 @@ struct CallRecord: Codable, Equatable, Sendable, Identifiable {
 
     func recordedSIMLabel(slots: [AndroidSIMSlot]) -> String? {
         if let slotIndex = physicalSIMIndex {
-            return slots.first { $0.slotIndex == slotIndex }?.label ?? "SIM \(slotIndex + 1)"
+            if let matched = slots.first(where: { $0.slotIndex == slotIndex }) {
+                return matched.effectiveLabel
+            }
+            if let custom = SIMCustomNameStore.customName(slotIndex: slotIndex, subID: slotID), !custom.isEmpty {
+                return custom
+            }
+            return "SIM \(slotIndex + 1)"
         }
         guard let slotID, slotID >= 0 else { return nil }
-        // Some records carry a subscription ID that resolves on the same Agent.
-        return slots.first { $0.subID == slotID }?.label
+        if let matched = slots.first(where: { $0.subID == slotID }) {
+            return matched.effectiveLabel
+        }
+        if let custom = SIMCustomNameStore.customName(slotIndex: nil, subID: slotID), !custom.isEmpty {
+            return custom
+        }
+        return nil
     }
 
     var connectedDuration: TimeInterval? {

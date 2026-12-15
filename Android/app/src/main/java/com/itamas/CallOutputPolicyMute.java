@@ -41,6 +41,7 @@ final class CallOutputPolicyMute {
         applied = false;
         if (previous == null) throw new IOException("call policy snapshot missing");
         for (int device : DEVICES) api.set(device, 0, true);
+        api.setBestEffort(0x400000, 0, true); // OUT_SPEAKER_SAFE (stereo earpiece on Xiaomi/MTK)
         for (int device : DEVICES) {
             if (api.index(device) != 0) throw new IOException("call policy mute readback failed");
         }
@@ -55,6 +56,7 @@ final class CallOutputPolicyMute {
             try {
                 api.set(DEVICES[i], previous[i], previousMuted);
                 if (api.index(DEVICES[i]) != previous[i]) throw new IOException("call policy restore readback failed");
+                if (i == 1) api.setBestEffort(0x400000, previous[i], previousMuted);
             } catch (Exception error) {
                 if (failure == null) failure = error;
                 else failure.addSuppressed(error);

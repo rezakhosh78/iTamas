@@ -353,6 +353,9 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
     private var consecutiveMetadataFailures = 0
     private var consecutiveEncryptionFailures = 0
     private var connectCooldownUntil: Date = .distantPast
+    private var lastConnectAttemptAt: Date = .distantPast
+    private var rapidDisconnectCount = 0
+    var isInConnectCooldown: Bool { Date() < connectCooldownUntil }
     private var deferredConnectTask: Task<Void, Never>?
     private var deviceInformationRefreshTask: Task<Void, Never>?
     private var lastMetricsUpdateAt: Date = .distantPast
@@ -435,7 +438,7 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
 #endif
         enabled = false; explicitPairingPeripheral = nil
         deferredConnectTask?.cancel(); deferredConnectTask = nil
-        consecutiveEncryptionFailures = 0; connectCooldownUntil = .distantPast
+        consecutiveEncryptionFailures = 0; rapidDisconnectCount = 0; connectCooldownUntil = .distantPast
         if ownsRadio { radio.stop() }
         queuedPeer = nil
         cancelCurrentConnection()
@@ -658,7 +661,7 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
             title: "Android network command", fields: safeFields)
         do {
             let reply = try await send(command: command, callID: "", generation: 0, fields: fields,
-                timeout: .seconds(command == "hotspot_set" ? 30 : (command == "apn" ? 20 : 15)))
+                timeout: .seconds(command == "hotspot_set" ? 30 : (command == "apn" ? 28 : 15)))
             guard reply.success else {
                 let bridgeState = reply.detail.contains("Direct ADB bridge disconnected") ? "adb_disconnected"
                     : reply.detail.contains("SecurityException") ? "permission_denied" : "android_rejected"
@@ -847,11 +850,12 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
         radio.attach(self, peripheralID: value.identifier)
         peripheral = value; value.delegate = self
         apply(restored ? .restored(value.identifier) : .discovered(value.identifier))
+        lastConnectAttemptAt = Date()
         if value.state == .connected {
             apply(.connected)
             value.discoverServices([Self.serviceUUID])
         } else {
-            let useAutoReconnect = consecutiveEncryptionFailures == 0
+            let useAutoReconnect = consecutiveEncryptionFailures == 0 && rapidDisconnectCount == 0
             radio.connect(peripheralID: value.identifier, enableAutoReconnect: useAutoReconnect)
             scheduleConnectionTimeout(for: value)
         }
@@ -1037,6 +1041,9 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
         }
         if settled { onHandshakeSettled?() }
         if state == .ready, previous != .ready {
+            rapidDisconnectCount = 0
+            consecutiveEncryptionFailures = 0
+            connectCooldownUntil = .distantPast
             if deviceInformation == nil, let id = authenticatedIdentity,
                let cached = Self.loadCachedDeviceInformation(for: id) {
                 deviceInformation = cached
@@ -1410,7 +1417,7 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
                 onPeerDisconnecting?()
                 recoverFromStaleReadyConnection(reason: "Android Bluetooth turned off. Waiting to reconnect…")
             } else if envelope.command == "metrics_update" {
-                radio.extendBackgroundWake(seconds: 3.0)
+                radio.extendBackgroundWake(seconds: 4.5)
                 lastMetricsUpdateAt = Date()
                 consecutiveMetadataFailures = 0
                 var updated = false
@@ -1622,15 +1629,17 @@ extension VoBLECentralController: @preconcurrency CBCentralManagerDelegate {
         let wasConnecting = state == .connecting
         let localCancel = localCancelRequested
         localCancelRequested = false
-        if wasConnecting && !isReconnecting && !localCancel {
-            // Immediate disconnect before didConnect (e.g. after CBError 14 stale bond):
-            // back off briefly and disable OS auto-reconnect on the next attempt to stop tight loops.
+        let quickDrop = Date().timeIntervalSince(lastConnectAttemptAt) < 2.2
+        if (wasConnecting || (quickDrop && state != .ready)) && !isReconnecting && !localCancel {
+            rapidDisconnectCount = min(5, rapidDisconnectCount + 1)
             consecutiveEncryptionFailures = min(4, consecutiveEncryptionFailures + 1)
-            let backoff: TimeInterval = consecutiveEncryptionFailures == 1 ? 1.0
-                : (consecutiveEncryptionFailures == 2 ? 2.0
-                : (consecutiveEncryptionFailures == 3 ? 3.5 : 5.0))
+            let backoff: TimeInterval = rapidDisconnectCount == 1 ? 1.5
+                : (rapidDisconnectCount == 2 ? 3.0
+                : (rapidDisconnectCount == 3 ? 5.0 : 8.0))
             connectCooldownUntil = Date().addingTimeInterval(backoff)
-            radio.cancel(peripheralID: peripheral.identifier)
+            if peripheral.state != .disconnected {
+                radio.cancel(peripheralID: peripheral.identifier)
+            }
         }
         traceConnectionEvent(
             phase: "disconnected",

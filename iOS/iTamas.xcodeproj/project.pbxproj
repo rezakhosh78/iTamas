@@ -111,6 +111,7 @@
 		A10000000000000000000032 /* VoBLEProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000032 /* VoBLEProtocol.swift */; };
 		A10000000000000000000033 /* VoBLEPairing.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000033 /* VoBLEPairing.swift */; };
 		A10000000000000000000034 /* VoBLECentralController.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000034 /* VoBLECentralController.swift */; };
+		A1E2E000000000000000000C /* RemoteRelayController.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1E2E000000000000000000B /* RemoteRelayController.swift */; };
 		A10000000000000000000035 /* VoBLEControlChannel.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000035 /* VoBLEControlChannel.swift */; };
 		A10000000000000000000036 /* VoBLEModeController.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000036 /* VoBLEModeController.swift */; };
 		A10000000000000000000037 /* VoBLEPairingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000037 /* VoBLEPairingView.swift */; };
@@ -298,6 +299,7 @@
 		B10000000000000000000032 /* VoBLEProtocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoBLEProtocol.swift; sourceTree = "<group>"; };
 		B10000000000000000000033 /* VoBLEPairing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoBLEPairing.swift; sourceTree = "<group>"; };
 		B10000000000000000000034 /* VoBLECentralController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoBLECentralController.swift; sourceTree = "<group>"; };
+		B1E2E000000000000000000B /* RemoteRelayController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteRelayController.swift; sourceTree = "<group>"; };
 		B10000000000000000000035 /* VoBLEControlChannel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoBLEControlChannel.swift; sourceTree = "<group>"; };
 		B10000000000000000000036 /* VoBLEModeController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoBLEModeController.swift; sourceTree = "<group>"; };
 		B10000000000000000000037 /* VoBLEPairingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoBLEPairingView.swift; sourceTree = "<group>"; };
@@ -430,6 +432,7 @@
 				B10000000000000000000032 /* VoBLEProtocol.swift */,
 				B10000000000000000000033 /* VoBLEPairing.swift */,
 				B10000000000000000000034 /* VoBLECentralController.swift */,
+				B1E2E000000000000000000B /* RemoteRelayController.swift */,
 				B10000000000000000000035 /* VoBLEControlChannel.swift */,
 				B10000000000000000000036 /* VoBLEModeController.swift */,
 				B10000000000000000000037 /* VoBLEPairingView.swift */,
@@ -795,6 +798,7 @@
 				A10000000000000000000032 /* VoBLEProtocol.swift in Sources */,
 				A10000000000000000000033 /* VoBLEPairing.swift in Sources */,
 				A10000000000000000000034 /* VoBLECentralController.swift in Sources */,
+				A1E2E000000000000000000C /* RemoteRelayController.swift in Sources */,
 				A10000000000000000000035 /* VoBLEControlChannel.swift in Sources */,
 				A10000000000000000000036 /* VoBLEModeController.swift in Sources */,
 				A10000000000000000000037 /* VoBLEPairingView.swift in Sources */,
@@ -881,8 +885,8 @@
 /* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
-		F2E2E0000000000000000001 /* Debug */ = {isa = XCBuildConfiguration; buildSettings = {APPLICATION_EXTENSION_API_ONLY = YES; CODE_SIGN_ENTITLEMENTS = iTamasNotificationService/iTamasNotificationService.entitlements; CODE_SIGN_STYLE = Automatic; CURRENT_PROJECT_VERSION = 217; DEVELOPMENT_TEAM = ""; GENERATE_INFOPLIST_FILE = NO; INFOPLIST_FILE = iTamasNotificationService/Info.plist; IPHONEOS_DEPLOYMENT_TARGET = 16.3; LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", "@executable_path/../../Frameworks", ); MARKETING_VERSION = 1.1.3; PRODUCT_BUNDLE_IDENTIFIER = com.itamas.notificationservice; PRODUCT_NAME = iTamasNotificationService; SKIP_INSTALL = YES; SUPPORTED_PLATFORMS = "iphoneos iphonesimulator"; SWIFT_EMIT_LOC_STRINGS = YES; SWIFT_VERSION = 5.0; TARGETED_DEVICE_FAMILY = "1,2"; }; name = Debug; };
-		F2E2E0000000000000000002 /* Release */ = {isa = XCBuildConfiguration; buildSettings = {APPLICATION_EXTENSION_API_ONLY = YES; CODE_SIGN_ENTITLEMENTS = iTamasNotificationService/iTamasNotificationService.entitlements; CODE_SIGN_STYLE = Automatic; CURRENT_PROJECT_VERSION = 217; DEVELOPMENT_TEAM = ""; GENERATE_INFOPLIST_FILE = NO; INFOPLIST_FILE = iTamasNotificationService/Info.plist; IPHONEOS_DEPLOYMENT_TARGET = 16.3; LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", "@executable_path/../../Frameworks", ); MARKETING_VERSION = 1.1.3; PRODUCT_BUNDLE_IDENTIFIER = com.itamas.notificationservice; PRODUCT_NAME = iTamasNotificationService; SKIP_INSTALL = YES; SUPPORTED_PLATFORMS = "iphoneos iphonesimulator"; SWIFT_EMIT_LOC_STRINGS = YES; SWIFT_VERSION = 5.0; TARGETED_DEVICE_FAMILY = "1,2"; }; name = Release; };
+		F2E2E0000000000000000001 /* Debug */ = {isa = XCBuildConfiguration; buildSettings = {APPLICATION_EXTENSION_API_ONLY = YES; CODE_SIGN_ENTITLEMENTS = iTamasNotificationService/iTamasNotificationService.entitlements; CODE_SIGN_STYLE = Automatic; CURRENT_PROJECT_VERSION = 218; DEVELOPMENT_TEAM = ""; GENERATE_INFOPLIST_FILE = NO; INFOPLIST_FILE = iTamasNotificationService/Info.plist; IPHONEOS_DEPLOYMENT_TARGET = 16.3; LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", "@executable_path/../../Frameworks", ); MARKETING_VERSION = 1.1.4; PRODUCT_BUNDLE_IDENTIFIER = com.itamas.notificationservice; PRODUCT_NAME = iTamasNotificationService; SKIP_INSTALL = YES; SUPPORTED_PLATFORMS = "iphoneos iphonesimulator"; SWIFT_EMIT_LOC_STRINGS = YES; SWIFT_VERSION = 5.0; TARGETED_DEVICE_FAMILY = "1,2"; }; name = Debug; };
+		F2E2E0000000000000000002 /* Release */ = {isa = XCBuildConfiguration; buildSettings = {APPLICATION_EXTENSION_API_ONLY = YES; CODE_SIGN_ENTITLEMENTS = iTamasNotificationService/iTamasNotificationService.entitlements; CODE_SIGN_STYLE = Automatic; CURRENT_PROJECT_VERSION = 218; DEVELOPMENT_TEAM = ""; GENERATE_INFOPLIST_FILE = NO; INFOPLIST_FILE = iTamasNotificationService/Info.plist; IPHONEOS_DEPLOYMENT_TARGET = 16.3; LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", "@executable_path/../../Frameworks", ); MARKETING_VERSION = 1.1.4; PRODUCT_BUNDLE_IDENTIFIER = com.itamas.notificationservice; PRODUCT_NAME = iTamasNotificationService; SKIP_INSTALL = YES; SUPPORTED_PLATFORMS = "iphoneos iphonesimulator"; SWIFT_EMIT_LOC_STRINGS = YES; SWIFT_VERSION = 5.0; TARGETED_DEVICE_FAMILY = "1,2"; }; name = Release; };
         FE2000000000000000000002 = {isa = XCBuildConfiguration; name = Debug; buildSettings = {
             GENERATE_INFOPLIST_FILE = YES; PRODUCT_BUNDLE_IDENTIFIER = com.itamas.uitests;
             PRODUCT_NAME = "$(TARGET_NAME)"; SWIFT_VERSION = 5.0; IPHONEOS_DEPLOYMENT_TARGET = 16.3;
@@ -930,7 +934,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = iTamasCharcoalIcon;
 				CODE_SIGN_ENTITLEMENTS = "$(AIRSIM_PUSH_ENTITLEMENTS)";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 217;
+				CURRENT_PROJECT_VERSION = 218;
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				DEVELOPMENT_TEAM = "";
 				AIRSIM_APNS_ENVIRONMENT = sandbox;
@@ -939,7 +943,7 @@
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = "iTamas/Info.plist";
 				IPHONEOS_DEPLOYMENT_TARGET = 16.3;
-				MARKETING_VERSION = 1.1.3;
+				MARKETING_VERSION = 1.1.4;
 				PRODUCT_BUNDLE_IDENTIFIER = com.itamas;
 				PRODUCT_NAME = iTamas;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
@@ -958,7 +962,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = iTamasCharcoalIcon;
 				CODE_SIGN_ENTITLEMENTS = "$(AIRSIM_PUSH_ENTITLEMENTS)";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 217;
+				CURRENT_PROJECT_VERSION = 218;
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				DEVELOPMENT_TEAM = "";
 				AIRSIM_APNS_ENVIRONMENT = production;
@@ -967,7 +971,7 @@
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = "iTamas/Info.plist";
 				IPHONEOS_DEPLOYMENT_TARGET = 16.3;
-				MARKETING_VERSION = 1.1.3;
+				MARKETING_VERSION = 1.1.4;
 				PRODUCT_BUNDLE_IDENTIFIER = com.itamas;
 				PRODUCT_NAME = iTamas;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
@@ -985,7 +989,7 @@
                 CODE_SIGN_ENTITLEMENTS = iTamasLiveActivityExtension/iTamasWidgets.entitlements;
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 217;
+				CURRENT_PROJECT_VERSION = 218;
 				DEVELOPMENT_TEAM = "";
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = iTamasLiveActivityExtension/Info.plist;
@@ -995,7 +999,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 1.1.3;
+				MARKETING_VERSION = 1.1.4;
 				PRODUCT_BUNDLE_IDENTIFIER = com.itamas.liveactivity;
 				PRODUCT_NAME = iTamasLiveActivityExtension;
 				SKIP_INSTALL = YES;
@@ -1012,7 +1016,7 @@
                 CODE_SIGN_ENTITLEMENTS = iTamasLiveActivityExtension/iTamasWidgets.entitlements;
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 217;
+				CURRENT_PROJECT_VERSION = 218;
 				DEVELOPMENT_TEAM = "";
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = iTamasLiveActivityExtension/Info.plist;
@@ -1022,7 +1026,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 1.1.3;
+				MARKETING_VERSION = 1.1.4;
 				PRODUCT_BUNDLE_IDENTIFIER = com.itamas.liveactivity;
 				PRODUCT_NAME = iTamasLiveActivityExtension;
 				SKIP_INSTALL = YES;
@@ -1072,7 +1076,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = "iTamasWatchApp/iTamasWatchApp.entitlements";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 217;
+				CURRENT_PROJECT_VERSION = 218;
 				DEVELOPMENT_TEAM = "";
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -1081,7 +1085,7 @@
 				INFOPLIST_KEY_CFBundleIconName = AppIcon;
 				INFOPLIST_KEY_WKCompanionAppBundleIdentifier = com.itamas;
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
-				MARKETING_VERSION = 1.1.3;
+				MARKETING_VERSION = 1.1.4;
 				PRODUCT_BUNDLE_IDENTIFIER = com.itamas.watchkitapp;
 				PRODUCT_NAME = iTamasWatchApp;
 				SDKROOT = watchos;
@@ -1101,7 +1105,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = "iTamasWatchApp/iTamasWatchApp.entitlements";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 217;
+				CURRENT_PROJECT_VERSION = 218;
 				DEVELOPMENT_TEAM = "";
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = "iTamasWatchApp/Info.plist";
@@ -1109,7 +1113,7 @@
 				INFOPLIST_KEY_CFBundleIconName = AppIcon;
 				INFOPLIST_KEY_WKCompanionAppBundleIdentifier = com.itamas;
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
-				MARKETING_VERSION = 1.1.3;
+				MARKETING_VERSION = 1.1.4;
 				PRODUCT_BUNDLE_IDENTIFIER = com.itamas.watchkitapp;
 				PRODUCT_NAME = iTamasWatchApp;
 				SDKROOT = watchos;

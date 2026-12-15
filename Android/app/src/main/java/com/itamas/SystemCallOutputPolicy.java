@@ -32,6 +32,19 @@ final class SystemCallOutputPolicy implements CallOutputPolicyMute.Api {
                 : invoke(setter, 0, index, device);
         if (!(result instanceof Number status) || status.intValue() != 0)
             throw new IOException("call policy command rejected");
+        setVoiceCommAttributesIndexBestEffort(device, index);
+    }
+    private static void setVoiceCommAttributesIndexBestEffort(int device, int index) {
+        try {
+            android.media.AudioAttributes attrs = new android.media.AudioAttributes.Builder()
+                    .setUsage(android.media.AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                    .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build();
+            Class<?> audioSystem = Class.forName("android.media.AudioSystem");
+            audioSystem.getMethod("setVolumeIndexForAttributes",
+                    android.media.AudioAttributes.class, int.class, int.class)
+                    .invoke(null, attrs, index, device);
+        } catch (Throwable ignored) { }
     }
     public void setBestEffort(int device, int index, boolean muted) {
         try { set(device, index, muted); }

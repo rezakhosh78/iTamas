@@ -7,7 +7,8 @@ import android.os.*;
 /** Persistent foreground pairing session: reply to the notification while Settings is open. */
 public final class DirectPairingService extends Service {
     static final String BEGIN = "com.itamas.adb.BEGIN", REPLY = "com.itamas.adb.REPLY", CANCEL = "com.itamas.adb.CANCEL";
-    private static final String CHANNEL = "direct_adb_pairing", CODE = "pairing_code";
+    static final String CODE = "pairing_code", CODE_EXTRA = "pairing_code_extra";
+    private static final String CHANNEL = "direct_adb_pairing";
     private static final int ID = 7412;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private boolean busy, connecting, completed;
@@ -63,16 +64,18 @@ public final class DirectPairingService extends Service {
             }, "Pairing discovery");
             discovery.start();
         } else if (REPLY.equals(action) && currentSession != null && !busy
-                && currentSession.equals(intent.getStringExtra("session"))) {
+                && (intent.getStringExtra("session") == null || currentSession.equals(intent.getStringExtra("session")))) {
             Bundle reply = RemoteInput.getResultsFromIntent(intent);
-            CharSequence code = reply == null ? null : reply.getCharSequence(CODE);
-            if (PairingCode.normalize(code == null ? null : code.toString()) == null) {
+            CharSequence remoteCode = reply == null ? null : reply.getCharSequence(CODE);
+            String extraCode = intent.getStringExtra(CODE_EXTRA);
+            String code = remoteCode != null ? remoteCode.toString() : extraCode;
+            if (PairingCode.normalize(code) == null) {
                 update("Enter the six-digit pairing code", true, true); return START_NOT_STICKY;
             }
             if (discovery != null) { discovery.interrupt(); discovery = null; }
             busy = true; deadline = SystemClock.elapsedRealtime() + 180000;
             update("Finding this phone and pairing…", false, true);
-            ItamasBridgeManager.get(this).pairDirectCode(code.toString(), message -> {
+            ItamasBridgeManager.get(this).pairDirectCode(code, message -> {
                 busy = false;
                 if (message.equals("Paired. Connecting automatically…")) {
                     connecting = true; lastRetryAt = SystemClock.elapsedRealtime(); update(message, false, true); handler.post(checkConnection);
@@ -131,15 +134,43 @@ public final class DirectPairingService extends Service {
         if (Build.VERSION.SDK_INT >= 31) {
             builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE);
         }
+        int smallIconRes = getResources().getIdentifier("itamas_notification", "drawable", getPackageName());
         if (!ongoing) {
-        Intent open = new Intent(this, MainActivity.class);
-        builder.setContentIntent(PendingIntent.getActivity(this, ID, open, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE));
+            Intent open = new Intent(this, MainActivity.class);
+            builder.setContentIntent(PendingIntent.getActivity(this, ID, open, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE));
+        } else if (input) {
+            Intent dialogIntent = new Intent(this, DirectPairingCodeActivity.class)
+                    .putExtra("session", currentSession)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            builder.setContentIntent(PendingIntent.getActivity(this, ID + 2, dialogIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE));
         }
         if (input) {
-            Intent reply = new Intent(this, DirectPairingService.class).setAction(REPLY).putExtra("session", currentSession);
-            PendingIntent pending = PendingIntent.getService(this, ID, reply, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_MUTABLE);
-            builder.addAction(new Notification.Action.Builder(null, t("Enter pairing code"), pending)
-                    .addRemoteInput(new RemoteInput.Builder(CODE).setLabel(t("Six-digit pairing code")).build()).build());
+            Intent reply = new Intent(this, DirectPairingReplyReceiver.class)
+                    .setAction(REPLY)
+                    .putExtra("session", currentSession);
+            PendingIntent pending = PendingIntent.getBroadcast(this, ID, reply,
+                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_MUTABLE);
+            RemoteInput remoteInput = new RemoteInput.Builder(CODE)
+                    .setLabel(t("Six-digit pairing code"))
+                    .setAllowFreeFormInput(true)
+                    .build();
+            android.graphics.drawable.Icon actionIcon = smallIconRes != 0
+                    ? android.graphics.drawable.Icon.createWithResource(this, smallIconRes) : null;
+            Notification.Action.Builder actionBuilder = new Notification.Action.Builder(
+                    actionIcon, t("Enter pairing code"), pending)
+                    .addRemoteInput(remoteInput)
+                    .setAllowGeneratedReplies(false);
+            if (Build.VERSION.SDK_INT >= 28) {
+                actionBuilder.setSemanticAction(Notification.Action.SEMANTIC_ACTION_REPLY);
+            }
+            if (Build.VERSION.SDK_INT >= 29) {
+                actionBuilder.setContextual(false);
+            }
+            if (Build.VERSION.SDK_INT >= 31) {
+                actionBuilder.setAuthenticationRequired(false);
+            }
+            builder.addAction(actionBuilder.build());
         }
         if (ongoing) builder.addAction(new Notification.Action.Builder(null, t("Cancel"), PendingIntent.getService(this,
                 ID + 1, new Intent(this, DirectPairingService.class).setAction(CANCEL),

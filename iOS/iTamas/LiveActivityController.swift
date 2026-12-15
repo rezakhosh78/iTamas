@@ -689,7 +689,7 @@ final class LiveActivityController {
                         // crisp 1.0s (foreground) / 1.5s (background) coalescing for battery/signal metrics,
                         // ALWAYS flushing deferred updates via UIBackgroundTask.
                         let minInterval: TimeInterval = criticalChange ? 0.0
-                            : (meaningfulMetricChange ? (request.appIsActive ? 1.0 : 1.5) : 4.0)
+                            : (meaningfulMetricChange ? (request.appIsActive ? 0.25 : 0.35) : 1.5)
                         if minInterval > 0 && elapsed < minInterval {
                             let wait = minInterval - elapsed
                             deferredSyncTask?.cancel()

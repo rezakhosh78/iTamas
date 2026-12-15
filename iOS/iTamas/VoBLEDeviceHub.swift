@@ -66,6 +66,7 @@ final class VoBLEDeviceHub: ObservableObject, VoBLECentralControlling {
     private var authorizedAccessoryIDs: Set<UUID> = []
     private var interactivePairingDeadline: Date?
     private var interactivePairingQR: iTamasPairingQR?
+    private var lastDiscoveryTraceByPeer: [UUID: Date] = [:]
 
     init(radio: VoBLERadioController? = nil, pairingStore: any VoBLEPairingStoring = VoBLEPairingStore(),
          knownPeripheral: ((UUID) -> Bool)? = nil,
@@ -250,6 +251,17 @@ final class VoBLEDeviceHub: ObservableObject, VoBLECentralControlling {
 
     private func connectAuthorizedAccessory(_ id: UUID) {
         guard !BridgeUserConnection.paused else { return }
+        if let existing = sessions[id]?.central {
+            if existing.pendingSAS != nil { return }
+            switch existing.state {
+            case .connecting, .connected, .authenticating, .ready:
+                authorizedAccessoryIDs.remove(id)
+                disarmInteractivePairing()
+                return
+            default:
+                break
+            }
+        }
         selectedPeripheralID = id
         let session = prepare(peripheralID: id)
         session.central.start()
@@ -260,7 +272,7 @@ final class VoBLEDeviceHub: ObservableObject, VoBLECentralControlling {
         if let peer = radio.discoveredPeers.first(where: { $0.id == id }) {
             authorizedAccessoryIDs.remove(id)
             disarmInteractivePairing()
-            session.central.connect(peer, forceReconnect: true)
+            session.central.connect(peer, forceReconnect: false)
         } else if let peripheral = radio.peripheral(id) {
             authorizedAccessoryIDs.remove(id)
             disarmInteractivePairing()
@@ -269,7 +281,7 @@ final class VoBLEDeviceHub: ObservableObject, VoBLECentralControlling {
                 name: peripheral.name ?? "iTamas",
                 signal: 0
             )
-            session.central.connect(fallbackPeer, forceReconnect: true)
+            session.central.connect(fallbackPeer, forceReconnect: false)
         } else {
             radio.rescan()
         }
@@ -279,12 +291,23 @@ final class VoBLEDeviceHub: ObservableObject, VoBLECentralControlling {
         guard !BridgeUserConnection.paused else { return }
         disarmInteractivePairing()
         authorizedAccessoryIDs.remove(peer.id)
+        if let existing = sessions[peer.id]?.central {
+            if existing.pendingSAS != nil || existing.state == .authenticating {
+                selectedPeripheralID = peer.id
+                return
+            }
+        }
         start()
         let value = prepare(peripheralID: peer.id)
         selectedPeripheralID = peer.id
         value.central.start()
         value.central.authorizeScannedQR(qr, peripheralID: peer.id)
-        value.central.connect(peer, forceReconnect: true)
+        let shouldForce: Bool
+        switch value.central.state {
+        case .connecting, .connected, .authenticating: shouldForce = false
+        default: shouldForce = true
+        }
+        value.central.connect(peer, forceReconnect: shouldForce)
     }
     func forget(agentID: String) async throws {
         guard let pair = sessions.first(where: {
@@ -433,17 +456,24 @@ final class VoBLEDeviceHub: ObservableObject, VoBLECentralControlling {
         // authentication handshake is still settling.
     }
     private func discover(_ peer: VoBLEDiscoveredPeer) {
-        let known = isKnown(peer.id), selected = selectedPeripheralID == peer.id
-        Task { await AgentVerboseTraceRecorder.shared.recordEvent(source: "ios", category: "voble",
-            phase: "discovered_peer_routing", title: "Bluetooth Discovery Target Match",
-            fields: ["known_peer": String(known), "selected_peer": String(selected)]) }
-        if let existingState = sessions[peer.id]?.central.state {
-            switch existingState {
+        if let existingCentral = sessions[peer.id]?.central {
+            if existingCentral.pendingSAS != nil || existingCentral.isInConnectCooldown {
+                return
+            }
+            switch existingCentral.state {
             case .connecting, .connected, .authenticating, .ready:
                 return
             default:
                 break
             }
+        }
+        let known = isKnown(peer.id), selected = selectedPeripheralID == peer.id
+        let now = Date()
+        if now.timeIntervalSince(lastDiscoveryTraceByPeer[peer.id] ?? .distantPast) >= 3.0 {
+            lastDiscoveryTraceByPeer[peer.id] = now
+            Task { await AgentVerboseTraceRecorder.shared.recordEvent(source: "ios", category: "voble",
+                phase: "discovered_peer_routing", title: "Bluetooth Discovery Target Match",
+                fields: ["known_peer": String(known), "selected_peer": String(selected)]) }
         }
         // Never allow a stale handshake lock to block rediscovery if its session is no longer active.
         if let activeHandshake = handshake,
@@ -469,7 +499,7 @@ final class VoBLEDeviceHub: ObservableObject, VoBLECentralControlling {
                 selectedPeripheralID = peer.id
                 session.central.start()
                 session.central.authorizeScannedQR(qr, peripheralID: peer.id)
-                session.central.connect(peer, forceReconnect: true)
+                session.central.connect(peer, forceReconnect: false)
                 return
             }
             // Names/RSSI are discovery hints, never identities. Probe at most 3

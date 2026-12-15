@@ -4,22 +4,22 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: 'شماره تگ ریلیز (مثلاً v1.1.3)'
+        description: 'شماره تگ ریلیز (مثلاً v1.1.4)'
         required: true
-        default: 'v1.1.3'
+        default: 'v1.1.4'
         type: string
       release_name:
         description: 'نام ریلیز (Release Name)'
         required: true
-        default: 'iTamas v1.1.3'
+        default: 'iTamas v1.1.4'
         type: string
       apk_name:
-        description: 'نام فایل خروجی APK (مثلاً iTamas-Android-v1.1.3.apk)'
+        description: 'نام فایل خروجی APK (مثلاً iTamas-Android-v1.1.4.apk)'
         required: true
         default: 'iTamas-Android-Free.apk'
         type: string
       ipa_name:
-        description: 'نام فایل خروجی IPA (مثلاً iTamas-iOS-v1.1.3.ipa)'
+        description: 'نام فایل خروجی IPA (مثلاً iTamas-iOS-v1.1.4.ipa)'
         required: true
         default: 'iTamas-iOS-unsigned.ipa'
         type: string

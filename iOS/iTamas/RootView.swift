@@ -415,6 +415,11 @@ struct RootView: View {
 
     private func openSMSConversation(_ sender: String) {
         model.reloadMessagesFromLocalStore()
+        let key = SMSConversationPresentation.conversationKey(sender)
+        let matching = model.messages.filter { SMSConversationPresentation.conversationKey($0.sender) == key }
+        if !matching.isEmpty {
+            model.markMessagesRead(matching)
+        }
         showSMSConversation(sender)
     }
 

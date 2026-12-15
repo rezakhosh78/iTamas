@@ -257,7 +257,7 @@ final class RootBridgeTransport implements PrivilegedBridgeCoordinator.Transport
         try (Socket socket = new Socket()) {
             socket.connect(new InetSocketAddress(InetAddress.getByAddress(new byte[]{127, 0, 0, 1}), port), 1_500);
             int soTimeout = "hotspot_set".equals(op) ? 22_000
-                    : "apn".equals(op) ? 15_000
+                    : "apn".equals(op) ? 22_000
                     : "status".equals(op) ? 4_000
                     : 10_000;
             socket.setSoTimeout(soTimeout);

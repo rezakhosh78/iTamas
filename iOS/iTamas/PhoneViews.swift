@@ -4,6 +4,7 @@ import UIKit
 import ContactsUI
 import LinkPresentation
 import UniformTypeIdentifiers
+import UserNotifications
 
 enum DialPadPasteSanitizer {
     static func sanitize(_ value: String) -> String {
@@ -1908,6 +1909,7 @@ struct MessagesView: View {
                             ForEach(pinnedConversations) { conversation in
                                 Button {
                                     dismissSearchKeyboard()
+                                    model.markMessagesRead(conversation.messages)
                                     openConversation(conversation.sender)
                                 } label: {
                                     VStack(spacing: 7) {
@@ -1939,6 +1941,7 @@ struct MessagesView: View {
                             } else {
                                 Button {
                                     dismissSearchKeyboard()
+                                    model.markMessagesRead(conversation.messages)
                                     openConversation(conversation.sender)
                                 } label: {
                                     HStack(spacing: 8) {
@@ -2394,7 +2397,7 @@ private struct SMSAccountPicker: View {
                 }
                 .menuOrder(.fixed)
                 .disabled(slots.count < 2)
-                .accessibilityLabel(L10n.t("Sending the line,\(slots.first(where: { $0.id == model.selectedSMSSlotID(for: agentID, recipient: recipient) })?.label ?? "Android Default SMS Card")"))
+                .accessibilityLabel(L10n.t("Sending the line,\(slots.first(where: { $0.id == model.selectedSMSSlotID(for: agentID, recipient: recipient) }).map { CompactSIMSelectionPanel.title(for: $0) } ?? "Android Default SMS Card")"))
                 .accessibilityIdentifier("sms.simSelector")
             } else {
                 Label(L10n.t("Android Default SMS Card"), systemImage: "simcard").font(.caption).foregroundStyle(.secondary)
@@ -2479,10 +2482,10 @@ struct MessageThreadView: View {
     }
 
     private static func operatorDisplayName(for slot: AndroidSIMSlot) -> String {
-        let carrier = slot.carrierName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if !carrier.isEmpty { return carrier }
         let custom = SIMCustomNameStore.customName(for: slot).trimmingCharacters(in: .whitespacesAndNewlines)
         if !custom.isEmpty { return custom }
+        let carrier = slot.carrierName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !carrier.isEmpty { return carrier }
         if let range = slot.label.range(of: " · ") {
             let suffix = String(slot.label[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
             if !suffix.isEmpty { return suffix }
@@ -2850,6 +2853,7 @@ struct MessageThreadView: View {
             if selection.isSelecting { selectionBar } else { replyBar }
         }
         .onChange(of: messages) { selection.reconcile(with: $0); acknowledgeVisibleMessages() }
+        .onChange(of: model.unreadMessageIDs) { _ in acknowledgeVisibleMessages() }
         .onAppear { isVisible = true; acknowledgeVisibleMessages() }
         .onDisappear { isVisible = false; SMSNotificationCoordinator.shared.visibleThreads[threadToken] = nil }
         .onChange(of: sender) { _ in acknowledgeVisibleMessages() }
@@ -2883,11 +2887,23 @@ struct MessageThreadView: View {
     }
 
     private func acknowledgeVisibleMessages() {
-        let visible = isVisible && scenePhase == .active && model.inAppPresentedCall == nil
-        SMSNotificationCoordinator.shared.visibleThreads[threadToken] = visible
+        let foregroundVisible = isVisible && scenePhase != .background && model.inAppPresentedCall == nil
+        SMSNotificationCoordinator.shared.visibleThreads[threadToken] = foregroundVisible
             ? SMSConversationPresentation.conversationKey(sender) : nil
-        guard visible else { return }
+        guard foregroundVisible else { return }
         model.markMessagesRead(messages)
+        let threadKey = SMSConversationPresentation.conversationKey(sender)
+        UNUserNotificationCenter.current().getDeliveredNotifications { delivered in
+            let ids = delivered.compactMap { notif -> String? in
+                let rawSender = notif.request.content.userInfo["sender"] as? String ?? ""
+                guard !rawSender.isEmpty,
+                      SMSConversationPresentation.conversationKey(rawSender) == threadKey else { return nil }
+                return notif.request.identifier
+            }
+            if !ids.isEmpty {
+                UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ids)
+            }
+        }
     }
 
     private var selectionBar: some View {
@@ -4587,10 +4603,17 @@ struct ActiveCallView: View {
     private var callSIMLabel: String? {
         guard let slot = call.slotIndex, slot >= 0 else { return nil }
         let agentID = call.sourceAgentID ?? model.currentAndroidAgent?.id
-        if let agentID,
-           let info = model.simSlots(for: agentID).first(where: { $0.slotIndex == slot }) {
-            let carrier = info.carrierName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            return carrier.isEmpty ? L10n.t("SIM \(slot + 1)") : L10n.t("SIM \(slot + 1) · \(carrier)")
+        if let agentID {
+            let candidates = model.radioSlots(for: agentID) + model.simSlots(for: agentID)
+            if let info = candidates.first(where: { $0.slotIndex == slot }) {
+                let custom = SIMCustomNameStore.customName(for: info)
+                if !custom.isEmpty { return custom }
+                let carrier = info.carrierName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                return carrier.isEmpty ? L10n.t("SIM \(slot + 1)") : L10n.t("SIM \(slot + 1) · \(carrier)")
+            }
+        }
+        if let custom = SIMCustomNameStore.customName(slotIndex: slot, subID: call.slotID), !custom.isEmpty {
+            return custom
         }
         return L10n.t("SIM \(slot + 1)")
     }

@@ -1,0 +1,11 @@
+services:
+  itamas-relay:
+    build: .
+    container_name: itamas-relay
+    restart: unless-stopped
+    ports:
+      - "8787:8787"
+    environment:
+      - PORT=8787
+      # Optional: uncomment to require ?token=... on WebSocket connections
+      # - AUTH_TOKEN=change-this-secret

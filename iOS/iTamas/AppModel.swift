@@ -382,6 +382,7 @@ final class AppModel: ObservableObject {
     let backgroundStandby = BackgroundStandbyController()
     let vowlan = VoWLANController()
     let vobleHub: VoBLEDeviceHub
+    let remoteRelay = RemoteRelayController()
     var voble: VoBLECentralController { vobleHub.selected.central }
     private(set) lazy var localDevices = LocalDeviceDirectory(bluetoothReady: { [weak self] id in
         self?.vobleHub.session(for: id) != nil
@@ -1391,6 +1392,8 @@ final class AppModel: ObservableObject {
         }
         if let slots = vobleHub.retainedBundle(for: agentID)?.central.deviceInformation?.radioSlots,
            !slots.isEmpty { return slots }
+        if remoteRelay.deviceInformation?.agentID == agentID,
+           let slots = remoteRelay.deviceInformation?.radioSlots, !slots.isEmpty { return slots }
         return simSlots(for: agentID)
     }
 
@@ -1984,6 +1987,19 @@ final class AppModel: ObservableObject {
         }
         vobleHub.objectWillChange.sink { [weak self] _ in self?.notifyObjectWillChangeOnMain() }
             .store(in: &cancellables)
+        remoteRelay.objectWillChange.sink { [weak self] _ in self?.notifyObjectWillChangeOnMain() }
+            .store(in: &cancellables)
+        remoteRelay.onSMS = { [weak self] sms, agentID in
+            self?.receiveVoBLESMS(sms, agentID: agentID)
+        }
+        remoteRelay.onMetricsUpdated = { [weak self] in
+            guard let self else { return }
+            self.publishWidgetSnapshot()
+            Task { await self.refreshLiveActivityIdle(force: false) }
+        }
+        remoteRelay.onConnectionChanged = { [weak self] in
+            self?.notifyObjectWillChangeOnMain()
+        }
         vobleHub.onSessionCreated = { [weak self] bundle in self?.configureVoBLESession(bundle) }
         configureVoBLESession(vobleHub.placeholder)
         if ConnectionModeRuntimePolicy(mode: ConnectionModePreference.selected()).startsBluetooth {
@@ -2354,6 +2370,7 @@ final class AppModel: ObservableObject {
             vobleHub.setApplicationIsBackground(!sceneIsActive)
             vobleHub.start()
         }
+        remoteRelay.startIfEnabled()
         restartPolling()
     }
 
@@ -2368,6 +2385,8 @@ final class AppModel: ObservableObject {
         vobleHub.setApplicationIsBackground(false)
         updateApplicationIconBadge()
         if voble.state == .ready { Task { await voble.refreshDeviceInformation() } }
+        remoteRelay.startIfEnabled()
+        if remoteRelay.isReadyForCommands { Task { await remoteRelay.refreshDeviceInformation() } }
         let discoveryWasAlreadyStarted = initialPermissionCoordinator.didStartDiscovery
         let callWasActive = callLifecycleSnapshot.state.representsCall
             || IPhoneCloudCallSession.shared.hasActiveCall
@@ -3212,8 +3231,10 @@ final class AppModel: ObservableObject {
             cellularSIMs: (current ?? agents.first).map { agent in
                 radioSlots(for: agent.id).sorted { ($0.slotIndex ?? 99) < ($1.slotIndex ?? 99) }
                     .prefix(2).map { slot in
-                        .init(name: slot.carrierName?.isEmpty == false ? slot.carrierName! : slot.label,
-                              mode: slot.networkMode ?? "", dbm: slot.signalDBM, level: slot.signalLevel)
+                        let custom = SIMCustomNameStore.customName(for: slot)
+                        let shownName = !custom.isEmpty ? custom : (slot.carrierName?.isEmpty == false ? slot.carrierName! : slot.label)
+                        return .init(name: shownName,
+                                     mode: slot.networkMode ?? "", dbm: slot.signalDBM, level: slot.signalLevel)
                     }
             } ?? [],
             batteryPercentByAgentID: agents.reduce(into: [String: Int]()) { result, value in
@@ -3772,6 +3793,8 @@ final class AppModel: ObservableObject {
                 smsRoute = "vowlan"
             } else if voBLEReady {
                 smsRoute = "voble"
+            } else if remoteRelay.isReadyForCommands {
+                smsRoute = "remote_relay"
             } else {
                 smsRoute = CloudModePreference.isEnabled() ? "cloud" : "none"
             }
@@ -3798,6 +3821,14 @@ final class AppModel: ObservableObject {
                 guard response.success else {
                     throw VoBLECentralError.bluetooth(
                         response.detail.isEmpty ? response.code : response.detail)
+                }
+                result = SMSSendResult(sent: true, segments: Int(response.detail) ?? 1)
+            } else if remoteRelay.isReadyForCommands {
+                var fields: [String: Any] = ["number": target, "message": body]
+                if let smsSlot { fields["sim_account"] = smsSlot }
+                let response = try await remoteRelay.sendCommand("sms_send", body: fields, timeout: 25)
+                guard response.ok else {
+                    throw RemoteRelayError.serverError(response.detail.isEmpty ? response.code : response.detail)
                 }
                 result = SMSSendResult(sent: true, segments: Int(response.detail) ?? 1)
             } else if CloudModePreference.isEnabled() {
@@ -5763,6 +5794,11 @@ extension AppModel {
         await refreshLiveActivityIdle(force: true)
     }
 
+    func refreshLiveActivityForSIMLabelChange() async {
+        publishWidgetSnapshot()
+        await refreshLiveActivityIdle(force: true)
+    }
+
     private var flightModeCentral: VoBLECentralController? {
         guard let id = currentAndroidAgent?.id else { return nil }
         return vobleHub.sessions.values.first {
@@ -5903,18 +5939,33 @@ extension AppModel {
     }
 
     func androidNetworkCommand(_ command: String, slot: AndroidSIMSlot, value: String) async throws -> String {
-        guard let agent = currentAndroidAgent,
-              radioSlots(for: agent.id).contains(where: { $0.id == slot.id && $0.subID == slot.subID }),
-              let sub = slot.subID, sub >= 0, let central = vobleHub.session(for: agent.id),
-              central.state == .ready, central.authenticatedIdentity == agent.id else {
+        guard let sub = slot.subID, sub >= 0 else {
             throw NSError(domain: "AndroidNetwork", code: 1,
-                          userInfo: [NSLocalizedDescriptionKey: "Connect the Android phone via Bluetooth"])
+                          userInfo: [NSLocalizedDescriptionKey: "SIM subscription unavailable"])
         }
         let field = command == "network_set" ? "mode" : "value"
-        let result = try await central.androidNetworkCommand(command,
-            fields: ["subscription": sub, field: value])
-        await central.refreshDeviceInformation(preserveCachedUntilResponse: true)
-        return result
+        if let agent = currentAndroidAgent,
+           let central = vobleHub.session(for: agent.id),
+           central.state == .ready, central.authenticatedIdentity == agent.id {
+            let result = try await central.androidNetworkCommand(command,
+                fields: ["subscription": sub, field: value])
+            if !(command == "apn" && value == ":list") {
+                await central.refreshDeviceInformation(preserveCachedUntilResponse: true)
+            }
+            return result
+        }
+        if remoteRelay.isReadyForCommands {
+            let reply = try await remoteRelay.sendCommand(command, body: ["subscription": sub, field: value], timeout: 28)
+            guard reply.ok else {
+                throw RemoteRelayError.serverError(reply.detail.isEmpty ? reply.code : reply.detail)
+            }
+            if !(command == "apn" && value == ":list") {
+                await remoteRelay.refreshDeviceInformation()
+            }
+            return reply.detail
+        }
+        throw NSError(domain: "AndroidNetwork", code: 1,
+                      userInfo: [NSLocalizedDescriptionKey: "Connect the Android phone via Bluetooth or Remote Server"])
     }
 
     func changeAndroidAirplaneMode(_ enabled: Bool) async -> Bool {
@@ -5980,9 +6031,12 @@ extension AppModel {
     }
 
     func markMessagesRead(_ records: [SMSMessage]) {
-        let changed = records.filter { !$0.isOutgoing && unreadMessageIDs.contains($0.id) }
+        let incoming = records.filter { !$0.isOutgoing }
+        guard !incoming.isEmpty else { return }
+        let storeUnread = historyStore.unreadMessageIDs(in: incoming)
+        let changed = incoming.filter { unreadMessageIDs.contains($0.id) || storeUnread.contains($0.id) }
         guard !changed.isEmpty,
-              historyStore.markMessagesRead(records) else { return }
+              historyStore.markMessagesRead(changed) else { return }
         queueSeen(changed.filter { $0.sourceAgentID != nil }.map { "sms:" + $0.id })
         refreshHistoryAttention()
         publishWidgetSnapshot()

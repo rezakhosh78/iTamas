@@ -1985,7 +1985,7 @@ public final class MainActivity extends Activity {
                     ? new String[]{"تماس و پیامک", "سیستم و دسترسی‌ها", "بیشتر"}
                     : new String[]{"Calls & Messages", "System & Access", "More"};
             int[][] groupItems = {
-                    {1, 2},
+                    {1, 2, 4},
                     {3, 5, 7},
                     {6, 8, 10, 11}
             };
@@ -2018,7 +2018,8 @@ public final class MainActivity extends Activity {
                             new LinearLayout.LayoutParams(dp(44), dp(44)));
 
                     LinearLayout copy = column(0);
-                    TextView name = label(section == 7 && fa ? "راهنمای راه‌اندازی"
+                    TextView name = label(section == 4 ? (fa ? "سرور از راه دور" : "Remote Server")
+                            : section == 7 && fa ? "راهنمای راه‌اندازی"
                             : section == 8 && fa ? "بروزرسانی برنامه"
                             : section == 9 && fa ? "حمایت مالی"
                             : section == 10 && fa ? "پشتیبانی"
@@ -2027,7 +2028,11 @@ public final class MainActivity extends Activity {
                     name.setTypeface(uiTypeface(true));
                     copy.addView(name);
                     boolean updAvail = (section == 8 && appUpdates != null && appUpdates.hasUpdate());
-                    TextView sub = label(section == 7 && fa ? "مراحل راه‌اندازی اندروید و اتصال آیفون"
+                    TextView sub = label(section == 4 ? (RemoteRelayClient.get(this).isEnabled()
+                                ? (RemoteRelayClient.get(this).isPartnerOnline() ? (fa ? "متصل · آیفون آنلاین" : "Connected · iPhone online")
+                                    : (RemoteRelayClient.get(this).isConnected() ? (fa ? "متصل به سرور" : "Connected to server") : (fa ? "در حال اتصال…" : "Connecting…")))
+                                : (fa ? "اتصال اینترنتی جایگزین یا مکمل بلوتوث (VoBLE)" : "Internet relay instead of or alongside Bluetooth"))
+                            : section == 7 && fa ? "مراحل راه‌اندازی اندروید و اتصال آیفون"
                             : section == 8 ? (appUpdates != null ? appUpdates.status() : AppLocalization.t(SETTINGS_SUMMARIES[section]))
                             : section == 9 && fa ? "حمایت داوطلبانه با هر مبلغ دلخواه"
                             : section == 10 && fa ? "کانال رسمی تلگرام و اطلاع‌رسانی iTamas"
@@ -2164,7 +2169,8 @@ public final class MainActivity extends Activity {
             root.addView(footerSocialRow, matchWithTop(4));
             return scroll(root);
         }
-        String currentSecTitle = fa && settingsSection == 7
+        String currentSecTitle = settingsSection == 4 ? (fa ? "سرور از راه دور" : "Remote Server")
+                : fa && settingsSection == 7
                 ? "راهنمای راه‌اندازی" : fa && settingsSection == 8
                 ? "بروزرسانی برنامه" : fa && settingsSection == 9
                 ? "حمایت مالی" : fa && settingsSection == 10
@@ -2191,7 +2197,8 @@ public final class MainActivity extends Activity {
             TextView bTitle = label(currentSecTitle, 16, TEXT, Gravity.START);
             bTitle.setTypeface(uiTypeface(true));
             bCopy.addView(bTitle);
-            String secSub = settingsSection == 9 && fa ? "حمایت داوطلبانه با هر مبلغ دلخواه"
+            String secSub = settingsSection == 4 ? (fa ? "ارتباط امن اینترنتی بین اندروید و آیفون (AES-256-GCM)" : "Encrypted internet bridge between Android and iPhone")
+                    : settingsSection == 9 && fa ? "حمایت داوطلبانه با هر مبلغ دلخواه"
                     : settingsSection == 10 && fa ? "کانال رسمی تلگرام iTamas"
                     : settingsSection == 11 && fa ? "معرفی پروژه، گیت‌هاب و وب‌سایت رسمی"
                     : AppLocalization.t(SETTINGS_SUMMARIES[settingsSection]);
@@ -2391,6 +2398,119 @@ public final class MainActivity extends Activity {
         TextView agent = secondaryButton(AppLocalization.t("Refresh Agent Status"));
         agent.setOnClickListener(ignored -> refreshAgent(true));
         root.addView(agent, matchWithTop(10));
+        }
+        if (settingsSection == 4) {
+            RemoteRelayClient relay = RemoteRelayClient.get(this);
+            boolean relayOn = relay.isEnabled();
+            boolean relayConnected = relay.isConnected();
+            boolean iphoneOnline = relay.isPartnerOnline();
+
+            LinearLayout statusCard = card(SURFACE, 22);
+            statusCard.setOrientation(LinearLayout.VERTICAL);
+            statusCard.setPadding(dp(16), dp(16), dp(16), dp(16));
+            String stLabel = !relayOn
+                    ? (fa ? "غیرفعال — اتصال روی بلوتوث محلی" : "Disabled — using local Bluetooth")
+                    : iphoneOnline
+                    ? (fa ? "متصل · آیفون آنلاین است" : "Connected · iPhone online")
+                    : relayConnected
+                    ? (fa ? "متصل به سرور · در انتظار آیفون" : "Connected to server · waiting for iPhone")
+                    : (fa ? "در حال اتصال به سرور…" : relay.statusText());
+            int stColor = !relayOn ? MUTED : (iphoneOnline ? GREEN : (relayConnected ? PRIMARY : WARNING));
+            TextView stTitle = label(stLabel, 15, stColor, Gravity.START);
+            stTitle.setTypeface(uiTypeface(true));
+            statusCard.addView(stTitle);
+            if (!relay.lastError().isEmpty() && relayOn && !relayConnected) {
+                statusCard.addView(description((fa ? "آخرین خطا: " : "Last error: ") + relay.lastError()), matchWithTop(6));
+            }
+            statusCard.addView(description(fa
+                    ? "با فعال‌سازی سرور از راه دور، می‌توانید تماس، پیامک، آنتن و کنترل شبکه را از هر فاصله‌ای روی اینترنت بین اندروید و آیفون منتقل کنید (رمزنگاری سرتاسری AES-256-GCM)."
+                    : "Enable Remote Server to bridge calls, SMS, live metrics, and network controls over the internet with AES-256-GCM end-to-end encryption."), matchWithTop(6));
+            root.addView(statusCard, matchWithTop(12));
+
+            root.addView(sectionTitle(fa ? "تنظیمات سرور ارتباط از راه دور" : "Remote Server Configuration"), matchWithTop(18));
+            LinearLayout cfgCard = card(SURFACE, 22);
+            cfgCard.setOrientation(LinearLayout.VERTICAL);
+            cfgCard.setPadding(dp(16), dp(16), dp(16), dp(16));
+
+            LinearLayout toggleRow = row();
+            toggleRow.setGravity(Gravity.CENTER_VERTICAL);
+            TextView toggleLbl = label(fa ? "فعال‌سازی ارتباط از راه دور (جایگزین/مکمل VoBLE)" : "Enable Remote Server Relay", 14, TEXT, Gravity.START);
+            toggleLbl.setTypeface(uiTypeface(true));
+            toggleRow.addView(toggleLbl, weighted());
+            android.widget.Switch relaySwitch = new android.widget.Switch(this);
+            relaySwitch.setChecked(relayOn);
+            toggleRow.addView(relaySwitch);
+            cfgCard.addView(toggleRow);
+
+            TextView urlLbl = label(fa ? "آدرس سرور (wss:// یا ws://):" : "Server URL (wss:// or ws://):", 12, MUTED, Gravity.START);
+            cfgCard.addView(urlLbl, matchWithTop(14));
+            EditText urlInput = input("wss://relay.yourdomain.com", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+            urlInput.setTextDirection(View.TEXT_DIRECTION_LTR);
+            urlInput.setText(relay.serverUrl());
+            cfgCard.addView(urlInput, matchWithTop(6));
+
+            TextView roomLbl = label(fa ? "شناسه اتاق (Room ID):" : "Room ID:", 12, MUTED, Gravity.START);
+            cfgCard.addView(roomLbl, matchWithTop(12));
+            EditText roomInput = input("ROOM1234", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+            roomInput.setTextDirection(View.TEXT_DIRECTION_LTR);
+            roomInput.setText(relay.roomId());
+            cfgCard.addView(roomInput, matchWithTop(6));
+
+            TextView secLbl = label(fa ? "کلید رمزنگاری مشترک (Secret Key):" : "Shared Encryption Secret:", 12, MUTED, Gravity.START);
+            cfgCard.addView(secLbl, matchWithTop(12));
+            EditText secInput = input("Shared secret key", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+            secInput.setTextDirection(View.TEXT_DIRECTION_LTR);
+            secInput.setText(relay.secret());
+            cfgCard.addView(secInput, matchWithTop(6));
+
+            TextView tokLbl = label(fa ? "توکن سرور (اختیاری — در صورت تنظیم AUTH_TOKEN):" : "Server Auth Token (optional):", 12, MUTED, Gravity.START);
+            cfgCard.addView(tokLbl, matchWithTop(12));
+            EditText tokInput = input(fa ? "اختیاری" : "Optional", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+            tokInput.setTextDirection(View.TEXT_DIRECTION_LTR);
+            tokInput.setText(relay.authToken());
+            cfgCard.addView(tokInput, matchWithTop(6));
+
+            TextView saveRelayBtn = primaryButton(fa ? "ذخیره و اتصال به سرور" : "Save & Connect", PRIMARY);
+            saveRelayBtn.setOnClickListener(v -> {
+                String u = urlInput.getText() == null ? "" : urlInput.getText().toString().trim();
+                String r = roomInput.getText() == null ? "" : roomInput.getText().toString().trim();
+                String s = secInput.getText() == null ? "" : secInput.getText().toString().trim();
+                String tok = tokInput.getText() == null ? "" : tokInput.getText().toString().trim();
+                boolean en = relaySwitch.isChecked();
+                if (en && u.isEmpty()) {
+                    Toast.makeText(this, fa ? "لطفاً آدرس سرور را وارد کنید" : "Please enter server URL", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                relay.saveConfig(en, u, r, s, tok);
+                Toast.makeText(this, fa ? "تنظیمات سرور ذخیره شد" : "Remote server settings saved", Toast.LENGTH_SHORT).show();
+                showPage(Page.SETTINGS);
+            });
+            cfgCard.addView(saveRelayBtn, matchWithTop(14));
+
+            TextView copyPairBtn = secondaryButton(fa ? "📋 کپی لینک تنظیم سریع برای آیفون" : "📋 Copy Quick Setup Link for iPhone");
+            copyPairBtn.setOnClickListener(v -> {
+                String u = urlInput.getText() == null ? "" : urlInput.getText().toString().trim();
+                String r = roomInput.getText() == null ? "" : roomInput.getText().toString().trim();
+                String s = secInput.getText() == null ? "" : secInput.getText().toString().trim();
+                String tok = tokInput.getText() == null ? "" : tokInput.getText().toString().trim();
+                relay.saveConfig(relaySwitch.isChecked(), u, r, s, tok);
+                String shareUri = relay.buildShareURI();
+                ClipboardManager cm = getSystemService(ClipboardManager.class);
+                if (cm != null) {
+                    cm.setPrimaryClip(android.content.ClipData.newPlainText("iTamas Remote Relay", shareUri));
+                    Toast.makeText(this, fa ? "لینک اتصال کپی شد — در آیفون Paste کنید" : "Setup link copied — paste in iPhone", Toast.LENGTH_LONG).show();
+                }
+            });
+            cfgCard.addView(copyPairBtn, matchWithTop(10));
+
+            TextView regenBtn = secondaryButton(fa ? "🔄 ساخت کلید و اتاق جدید" : "🔄 Generate New Room & Key");
+            regenBtn.setOnClickListener(v -> {
+                relay.regenerateCredentials();
+                showPage(Page.SETTINGS);
+            });
+            cfgCard.addView(regenBtn, matchWithTop(10));
+
+            root.addView(cfgCard, matchWithTop(10));
         }
         if (settingsSection == 8) {
             AppUpdatePresenter.ReleaseInfo info = appUpdates != null ? appUpdates.latestRelease() : null;

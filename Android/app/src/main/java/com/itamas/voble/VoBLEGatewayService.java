@@ -17,6 +17,8 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.PowerManager;
+import com.itamas.RemoteRelayClient;
 
 import com.itamas.AndroidAgentIdentity;
 import com.itamas.AppConfig;
@@ -267,7 +269,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                     try { controlQueue.execute(this::pushLiveMetricsTick); }
                     catch (java.util.concurrent.RejectedExecutionException ignored) { }
                 },
-                1500, 3000, java.util.concurrent.TimeUnit.MILLISECONDS);
+                1000, 2000, java.util.concurrent.TimeUnit.MILLISECONDS);
         START_GATE.created(this);
         createNotificationChannel();
         Notification notification = new Notification.Builder(this, CHANNEL_ID)
@@ -294,6 +296,9 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                     : VoBLECallController.Result.failure("telecom_failed", result.error);
         });
         gatt = new VoBLEGattServer(this, this, channel);
+        RemoteRelayClient relay = RemoteRelayClient.get(this);
+        relay.setCommandHandler(this::executeRemoteRelayCommand);
+        relay.startIfEnabled();
         try {
             IntentFilter filter = new IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED);
             filter.addAction(android.bluetooth.BluetoothDevice.ACTION_BOND_STATE_CHANGED);
@@ -570,6 +575,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                     || "hotspot_config_get".equals(action) || "hotspot_config_set".equals(action)
                     || "data_sim".equals(action)) {
                 networkQueue.execute(() -> {
+                    PowerManager.WakeLock wl = acquireShortWakeLock("iTamas:NetworkAction", 25_000L);
                     VoBLECallController.Result reply;
                     try {
                         reply = executeAsyncNetworkAction(action, body);
@@ -577,6 +583,8 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                         BridgeLog.error("voble_network_action_crashed command=" + action, fatal);
                         reply = VoBLECallController.Result.failure("network_error",
                                 fatal.getMessage() == null ? fatal.getClass().getSimpleName() : fatal.getMessage());
+                    } finally {
+                        releaseWakeLock(wl);
                     }
                     final VoBLECallController.Result finalReply = reply;
                     BridgeLog.info("voble_control_result command=" + action + " generation=" + envelope.generation()
@@ -666,6 +674,8 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                 Object hotspotState = JSONObject.NULL;
                 try { hotspotState = com.itamas.ItamasBridgeManager.isHotspotEnabled(this); }
                 catch (Exception ignored) { }
+                org.json.JSONArray radioSlots = SimSlotJson.radioSlots(this);
+                warmApnCacheIfInteractive(radioSlots);
                 result = VoBLECallController.Result.success(new JSONObject()
                         .put("battery", battery)
                         .put("airplane_mode", airplaneMode())
@@ -677,7 +687,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                         .put("call_generation", calls.currentGeneration())
                         .put("phone_number", AndroidAgentIdentity.phoneNumber(this))
                         .put("sim_slots", SimSlotJson.slots(this))
-                        .put("radio_slots", SimSlotJson.radioSlots(this)).toString());
+                        .put("radio_slots", radioSlots).toString());
             } else if ("device_metrics".equals(action)) {
                 JSONObject battery = com.itamas.AndroidBatteryStatus.snapshot(this);
                 Object hotspotState = JSONObject.NULL;
@@ -849,13 +859,19 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
             }
         }
         if ("ended".equals(state) && !terminal) return;
+        JSONObject callBody = null;
+        try {
+            callBody = new JSONObject().put("direction", direction).put("state", state)
+                    .put("number", number == null ? "" : number).put("slot_index", slotIndex);
+        } catch (Exception ignored) { }
+        if (callBody != null) {
+            RemoteRelayClient.get(this).publishEvent("call_state", callId, generation, callBody);
+        }
         SessionContext target = session;
-        if (target != null && channel.isReady(target.deviceId)) {
+        if (target != null && channel.isReady(target.deviceId) && callBody != null) {
             try {
                 BridgeLog.info("voble_call_state state=" + state + " generation=" + generation);
-                sendControl(target.deviceId, target.sessionId, callId, generation,
-                        "call_state", new JSONObject().put("direction", direction).put("state", state)
-                                .put("number", number == null ? "" : number).put("slot_index", slotIndex));
+                sendControl(target.deviceId, target.sessionId, callId, generation, "call_state", callBody);
             } catch (Exception error) {
                 BridgeLog.error("voble_call_state_failed", error);
             }
@@ -867,8 +883,11 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
     private void pushLiveMetricsTick() {
         if (destroyed) return;
         SessionContext target = session;
-        if (target == null || !channel.isReady(target.deviceId)) return;
+        boolean bleReady = target != null && channel.isReady(target.deviceId);
+        boolean relayReady = RemoteRelayClient.get(this).isPartnerOnline();
+        if (!bleReady && !relayReady) return;
         if (!CallRepository.firstId().isEmpty()) return;
+        PowerManager.WakeLock wl = acquireShortWakeLock("iTamas:MetricsPush", 2_500L);
         try {
             JSONObject battery = com.itamas.AndroidBatteryStatus.snapshot(this);
             Object hotspotState = JSONObject.NULL;
@@ -885,11 +904,19 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                     .put("radio_slots", SimSlotJson.radioSlots(this));
             String fingerprint = metricsFingerprint(metrics, battery);
             long now = android.os.SystemClock.elapsedRealtime();
-            if (fingerprint.equals(lastPushedMetrics) && now - lastPushedMetricsAt < 35_000L) return;
+            if (fingerprint.equals(lastPushedMetrics) && now - lastPushedMetricsAt < 25_000L) return;
             lastPushedMetrics = fingerprint;
             lastPushedMetricsAt = now;
-            sendControl(target.deviceId, target.sessionId, "", 0, "metrics_update", metrics);
-        } catch (Exception ignored) { }
+            if (bleReady) {
+                sendControl(target.deviceId, target.sessionId, "", 0, "metrics_update", metrics);
+            }
+            if (relayReady) {
+                RemoteRelayClient.get(this).publishEvent("metrics_update", "", 0, metrics);
+            }
+        } catch (Exception ignored) {
+        } finally {
+            releaseWakeLock(wl);
+        }
     }
 
     /**
@@ -935,7 +962,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
     private void triggerInstantMetricsPush() {
         if (destroyed) return;
         if (!instantMetricsPending.compareAndSet(false, true)) return;
-        mainHandler.postDelayed(debouncedMetricsPush, 250L);
+        mainHandler.postDelayed(debouncedMetricsPush, 100L);
     }
 
     private void registerInstantMetricsObservers() {
@@ -945,6 +972,9 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
             filter.addAction(Intent.ACTION_POWER_CONNECTED);
             filter.addAction(Intent.ACTION_POWER_DISCONNECTED);
             filter.addAction(Intent.ACTION_AIRPLANE_MODE_CHANGED);
+            filter.addAction("android.net.wifi.WIFI_AP_STATE_CHANGED");
+            filter.addAction("android.net.conn.CONNECTIVITY_CHANGE");
+            filter.addAction("android.intent.action.ACTION_DEFAULT_DATA_SUBSCRIPTION_CHANGED");
             if (Build.VERSION.SDK_INT >= 33) {
                 registerReceiver(metricsEventReceiver, filter, Context.RECEIVER_EXPORTED);
             } else {
@@ -1021,7 +1051,8 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                     response = com.itamas.ItamasBridgeManager.changeNetworkMode(this, sub, requestedMode);
                     SimSlotJson.recordPreferredMode(sub, requestedMode);
                 } else {
-                    response = com.itamas.ItamasBridgeManager.changeApn(this, sub, body.optString("value", ""));
+                    String apnVal = body.optString("value", "");
+                    response = executeApnWithScreenOffCache(sub, apnVal);
                 }
                 return VoBLECallController.Result.success(response);
             } catch (Exception unavailable) {
@@ -1106,6 +1137,9 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
     }
 
     private void publishSMS(org.json.JSONObject event) {
+        try {
+            RemoteRelayClient.get(this).publishEvent("sms_event", "", 0, new org.json.JSONObject(event.toString()));
+        } catch (Exception ignored) { }
         SessionContext target = session;
         if (target == null || !channel.isReady(target.deviceId)) return;
         try {
@@ -1114,6 +1148,160 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
             BridgeLog.info("voble_sms_event_sent");
         } catch (Exception error) {
             BridgeLog.error("voble_sms_event_failed", error);
+        }
+    }
+
+    private PowerManager.WakeLock acquireShortWakeLock(String tag, long timeoutMs) {
+        try {
+            PowerManager pm = getSystemService(PowerManager.class);
+            if (pm == null) return null;
+            PowerManager.WakeLock wl = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, tag);
+            wl.setReferenceCounted(false);
+            wl.acquire(timeoutMs);
+            return wl;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static void releaseWakeLock(PowerManager.WakeLock wl) {
+        if (wl == null) return;
+        try {
+            if (wl.isHeld()) wl.release();
+        } catch (Throwable ignored) { }
+    }
+
+    private String executeApnWithScreenOffCache(int sub, String apnVal) throws Exception {
+        android.content.SharedPreferences cache = getSharedPreferences("itamas_apn_cache", MODE_PRIVATE);
+        String cacheKey = "sub_" + sub;
+        boolean isList = ":list".equals(apnVal);
+        try {
+            String live = com.itamas.ItamasBridgeManager.changeApn(this, sub, apnVal);
+            if (isList) {
+                if (hasNonEmptyApnEntries(live)) {
+                    cache.edit().putString(cacheKey, live).apply();
+                    return live;
+                }
+                String cached = cache.getString(cacheKey, "");
+                if (!cached.isEmpty()) {
+                    BridgeLog.info("apn_list_used_screen_off_cache sub=" + sub);
+                    return cached;
+                }
+            } else {
+                cache.edit().remove(cacheKey).apply();
+                networkQueue.execute(() -> {
+                    try {
+                        String refreshed = com.itamas.ItamasBridgeManager.changeApn(this, sub, ":list");
+                        if (hasNonEmptyApnEntries(refreshed)) {
+                            cache.edit().putString(cacheKey, refreshed).apply();
+                        }
+                    } catch (Exception ignored) { }
+                });
+            }
+            return live;
+        } catch (Exception err) {
+            if (isList) {
+                String cached = cache.getString(cacheKey, "");
+                if (!cached.isEmpty()) {
+                    BridgeLog.info("apn_list_fallback_cache_on_error sub=" + sub + " err=" + err.getMessage());
+                    return cached;
+                }
+            }
+            throw err;
+        }
+    }
+
+    private static boolean hasNonEmptyApnEntries(String json) {
+        if (json == null || json.trim().isEmpty()) return false;
+        try {
+            JSONObject obj = new JSONObject(json);
+            org.json.JSONArray entries = obj.optJSONArray("entries");
+            if (entries != null && entries.length() > 0) return true;
+            org.json.JSONArray profiles = obj.optJSONArray("profiles");
+            if (profiles != null && profiles.length() > 0) return true;
+            return !obj.optString("active", "").trim().isEmpty();
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    private void warmApnCacheIfInteractive(org.json.JSONArray radioSlots) {
+        if (radioSlots == null || radioSlots.length() == 0) return;
+        try {
+            PowerManager pm = getSystemService(PowerManager.class);
+            if (pm != null && !pm.isInteractive()) return;
+        } catch (Throwable ignored) { }
+        networkQueue.execute(() -> {
+            android.content.SharedPreferences cache = getSharedPreferences("itamas_apn_cache", MODE_PRIVATE);
+            for (int i = 0; i < radioSlots.length(); i++) {
+                JSONObject slot = radioSlots.optJSONObject(i);
+                if (slot == null) continue;
+                int sub = slot.optInt("sub_id", -1);
+                if (sub < 0) continue;
+                try {
+                    String live = com.itamas.ItamasBridgeManager.changeApn(this, sub, ":list");
+                    if (hasNonEmptyApnEntries(live)) {
+                        cache.edit().putString("sub_" + sub, live).apply();
+                    }
+                } catch (Exception ignored) { }
+            }
+        });
+    }
+
+    private JSONObject executeRemoteRelayCommand(String action, String callId, long generation, JSONObject body) throws Exception {
+        PowerManager.WakeLock wl = acquireShortWakeLock("iTamas:RemoteRelayCmd", 25_000L);
+        try {
+            if ("ping".equals(action)) {
+                return new JSONObject().put("ok", true).put("code", "ok").put("detail", "ready");
+            }
+            if ("device_info".equals(action) || "device_metrics".equals(action)) {
+                JSONObject battery = com.itamas.AndroidBatteryStatus.snapshot(this);
+                Object hotspotState = JSONObject.NULL;
+                try { hotspotState = com.itamas.ItamasBridgeManager.isHotspotEnabled(this); } catch (Exception ignored) { }
+                JSONObject payload = new JSONObject()
+                        .put("battery", battery)
+                        .put("airplane_mode", airplaneMode())
+                        .put("hotspot_enabled", hotspotState)
+                        .put("mobile_data_enabled", com.itamas.ItamasBridgeManager.isMobileDataEnabled(this))
+                        .put("agent_id", AndroidAgentIdentity.agentID(this))
+                        .put("device_name", AndroidAgentIdentity.deviceName(this))
+                        .put("agent_kind", RuntimeMode.isStandalone(this) ? "standalone" : "avf")
+                        .put("call_generation", calls != null ? calls.currentGeneration() : 0)
+                        .put("phone_number", AndroidAgentIdentity.phoneNumber(this))
+                        .put("sim_slots", SimSlotJson.slots(this))
+                        .put("radio_slots", SimSlotJson.radioSlots(this));
+                return new JSONObject().put("ok", true).put("code", "ok").put("detail", payload.toString());
+            }
+            if ("sms_send".equals(action)) {
+                String reqId = "relay-" + System.currentTimeMillis();
+                String sent = SMSCommandExecutor.sendFromVoBLE(
+                        this, reqId, body.optString("number", ""),
+                        body.optString("message", ""), body.optString("sim_account", ""));
+                boolean ok = sent.startsWith("ok:");
+                return new JSONObject().put("ok", ok)
+                        .put("code", ok ? "ok" : "sms_failed")
+                        .put("detail", ok ? sent.substring(3) : (sent.startsWith("error:") ? sent.substring(6) : sent));
+            }
+            if ("airplane_set".equals(action) || "network_set".equals(action) || "apn".equals(action)
+                    || "ussd".equals(action) || "hotspot_set".equals(action) || "mobile_data_set".equals(action)
+                    || "hotspot_config_get".equals(action) || "hotspot_config_set".equals(action)
+                    || "data_sim".equals(action)) {
+                VoBLECallController.Result res = executeAsyncNetworkAction(action, body);
+                if (res.success() && !"apn".equals(action)) triggerInstantMetricsPush();
+                return new JSONObject().put("ok", res.success()).put("code", res.code()).put("detail", res.detail());
+            }
+            if ("dial".equals(action) || "answer".equals(action) || "reject".equals(action)
+                    || "hangup".equals(action) || "dtmf".equals(action)) {
+                CallRepository.ActionResult res = CallRepository.executeRemote(
+                        this, "relay-" + System.currentTimeMillis(), action, callId,
+                        body.optString("number", ""), body.optString("sim_account", ""));
+                return new JSONObject().put("ok", res.success)
+                        .put("code", res.success ? "ok" : "telecom_failed")
+                        .put("detail", res.success ? "accepted" : (res.error == null ? "failed" : res.error));
+            }
+            return new JSONObject().put("ok", false).put("code", "unsupported").put("detail", "Unknown command: " + action);
+        } finally {
+            releaseWakeLock(wl);
         }
     }
 
@@ -1166,8 +1354,12 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                                 address, VoBLEPCMBridgeSession.socketConnector(), early),
                         packet -> gatt.notifyAudioPacket(deviceId, packet),
                         failed -> {
-                            BridgeLog.info("voble_media_failed phase=" + failed.failurePhase()
-                                    + " error_class=" + failed.failureClass());
+                            if (early && "capture_gate".equals(failed.failurePhase())) {
+                                BridgeLog.info("voble_early_media_handoff phase=capture_gate");
+                            } else {
+                                BridgeLog.info("voble_media_failed phase=" + failed.failurePhase()
+                                        + " error_class=" + failed.failureClass());
+                            }
                             RemoteAudioSessionRegistry.releaseCall(failed);
                             try {
                                 controlQueue.execute(() -> {

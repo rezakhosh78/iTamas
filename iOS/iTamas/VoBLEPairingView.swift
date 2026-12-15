@@ -323,18 +323,17 @@ struct VoBLEPairingView: View {
         model.resumeBridgeConnection(.bluetooth)
         model.vobleHub.start()
 
-        // If a single target Android phone is already discovered and authorized (or on iOS < 18),
-        // connect straight away so the 6-digit security code appears immediately.
-        if !preferSystemPicker,
-           visiblePeers.count == 1,
-           let peer = visiblePeers.first {
-            let needsPicker: Bool
+        if model.voble.pendingSAS != nil || pairingInProgress {
+            return
+        }
+        if let peer = visiblePeers.first, visiblePeers.count == 1 {
+            let alreadyAuthorized: Bool
             if #available(iOS 18.0, *) {
-                needsPicker = !model.vobleHub.radio.hasAuthorizedAccessory(peer.id)
+                alreadyAuthorized = model.vobleHub.radio.hasAuthorizedAccessory(peer.id)
             } else {
-                needsPicker = false
+                alreadyAuthorized = true
             }
-            if !needsPicker {
+            if alreadyAuthorized || !preferSystemPicker {
                 model.vobleHub.connect(peer, qr: scannedQR)
                 return
             }
@@ -366,7 +365,7 @@ struct VoBLEPairingView: View {
                 // After the system sheet finishes, if .accessoryAdded did not re-fire
                 // (common when re-pairing an already-authorized device), auto-connect directly.
                 Task { @MainActor in
-                    try? await Task.sleep(for: .milliseconds(450))
+                    try? await Task.sleep(for: .milliseconds(700))
                     guard !pairingInProgress,
                           model.vobleHub.pairingState != .ready,
                           model.voble.pendingSAS == nil else { return }

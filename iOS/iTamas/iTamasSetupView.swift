@@ -401,7 +401,7 @@ private struct RemoteDirectSettingsView: View {
 enum iTamasSettingsPage: Hashable, Identifiable {
     case home, advanced, local, connections, mode, add, pairAuto, pairManual, pairDomain, pairingQR
     case device(String), deviceInfo(String)
-    case status, network, prefixes, bluetooth, bluetoothPair, bluetoothStatus, relay, tls, tlsGuide
+    case status, network, prefixes, bluetooth, bluetoothPair, bluetoothStatus, relay, remoteRelay, tls, tlsGuide
     case audioBuffer, importCallHistory, importSMSHistory
     case calls, background, widgets, order, widgetGuide, islandGuide
     case preferences, accessibility, help, diagnostics, localCheck, cloudCheck, permissions
@@ -435,6 +435,7 @@ enum iTamasSettingsPage: Hashable, Identifiable {
         case .bluetoothPair: return L10n.t("Bluetooth pairing")
         case .bluetoothStatus: return L10n.t("Bluetooth Link Status")
         case .relay: return L10n.t("Cloud Relay")
+        case .remoteRelay: return dashboardText("Remote Server", "سرور از راه دور")
         case .tls: return L10n.t("Public Domain Direct")
         case .tlsGuide: return L10n.t("Domain Name Direct Tutorial")
         case .calls: return L10n.t("Call and Text")
@@ -578,6 +579,7 @@ private struct iTamasSettingsHomeContent: View, Equatable {
             }
             Section {
                 link(.bluetoothPair, "wave.3.right", detail: "Bluetooth")
+                link(.remoteRelay, "globe", detail: dashboardText("Internet relay", "اتصال از راه دور"))
                 link(.calls, "phone", detail: L10n.t("Call and Text"))
                 link(.widgets, "platter.filled.top.iphone", detail: "Connection status at a glance")
                 link(.preferences, "paintpalette", detail: "Theme, appearance and language")
@@ -743,6 +745,7 @@ struct iTamasSettingsView: View {
         case .pairManual: SamsungPairingView(initialMethod: .privateIP)
         case .pairDomain: SamsungPairingView(initialMethod: .publicDomain)
         case .bluetoothPair: VoBLEPairingView()
+        case .remoteRelay: RemoteRelaySettingsView(relay: model.remoteRelay)
         case .tls: RemoteDirectSettingsView()
         case .tlsGuide: RemoteDirectGuideView(context: .firstPairing, embedded: true)
         case .logs: AgentVerboseTraceView(api: model.verboseDiagnosticsAPI)
@@ -943,6 +946,12 @@ struct iTamasSettingsView: View {
                     }
 
 
+                }
+
+                bridgeSettingsGroup("Remote Connection", "ارتباط از راه دور") {
+                    bridgeSettingsLink(.remoteRelay,
+                        dashboardText("Remote Server (Internet Relay)", "سرور از راه دور (اینترنتی)"),
+                        "globe", .blue)
                 }
 
                 bridgeSettingsGroup("More settings", "تنظیمات بیشتر") {
@@ -2332,20 +2341,45 @@ final class FeedbackUploader {
 
 
 enum SIMCustomNameStore {
-    private static func key(for slot: AndroidSIMSlot) -> String {
+    private static func subKey(_ subID: Int) -> String { "itamas.sim.custom_name.sub.\(subID)" }
+    private static func slotIndexKey(_ index: Int) -> String { "itamas.sim.custom_name.slot.\(index)" }
+    private static func legacyKey(for slot: AndroidSIMSlot) -> String {
         "itamas.sim.custom_name.\(slot.subID ?? slot.slotIndex ?? -1).\(slot.id)"
     }
 
+    static func customName(slotIndex: Int?, subID: Int?) -> String? {
+        let d = UserDefaults.standard
+        if let subID, subID >= 0,
+           let val = d.string(forKey: subKey(subID))?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !val.isEmpty {
+            return val
+        }
+        if let slotIndex, slotIndex >= 0,
+           let val = d.string(forKey: slotIndexKey(slotIndex))?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !val.isEmpty {
+            return val
+        }
+        return nil
+    }
+
     static func customName(for slot: AndroidSIMSlot) -> String {
-        UserDefaults.standard.string(forKey: key(for: slot))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if let canonical = customName(slotIndex: slot.slotIndex, subID: slot.subID), !canonical.isEmpty {
+            return canonical
+        }
+        return UserDefaults.standard.string(forKey: legacyKey(for: slot))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     }
 
     static func setCustomName(_ name: String, for slot: AndroidSIMSlot) {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let d = UserDefaults.standard
         if trimmed.isEmpty {
-            UserDefaults.standard.removeObject(forKey: key(for: slot))
+            d.removeObject(forKey: legacyKey(for: slot))
+            if let subID = slot.subID, subID >= 0 { d.removeObject(forKey: subKey(subID)) }
+            if let idx = slot.slotIndex, idx >= 0 { d.removeObject(forKey: slotIndexKey(idx)) }
         } else {
-            UserDefaults.standard.set(trimmed, forKey: key(for: slot))
+            d.set(trimmed, forKey: legacyKey(for: slot))
+            if let subID = slot.subID, subID >= 0 { d.set(trimmed, forKey: subKey(subID)) }
+            if let idx = slot.slotIndex, idx >= 0 { d.set(trimmed, forKey: slotIndexKey(idx)) }
         }
     }
 
@@ -2375,8 +2409,10 @@ struct AndroidSIMNetworkSettings: View {
             Section(dashboardText("SIM Label", "نام سیم‌کارت")) {
                 TextField(liveSlot.label, text: $simName)
                     .onChange(of: simName) { newValue in
+                        SIMCustomNameStore.setCustomName(newValue, for: liveSlot)
                         SIMCustomNameStore.setCustomName(newValue, for: slot)
                         model.objectWillChange.send()
+                        Task { await model.refreshLiveActivityForSIMLabelChange() }
                     }
                 if let level = liveSlot.signalLevel {
                     LabeledContent(dashboardText("Signal", "آنتن"), value: "\(level)/4")
@@ -3121,5 +3157,147 @@ private struct DashboardConnectionIconButton: View {
                 pulse = true
             }
         }
+    }
+}
+
+
+struct RemoteRelaySettingsView: View {
+    @EnvironmentObject private var model: AppModel
+    @ObservedObject var relay: RemoteRelayController
+    @State private var enabledDraft: Bool
+    @State private var urlDraft: String
+    @State private var roomDraft: String
+    @State private var secretDraft: String
+    @State private var tokenDraft: String
+    @State private var statusBanner: String?
+    @State private var testing = false
+
+    init(relay: RemoteRelayController) {
+        self.relay = relay
+        _enabledDraft = State(initialValue: relay.enabled)
+        _urlDraft = State(initialValue: relay.serverURL)
+        _roomDraft = State(initialValue: relay.roomID)
+        _secretDraft = State(initialValue: relay.secret)
+        _tokenDraft = State(initialValue: relay.authToken)
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                HStack(spacing: 12) {
+                    Circle()
+                        .fill(relay.isReadyForCommands ? Color.green : (relay.isConnected ? Color.orange : Color.secondary))
+                        .frame(width: 10, height: 10)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(dashboardText(relay.statusTextEN, relay.statusTextFA))
+                            .font(.subheadline.weight(.semibold))
+                        if let err = relay.lastError, !err.isEmpty, relay.enabled && !relay.isConnected {
+                            Text(err).font(.caption).foregroundStyle(.red)
+                        }
+                    }
+                }
+                Text(dashboardText(
+                    "Connect Android and iPhone over the internet via your own RelayServer (AES-256-GCM end-to-end encrypted) as an alternative or backup to Bluetooth (VoBLE).",
+                    "اتصال اینترنتی امن بین اندروید و آیفون از طریق سرور اختصاصی شما (رمزنگاری سرتاسری AES-256-GCM) به‌عنوان جایگزین یا مکمل بلوتوث (VoBLE)."
+                ))
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+            }
+
+            Section(dashboardText("Quick Setup", "تنظیم سریع")) {
+                Button {
+                    if let clip = UIPasteboard.general.string, relay.importFromShareURI(clip) {
+                        enabledDraft = relay.enabled
+                        urlDraft = relay.serverURL
+                        roomDraft = relay.roomID
+                        secretDraft = relay.secret
+                        tokenDraft = relay.authToken
+                        statusBanner = dashboardText("Imported settings from Android and connecting…", "تنظیمات از اندروید وارد شد و اتصال برقرار می‌شود…")
+                    } else {
+                        statusBanner = dashboardText("No valid iTamas Remote Relay link found in clipboard.", "لینک معتبر سرور از راه دور iTamas در کلیپ‌بورد یافت نشد.")
+                    }
+                } label: {
+                    Label(dashboardText("Paste Setup Link from Android", "جای‌گذاری لینک تنظیم از اندروید"), systemImage: "doc.on.clipboard")
+                }
+            }
+
+            Section(dashboardText("Server Configuration", "پیکربندی سرور")) {
+                Toggle(dashboardText("Enable Remote Server", "فعال‌سازی سرور از راه دور"), isOn: $enabledDraft)
+                TextField("wss://relay.yourdomain.com", text: $urlDraft)
+                    .keyboardType(.URL)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .environment(\.layoutDirection, .leftToRight)
+                TextField(dashboardText("Room ID", "شناسه اتاق (Room ID)"), text: $roomDraft)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .environment(\.layoutDirection, .leftToRight)
+                TextField(dashboardText("Shared Secret Key", "کلید رمزنگاری مشترک"), text: $secretDraft)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .environment(\.layoutDirection, .leftToRight)
+                TextField(dashboardText("Auth Token (optional)", "توکن سرور (اختیاری)"), text: $tokenDraft)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .environment(\.layoutDirection, .leftToRight)
+
+                Button {
+                    relay.applyConfig(
+                        enabled: enabledDraft,
+                        url: urlDraft,
+                        room: roomDraft,
+                        secret: secretDraft,
+                        token: tokenDraft
+                    )
+                    statusBanner = enabledDraft
+                        ? dashboardText("Saved. Connecting to remote server…", "ذخیره شد. در حال اتصال به سرور…")
+                        : dashboardText("Remote server disabled.", "سرور از راه دور غیرفعال شد.")
+                } label: {
+                    HStack {
+                        Spacer()
+                        Text(dashboardText("Save & Connect", "ذخیره و اتصال")).fontWeight(.semibold)
+                        Spacer()
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+            }
+
+            if relay.isConnected {
+                Section {
+                    Button {
+                        testing = true
+                        statusBanner = nil
+                        Task {
+                            defer { testing = false }
+                            do {
+                                let reply = try await relay.sendCommand("ping", timeout: 8)
+                                statusBanner = reply.ok
+                                    ? dashboardText("Ping OK · Android responded!", "تست موفق · گوشی اندروید پاسخ داد!")
+                                    : dashboardText("Android returned error: \(reply.detail)", "خطا از اندروید: \(reply.detail)")
+                            } catch {
+                                statusBanner = error.localizedDescription
+                            }
+                        }
+                    } label: {
+                        HStack {
+                            Label(dashboardText("Test Connection to Android", "تست ارتباط با اندروید"), systemImage: "bolt.horizontal.circle")
+                            Spacer()
+                            if testing { ProgressView() }
+                        }
+                    }
+                    .disabled(testing)
+                }
+            }
+
+            if let statusBanner, !statusBanner.isEmpty {
+                Section {
+                    Text(statusBanner)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .navigationTitle(dashboardText("Remote Server", "سرور از راه دور"))
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
