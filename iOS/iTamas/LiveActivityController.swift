@@ -505,11 +505,12 @@ final class LiveActivityController {
         force: Bool = false
     ) async {
         guard enabled else { return }
+        let effectiveForce = force || cloudOnline
         desired = Request(state: LiveActivityStateBuilder.make(
             call: call, callerName: callerName, moduleOnline: moduleOnline, cloudOnline: cloudOnline,
             transport: transport, radio: radio, agent: agent, idleStartedAt: idleStartedAt,
             downloadBytesPerSecond: downloadBytesPerSecond, uploadBytesPerSecond: uploadBytesPerSecond),
-            appIsActive: appIsActive, force: force)
+            appIsActive: appIsActive, force: effectiveForce)
         revision &+= 1
         needsSync = true
         await drain()

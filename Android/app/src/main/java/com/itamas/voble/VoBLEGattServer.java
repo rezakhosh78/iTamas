@@ -326,9 +326,11 @@ public final class VoBLEGattServer implements AutoCloseable {
 
     @SuppressLint("MissingPermission")
     public void updateDiagnostics(byte[] value) {
-        diagnostics.setValue(value);
+        BluetoothGattCharacteristic diagChar = diagnostics;
+        if (diagChar == null || value == null) return;
+        diagChar.setValue(value);
         for (String deviceId : devices.keySet()) {
-            enqueue(deviceId, diagnostics, List.of(value), false);
+            enqueue(deviceId, diagChar, List.of(value), false);
         }
     }
 

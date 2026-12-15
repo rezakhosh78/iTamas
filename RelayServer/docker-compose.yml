@@ -9,5 +9,3 @@ services:
       - PORT=8787
       # Optional: uncomment to require ?token=... on WebSocket connections
       # - AUTH_TOKEN=change-this-secret
-      # Optional: Bark wake alerts if iPhone was swiped closed from Recent Apps
-      # - BARK_URL=https://api.day.app/YOUR_BARK_KEY

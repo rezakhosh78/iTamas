@@ -354,12 +354,13 @@ struct VoBLEPairingView: View {
             BridgeUserConnection.paused = false
             model.vobleHub.prepareForNewDevicePairing()
         } else {
-            model.resumeBridgeConnection(.bluetooth)
+            BridgeUserConnection.paused = false
             model.vobleHub.start()
+            model.vobleHub.radio.rescan()
             if model.voble.pendingSAS != nil || pairingInProgress {
                 return
             }
-            if let peer = visiblePeers.first, visiblePeers.count == 1 {
+            if let peer = visiblePeers.first {
                 let alreadyAuthorized: Bool
                 if #available(iOS 18.0, *) {
                     alreadyAuthorized = model.vobleHub.radio.hasAuthorizedAccessory(peer.id)
@@ -370,6 +371,28 @@ struct VoBLEPairingView: View {
                     model.vobleHub.connect(peer, qr: scannedQR)
                     return
                 }
+            }
+            if #available(iOS 18.0, *), model.vobleHub.radio.authorizedAccessoryIDs.isEmpty {
+                // No authorized accessory yet: open AccessorySetupPicker immediately so iOS discovers & authorizes the Android device.
+                model.vobleHub.armInteractivePairing(qr: scannedQR)
+                model.vobleHub.radio.presentAccessorySetupPicker { error in
+                    if let error {
+                        let nsError = error as NSError
+                        let isCancelled = nsError.code == 400
+                            || nsError.localizedDescription.lowercased().contains("cancel")
+                        if isCancelled {
+                            model.vobleHub.disarmInteractivePairing()
+                            return
+                        }
+                        if let peer = visiblePeers.first {
+                            model.vobleHub.connect(peer, qr: scannedQR)
+                        } else {
+                            qrMessage = error.localizedDescription
+                            model.vobleHub.radio.rescan()
+                        }
+                    }
+                }
+                return
             }
         }
 

@@ -2049,12 +2049,14 @@ final class AppModel: ObservableObject {
             guard let self else { return }
             self.notifyObjectWillChangeOnMain()
             self.publishWidgetSnapshot()
-            Task { await self.refreshLiveActivityIdle(force: false) }
+            self.refreshVoBLELiveActivity(force: true, allowGraceBypass: true)
+            Task { await self.refreshLiveActivityIdle(force: true) }
         }
         remoteRelay.onConnectionChanged = { [weak self] in
             guard let self else { return }
             self.notifyObjectWillChangeOnMain()
             self.publishWidgetSnapshot()
+            self.refreshVoBLELiveActivity(force: true, allowGraceBypass: true)
             Task { await self.refreshLiveActivityIdle(force: true) }
         }
         vobleHub.onSessionCreated = { [weak self] bundle in self?.configureVoBLESession(bundle) }

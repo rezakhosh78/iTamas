@@ -383,6 +383,19 @@ public final class RemoteRelayClient {
         }
     }
 
+    private boolean isVpnInterfaceActive() {
+        try {
+            ConnectivityManager cm = app.getSystemService(ConnectivityManager.class);
+            if (cm == null) return false;
+            Network active = cm.getActiveNetwork();
+            if (active == null) return false;
+            NetworkCapabilities caps = cm.getNetworkCapabilities(active);
+            return caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
     private Socket openTcpSocket(String host, int port) throws IOException {
         if (isBypassVpn()) {
             Network directNet = findNonVpnNetwork();
@@ -405,6 +418,11 @@ public final class RemoteRelayClient {
                         }
                         if (lastErr != null) {
                             BridgeLog.info("remote_relay_bypass_vpn_fallback reason=" + lastErr.getMessage());
+                            // Android strict VPN mode / SELinux EPERM: if VPN is active and bindSocket fails with EPERM,
+                            // avoid hanging/failing immediately if a direct default route still exists, or let system socket run.
+                            if (lastErr.getMessage() != null && lastErr.getMessage().contains("EPERM")) {
+                                activeRouteLabel = "System (VPN active)";
+                            }
                         }
                     }
                 } catch (Exception err) {
