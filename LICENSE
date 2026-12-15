@@ -1,20 +1,67 @@
-Copyright (c) 2026 ReZa Kh (RKh) (https://itamas.ir — https://github.com/rezakhosh78/iTamas)
-All Rights Reserved.
+# iTamas Proprietary Software License (All Rights Reserved)
 
-PROPRIETARY FREEWARE LICENSE — NO REDISTRIBUTION, NO REVERSE ENGINEERING, NO AI CLONING
+Copyright (c) 2025–2026 **ReZa Kh (RKh)**. All Rights Reserved.  
+Official Repository: https://github.com/rezakhosh78/iTamas  
+Official Website: https://itamas.ir
 
-1. Permitted Use:
-   End users are granted a free, non-exclusive, revocable license to download and use
-   official compiled releases of iTamas solely for personal, non-commercial use.
+---
 
-2. Prohibited Actions:
-   Without prior written permission from the copyright holder (ReZa Kh (RKh)), you may NOT:
-   a) Copy, modify, rebrand, redistribute, or sell the software or any part of it;
-   b) Decompile, disassemble, reverse engineer, or extract source code, protocols,
-      or assets from any binary release (APK / IPA);
-   c) Feed, scrape, or use this software, its binaries, or its source code to train,
-      fine-tune, or instruct any AI / machine learning system to recreate, clone,
-      or generate derivative software.
+## 1. Ownership and Scope
 
-3. Disclaimer:
-   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED.
+This software, including but not limited to all source code (Android, iOS, watchOS, and web components), compiled binaries (`.apk`, `.ipa`), user interface designs, graphics, icons, audio assets, workflows, scripts, and documentation (collectively, the **"Software"**), is the exclusive intellectual property of **ReZa Kh (RKh)** (the **"Author"**) and is protected by applicable copyright, trademark, and intellectual property laws worldwide.
+
+**This repository is NOT open-source software.** Public visibility of any files, releases, or source code in this repository does not grant any open-source license (such as MIT, Apache, GPL, or BSD).
+
+---
+
+## 2. Limited Grant of Use
+
+Subject to strict compliance with this License, the Author grants you a limited, revocable, non-exclusive, non-transferable, personal license solely to:
+
+1. Download and install official unmodified release binaries (`.apk` / `.ipa`) published directly by the Author via official channels (`github.com/rezakhosh78/iTamas`, `itamas.ir`, or authorized distribution links listed in `README.md`).
+2. Use the Software strictly for **personal, non-commercial purposes** on your own devices.
+
+No other rights or licenses are granted, whether expressly, by implication, or otherwise.
+
+---
+
+## 3. Strict Prohibitions
+
+Without the prior **express written permission** of the Author, you are strictly prohibited from:
+
+1. **Copying & Modification:** Copying, reproducing, modifying, adapting, translating, merging, or creating derivative works based on the Software or any portion thereof.
+2. **Redistribution & Re-uploading:** Redistributing, sublicensing, publishing, mirroring, or uploading the Software (in source or binary form) to any third-party website, app store, Telegram channel, or repository.
+3. **Commercial Exploitation:** Selling, renting, leasing, bundling, monetizing, or using the Software (or any part of it) for any commercial or revenue-generating purpose.
+4. **Rebranding & Attribution Removal:** Removing, altering, or obscuring any copyright notices, developer credits (`ReZa Kh (RKh)`), brand names (`iTamas`), logos, or license terms.
+5. **Reverse Engineering:** Decompiling, disassembling, reverse engineering, or attempting to bypass security, signing, or integrity mechanisms of compiled releases.
+6. **AI, Machine Learning & Automated Reconstruction Ban:** Feeding, scraping, ingesting, or submitting any part of this repository (source code, architecture, assets, or documentation) into any Artificial Intelligence (AI), Large Language Model (LLM), code-generation tool, or machine learning system for the purpose of training, fine-tuning, cloning, refactoring, or generating a competing or derivative application.
+
+---
+
+## 4. Trademarks and Branding
+
+The name **iTamas**, its logos, app icons, and visual identity are the exclusive property of **ReZa Kh (RKh)**. Nothing in this License grants any right to use these marks without prior written consent.
+
+---
+
+## 5. Termination and Enforcement
+
+This License is effective until terminated. Your rights under this License will terminate automatically and immediately without notice if you fail to comply with any term herein. Upon termination, you must cease all use of the Software and destroy all copies in your possession.
+
+The Author reserves the right to pursue all available legal and platform remedies against violations, including DMCA takedown notices on GitHub and third-party hosting platforms.
+
+---
+
+## 6. Disclaimer of Warranty & Limitation of Liability
+
+THE SOFTWARE IS PROVIDED **"AS IS"**, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE, AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY CLAIM, DAMAGES, OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT, OR OTHERWISE, ARISING FROM, OUT OF, OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+---
+
+## 7. Contact & Permissions
+
+For licensing inquiries, official partnerships, or written permissions, contact the Author via:
+- Website: https://itamas.ir
+- Official Telegram Channel: https://t.me/pingplas_channel
+
+---
