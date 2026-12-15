@@ -249,6 +249,10 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
     public static void publishSMS(Context context, org.json.JSONObject event) {
         VoBLEGatewayService active = instance;
         if (active == null) {
+            // Even when Bluetooth is off and VoBLEGatewayService is not running, deliver SMS over Remote Server.
+            try {
+                RemoteRelayClient.get(context).publishEvent("sms_event", "", 0, new JSONObject(event.toString()));
+            } catch (Exception ignored) { }
             start(context);
             active = instance;
             if (active == null) return;
@@ -261,6 +265,20 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
             Context context, String callId, String direction, String state, String number, int slotIndex) {
         VoBLEGatewayService active = instance;
         if (active == null) {
+            // Even when Bluetooth is off, deliver call state events over Remote Server.
+            try {
+                if (callId != null && !callId.isBlank()) {
+                    JSONObject callBody = new JSONObject()
+                            .put("direction", direction)
+                            .put("state", state)
+                            .put("number", number == null ? "" : number)
+                            .put("slot_index", slotIndex);
+                    RemoteRelayClient.get(context).publishEvent("call_state", callId, 0, callBody);
+                    if ("ended".equals(state)) {
+                        com.itamas.RemoteRelayBridge.onCallEnded(context, callId);
+                    }
+                }
+            } catch (Exception ignored) { }
             start(context);
             return;
         }
@@ -886,6 +904,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
         if (terminal) callGenerations.remove(callId);
         if (terminal) stopMedia(callId, generation);
         if (terminal && callId.equals(remoteRelayCallId)) stopRemoteRelayMedia();
+        if (terminal) com.itamas.RemoteRelayBridge.onCallEnded(this, callId);
     }
 
     private void pushLiveMetricsTick() {

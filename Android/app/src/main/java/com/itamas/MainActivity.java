@@ -2405,28 +2405,114 @@ public final class MainActivity extends Activity {
             boolean relayConnected = relay.isConnected();
             boolean iphoneOnline = relay.isPartnerOnline();
 
+            // Live Status Card
             LinearLayout statusCard = card(SURFACE, 22);
             statusCard.setOrientation(LinearLayout.VERTICAL);
             statusCard.setPadding(dp(16), dp(16), dp(16), dp(16));
-            String stLabel = !relayOn
-                    ? (fa ? "غیرفعال — اتصال روی بلوتوث محلی" : "Disabled — using local Bluetooth")
-                    : iphoneOnline
-                    ? (fa ? "متصل · آیفون آنلاین است" : "Connected · iPhone online")
-                    : relayConnected
-                    ? (fa ? "متصل به سرور · در انتظار آیفون" : "Connected to server · waiting for iPhone")
-                    : (fa ? "در حال اتصال به سرور…" : relay.statusText());
-            int stColor = !relayOn ? MUTED : (iphoneOnline ? GREEN : (relayConnected ? PRIMARY : WARNING));
-            TextView stTitle = label(stLabel, 15, stColor, Gravity.START);
+            TextView stTitle = label("", 15, MUTED, Gravity.START);
             stTitle.setTypeface(uiTypeface(true));
             statusCard.addView(stTitle);
-            if (!relay.lastError().isEmpty() && relayOn && !relayConnected) {
-                statusCard.addView(description((fa ? "آخرین خطا: " : "Last error: ") + relay.lastError()), matchWithTop(6));
-            }
+
+            TextView stRoute = label("", 12, MUTED, Gravity.START);
+            statusCard.addView(stRoute, matchWithTop(4));
+
+            TextView stErr = label("", 12, DANGER, Gravity.START);
+            statusCard.addView(stErr, matchWithTop(4));
+
             statusCard.addView(description(fa
-                    ? "با فعال‌سازی سرور از راه دور، می‌توانید تماس، پیامک، آنتن و کنترل شبکه را از هر فاصله‌ای روی اینترنت بین اندروید و آیفون منتقل کنید (رمزنگاری سرتاسری AES-256-GCM)."
-                    : "Enable Remote Server to bridge calls, SMS, live metrics, and network controls over the internet with AES-256-GCM end-to-end encryption."), matchWithTop(6));
+                    ? "با فعال‌سازی سرور از راه دور، می‌توانید تماس صوتی، پیامک، آنتن و کنترل شبکه را از هر فاصله‌ای روی اینترنت بین اندروید و آیفون منتقل کنید (رمزنگاری سرتاسری AES-256-GCM)."
+                    : "Enable Remote Server to bridge voice calls, SMS, live metrics, and network controls over the internet with AES-256-GCM end-to-end encryption."), matchWithTop(6));
+
+            TextView disconnectBtn = primaryButton(fa ? "قطع اتصال از سرور" : "Disconnect", DANGER);
+            disconnectBtn.setOnClickListener(v -> {
+                relay.disconnect();
+                Toast.makeText(this, fa ? "اتصال سرور از راه دور قطع شد" : "Remote server disconnected", Toast.LENGTH_SHORT).show();
+                showPage(Page.SETTINGS);
+            });
+            statusCard.addView(disconnectBtn, matchWithTop(12));
             root.addView(statusCard, matchWithTop(12));
 
+            Runnable refreshRelayStatusUi = () -> {
+                boolean on = relay.isEnabled();
+                boolean conn = relay.isConnected();
+                boolean peer = relay.isPartnerOnline();
+                String txt = !on
+                        ? (fa ? "غیرفعال — اتصال روی بلوتوث محلی" : "Disabled — using local Bluetooth")
+                        : peer
+                        ? (fa ? "متصل · آیفون آنلاین است" : "Connected · iPhone online")
+                        : conn
+                        ? (fa ? "متصل به سرور · در انتظار آیفون" : "Connected to server · waiting for iPhone")
+                        : (fa ? "در حال اتصال به سرور…" : relay.statusText());
+                int clr = !on ? MUTED : (peer ? SUCCESS : (conn ? PRIMARY : WARNING));
+                stTitle.setText(txt);
+                stTitle.setTextColor(clr);
+                String rt = relay.activeRouteLabel();
+                if (conn && rt != null && !rt.isEmpty()) {
+                    stRoute.setText((fa ? "مسیر شبکه: " : "Route: ") + rt);
+                    stRoute.setVisibility(View.VISIBLE);
+                } else {
+                    stRoute.setVisibility(View.GONE);
+                }
+                String err = relay.lastError();
+                if (on && !conn && err != null && !err.isEmpty()) {
+                    stErr.setText((fa ? "آخرین خطا: " : "Last error: ") + err);
+                    stErr.setVisibility(View.VISIBLE);
+                } else {
+                    stErr.setVisibility(View.GONE);
+                }
+                disconnectBtn.setVisibility((on || conn) ? View.VISIBLE : View.GONE);
+            };
+            refreshRelayStatusUi.run();
+            relay.setStatusListener(() -> handler.post(() -> {
+                if (currentPage == Page.SETTINGS && settingsSection == 4 && stTitle.isAttachedToWindow()) {
+                    refreshRelayStatusUi.run();
+                }
+            }));
+
+            // QR Code Card for Instant iPhone Scan
+            String savedServerUrl = relay.serverUrl();
+            if (!savedServerUrl.isEmpty()) {
+                root.addView(sectionTitle(fa ? "بارکد QR اتصال سریع آیفون" : "Quick Pair QR Code for iPhone"), matchWithTop(18));
+                LinearLayout qrCard = card(SURFACE, 22);
+                qrCard.setOrientation(LinearLayout.VERTICAL);
+                qrCard.setGravity(Gravity.CENTER_HORIZONTAL);
+                qrCard.setPadding(dp(16), dp(16), dp(16), dp(16));
+
+                String shareUri = relay.buildShareURI();
+                android.graphics.Bitmap qrBmp = QRCodeGenerator.generate(shareUri, dp(220));
+                if (qrBmp != null) {
+                    LinearLayout qrFrame = new LinearLayout(this);
+                    qrFrame.setGravity(Gravity.CENTER);
+                    qrFrame.setPadding(dp(10), dp(10), dp(10), dp(10));
+                    qrFrame.setBackground(rounded(Color.WHITE, 18, BORDER, 1));
+                    ImageView qrView = new ImageView(this);
+                    qrView.setImageBitmap(qrBmp);
+                    qrView.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                    qrView.setAdjustViewBounds(true);
+                    qrFrame.addView(qrView, new LinearLayout.LayoutParams(dp(210), dp(210)));
+                    qrFrame.setOnClickListener(v -> {
+                        android.graphics.Bitmap bigBmp = QRCodeGenerator.generate(shareUri, dp(300));
+                        if (bigBmp == null) return;
+                        ImageView bigView = new ImageView(this);
+                        bigView.setImageBitmap(bigBmp);
+                        bigView.setPadding(dp(20), dp(20), dp(20), dp(20));
+                        bigView.setBackgroundColor(Color.WHITE);
+                        new AlertDialog.Builder(this)
+                                .setTitle(fa ? "اسکن با آیفون (بخش سرور از راه دور)" : "Scan with iPhone (Remote Server)")
+                                .setView(bigView)
+                                .setPositiveButton(android.R.string.ok, null)
+                                .show();
+                    });
+                    qrCard.addView(qrFrame);
+                }
+                TextView qrHint = label(fa
+                        ? "در آیفون وارد تنظیمات ← سرور از راه دور ← «اسکن بارکد QR» شوید و این کد را اسکن کنید (برای بزرگ‌نمایی روی بارکد بزنید)."
+                        : "On iPhone, open Settings → Remote Server → Scan QR Code (tap QR to enlarge).", 12, MUTED, Gravity.CENTER);
+                qrCard.addView(qrHint, matchWithTop(10));
+                root.addView(qrCard, matchWithTop(10));
+            }
+
+            // Configuration Card
             root.addView(sectionTitle(fa ? "تنظیمات سرور ارتباط از راه دور" : "Remote Server Configuration"), matchWithTop(18));
             LinearLayout cfgCard = card(SURFACE, 22);
             cfgCard.setOrientation(LinearLayout.VERTICAL);
@@ -2434,7 +2520,7 @@ public final class MainActivity extends Activity {
 
             LinearLayout toggleRow = row();
             toggleRow.setGravity(Gravity.CENTER_VERTICAL);
-            TextView toggleLbl = label(fa ? "فعال‌سازی ارتباط از راه دور (جایگزین/مکمل VoBLE)" : "Enable Remote Server Relay", 14, TEXT, Gravity.START);
+            TextView toggleLbl = label(fa ? "فعال‌سازی ارتباط از راه دور" : "Enable Remote Server Relay", 14, TEXT, Gravity.START);
             toggleLbl.setTypeface(uiTypeface(true));
             toggleRow.addView(toggleLbl, weighted());
             android.widget.Switch relaySwitch = new android.widget.Switch(this);
@@ -2442,9 +2528,19 @@ public final class MainActivity extends Activity {
             toggleRow.addView(relaySwitch);
             cfgCard.addView(toggleRow);
 
+            LinearLayout vpnRow = row();
+            vpnRow.setGravity(Gravity.CENTER_VERTICAL);
+            TextView vpnLbl = label(fa ? "عبور مستقیم بدون VPN (Bypass VPN)" : "Bypass VPN (direct connection)", 13, TEXT, Gravity.START);
+            vpnLbl.setTypeface(uiTypeface(true));
+            vpnRow.addView(vpnLbl, weighted());
+            android.widget.Switch bypassVpnSwitch = new android.widget.Switch(this);
+            bypassVpnSwitch.setChecked(relay.isBypassVpn());
+            vpnRow.addView(bypassVpnSwitch);
+            cfgCard.addView(vpnRow, matchWithTop(10));
+
             TextView urlLbl = label(fa ? "آدرس سرور (wss:// یا ws://):" : "Server URL (wss:// or ws://):", 12, MUTED, Gravity.START);
             cfgCard.addView(urlLbl, matchWithTop(14));
-            EditText urlInput = input("wss://relay.yourdomain.com", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+            EditText urlInput = input("wss://itamas.sufenta.ir", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
             urlInput.setTextDirection(View.TEXT_DIRECTION_LTR);
             urlInput.setText(relay.serverUrl());
             cfgCard.addView(urlInput, matchWithTop(6));
@@ -2477,11 +2573,12 @@ public final class MainActivity extends Activity {
                 String s = secInput.getText() == null ? "" : secInput.getText().toString().trim();
                 String tok = tokInput.getText() == null ? "" : tokInput.getText().toString().trim();
                 boolean en = relaySwitch.isChecked();
+                boolean bypass = bypassVpnSwitch.isChecked();
                 if (en && u.isEmpty()) {
                     Toast.makeText(this, fa ? "لطفاً آدرس سرور را وارد کنید" : "Please enter server URL", Toast.LENGTH_SHORT).show();
                     return;
                 }
-                relay.saveConfig(en, u, r, s, tok);
+                relay.saveConfig(en, u, r, s, tok, bypass);
                 Toast.makeText(this, fa ? "تنظیمات سرور ذخیره شد" : "Remote server settings saved", Toast.LENGTH_SHORT).show();
                 showPage(Page.SETTINGS);
             });
@@ -2493,7 +2590,7 @@ public final class MainActivity extends Activity {
                 String r = roomInput.getText() == null ? "" : roomInput.getText().toString().trim();
                 String s = secInput.getText() == null ? "" : secInput.getText().toString().trim();
                 String tok = tokInput.getText() == null ? "" : tokInput.getText().toString().trim();
-                relay.saveConfig(relaySwitch.isChecked(), u, r, s, tok);
+                relay.saveConfig(relaySwitch.isChecked(), u, r, s, tok, bypassVpnSwitch.isChecked());
                 String shareUri = relay.buildShareURI();
                 ClipboardManager cm = getSystemService(ClipboardManager.class);
                 if (cm != null) {
@@ -5101,6 +5198,10 @@ public final class MainActivity extends Activity {
         handler.post(connectionRefresh);
         if (hasVoBLEPermissions() && bluetoothEnabled()) {
             com.itamas.voble.VoBLEGatewayService.start(this);
+        }
+        if (RemoteRelayClient.get(this).isEnabled()) {
+            StandaloneAgentService.start(this);
+            RemoteRelayClient.get(this).startIfEnabled();
         }
         if (!getSharedPreferences("direct_adb", MODE_PRIVATE)
                 .getBoolean("pairing_in_progress", false)) {

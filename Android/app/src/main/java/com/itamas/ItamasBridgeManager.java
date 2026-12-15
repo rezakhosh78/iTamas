@@ -129,6 +129,120 @@ public final class ItamasBridgeManager {
         });
     }
 
+    void connectDirectPort(int port, java.util.function.Consumer<String> result) {
+        if (port < 1024 || port > 65535) {
+            if (result != null) mainHandler.post(() -> result.accept("Invalid port"));
+            return;
+        }
+        app.getSharedPreferences("direct_adb", 0).edit()
+                .putBoolean("paired", true)
+                .putInt("manual_connect_port", port)
+                .putInt("last_connect_port", port)
+                .remove("bridge_port")
+                .remove("bridge_token")
+                .apply();
+        channel = PrivilegeChannelPreference.Channel.ADB;
+        PrivilegeChannelPreference.set(app, PrivilegeChannelPreference.Channel.ADB);
+        directSettingsSuspended = false;
+        long gen = privilegeGeneration.incrementAndGet();
+        detachRootChannel();
+        directStarting.set(true);
+        status = "Connecting directly to port " + port + "…";
+        rootWorker.execute(() -> {
+            RootBridgeTransport freshTransport = null;
+            try {
+                if (directAdb == null) directAdb = new DirectAdbConnection(app);
+                directAdb.disconnect();
+                directAdb.setTimeout(5, java.util.concurrent.TimeUnit.SECONDS);
+                boolean connected = false;
+                Exception primaryErr = null;
+                try {
+                    connected = directAdb.connect("127.0.0.1", port);
+                } catch (io.github.muntashirakon.adb.AdbPairingRequiredException pairingErr) {
+                    throw pairingErr;
+                } catch (Exception err) {
+                    primaryErr = err;
+                    String wifiIp = LocalAdbDiscovery.findBestLocalWifiIpv4();
+                    if (wifiIp != null && !wifiIp.isEmpty()) {
+                        try {
+                            directAdb.disconnect();
+                            connected = directAdb.connect(wifiIp, port);
+                        } catch (io.github.muntashirakon.adb.AdbPairingRequiredException pairingErr) {
+                            throw pairingErr;
+                        } catch (Exception ignoredWifi) {
+                            try { directAdb.disconnect(); } catch (Exception ignored2) { }
+                        }
+                    }
+                } finally {
+                    directAdb.setTimeout(15, java.util.concurrent.TimeUnit.SECONDS);
+                }
+                if (!connected) {
+                    throw primaryErr != null ? primaryErr : new java.io.IOException("port_rejected:" + port);
+                }
+                if (directAdb.enableUsbDebuggingIfNeeded()) {
+                    try { Thread.sleep(500); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
+                    try { directAdb.disconnect(); directAdb.connect("127.0.0.1", port); } catch (Exception ignoredReconnect) { }
+                }
+                directAdb.applyStabilitySettings(app.getPackageName());
+                if (app.getSharedPreferences("direct_adb", 0).getBoolean("offline_tcpip_5555", true)) {
+                    if (directAdb.enableTcpip5555IfNeeded()) {
+                        try { Thread.sleep(600); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
+                        try {
+                            directAdb.disconnect();
+                            directAdb.setTimeout(3, java.util.concurrent.TimeUnit.SECONDS);
+                            if (!directAdb.connect("127.0.0.1", 5555)) {
+                                directAdb.connect("127.0.0.1", port);
+                            }
+                        } catch (Exception ignored5555) {
+                            try { directAdb.connect("127.0.0.1", port); } catch (Exception ignored2) { }
+                        } finally {
+                            directAdb.setTimeout(15, java.util.concurrent.TimeUnit.SECONDS);
+                        }
+                    }
+                }
+                if (gen != privilegeGeneration.get()) {
+                    directStarting.set(false);
+                    return;
+                }
+                freshTransport = RootBridgeTransport.startAdb(app, directAdb);
+                RootBridgeTransport ready = freshTransport;
+                BridgeLog.info("direct_adb_manual_port_connected port=" + port);
+                worker.execute(() -> {
+                    try {
+                        if (gen == privilegeGeneration.get()
+                                && channel == PrivilegeChannelPreference.Channel.ADB) {
+                            connectRoot(ready);
+                        } else {
+                            ready.close();
+                        }
+                    } finally {
+                        directStarting.set(false);
+                        if (result != null) mainHandler.post(() -> result.accept("Connected"));
+                    }
+                });
+            } catch (io.github.muntashirakon.adb.AdbPairingRequiredException pairingRequired) {
+                if (freshTransport != null) freshTransport.close();
+                directStarting.set(false);
+                String msg = AppLocalization.isPersian()
+                        ? "ابتدا جفت‌سازی با کد ۶ رقمی لازم است، سپس پورت ۵ رقمی را وارد کنید."
+                        : "Pairing required first. Pair with the 6-digit code, then connect by port.";
+                if (gen == privilegeGeneration.get()) status = msg;
+                BridgeLog.info("direct_adb_manual_port_pairing_required port=" + port);
+                if (result != null) mainHandler.post(() -> result.accept(msg));
+            } catch (Exception err) {
+                if (freshTransport != null) freshTransport.close();
+                directStarting.set(false);
+                String reason = err.getMessage() != null ? err.getMessage() : err.getClass().getSimpleName();
+                String msg = AppLocalization.isPersian()
+                        ? "اتصال به پورت " + port + " ناموفق بود (" + reason + "). مطمئن شوید Wireless debugging روشن است."
+                        : "Direct connection to port " + port + " failed: " + reason;
+                if (gen == privilegeGeneration.get()) status = "Direct connection failed: " + reason;
+                BridgeLog.info("direct_adb_manual_port_failed port=" + port + " reason=" + BridgeFailure.describe(err));
+                if (result != null) mainHandler.post(() -> result.accept(msg));
+            }
+        });
+    }
+
     void reconnectDirect() {
         if (channel == PrivilegeChannelPreference.Channel.ADB)
             worker.execute(this::handoffToDirectChannel);
@@ -197,21 +311,37 @@ public final class ItamasBridgeManager {
                 directAdb.setTimeout(15, java.util.concurrent.TimeUnit.SECONDS);
             }
         }
+        java.util.ArrayDeque<LocalAdbDiscovery.Endpoint> localCandidates = new java.util.ArrayDeque<>();
         while (android.os.SystemClock.elapsedRealtime() < deadline
                 && generation == privilegeGeneration.get()
                 && channel == PrivilegeChannelPreference.Channel.ADB) {
             attempts++;
             long remaining = deadline - android.os.SystemClock.elapsedRealtime();
             LocalAdbDiscovery.Endpoint endpoint = null;
-            if (attempts % 3 == 1) failedEndpoints.clear();
-            try {
-                endpoint = LocalAdbDiscovery.find(app, false, Math.min(3000L, remaining), failedEndpoints);
-            } catch (Exception error) {
-                if (error instanceof InterruptedException) {
-                    Thread.currentThread().interrupt();
-                    throw error;
+            if (attempts % 4 == 1) failedEndpoints.clear();
+            if (!localCandidates.isEmpty()) {
+                endpoint = localCandidates.poll();
+            } else {
+                try {
+                    endpoint = LocalAdbDiscovery.find(app, false, Math.min(2500L, remaining), failedEndpoints);
+                } catch (Exception error) {
+                    if (error instanceof InterruptedException) {
+                        Thread.currentThread().interrupt();
+                        throw error;
+                    }
+                    lastFailure = error;
                 }
-                lastFailure = error;
+                // Automatic zero-mDNS local port discovery fallback (immune to VPN & OEM mDNS blocks)
+                if (endpoint == null
+                        && generation == privilegeGeneration.get()
+                        && channel == PrivilegeChannelPreference.Channel.ADB) {
+                    java.util.List<LocalAdbDiscovery.Endpoint> scanned =
+                            LocalAdbDiscovery.discoverLocalConnectCandidates(app, failedEndpoints);
+                    if (!scanned.isEmpty()) {
+                        localCandidates.addAll(scanned);
+                        endpoint = localCandidates.poll();
+                    }
+                }
             }
             if (generation != privilegeGeneration.get()
                     || channel != PrivilegeChannelPreference.Channel.ADB) return false;
@@ -226,18 +356,22 @@ public final class ItamasBridgeManager {
                         throw pairingErr;
                     } catch (Exception primaryErr) {
                         lastFailure = primaryErr;
-                        if (!"127.0.0.1".equals(endpoint.host())) {
+                        String altHost = "127.0.0.1".equals(endpoint.host())
+                                ? LocalAdbDiscovery.findBestLocalWifiIpv4() : "127.0.0.1";
+                        if (altHost != null && !altHost.isEmpty()) {
                             try {
                                 directAdb.disconnect();
-                                connected = directAdb.connect("127.0.0.1", endpoint.port());
+                                connected = directAdb.connect(altHost, endpoint.port());
                             } catch (io.github.muntashirakon.adb.AdbPairingRequiredException pairingErr) {
                                 throw pairingErr;
-                            } catch (Exception ignoredLoopback) {
+                            } catch (Exception ignoredAlt) {
                                 try { directAdb.disconnect(); } catch (Exception ignored) { }
                             }
                         }
                     }
                     if (connected) {
+                        app.getSharedPreferences("direct_adb", 0).edit()
+                                .putInt("last_connect_port", endpoint.port()).apply();
                         if (!usbDebugTried) {
                             usbDebugTried = true;
                             if (directAdb.enableUsbDebuggingIfNeeded()) {

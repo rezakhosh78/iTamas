@@ -1,0 +1,321 @@
+package com.itamas;
+
+import android.content.Context;
+import android.os.PowerManager;
+
+import com.itamas.voble.VoBLEPCMBackendResolver;
+import com.itamas.voble.VoBLEPCMBridgeSession;
+
+import org.json.JSONObject;
+
+import java.net.InetSocketAddress;
+import java.net.URI;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+/**
+ * Executes Remote Server commands and full-duplex voice media independently of Bluetooth state,
+ * so Remote Server continues working seamlessly even when Android Bluetooth is turned OFF.
+ */
+public final class RemoteRelayBridge {
+    private static final Object MEDIA_LOCK = new Object();
+    private static volatile VoBLEPCMBridgeSession activePcm;
+    private static volatile String activeCallId = "";
+    private static volatile boolean mediaRunning;
+    private static volatile ExecutorService mediaPumps;
+    private static final ArrayBlockingQueue<byte[]> UPLINK_QUEUE = new ArrayBlockingQueue<>(4);
+
+    private RemoteRelayBridge() {}
+
+    public static JSONObject buildDeviceSnapshot(Context context) throws Exception {
+        Context app = context.getApplicationContext();
+        JSONObject battery = AndroidBatteryStatus.snapshot(app);
+        Object hotspotState = JSONObject.NULL;
+        try { hotspotState = ItamasBridgeManager.isHotspotEnabled(app); } catch (Exception ignored) { }
+        boolean airplane = android.provider.Settings.Global.getInt(
+                app.getContentResolver(), android.provider.Settings.Global.AIRPLANE_MODE_ON, 0) != 0;
+        return new JSONObject()
+                .put("battery", battery)
+                .put("airplane_mode", airplane)
+                .put("hotspot_enabled", hotspotState)
+                .put("mobile_data_enabled", ItamasBridgeManager.isMobileDataEnabled(app))
+                .put("agent_id", AndroidAgentIdentity.agentID(app))
+                .put("device_name", AndroidAgentIdentity.deviceName(app))
+                .put("agent_kind", RuntimeMode.isStandalone(app) ? "standalone" : "avf")
+                .put("call_generation", 0)
+                .put("phone_number", AndroidAgentIdentity.phoneNumber(app))
+                .put("sim_slots", SimSlotJson.slots(app))
+                .put("radio_slots", SimSlotJson.radioSlots(app));
+    }
+
+    public static JSONObject executeCommand(Context context, String action, String callId, long generation, JSONObject body) throws Exception {
+        Context app = context.getApplicationContext();
+        PowerManager.WakeLock wl = acquireShortWakeLock(app, "iTamas:RemoteRelayBridge", 25_000L);
+        try {
+            if ("ping".equals(action)) {
+                return new JSONObject().put("ok", true).put("code", "ok").put("detail", "ready");
+            }
+            if ("device_info".equals(action) || "device_metrics".equals(action)) {
+                return new JSONObject().put("ok", true).put("code", "ok")
+                        .put("detail", buildDeviceSnapshot(app).toString());
+            }
+            if ("sms_send".equals(action)) {
+                String reqId = "relay-" + System.currentTimeMillis();
+                String sent = SMSCommandExecutor.sendFromVoBLE(
+                        app, reqId, body.optString("number", ""),
+                        body.optString("message", ""), body.optString("sim_account", ""));
+                boolean ok = sent.startsWith("ok:");
+                return new JSONObject().put("ok", ok)
+                        .put("code", ok ? "ok" : "sms_failed")
+                        .put("detail", ok ? sent.substring(3) : (sent.startsWith("error:") ? sent.substring(6) : sent));
+            }
+            if ("start_media".equals(action)) {
+                String targetId = (callId != null && !callId.isEmpty()) ? callId : CallRepository.firstId();
+                if (targetId == null || targetId.isEmpty()) targetId = "remote-call";
+                String res = startMedia(app, targetId);
+                boolean ok = "media_ready".equals(res);
+                return new JSONObject().put("ok", ok).put("code", ok ? "ok" : "pcm_unavailable").put("detail", res);
+            }
+            if ("stop_media".equals(action)) {
+                stopMedia(app);
+                return new JSONObject().put("ok", true).put("code", "ok").put("detail", "stopped");
+            }
+            if ("dial".equals(action) || "answer".equals(action) || "reject".equals(action)
+                    || "hangup".equals(action) || "end".equals(action) || "dtmf".equals(action)) {
+                String normalized = "hangup".equals(action) ? "end" : action;
+                String effectiveCallId = (callId != null && !callId.isEmpty()) ? callId : CallRepository.firstId();
+                if ("end".equals(normalized) || "reject".equals(normalized)) {
+                    stopMedia(app);
+                } else if ("answer".equals(normalized) && effectiveCallId != null && !effectiveCallId.isEmpty()) {
+                    synchronized (MEDIA_LOCK) {
+                        activeCallId = effectiveCallId;
+                        RemoteAudioSessionRegistry.setCloud(MEDIA_LOCK, true, effectiveCallId);
+                    }
+                    iTamasInCallService.reassertAudioSilence();
+                }
+                CallRepository.ActionResult res = CallRepository.executeRemote(
+                        app, "relay-" + System.currentTimeMillis(), normalized,
+                        effectiveCallId == null ? "" : effectiveCallId,
+                        body.optString("number", ""), body.optString("sim_account", ""));
+                return new JSONObject().put("ok", res.success)
+                        .put("code", res.success ? "ok" : "telecom_failed")
+                        .put("detail", res.success ? "accepted" : (res.error == null ? "failed" : res.error));
+            }
+            if ("airplane_set".equals(action)) {
+                ItamasBridgeManager.setAirplaneMode(app, body.getBoolean("enabled"));
+                pushMetricsAsync(app);
+                return new JSONObject().put("ok", true).put("code", "ok").put("detail", "ok");
+            }
+            if ("mobile_data_set".equals(action)) {
+                ItamasBridgeManager.setMobileData(app, body.getBoolean("enabled"));
+                pushMetricsAsync(app);
+                return new JSONObject().put("ok", true).put("code", "ok").put("detail", "ok");
+            }
+            if ("hotspot_set".equals(action)) {
+                String payload = ItamasBridgeManager.setHotspot(app, body.getBoolean("enabled"));
+                pushMetricsAsync(app);
+                return new JSONObject().put("ok", true).put("code", "ok").put("detail", payload);
+            }
+            if ("hotspot_config_get".equals(action)) {
+                return new JSONObject().put("ok", true).put("code", "ok")
+                        .put("detail", ItamasBridgeManager.getHotspotConfig(app));
+            }
+            if ("hotspot_config_set".equals(action)) {
+                return new JSONObject().put("ok", true).put("code", "ok")
+                        .put("detail", ItamasBridgeManager.setHotspotConfig(app, body.getString("config")));
+            }
+            if ("data_sim".equals(action)) {
+                ItamasBridgeManager.changeDataSIM(app, body.getInt("subscription"));
+                pushMetricsAsync(app);
+                return new JSONObject().put("ok", true).put("code", "ok").put("detail", "ok");
+            }
+            if ("network_set".equals(action)) {
+                int sub = body.getInt("subscription");
+                String mode = body.getString("mode");
+                String r = ItamasBridgeManager.changeNetworkMode(app, sub, mode);
+                SimSlotJson.recordPreferredMode(sub, mode);
+                pushMetricsAsync(app);
+                return new JSONObject().put("ok", true).put("code", "ok").put("detail", r);
+            }
+            if ("apn".equals(action)) {
+                int sub = body.getInt("subscription");
+                String val = body.optString("value", "");
+                android.content.SharedPreferences cache = app.getSharedPreferences("itamas_apn_cache", Context.MODE_PRIVATE);
+                String key = "sub_" + sub;
+                try {
+                    String live = ItamasBridgeManager.changeApn(app, sub, val);
+                    if (":list".equals(val) && live != null && live.contains("\"apn\"")) {
+                        cache.edit().putString(key, live).apply();
+                    }
+                    return new JSONObject().put("ok", true).put("code", "ok").put("detail", live);
+                } catch (Exception err) {
+                    if (":list".equals(val)) {
+                        String cached = cache.getString(key, "");
+                        if (!cached.isEmpty()) {
+                            return new JSONObject().put("ok", true).put("code", "ok").put("detail", cached);
+                        }
+                    }
+                    throw err;
+                }
+            }
+            return new JSONObject().put("ok", false).put("code", "unsupported").put("detail", "Unknown command: " + action);
+        } finally {
+            releaseWakeLock(wl);
+        }
+    }
+
+    public static void onCallEnded(Context context, String callId) {
+        if (callId != null && callId.equals(activeCallId)) {
+            stopMedia(context);
+        }
+    }
+
+    private static String startMedia(Context app, String callId) {
+        synchronized (MEDIA_LOCK) {
+            if (mediaRunning && activePcm != null && activePcm.ready()) {
+                activeCallId = callId;
+                String ownId = CallRepository.callIDs().contains(callId) ? callId : CallRepository.firstId();
+                RemoteAudioSessionRegistry.setCloud(MEDIA_LOCK, true, ownId == null ? callId : ownId);
+                iTamasInCallService.reassertAudioSilence();
+                return "media_ready";
+            }
+            stopMediaLocked(app);
+            try {
+                InetSocketAddress endpoint = RuntimeMode.isStandalone(app)
+                        ? VoBLEPCMBackendResolver.resolve(VoBLEPCMBackendResolver.Runtime.STANDALONE, "")
+                        : VoBLEPCMBackendResolver.resolve(VoBLEPCMBackendResolver.Runtime.AVF, URI.create(AppConfig.endpoint(app)).getHost());
+                VoBLEPCMBridgeSession opened;
+                try {
+                    opened = VoBLEPCMBridgeSession.open(endpoint, VoBLEPCMBridgeSession.socketConnector(), false);
+                } catch (java.net.ConnectException pcmDown) {
+                    BridgeLog.info("remote_relay_media_reviving_pcm_bridge");
+                    if (ItamasBridgeManager.ensureAudioBridgeReady(app)) {
+                        try { Thread.sleep(350); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
+                        opened = VoBLEPCMBridgeSession.open(endpoint, VoBLEPCMBridgeSession.socketConnector(), false);
+                    } else {
+                        throw pcmDown;
+                    }
+                }
+                activePcm = opened;
+                activeCallId = callId;
+                mediaRunning = true;
+                UPLINK_QUEUE.clear();
+                RemoteRelayClient relay = RemoteRelayClient.get(app);
+                relay.clearAudioQueues();
+                relay.setAudioListener(pcm16 -> {
+                    if (!mediaRunning || pcm16 == null || pcm16.length == 0) return;
+                    while (!UPLINK_QUEUE.offer(pcm16)) UPLINK_QUEUE.poll();
+                });
+                String ownId = CallRepository.callIDs().contains(callId) ? callId : CallRepository.firstId();
+                RemoteAudioSessionRegistry.setCloud(MEDIA_LOCK, true, (ownId != null && !ownId.isEmpty()) ? ownId : callId);
+                iTamasInCallService.reassertAudioSilence();
+
+                final VoBLEPCMBridgeSession bound = opened;
+                ExecutorService pool = Executors.newFixedThreadPool(2, r -> {
+                    Thread t = new Thread(r, "itamas-remote-bridge-media");
+                    t.setDaemon(true);
+                    return t;
+                });
+                mediaPumps = pool;
+                pool.execute(() -> {
+                    try { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO); } catch (Throwable ignored) { }
+                    byte[] frame = new byte[320];
+                    try {
+                        java.io.InputStream in = bound.input();
+                        while (mediaRunning && bound.ready()) {
+                            int off = 0;
+                            while (off < frame.length) {
+                                int n = in.read(frame, off, frame.length - off);
+                                if (n < 0) throw new java.io.EOFException("remote_pcm_eof");
+                                if (n > 0) off += n;
+                            }
+                            relay.sendAudioPcm(frame.clone());
+                        }
+                    } catch (Exception err) {
+                        if (mediaRunning) {
+                            BridgeLog.info("remote_relay_downlink_stopped reason=" + err.getClass().getSimpleName());
+                            stopMedia(app);
+                        }
+                    }
+                });
+                pool.execute(() -> {
+                    try { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO); } catch (Throwable ignored) { }
+                    try {
+                        java.io.OutputStream out = bound.output();
+                        while (mediaRunning && bound.ready()) {
+                            byte[] pcm = UPLINK_QUEUE.take();
+                            out.write(pcm);
+                            out.flush();
+                        }
+                    } catch (InterruptedException ignored) {
+                        Thread.currentThread().interrupt();
+                    } catch (Exception err) {
+                        if (mediaRunning) {
+                            BridgeLog.info("remote_relay_uplink_stopped reason=" + err.getClass().getSimpleName());
+                            stopMedia(app);
+                        }
+                    }
+                });
+                BridgeLog.info("remote_relay_media_started call_id=" + callId);
+                return "media_ready";
+            } catch (Exception err) {
+                BridgeLog.error("remote_relay_media_start_failed", err);
+                stopMediaLocked(app);
+                return err.getClass().getSimpleName();
+            }
+        }
+    }
+
+    public static void stopMedia(Context context) {
+        synchronized (MEDIA_LOCK) {
+            stopMediaLocked(context.getApplicationContext());
+        }
+    }
+
+    private static void stopMediaLocked(Context app) {
+        mediaRunning = false;
+        RemoteRelayClient.get(app).setAudioListener(null);
+        RemoteRelayClient.get(app).clearAudioQueues();
+        UPLINK_QUEUE.clear();
+        RemoteAudioSessionRegistry.setCloud(MEDIA_LOCK, false, null);
+        activeCallId = "";
+        ExecutorService pool = mediaPumps;
+        mediaPumps = null;
+        if (pool != null) pool.shutdownNow();
+        VoBLEPCMBridgeSession b = activePcm;
+        activePcm = null;
+        if (b != null) {
+            try { b.close(); } catch (Exception ignored) { }
+        }
+    }
+
+    private static void pushMetricsAsync(Context app) {
+        try {
+            RemoteRelayClient relay = RemoteRelayClient.get(app);
+            if (relay.isPartnerOnline()) {
+                relay.publishEvent("metrics_update", "", 0, buildDeviceSnapshot(app));
+            }
+        } catch (Exception ignored) { }
+    }
+
+    private static PowerManager.WakeLock acquireShortWakeLock(Context app, String tag, long timeoutMs) {
+        try {
+            PowerManager pm = app.getSystemService(PowerManager.class);
+            if (pm == null) return null;
+            PowerManager.WakeLock wl = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, tag);
+            wl.setReferenceCounted(false);
+            wl.acquire(timeoutMs);
+            return wl;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static void releaseWakeLock(PowerManager.WakeLock wl) {
+        if (wl == null) return;
+        try {
+            if (wl.isHeld()) wl.release();
+        } catch (Throwable ignored) { }
+    }
+}

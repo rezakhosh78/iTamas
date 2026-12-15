@@ -2,6 +2,10 @@ package com.itamas;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.os.Build;
 
 import org.json.JSONObject;
 
@@ -11,6 +15,7 @@ import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.net.URI;
@@ -19,6 +24,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.util.Base64;
+import java.util.Collections;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -26,12 +32,15 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import javax.crypto.Cipher;
 import javax.crypto.spec.GCMParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
+import javax.net.ssl.SNIHostName;
+import javax.net.ssl.SSLParameters;
 import javax.net.ssl.SSLSocket;
 import javax.net.ssl.SSLSocketFactory;
 
 /**
  * Zero-dependency RFC 6455 WebSocket + AES-256-GCM end-to-end encrypted Remote Relay client.
- * Connects Android host to a user-configured iTamas RelayServer for remote calls/SMS/metrics over internet.
+ * Supports SNI/ALPN http/1.1 for Nginx TLS, Android Bypass-VPN network binding, binary voice audio,
+ * and strictly off-main-thread socket lifecycle (never throws NetworkOnMainThreadException).
  */
 public final class RemoteRelayClient {
     public interface CommandHandler {
@@ -40,6 +49,10 @@ public final class RemoteRelayClient {
 
     public interface BinaryAudioListener {
         void onAudioFrame(byte[] pcm16);
+    }
+
+    public interface StatusListener {
+        void onStatusChanged();
     }
 
     private static final byte AUDIO_MAGIC = (byte) 0xA1;
@@ -52,6 +65,7 @@ public final class RemoteRelayClient {
     private static final String KEY_ROOM_ID = "room_id";
     private static final String KEY_SECRET = "secret";
     private static final String KEY_TOKEN = "auth_token";
+    private static final String KEY_BYPASS_VPN = "bypass_vpn";
     private static final char[] ROOM_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789".toCharArray();
 
     private static volatile RemoteRelayClient instance;
@@ -82,11 +96,17 @@ public final class RemoteRelayClient {
         t.setDaemon(true);
         return t;
     });
+    private final ExecutorService closeQueue = Executors.newCachedThreadPool(r -> {
+        Thread t = new Thread(r, "itamas-relay-close");
+        t.setDaemon(true);
+        return t;
+    });
     private final java.util.concurrent.ArrayBlockingQueue<byte[]> audioOutQueue =
             new java.util.concurrent.ArrayBlockingQueue<>(4);
     private final java.util.concurrent.atomic.AtomicInteger audioOutSeq = new java.util.concurrent.atomic.AtomicInteger();
     private volatile Thread audioSendThread;
     private volatile BinaryAudioListener audioListener;
+    private volatile StatusListener statusListener;
     private final Object socketLock = new Object();
     private final AtomicBoolean running = new AtomicBoolean(false);
     private volatile Thread loopThread;
@@ -96,6 +116,7 @@ public final class RemoteRelayClient {
     private volatile boolean partnerOnline;
     private volatile String statusText = "Disconnected";
     private volatile String lastError = "";
+    private volatile String activeRouteLabel = "";
     private volatile CommandHandler commandHandler;
 
     private RemoteRelayClient(Context app) {
@@ -125,6 +146,7 @@ public final class RemoteRelayClient {
     }
 
     public boolean isEnabled() { return prefs.getBoolean(KEY_ENABLED, false); }
+    public boolean isBypassVpn() { return prefs.getBoolean(KEY_BYPASS_VPN, true); }
     public String serverUrl() { return prefs.getString(KEY_SERVER_URL, "").trim(); }
     public String roomId() { ensureDefaultRoomAndSecret(); return prefs.getString(KEY_ROOM_ID, "").trim(); }
     public String secret() { ensureDefaultRoomAndSecret(); return prefs.getString(KEY_SECRET, "").trim(); }
@@ -133,6 +155,18 @@ public final class RemoteRelayClient {
     public boolean isPartnerOnline() { return connected && partnerOnline; }
     public String statusText() { return statusText; }
     public String lastError() { return lastError; }
+    public String activeRouteLabel() { return activeRouteLabel; }
+
+    public void setStatusListener(StatusListener listener) {
+        this.statusListener = listener;
+    }
+
+    private void notifyStatusChanged() {
+        StatusListener l = statusListener;
+        if (l != null) {
+            try { l.onStatusChanged(); } catch (Throwable ignored) { }
+        }
+    }
 
     public String buildShareURI() {
         try {
@@ -153,10 +187,18 @@ public final class RemoteRelayClient {
                 .putString(KEY_ROOM_ID, randomCode(8))
                 .putString(KEY_SECRET, randomCode(16))
                 .apply();
-        if (isEnabled()) restart();
+        if (isEnabled() && !serverUrl().isEmpty()) {
+            restart();
+        } else {
+            notifyStatusChanged();
+        }
     }
 
     public void saveConfig(boolean enabled, String url, String room, String sec, String token) {
+        saveConfig(enabled, url, room, sec, token, isBypassVpn());
+    }
+
+    public void saveConfig(boolean enabled, String url, String room, String sec, String token, boolean bypassVpn) {
         String cleanUrl = url == null ? "" : url.trim();
         while (cleanUrl.endsWith("/")) cleanUrl = cleanUrl.substring(0, cleanUrl.length() - 1);
         String cleanRoom = room == null ? "" : room.trim().replaceAll("[^A-Za-z0-9_-]", "");
@@ -166,20 +208,37 @@ public final class RemoteRelayClient {
         String cleanTok = token == null ? "" : token.trim();
         prefs.edit()
                 .putBoolean(KEY_ENABLED, enabled)
+                .putBoolean(KEY_BYPASS_VPN, bypassVpn)
                 .putString(KEY_SERVER_URL, cleanUrl)
                 .putString(KEY_ROOM_ID, cleanRoom)
                 .putString(KEY_SECRET, cleanSec)
                 .putString(KEY_TOKEN, cleanTok)
                 .apply();
         if (enabled && !cleanUrl.isEmpty()) {
+            ensureDefaultHandler();
+            StandaloneAgentService.start(app);
             restart();
         } else {
             stop();
         }
     }
 
+    /** Cleanly disables Remote Server and closes the active WebSocket on a background thread. */
+    public void disconnect() {
+        prefs.edit().putBoolean(KEY_ENABLED, false).apply();
+        lastError = "";
+        stop();
+    }
+
     public void setCommandHandler(CommandHandler handler) {
         this.commandHandler = handler;
+    }
+
+    public void ensureDefaultHandler() {
+        if (this.commandHandler == null) {
+            this.commandHandler = (action, callId, generation, body) ->
+                    RemoteRelayBridge.executeCommand(app, action, callId, generation, body);
+        }
     }
 
     public void setAudioListener(BinaryAudioListener listener) {
@@ -188,7 +247,6 @@ public final class RemoteRelayClient {
 
     public void sendAudioPcm(byte[] pcm16) {
         if (!connected || !partnerOnline || !isEnabled() || pcm16 == null || pcm16.length == 0) return;
-        // Keep queue tightly bounded (max 4 x 20ms = 80ms) to guarantee low voice latency.
         while (!audioOutQueue.offer(pcm16)) {
             audioOutQueue.poll();
         }
@@ -215,9 +273,7 @@ public final class RemoteRelayClient {
                     sendWsFrame(0x2, packet);
                 } catch (InterruptedException interrupted) {
                     break;
-                } catch (Exception ignored) {
-                    // Transient send failure; loop continues on reconnect.
-                }
+                } catch (Exception ignored) { }
             }
         }, "itamas-relay-audio-tx");
         t.setDaemon(true);
@@ -226,19 +282,23 @@ public final class RemoteRelayClient {
     }
 
     public void startIfEnabled() {
+        ensureDefaultHandler();
         if (isEnabled() && !serverUrl().isEmpty()) {
             start();
         }
     }
 
     public synchronized void start() {
+        ensureDefaultHandler();
         if (serverUrl().isEmpty()) {
             statusText = "Server URL not set";
+            notifyStatusChanged();
             return;
         }
         if (running.getAndSet(true)) return;
         lastError = "";
         statusText = "Connecting…";
+        notifyStatusChanged();
         Thread t = new Thread(this::connectionLoop, "itamas-relay-loop");
         t.setDaemon(true);
         loopThread = t;
@@ -255,14 +315,16 @@ public final class RemoteRelayClient {
         connected = false;
         partnerOnline = false;
         statusText = "Disconnected";
+        activeRouteLabel = "";
         audioOutQueue.clear();
-        closeActiveSocket();
+        closeActiveSocketAsync();
         Thread at = audioSendThread;
         audioSendThread = null;
         if (at != null) at.interrupt();
         Thread t = loopThread;
         loopThread = null;
         if (t != null) t.interrupt();
+        notifyStatusChanged();
     }
 
     public void publishEvent(String command, String callId, long generation, JSONObject body) {
@@ -283,11 +345,76 @@ public final class RemoteRelayClient {
         });
     }
 
+    private Network findNonVpnNetwork() {
+        try {
+            ConnectivityManager cm = app.getSystemService(ConnectivityManager.class);
+            if (cm == null) return null;
+            Network wifiCandidate = null;
+            Network cellCandidate = null;
+            Network otherCandidate = null;
+            for (Network net : cm.getAllNetworks()) {
+                NetworkCapabilities caps = cm.getNetworkCapabilities(net);
+                if (caps == null) continue;
+                if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) continue;
+                if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) continue;
+                if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) continue;
+                if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
+                    wifiCandidate = net;
+                } else if (caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) {
+                    cellCandidate = net;
+                } else if (otherCandidate == null) {
+                    otherCandidate = net;
+                }
+            }
+            if (wifiCandidate != null) return wifiCandidate;
+            if (cellCandidate != null) return cellCandidate;
+            return otherCandidate;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private Socket openTcpSocket(String host, int port) throws IOException {
+        if (isBypassVpn()) {
+            Network directNet = findNonVpnNetwork();
+            if (directNet != null) {
+                try {
+                    InetAddress[] addrs = directNet.getAllByName(host);
+                    if (addrs != null && addrs.length > 0) {
+                        IOException lastErr = null;
+                        for (InetAddress addr : addrs) {
+                            Socket s = new Socket();
+                            try {
+                                directNet.bindSocket(s);
+                                s.connect(new InetSocketAddress(addr, port), 10_000);
+                                activeRouteLabel = "Direct (Bypass VPN)";
+                                return s;
+                            } catch (IOException err) {
+                                lastErr = err;
+                                try { s.close(); } catch (IOException ignored) { }
+                            }
+                        }
+                        if (lastErr != null) {
+                            BridgeLog.info("remote_relay_bypass_vpn_fallback reason=" + lastErr.getMessage());
+                        }
+                    }
+                } catch (Exception err) {
+                    BridgeLog.info("remote_relay_bypass_vpn_dns_fallback reason=" + err.getMessage());
+                }
+            }
+        }
+        Socket fallback = new Socket();
+        fallback.connect(new InetSocketAddress(host, port), 10_000);
+        activeRouteLabel = "System network";
+        return fallback;
+    }
+
     private void connectionLoop() {
         long backoffMs = 2_000L;
         while (running.get()) {
             try {
                 statusText = "Connecting…";
+                notifyStatusChanged();
                 runSingleConnection();
                 backoffMs = 2_000L;
             } catch (InterruptedException interrupted) {
@@ -296,10 +423,12 @@ public final class RemoteRelayClient {
                 lastError = error.getMessage() == null ? error.getClass().getSimpleName() : error.getMessage();
                 statusText = "Reconnecting…";
                 BridgeLog.info("remote_relay_disconnected err=" + lastError);
+                notifyStatusChanged();
             } finally {
                 connected = false;
                 partnerOnline = false;
-                closeActiveSocket();
+                closeActiveSocketSync();
+                notifyStatusChanged();
             }
             if (!running.get()) break;
             try {
@@ -310,6 +439,7 @@ public final class RemoteRelayClient {
             backoffMs = Math.min(15_000L, backoffMs * 2L);
         }
         statusText = "Disconnected";
+        notifyStatusChanged();
     }
 
     private void runSingleConnection() throws Exception {
@@ -330,12 +460,23 @@ public final class RemoteRelayClient {
         if (!tok.isEmpty()) query += "&token=" + URLEncoder.encode(tok, "UTF-8");
         String fullPath = path + "?" + query;
 
-        Socket socket = new Socket();
-        socket.connect(new InetSocketAddress(host, port), 10_000);
+        Socket socket = openTcpSocket(host, port);
         if (tls) {
             SSLSocketFactory factory = (SSLSocketFactory) SSLSocketFactory.getDefault();
             SSLSocket ssl = (SSLSocket) factory.createSocket(socket, host, port, true);
             ssl.setUseClientMode(true);
+            SSLParameters sslParams = ssl.getSSLParameters();
+            if (!host.matches("^[0-9.:]+$")) {
+                try {
+                    sslParams.setServerNames(Collections.singletonList(new SNIHostName(host)));
+                } catch (IllegalArgumentException ignored) { }
+            }
+            sslParams.setEndpointIdentificationAlgorithm("HTTPS");
+            if (Build.VERSION.SDK_INT >= 29) {
+                sslParams.setApplicationProtocols(new String[]{"http/1.1"});
+            }
+            ssl.setSSLParameters(sslParams);
+            ssl.setSoTimeout(15_000);
             ssl.startHandshake();
             socket = ssl;
         }
@@ -361,6 +502,7 @@ public final class RemoteRelayClient {
 
         String statusLine = readHeaderLine(in);
         if (statusLine == null || !statusLine.contains(" 101 ")) {
+            try { socket.close(); } catch (IOException ignored) { }
             throw new IOException("Handshake rejected: " + statusLine);
         }
         while (true) {
@@ -375,7 +517,8 @@ public final class RemoteRelayClient {
         connected = true;
         lastError = "";
         statusText = "Connected (waiting for iPhone)";
-        BridgeLog.info("remote_relay_connected host=" + host + " room=" + roomId());
+        BridgeLog.info("remote_relay_connected host=" + host + " room=" + roomId() + " route=" + activeRouteLabel);
+        notifyStatusChanged();
 
         final Socket boundSocket = socket;
         Thread pinger = new Thread(() -> {
@@ -388,7 +531,7 @@ public final class RemoteRelayClient {
                 } catch (InterruptedException ignored) {
                     return;
                 } catch (Exception ignored) {
-                    closeActiveSocket();
+                    closeActiveSocketSync();
                     return;
                 }
             }
@@ -467,7 +610,9 @@ public final class RemoteRelayClient {
                     boolean iosUp = wrapper.optBoolean("ios_online", false);
                     partnerOnline = iosUp;
                     statusText = iosUp ? "Connected · iPhone online" : "Connected · waiting for iPhone";
+                    notifyStatusChanged();
                     if (iosUp) {
+                        ensureDefaultHandler();
                         CommandHandler h = commandHandler;
                         if (h != null) {
                             commandQueue.execute(() -> {
@@ -483,6 +628,7 @@ public final class RemoteRelayClient {
                 } else if ("peer_offline".equals(ev)) {
                     partnerOnline = false;
                     statusText = "Connected · waiting for iPhone";
+                    notifyStatusChanged();
                 }
                 return;
             }
@@ -496,6 +642,7 @@ public final class RemoteRelayClient {
             long gen = envelope.optLong("generation", 0L);
             JSONObject body = envelope.optJSONObject("body");
             if (body == null) body = new JSONObject();
+            ensureDefaultHandler();
             CommandHandler handler = commandHandler;
             if (handler == null) return;
             final JSONObject reqBody = body;
@@ -559,9 +706,7 @@ public final class RemoteRelayClient {
             byte[] mulaw = cipher.doFinal(ct);
             byte[] pcm16 = com.itamas.voble.VoBLEMediaSession.decodeMuLaw(mulaw);
             listener.onAudioFrame(pcm16);
-        } catch (Exception ignored) {
-            // Drop corrupted or mismatched-key audio frame silently.
-        }
+        } catch (Exception ignored) { }
     }
 
     private byte[] encryptBinaryAudio(byte direction, int seq, byte[] mulaw) throws Exception {
@@ -623,13 +768,30 @@ public final class RemoteRelayClient {
         }
     }
 
-    private void closeActiveSocket() {
+    /** Detaches socket immediately and closes it on a background thread (safe to call from main UI thread). */
+    private void closeActiveSocketAsync() {
+        final Socket toClose;
         synchronized (socketLock) {
-            if (activeSocket != null) {
-                try { activeSocket.close(); } catch (IOException ignored) { }
-                activeSocket = null;
-            }
+            toClose = activeSocket;
+            activeSocket = null;
             activeOut = null;
+        }
+        if (toClose != null) {
+            closeQueue.execute(() -> {
+                try { toClose.close(); } catch (Throwable ignored) { }
+            });
+        }
+    }
+
+    private void closeActiveSocketSync() {
+        final Socket toClose;
+        synchronized (socketLock) {
+            toClose = activeSocket;
+            activeSocket = null;
+            activeOut = null;
+        }
+        if (toClose != null) {
+            try { toClose.close(); } catch (Throwable ignored) { }
         }
     }
 

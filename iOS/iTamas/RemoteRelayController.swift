@@ -333,9 +333,27 @@ final class RemoteRelayController: ObservableObject {
     var onMetricsUpdated: (() -> Void)?
     var onConnectionChanged: (() -> Void)?
 
+    private final class SocketDelegate: NSObject, URLSessionWebSocketDelegate {
+        var onOpen: ((URLSessionWebSocketTask) -> Void)?
+        var onClose: ((URLSessionWebSocketTask, URLSessionWebSocketTask.CloseCode, Data?) -> Void)?
+        var onComplete: ((URLSessionTask, Error?) -> Void)?
+
+        func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didOpenWithProtocol protocol: String?) {
+            onOpen?(webSocketTask)
+        }
+        func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didCloseWith closeCode: URLSessionWebSocketTask.CloseCode, reason: Data?) {
+            onClose?(webSocketTask, closeCode, reason)
+        }
+        func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+            onComplete?(task, error)
+        }
+    }
+
     private let audioEngine = RemoteRelayAudioEngine()
     private var audioUplinkSeq: UInt32 = 0
     private var mediaRequestedForCallID: String?
+    private var wsSession: URLSession?
+    private var wsDelegate: SocketDelegate?
     private var socketTask: URLSessionWebSocketTask?
     private var loopTask: Task<Void, Never>?
     private var pingTask: Task<Void, Never>?
@@ -438,12 +456,28 @@ final class RemoteRelayController: ObservableObject {
         startIfEnabled()
     }
 
+    func disconnect() {
+        enabled = false
+        lastError = nil
+        clearActiveCall()
+        stop()
+        Task {
+            await AgentVerboseTraceRecorder.shared.recordEvent(
+                source: "ios", category: "remote_relay", phase: "disconnected_by_user",
+                title: "Remote Server disconnected by user"
+            )
+        }
+    }
+
     func stop() {
         stopAudio()
         loopTask?.cancel(); loopTask = nil
         pingTask?.cancel(); pingTask = nil
         socketTask?.cancel(with: .normalClosure, reason: nil)
         socketTask = nil
+        wsSession?.invalidateAndCancel()
+        wsSession = nil
+        wsDelegate = nil
         let wasConnected = isConnected || androidOnline
         isConnected = false
         androidOnline = false
@@ -579,19 +613,62 @@ final class RemoteRelayController: ObservableObject {
                 lastError = "Invalid server URL"
                 break
             }
-            let task = URLSession.shared.webSocketTask(with: wsURL)
-            socketTask = task
-            task.resume()
+            let hostLabel = wsURL.host ?? "unknown"
+            Task {
+                await AgentVerboseTraceRecorder.shared.recordEvent(
+                    source: "ios", category: "remote_relay", phase: "connecting",
+                    title: "Remote Server connecting", fields: ["host": hostLabel]
+                )
+            }
 
-            isConnected = true
-            lastError = nil
-            onConnectionChanged?()
+            let config = URLSessionConfiguration.ephemeral
+            // Bypass system HTTP/SOCKS proxies; note iOS OS-level VPN tunnels are controlled by the VPN app.
+            config.connectionProxyDictionary = [:]
+            config.waitsForConnectivity = false
+            config.timeoutIntervalForRequest = 15
+            config.timeoutIntervalForResource = 3600
+
+            let delegate = SocketDelegate()
+            let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+            wsDelegate = delegate
+            wsSession = session
+
+            var request = URLRequest(url: wsURL)
+            request.timeoutInterval = 15
+            request.setValue("iTamas-iOS/1.1.4", forHTTPHeaderField: "User-Agent")
+
+            let task = session.webSocketTask(with: request)
+            socketTask = task
+
+            delegate.onOpen = { [weak self, weak task] openedTask in
+                Task { @MainActor [weak self, weak task] in
+                    guard let self, let task, self.socketTask === task, openedTask === task else { return }
+                    self.isConnected = true
+                    self.lastError = nil
+                    self.onConnectionChanged?()
+                    await AgentVerboseTraceRecorder.shared.recordEvent(
+                        source: "ios", category: "remote_relay", phase: "connected",
+                        title: "Remote Server connected", fields: ["host": hostLabel]
+                    )
+                }
+            }
+            delegate.onClose = { [weak self, weak task] closedTask, code, _ in
+                Task { @MainActor [weak self, weak task] in
+                    guard let self, let task, self.socketTask === task, closedTask === task else { return }
+                    await AgentVerboseTraceRecorder.shared.recordEvent(
+                        source: "ios", category: "remote_relay", phase: "closed",
+                        title: "Remote Server closed", fields: ["code": String(code.rawValue)]
+                    )
+                }
+            }
+
+            task.resume()
 
             pingTask?.cancel()
             pingTask = Task { @MainActor [weak self, weak task] in
                 while !Task.isCancelled, let self, let task, self.socketTask === task {
                     try? await Task.sleep(for: .seconds(20))
-                    guard !Task.isCancelled, self.socketTask === task else { return }
+                    guard !Task.isCancelled, self.socketTask === task, self.isConnected else { continue }
                     task.sendPing { [weak self] err in
                         if let err {
                             Task { @MainActor [weak self] in
@@ -605,6 +682,11 @@ final class RemoteRelayController: ObservableObject {
             do {
                 while !Task.isCancelled && enabled && socketTask === task {
                     let message = try await task.receive()
+                    if !isConnected {
+                        isConnected = true
+                        lastError = nil
+                        onConnectionChanged?()
+                    }
                     backoff = 2.0
                     switch message {
                     case .string(let text):
@@ -621,13 +703,24 @@ final class RemoteRelayController: ObservableObject {
                 }
             } catch {
                 if !Task.isCancelled && enabled {
-                    lastError = error.localizedDescription
+                    let errMsg = error.localizedDescription
+                    lastError = errMsg
+                    Task {
+                        await AgentVerboseTraceRecorder.shared.recordEvent(
+                            source: "ios", category: "remote_relay", phase: "error",
+                            title: "Remote Server connection failed",
+                            detail: errMsg,
+                            fields: ["host": hostLabel], isFailure: true
+                        )
+                    }
                 }
             }
 
             pingTask?.cancel(); pingTask = nil
             task.cancel(with: .goingAway, reason: nil)
+            session.invalidateAndCancel()
             if socketTask === task { socketTask = nil }
+            if wsSession === session { wsSession = nil; wsDelegate = nil }
             isConnected = false
             androidOnline = false
             failAllPending(RemoteRelayError.notConnected)
@@ -722,6 +815,11 @@ final class RemoteRelayController: ObservableObject {
             }
             if let decoded = try? AndroidAgentMetadata.decode(data, expectedID: agentID) {
                 deviceInformation = decoded
+                PairedAndroidDeviceStore.remember(PairedAndroidDeviceRecord(
+                    id: decoded.agentID,
+                    deviceName: decoded.deviceName,
+                    agentKind: decoded.agentKind
+                ))
                 onMetricsUpdated?()
             }
         }

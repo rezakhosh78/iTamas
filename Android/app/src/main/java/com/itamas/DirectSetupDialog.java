@@ -8,6 +8,14 @@ import android.content.pm.PackageManager;
 import android.graphics.Typeface;
 import android.os.Build;
 import android.provider.Settings;
+import android.text.InputFilter;
+import android.text.InputType;
+import android.view.Gravity;
+import android.view.WindowManager;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+import android.widget.Toast;
 
 final class DirectSetupDialog {
     private static String t(String s) { return AppLocalization.t(s); }
@@ -21,15 +29,21 @@ final class DirectSetupDialog {
             unsupported.show();
             return;
         }
+        boolean fa = AppLocalization.isPersian();
         AlertDialog dialog = new AlertDialog.Builder(activity)
                 .setTitle(t("Audio bridge setup"))
                 .setMessage(t("1. Tap Start pairing, then open Wireless debugging from Developer options.\n2. Open Pair device with pairing code. Keep that window open.\n3. Pull down notifications and enter the six-digit code in the iTamas notification.\nTo keep the audio bridge running after Wi-Fi is turned off, iTamas enables USB debugging. You can turn it off later in Developer options."))
                 .setPositiveButton(t("Start pairing"), null)
+                .setNeutralButton(fa ? "اتصال با پورت ۵ رقمی" : "Connect by Port", null)
                 .setNegativeButton(android.R.string.cancel, null)
                 .setOnDismissListener(d -> { if (dismissed != null && !activity.isFinishing()) dismissed.run(); })
                 .create();
         dialog.setOnShowListener(d -> {
             applyPersianTypeface(activity, dialog);
+            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> {
+                dialog.dismiss();
+                showManualPortDialog(activity, dismissed);
+            });
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
                 if (Build.VERSION.SDK_INT >= 33 && activity.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
                         != PackageManager.PERMISSION_GRANTED) {
@@ -62,6 +76,84 @@ final class DirectSetupDialog {
                     if (dialog.isShowing()) dialog.setMessage(t(
                             "Could not start pairing notification. Check notification access and retry."));
                 }
+            });
+        });
+        dialog.show();
+    }
+
+    static void showManualPortDialog(Activity activity, Runnable dismissed) {
+        boolean fa = AppLocalization.isPersian();
+        float d = activity.getResources().getDisplayMetrics().density;
+        LinearLayout container = new LinearLayout(activity);
+        container.setOrientation(LinearLayout.VERTICAL);
+        int pad = Math.round(20 * d);
+        container.setPadding(pad, Math.round(12 * d), pad, Math.round(4 * d));
+
+        TextView msg = new TextView(activity);
+        msg.setText(fa
+                ? "اگر قبلاً جفت‌سازی با کد ۶ رقمی را انجام داده‌اید و اتصال خودکار برقرار نشد، پورت ۵ رقمی زیر بخش «IP address & Port» در صفحه Wireless debugging را وارد کنید:"
+                : "If you already paired with the 6-digit code and auto-connect did not find the service, enter the 5-digit port shown under IP address & Port in Wireless debugging:");
+        msg.setTextSize(13f);
+        container.addView(msg);
+
+        EditText portInput = new EditText(activity);
+        portInput.setInputType(InputType.TYPE_CLASS_NUMBER);
+        portInput.setHint("39421");
+        portInput.setGravity(Gravity.CENTER);
+        portInput.setTextSize(24f);
+        portInput.setFilters(new InputFilter[]{new InputFilter.LengthFilter(21)});
+        int savedPort = activity.getSharedPreferences("direct_adb", 0).getInt("last_connect_port", -1);
+        if (savedPort >= 1024 && savedPort <= 65535) {
+            portInput.setText(String.valueOf(savedPort));
+            portInput.selectAll();
+        }
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = Math.round(12 * d);
+        container.addView(portInput, lp);
+
+        TextView statusView = new TextView(activity);
+        statusView.setTextSize(12f);
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        slp.topMargin = Math.round(8 * d);
+        container.addView(statusView, slp);
+
+        AlertDialog dialog = new AlertDialog.Builder(activity)
+                .setTitle(fa ? "اتصال دستی با پورت ۵ رقمی" : "Connect by 5-digit Port")
+                .setView(container)
+                .setPositiveButton(fa ? "اتصال مستقیم" : "Connect", null)
+                .setNeutralButton(fa ? "باز کردن تنظیمات توسعه‌دهنده" : "Developer options", null)
+                .setNegativeButton(android.R.string.cancel, null)
+                .setOnDismissListener(ignored -> { if (dismissed != null && !activity.isFinishing()) dismissed.run(); })
+                .create();
+
+        dialog.setOnShowListener(ignored -> {
+            applyPersianTypeface(activity, dialog);
+            portInput.requestFocus();
+            if (dialog.getWindow() != null) {
+                dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
+            }
+            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> openWirelessDebuggingSettings(activity));
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+                String raw = portInput.getText() == null ? "" : portInput.getText().toString().trim();
+                int port = PairingCode.normalizePort(raw);
+                if (port < 0) {
+                    portInput.setError(fa ? "پورت ۵ رقمی معتبر وارد کنید (مثلاً 39421)" : "Enter a valid port (1024-65535)");
+                    return;
+                }
+                v.setEnabled(false);
+                statusView.setText(fa ? "در حال اتصال مستقیم به پورت " + port + "…" : "Connecting directly to port " + port + "…");
+                ItamasBridgeManager.get(activity).connectDirectPort(port, resultMsg -> {
+                    if (activity.isFinishing()) return;
+                    if ("Connected".equals(resultMsg)) {
+                        Toast.makeText(activity, fa ? "پل صوتی مستقیم با موفقیت متصل شد!" : "Direct audio bridge connected!", Toast.LENGTH_LONG).show();
+                        if (dialog.isShowing()) dialog.dismiss();
+                    } else {
+                        v.setEnabled(true);
+                        statusView.setText(resultMsg);
+                    }
+                });
             });
         });
         dialog.show();

@@ -61,6 +61,7 @@ public final class StandaloneAgentService extends Service {
         instance = this;
         START_GATE.created(this);
         ItamasBridgeManager.get(this).ensureStarted();
+        RemoteRelayClient.get(this).startIfEnabled();
         SIMSlotObserver.start(this, () -> StandaloneAgentGateway.get(this).simSlotsChanged());
         worker.execute(this::loop);
         BridgeLog.info("standalone_agent_created mode=local_only");
@@ -95,6 +96,10 @@ public final class StandaloneAgentService extends Service {
         while (running) {
             try {
                 SMSInboxScanner.scanIfDue(this);
+                RemoteRelayClient relay = RemoteRelayClient.get(this);
+                if (relay.isPartnerOnline() && !com.itamas.voble.VoBLEGatewayService.isAuthenticated()) {
+                    relay.publishEvent("metrics_update", "", 0, RemoteRelayBridge.buildDeviceSnapshot(this));
+                }
             } catch (Exception error) {
                 BridgeLog.error("standalone_local_cycle_failed", error);
             }

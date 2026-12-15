@@ -1,4 +1,5 @@
 import AudioToolbox
+import AVFoundation
 import SwiftUI
 import UIKit
 import UserNotifications
@@ -3171,6 +3172,7 @@ struct RemoteRelaySettingsView: View {
     @State private var tokenDraft: String
     @State private var statusBanner: String?
     @State private var testing = false
+    @State private var showingQRScanner = false
 
     init(relay: RemoteRelayController) {
         self.relay = relay
@@ -3197,21 +3199,38 @@ struct RemoteRelaySettingsView: View {
                     }
                 }
                 Text(dashboardText(
-                    "Connect Android and iPhone over the internet via your own RelayServer (AES-256-GCM end-to-end encrypted) as an alternative or backup to Bluetooth (VoBLE).",
-                    "اتصال اینترنتی امن بین اندروید و آیفون از طریق سرور اختصاصی شما (رمزنگاری سرتاسری AES-256-GCM) به‌عنوان جایگزین یا مکمل بلوتوث (VoBLE)."
+                    "Connect Android and iPhone over the internet via your own RelayServer (AES-256-GCM end-to-end encrypted) for voice calls, SMS, live metrics, and network control.",
+                    "اتصال اینترنتی امن بین اندروید و آیفون از طریق سرور اختصاصی شما (رمزنگاری سرتاسری AES-256-GCM) برای تماس صوتی، پیامک، آنتن و کنترل شبکه."
                 ))
                 .font(.footnote)
                 .foregroundStyle(.secondary)
+
+                if relay.enabled || relay.isConnected {
+                    Button(role: .destructive) {
+                        relay.disconnect()
+                        enabledDraft = false
+                        statusBanner = dashboardText("Disconnected from remote server.", "اتصال از سرور از راه دور قطع شد.")
+                    } label: {
+                        HStack {
+                            Spacer()
+                            Label(dashboardText("Disconnect", "قطع اتصال از سرور"), systemImage: "xmark.circle.fill")
+                                .fontWeight(.semibold)
+                            Spacer()
+                        }
+                    }
+                }
             }
 
             Section(dashboardText("Quick Setup", "تنظیم سریع")) {
                 Button {
+                    showingQRScanner = true
+                } label: {
+                    Label(dashboardText("Scan QR Code from Android", "اسکن بارکد QR از اندروید"), systemImage: "qrcode.viewfinder")
+                }
+
+                Button {
                     if let clip = UIPasteboard.general.string, relay.importFromShareURI(clip) {
-                        enabledDraft = relay.enabled
-                        urlDraft = relay.serverURL
-                        roomDraft = relay.roomID
-                        secretDraft = relay.secret
-                        tokenDraft = relay.authToken
+                        syncDraftsFromRelay()
                         statusBanner = dashboardText("Imported settings from Android and connecting…", "تنظیمات از اندروید وارد شد و اتصال برقرار می‌شود…")
                     } else {
                         statusBanner = dashboardText("No valid iTamas Remote Relay link found in clipboard.", "لینک معتبر سرور از راه دور iTamas در کلیپ‌بورد یافت نشد.")
@@ -3221,9 +3240,9 @@ struct RemoteRelaySettingsView: View {
                 }
             }
 
-            Section(dashboardText("Server Configuration", "پیکربندی سرور")) {
+            Section {
                 Toggle(dashboardText("Enable Remote Server", "فعال‌سازی سرور از راه دور"), isOn: $enabledDraft)
-                TextField("wss://relay.yourdomain.com", text: $urlDraft)
+                TextField("wss://itamas.sufenta.ir", text: $urlDraft)
                     .keyboardType(.URL)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
@@ -3260,6 +3279,13 @@ struct RemoteRelaySettingsView: View {
                     }
                 }
                 .buttonStyle(.borderedProminent)
+            } header: {
+                Text(dashboardText("Server Configuration", "پیکربندی سرور"))
+            } footer: {
+                Text(dashboardText(
+                    "HTTP/SOCKS proxies are bypassed automatically. On iOS, if a VPN app tunnel is active, add your relay domain to its Direct/Bypass rules for lowest call latency.",
+                    "پراکسی‌های HTTP/SOCKS به‌صورت خودکار دور زده می‌شوند. در آیفون به دلیل محدودیت سیستم‌عامل iOS، هنگام روشن بودن فیلترشکن بهتر است دامنه سرور ریموت را در بخش Direct/Bypass برنامه VPN خود قرار دهید."
+                ))
             }
 
             if relay.isConnected {
@@ -3299,5 +3325,144 @@ struct RemoteRelaySettingsView: View {
         }
         .navigationTitle(dashboardText("Remote Server", "سرور از راه دور"))
         .navigationBarTitleDisplayMode(.inline)
+        .sheet(isPresented: $showingQRScanner) {
+            NavigationStack {
+                RemoteRelayQRScannerView { scanned in
+                    showingQRScanner = false
+                    if relay.importFromShareURI(scanned) {
+                        syncDraftsFromRelay()
+                        statusBanner = dashboardText("QR scanned! Connecting to remote server…", "بارکد با موفقیت اسکن شد! در حال اتصال به سرور…")
+                    } else {
+                        statusBanner = dashboardText("Invalid iTamas Remote Server QR code.", "بارکد اسکن‌شده مربوط به سرور از راه دور iTamas نیست.")
+                    }
+                }
+                .ignoresSafeArea()
+                .navigationTitle(dashboardText("Scan Android QR", "اسکن بارکد QR اندروید"))
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button(dashboardText("Cancel", "لغو")) { showingQRScanner = false }
+                    }
+                }
+            }
+        }
+    }
+
+    private func syncDraftsFromRelay() {
+        enabledDraft = relay.enabled
+        urlDraft = relay.serverURL
+        roomDraft = relay.roomID
+        secretDraft = relay.secret
+        tokenDraft = relay.authToken
+    }
+}
+
+/// Universal AVFoundation QR scanner compatible with all iOS 15+ devices.
+private struct RemoteRelayQRScannerView: UIViewControllerRepresentable {
+    let onScan: (String) -> Void
+
+    func makeUIViewController(context: Context) -> ScannerVC {
+        ScannerVC(onScan: onScan)
+    }
+
+    func updateUIViewController(_ uiViewController: ScannerVC, context: Context) {}
+
+    final class ScannerVC: UIViewController, AVCaptureMetadataOutputObjectsDelegate {
+        private let onScan: (String) -> Void
+        private let session = AVCaptureSession()
+        private var previewLayer: AVCaptureVideoPreviewLayer?
+        private var delivered = false
+        private let statusLabel = UILabel()
+
+        init(onScan: @escaping (String) -> Void) {
+            self.onScan = onScan
+            super.init(nibName: nil, bundle: nil)
+        }
+
+        required init?(coder: NSCoder) { fatalError() }
+
+        override func viewDidLoad() {
+            super.viewDidLoad()
+            view.backgroundColor = .black
+            statusLabel.textColor = .white
+            statusLabel.font = .preferredFont(forTextStyle: .callout)
+            statusLabel.textAlignment = .center
+            statusLabel.numberOfLines = 0
+            statusLabel.translatesAutoresizingMaskIntoConstraints = false
+            view.addSubview(statusLabel)
+            NSLayoutConstraint.activate([
+                statusLabel.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+                statusLabel.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+                statusLabel.leadingAnchor.constraint(greaterThanOrEqualTo: view.leadingAnchor, constant: 24),
+                statusLabel.trailingAnchor.constraint(lessThanOrEqualTo: view.trailingAnchor, constant: -24)
+            ])
+            checkCameraAndStart()
+        }
+
+        override func viewDidLayoutSubviews() {
+            super.viewDidLayoutSubviews()
+            previewLayer?.frame = view.bounds
+        }
+
+        override func viewWillDisappear(_ animated: Bool) {
+            super.viewWillDisappear(animated)
+            if session.isRunning {
+                DispatchQueue.global(qos: .userInitiated).async { [session] in session.stopRunning() }
+            }
+        }
+
+        private func checkCameraAndStart() {
+            switch AVCaptureDevice.authorizationStatus(for: .video) {
+            case .authorized:
+                configureSession()
+            case .notDetermined:
+                AVCaptureDevice.requestAccess(for: .video) { [weak self] granted in
+                    DispatchQueue.main.async {
+                        if granted { self?.configureSession() }
+                        else { self?.statusLabel.text = dashboardText("Camera permission is required to scan QR codes.", "برای اسکن بارکد QR دسترسی دوربین لازم است.") }
+                    }
+                }
+            default:
+                statusLabel.text = dashboardText("Enable Camera access for iTamas in iPhone Settings.", "لطفاً دسترسی دوربین برای iTamas را در تنظیمات آیفون فعال کنید.")
+            }
+        }
+
+        private func configureSession() {
+            guard let device = AVCaptureDevice.default(for: .video),
+                  let input = try? AVCaptureDeviceInput(device: device),
+                  session.canAddInput(input) else {
+                statusLabel.text = dashboardText("Camera is unavailable on this device.", "دوربین در دسترس نیست.")
+                return
+            }
+            session.addInput(input)
+            let output = AVCaptureMetadataOutput()
+            guard session.canAddOutput(output) else { return }
+            session.addOutput(output)
+            output.setMetadataObjectsDelegate(self, queue: .main)
+            output.metadataObjectTypes = [.qr]
+
+            let preview = AVCaptureVideoPreviewLayer(session: session)
+            preview.videoGravity = .resizeAspectFill
+            preview.frame = view.bounds
+            view.layer.insertSublayer(preview, at: 0)
+            previewLayer = preview
+            statusLabel.text = nil
+
+            DispatchQueue.global(qos: .userInitiated).async { [session] in
+                session.startRunning()
+            }
+        }
+
+        func metadataOutput(_ output: AVCaptureMetadataOutput,
+                            didOutput metadataObjects: [AVMetadataObject],
+                            from connection: AVCaptureConnection) {
+            guard !delivered,
+                  let obj = metadataObjects.first as? AVMetadataMachineReadableCodeObject,
+                  let value = obj.stringValue, !value.isEmpty else { return }
+            delivered = true
+            AudioServicesPlaySystemSound(SystemSoundID(kSystemSoundID_Vibrate))
+            DispatchQueue.global(qos: .userInitiated).async { [session] in session.stopRunning() }
+            onScan(value)
+        }
     }
 }

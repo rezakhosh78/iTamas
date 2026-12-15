@@ -1274,6 +1274,20 @@ final class AppModel: ObservableObject {
                 bluetoothOnline: previous?.bluetoothOnline ?? false, isCurrent: false)
         }
 
+        if remoteRelay.isReadyForCommands, let info = remoteRelay.deviceInformation {
+            let previous = values[info.agentID]
+            values[info.agentID] = AndroidAgentPresentation(
+                id: info.agentID,
+                deviceName: !info.deviceName.isEmpty ? info.deviceName : (previous?.deviceName ?? "Android Phone"),
+                phoneNumber: Self.agentPhoneNumber(info.phoneNumber, slots: info.simSlots) ?? previous?.phoneNumber,
+                agentKind: info.agentKind ?? previous?.agentKind,
+                cloudOnline: true,
+                vowlanOnline: previous?.vowlanOnline ?? false,
+                bluetoothOnline: previous?.bluetoothOnline ?? false,
+                isCurrent: false
+            )
+        }
+
         if values.isEmpty, let cloudStatus, cloudStatusIsFresh, cloudStatus.cloudOnline,
            cloudStatus.activeAgentID.map({ PairedAndroidDeviceStore.permits($0) }) != false {
             let fallbackID = cloudStatus.activeAgentID ?? "cloud-agent"
@@ -1315,6 +1329,10 @@ final class AppModel: ObservableObject {
             if route == .cloud {
                 return cloudStatus?.activeAgentID
                     ?? cloudStatus?.agents.first(where: \.cloudOnline)?.id
+                    ?? (remoteRelay.isReadyForCommands ? remoteRelay.deviceInformation?.agentID : nil)
+            }
+            if remoteRelay.isReadyForCommands, let relayID = remoteRelay.deviceInformation?.agentID, values[relayID] != nil {
+                return relayID
             }
             return nil
         }()
@@ -1382,6 +1400,10 @@ final class AppModel: ObservableObject {
         }
         if vobleHub.selected.central.authenticatedIdentity == agentID,
            let slots = vobleHub.selected.central.deviceInformation?.simSlots, !slots.isEmpty {
+            return slots
+        }
+        if remoteRelay.deviceInformation?.agentID == agentID,
+           let slots = remoteRelay.deviceInformation?.simSlots, !slots.isEmpty {
             return slots
         }
         return cloudSlots ?? []
@@ -6041,76 +6063,110 @@ extension AppModel {
         }?.central
     }
 
-    var canChangeAndroidAirplaneMode: Bool { flightModeCentral != nil }
+    var canChangeAndroidAirplaneMode: Bool {
+        flightModeCentral != nil || remoteRelay.isReadyForCommands
+    }
 
-    var androidAirplaneMode: Bool? { flightModeCentral?.deviceInformation?.airplaneMode }
+    var androidAirplaneMode: Bool? {
+        flightModeCentral?.deviceInformation?.airplaneMode ?? remoteRelay.deviceInformation?.airplaneMode
+    }
 
     func canChangeAndroidHotspot(for agentID: String) -> Bool {
-        guard let central = vobleHub.session(for: agentID) else { return false }
-        return central.state == .ready && central.authenticatedIdentity == agentID
+        if let central = vobleHub.session(for: agentID),
+           central.state == .ready && central.authenticatedIdentity == agentID {
+            return true
+        }
+        return remoteRelay.isReadyForCommands && remoteRelay.deviceInformation?.agentID == agentID
     }
 
     func androidHotspotEnabled(for agentID: String) -> Bool? {
         vobleHub.session(for: agentID)?.deviceInformation?.hotspotEnabled
+            ?? (remoteRelay.deviceInformation?.agentID == agentID ? remoteRelay.deviceInformation?.hotspotEnabled : nil)
     }
 
     func fetchAndroidHotspotConfig(agentID: String) async throws -> AndroidHotspotConfig {
-        guard let central = vobleHub.session(for: agentID),
-              central.state == .ready,
-              central.authenticatedIdentity == agentID else {
-            throw NSError(domain: "AndroidNetwork", code: 1,
-                          userInfo: [NSLocalizedDescriptionKey: L10n.t("Connect via Bluetooth")])
+        if let central = vobleHub.session(for: agentID),
+           central.state == .ready, central.authenticatedIdentity == agentID {
+            let reply = try await central.androidNetworkCommand("hotspot_config_get", fields: [:])
+            return try JSONDecoder().decode(AndroidHotspotConfig.self, from: Data(reply.utf8))
         }
-        let reply = try await central.androidNetworkCommand("hotspot_config_get", fields: [:])
-        return try JSONDecoder().decode(AndroidHotspotConfig.self, from: Data(reply.utf8))
+        if remoteRelay.isReadyForCommands {
+            let reply = try await remoteRelay.sendCommand("hotspot_config_get", timeout: 15)
+            guard reply.ok else { throw RemoteRelayError.serverError(reply.detail) }
+            return try JSONDecoder().decode(AndroidHotspotConfig.self, from: Data(reply.detail.utf8))
+        }
+        throw NSError(domain: "AndroidNetwork", code: 1,
+                      userInfo: [NSLocalizedDescriptionKey: L10n.t("Connect via Bluetooth")])
     }
 
     func saveAndroidHotspotConfig(_ config: AndroidHotspotConfig, agentID: String) async throws -> AndroidHotspotConfig {
-        guard let central = vobleHub.session(for: agentID),
-              central.state == .ready,
-              central.authenticatedIdentity == agentID else {
-            throw NSError(domain: "AndroidNetwork", code: 1,
-                          userInfo: [NSLocalizedDescriptionKey: L10n.t("Connect via Bluetooth")])
-        }
         let encoded = try JSONEncoder().encode(config)
         guard let json = String(data: encoded, encoding: .utf8) else {
             throw VoBLECentralError.invalidResponse
         }
-        let reply = try await central.androidNetworkCommand("hotspot_config_set", fields: ["config": json])
-        return try JSONDecoder().decode(AndroidHotspotConfig.self, from: Data(reply.utf8))
+        if let central = vobleHub.session(for: agentID),
+           central.state == .ready, central.authenticatedIdentity == agentID {
+            let reply = try await central.androidNetworkCommand("hotspot_config_set", fields: ["config": json])
+            return try JSONDecoder().decode(AndroidHotspotConfig.self, from: Data(reply.utf8))
+        }
+        if remoteRelay.isReadyForCommands {
+            let reply = try await remoteRelay.sendCommand("hotspot_config_set", body: ["config": json], timeout: 15)
+            guard reply.ok else { throw RemoteRelayError.serverError(reply.detail) }
+            return try JSONDecoder().decode(AndroidHotspotConfig.self, from: Data(reply.detail.utf8))
+        }
+        throw NSError(domain: "AndroidNetwork", code: 1,
+                      userInfo: [NSLocalizedDescriptionKey: L10n.t("Connect via Bluetooth")])
     }
 
     func androidMobileDataEnabled(for agentID: String) -> Bool? {
         vobleHub.session(for: agentID)?.deviceInformation?.mobileDataEnabled
+            ?? (remoteRelay.deviceInformation?.agentID == agentID ? remoteRelay.deviceInformation?.mobileDataEnabled : nil)
     }
 
     func changeAndroidMobileData(_ enabled: Bool, agentID: String) async -> Bool {
-        guard let central = vobleHub.session(for: agentID),
-              central.state == .ready,
-              central.authenticatedIdentity == agentID else {
-            errorMessage = L10n.t("Connect via Bluetooth")
-            return false
+        if let central = vobleHub.session(for: agentID),
+           central.state == .ready, central.authenticatedIdentity == agentID {
+            do {
+                let result = try await central.androidNetworkCommand("mobile_data_set", fields: ["enabled": enabled])
+                guard result == "ok" else { return false }
+                await central.refreshDeviceInformation(preserveCachedUntilResponse: true)
+                return true
+            } catch {
+                errorMessage = error.localizedDescription
+                return false
+            }
         }
-        do {
-            let result = try await central.androidNetworkCommand("mobile_data_set", fields: ["enabled": enabled])
-            guard result == "ok" else { return false }
-            await central.refreshDeviceInformation(preserveCachedUntilResponse: true)
-            return true
-        } catch {
-            errorMessage = error.localizedDescription
-            return false
+        if remoteRelay.isReadyForCommands {
+            do {
+                let reply = try await remoteRelay.sendCommand("mobile_data_set", body: ["enabled": enabled], timeout: 15)
+                guard reply.ok else { errorMessage = reply.detail; return false }
+                await remoteRelay.refreshDeviceInformation()
+                return true
+            } catch {
+                errorMessage = error.localizedDescription
+                return false
+            }
         }
+        errorMessage = L10n.t("Connect via Bluetooth")
+        return false
     }
 
     func changeAndroidHotspot(_ enabled: Bool, agentID: String) async -> Bool {
-        guard let central = vobleHub.session(for: agentID),
-              central.state == .ready,
-              central.authenticatedIdentity == agentID else {
+        let central = vobleHub.session(for: agentID)
+        let useBLE = central?.state == .ready && central?.authenticatedIdentity == agentID
+        guard useBLE || remoteRelay.isReadyForCommands else {
             errorMessage = L10n.t("Connect via Bluetooth")
             return false
         }
         do {
-            let result = try await central.androidNetworkCommand("hotspot_set", fields: ["enabled": enabled])
+            let result: String
+            if useBLE, let central {
+                result = try await central.androidNetworkCommand("hotspot_set", fields: ["enabled": enabled])
+            } else {
+                let reply = try await remoteRelay.sendCommand("hotspot_set", body: ["enabled": enabled], timeout: 28)
+                guard reply.ok else { errorMessage = reply.detail; return false }
+                result = reply.detail
+            }
             let trimmed = result.trimmingCharacters(in: .whitespacesAndNewlines)
             var parsedSSID: String?
             var parsedPassword: String?
@@ -6140,8 +6196,13 @@ extension AppModel {
                 NEHotspotConfigurationManager.shared.removeConfiguration(forSSID: lastSSID)
             }
 
-            await central.refreshDeviceInformation(preserveCachedUntilResponse: true)
-            return central.deviceInformation?.hotspotEnabled == enabled || confirmedState == enabled
+            if useBLE, let central {
+                await central.refreshDeviceInformation(preserveCachedUntilResponse: true)
+                return central.deviceInformation?.hotspotEnabled == enabled || confirmedState == enabled
+            } else {
+                await remoteRelay.refreshDeviceInformation()
+                return remoteRelay.deviceInformation?.hotspotEnabled == enabled || confirmedState == enabled
+            }
         } catch {
             errorMessage = error.localizedDescription
             return false
@@ -6204,31 +6265,57 @@ extension AppModel {
     }
 
     func changeAndroidAirplaneMode(_ enabled: Bool) async -> Bool {
-        guard let central = flightModeCentral, let identity = central.authenticatedIdentity else { return false }
-        do {
-            try await central.updateAndroidRecord("airplane_set", fields: ["enabled": enabled])
-            for attempt in 0..<3 {
-                guard central.state == .ready, central.authenticatedIdentity == identity else { return false }
-                if attempt > 0 { try await Task.sleep(for: .milliseconds(450)) }
-                await central.refreshDeviceInformation(preserveCachedUntilResponse: true)
-                if central.deviceInformation?.airplaneMode == enabled { return true }
+        if let central = flightModeCentral, let identity = central.authenticatedIdentity {
+            do {
+                try await central.updateAndroidRecord("airplane_set", fields: ["enabled": enabled])
+                for attempt in 0..<3 {
+                    guard central.state == .ready, central.authenticatedIdentity == identity else { return false }
+                    if attempt > 0 { try await Task.sleep(for: .milliseconds(450)) }
+                    await central.refreshDeviceInformation(preserveCachedUntilResponse: true)
+                    if central.deviceInformation?.airplaneMode == enabled { return true }
+                }
+            } catch {
+                errorMessage = error.localizedDescription
+                return false
             }
-        } catch {
-            errorMessage = error.localizedDescription
             return false
+        }
+        if remoteRelay.isReadyForCommands {
+            do {
+                let reply = try await remoteRelay.sendCommand("airplane_set", body: ["enabled": enabled], timeout: 15)
+                guard reply.ok else { errorMessage = reply.detail; return false }
+                await remoteRelay.refreshDeviceInformation()
+                return true
+            } catch {
+                errorMessage = error.localizedDescription
+                return false
+            }
         }
         return false
     }
 
     func selectDataSIM(_ slot: AndroidSIMSlot, agentID: String) async {
-        guard let subscription = slot.subID, let central = vobleHub.sessions.values.first(where: {
-            $0.central.authenticatedIdentity == agentID
-        })?.central else { errorMessage = L10n.t("Connect via Bluetooth"); return }
-        do {
-            try await central.updateAndroidRecord("data_sim", fields: ["subscription": subscription])
-            await central.refreshDeviceInformation(preserveCachedUntilResponse: true)
-            objectWillChange.send()
-        } catch { errorMessage = error.localizedDescription }
+        guard let subscription = slot.subID else { return }
+        if let central = vobleHub.sessions.values.first(where: {
+            $0.central.authenticatedIdentity == agentID && $0.central.state == .ready
+        })?.central {
+            do {
+                try await central.updateAndroidRecord("data_sim", fields: ["subscription": subscription])
+                await central.refreshDeviceInformation(preserveCachedUntilResponse: true)
+                objectWillChange.send()
+            } catch { errorMessage = error.localizedDescription }
+            return
+        }
+        if remoteRelay.isReadyForCommands {
+            do {
+                let reply = try await remoteRelay.sendCommand("data_sim", body: ["subscription": subscription], timeout: 15)
+                if !reply.ok { errorMessage = reply.detail }
+                await remoteRelay.refreshDeviceInformation()
+                objectWillChange.send()
+            } catch { errorMessage = error.localizedDescription }
+            return
+        }
+        errorMessage = L10n.t("Connect via Bluetooth")
     }
 
     private func queueSeen(_ ids: [String]) {
@@ -6392,6 +6479,13 @@ extension AppModel {
         }
         if !widgetPureLocalEnabled {
             samples.append(cloudStatusForPresentation?.agents.first(where: { $0.id == agentID })?.battery)
+        }
+        if remoteRelay.deviceInformation?.agentID == agentID,
+           let relayBattery = remoteRelay.deviceInformation?.battery {
+            samples.append(relayBattery)
+            if (0...100).contains(relayBattery.percent) {
+                liveBluetoothReadings.append(relayBattery)
+            }
         }
         if let fresh = samples.compactMap({ $0 }).filter({ $0.isFresh(at: now) })
             .max(by: { $0.observedAtMS < $1.observedAtMS }) {
