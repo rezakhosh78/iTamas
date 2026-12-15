@@ -147,6 +147,8 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
     private volatile String remoteRelayCallId = "";
     private volatile boolean remoteRelayMediaRunning;
     private volatile ExecutorService remoteRelayMediaPumps;
+    private final java.util.concurrent.atomic.AtomicInteger vobleMediaRecoverCount = new java.util.concurrent.atomic.AtomicInteger(0);
+    private final java.util.concurrent.atomic.AtomicInteger remoteMediaRecoverCount = new java.util.concurrent.atomic.AtomicInteger(0);
     private final java.util.concurrent.ArrayBlockingQueue<byte[]> remoteUplinkQueue =
             new java.util.concurrent.ArrayBlockingQueue<>(4);
     private volatile SessionContext session;
@@ -903,7 +905,11 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
         if (terminal) callGenerations.remove(callId);
         if (terminal) stopMedia(callId, generation);
         if (terminal && callId.equals(remoteRelayCallId)) stopRemoteRelayMedia();
-        if (terminal) com.itamas.RemoteRelayBridge.onCallEnded(this, callId);
+        if (terminal) {
+            vobleMediaRecoverCount.set(0);
+            remoteMediaRecoverCount.set(0);
+            com.itamas.RemoteRelayBridge.onCallEnded(this, callId);
+        }
     }
 
     private void pushLiveMetricsTick() {
@@ -930,7 +936,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                     .put("radio_slots", SimSlotJson.radioSlots(this));
             String fingerprint = metricsFingerprint(metrics, battery);
             long now = android.os.SystemClock.elapsedRealtime();
-            if (fingerprint.equals(lastPushedMetrics) && now - lastPushedMetricsAt < 25_000L) return;
+            if (fingerprint.equals(lastPushedMetrics) && now - lastPushedMetricsAt < 45_000L) return;
             lastPushedMetrics = fingerprint;
             lastPushedMetricsAt = now;
             if (bleReady) {
@@ -1355,6 +1361,16 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                         this, "relay-" + System.currentTimeMillis(), normalized,
                         effectiveCallId == null ? "" : effectiveCallId,
                         body.optString("number", ""), body.optString("sim_account", ""));
+                if (res.success && "answer".equals(normalized)) {
+                    final String answeredId = (effectiveCallId != null && !effectiveCallId.isEmpty())
+                            ? effectiveCallId : CallRepository.firstId();
+                    mainHandler.postDelayed(() -> {
+                        if (!destroyed && !remoteRelayMediaRunning && answeredId != null && !answeredId.isEmpty()
+                                && CallRepository.state(answeredId) == android.telecom.Call.STATE_ACTIVE) {
+                            controlQueue.execute(() -> startRemoteRelayMedia(answeredId));
+                        }
+                    }, 350L);
+                }
                 return new JSONObject().put("ok", res.success)
                         .put("code", res.success ? "ok" : "telecom_failed")
                         .put("detail", res.success ? "accepted" : (res.error == null ? "failed" : res.error));
@@ -1376,6 +1392,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                 return "media_ready";
             }
             stopRemoteRelayMediaLocked();
+            com.itamas.RemoteRelayBridge.stopMedia(this);
             stopMedia("", 0);
             try {
                 InetSocketAddress endpoint = RuntimeMode.isStandalone(this)
@@ -1435,8 +1452,20 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                         }
                     } catch (Exception err) {
                         if (remoteRelayMediaRunning) {
+                            final String recoverId = remoteRelayCallId;
                             BridgeLog.info("remote_relay_downlink_stopped reason=" + err.getClass().getSimpleName());
                             stopRemoteRelayMedia();
+                            if (!destroyed && recoverId != null && !recoverId.isEmpty()
+                                    && CallRepository.state(recoverId) == android.telecom.Call.STATE_ACTIVE
+                                    && remoteMediaRecoverCount.incrementAndGet() <= 3) {
+                                BridgeLog.info("remote_relay_media_auto_recovering call_id=" + recoverId);
+                                mainHandler.postDelayed(() -> {
+                                    if (!destroyed && !remoteRelayMediaRunning
+                                            && CallRepository.state(recoverId) == android.telecom.Call.STATE_ACTIVE) {
+                                        controlQueue.execute(() -> startRemoteRelayMedia(recoverId));
+                                    }
+                                }, 300L);
+                            }
                         }
                     }
                 });
@@ -1527,8 +1556,12 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                 mediaKey = derived;
             }
             try {
+                stopRemoteRelayMedia();
+                com.itamas.RemoteRelayBridge.stopMedia(this);
                 stopMedia("", 0);
-                boolean batchAudio = body != null && body.optBoolean("audio_notification_batch_v1", false);
+                // Keep single-frame BLE downlink notifications (~186 bytes) to avoid Android 15
+                // MediaTek/OEM GATT stalls seen when batching >244 bytes in one notification.
+                boolean batchAudio = false;
                 boolean earlyKeepalive = early && body != null && body.optBoolean("early_media_keepalive_v1", false);
                 gatt.setAudioBatching(deviceId, batchAudio);
                 BridgeLog.info("voble_media_transport receive_only=" + early
@@ -1558,6 +1591,19 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                                             catch (Exception ignored) { /* BLE disconnect cleanup still applies. */ }
                                         }
                                         stopMedia("", 0);
+                                        if (!early && !destroyed
+                                                && CallRepository.state(envelope.callId()) == android.telecom.Call.STATE_ACTIVE
+                                                && calls.ownsCall(envelope.callId(), envelope.generation())
+                                                && vobleMediaRecoverCount.incrementAndGet() <= 3) {
+                                            BridgeLog.info("voble_media_auto_recovering attempt=" + vobleMediaRecoverCount.get());
+                                            mainHandler.postDelayed(() -> {
+                                                if (!destroyed && media == null
+                                                        && CallRepository.state(envelope.callId()) == android.telecom.Call.STATE_ACTIVE
+                                                        && calls.ownsCall(envelope.callId(), envelope.generation())) {
+                                                    controlQueue.execute(() -> startMedia(deviceId, peerIdentity, envelope, body));
+                                                }
+                                            }, 250L);
+                                        }
                                     }
                                 });
                             } catch (java.util.concurrent.RejectedExecutionException destroyed) {

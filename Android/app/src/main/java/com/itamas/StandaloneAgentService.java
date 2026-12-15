@@ -105,13 +105,28 @@ public final class StandaloneAgentService extends Service {
                 RemoteRelayClient relay = RemoteRelayClient.get(this);
                 if (relay.isPartnerOnline() && !com.itamas.voble.VoBLEGatewayService.isAuthenticated()) {
                     org.json.JSONObject snap = RemoteRelayBridge.buildDeviceSnapshot(this);
-                    String key = snap.optString("airplane_mode") + "|" + snap.opt("hotspot_enabled")
-                            + "|" + snap.optBoolean("mobile_data_enabled")
-                            + "|" + (snap.optJSONObject("battery") != null
-                                ? snap.optJSONObject("battery").optInt("percent", -1) + ":" + snap.optJSONObject("battery").optBoolean("charging") : "")
-                            + "|" + (snap.optJSONArray("radio_slots") != null ? snap.optJSONArray("radio_slots").toString() : "");
+                    StringBuilder kb = new StringBuilder(128);
+                    kb.append(snap.optBoolean("airplane_mode", false)).append('|')
+                      .append(snap.opt("hotspot_enabled")).append('|')
+                      .append(snap.optBoolean("mobile_data_enabled", false)).append('|');
+                    org.json.JSONObject bat = snap.optJSONObject("battery");
+                    if (bat != null) kb.append(bat.optInt("percent", -1)).append(':').append(bat.optBoolean("charging", false));
+                    kb.append('|');
+                    org.json.JSONArray rSlots = snap.optJSONArray("radio_slots");
+                    if (rSlots != null) {
+                        for (int i = 0; i < rSlots.length(); i++) {
+                            org.json.JSONObject s = rSlots.optJSONObject(i);
+                            if (s == null) continue;
+                            kb.append(s.optInt("slot_index", i)).append(',')
+                              .append(s.optString("carrier_name", "")).append(',')
+                              .append(s.optInt("signal_level", -1)).append(',')
+                              .append(s.optString("network_mode", "")).append(',')
+                              .append(s.optBoolean("default_data", false)).append(';');
+                        }
+                    }
+                    String key = kb.toString();
                     long now = android.os.SystemClock.elapsedRealtime();
-                    if (!key.equals(lastRemoteMetricsKey) || now - lastRemoteMetricsAtMs >= 20_000L) {
+                    if (!key.equals(lastRemoteMetricsKey) || now - lastRemoteMetricsAtMs >= 45_000L) {
                         lastRemoteMetricsKey = key;
                         lastRemoteMetricsAtMs = now;
                         relay.publishEvent("metrics_update", "", 0, snap);

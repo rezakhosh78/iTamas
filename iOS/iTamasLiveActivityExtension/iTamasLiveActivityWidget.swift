@@ -648,9 +648,14 @@ struct iTamasLiveActivityWidget: Widget {
                 }
             }
         } else if state.phase == .cloudStandby {
-            Image(systemName: "checkmark.icloud.fill")
-                .font(.title3.weight(.semibold))
-                .foregroundStyle(.cyan)
+            VStack(alignment: .trailing, spacing: 2) {
+                HStack(spacing: 5) {
+                    Image(systemName: "globe")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.cyan)
+                    signalBars(state: state)
+                }
+            }
         } else if state.phase == .offline {
             Text(isPersian(state) ? "آفلاین" : "Offline")
                 .font(.headline)
@@ -997,6 +1002,19 @@ struct iTamasLiveActivityWidget: Widget {
     private func standbyNetworkLine(
         _ state: iTamasCallActivityAttributes.ContentState
     ) -> String {
+        if let sims = state.cellularSIMs, !sims.isEmpty {
+            let formatted = sims.prefix(2).compactMap { sim -> String? in
+                let name = sim.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                let mode = sim.mode.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !name.isEmpty && !mode.isEmpty { return "\(name) \(mode)" }
+                if !name.isEmpty { return name }
+                if !mode.isEmpty { return mode }
+                return nil
+            }
+            if !formatted.isEmpty {
+                return formatted.joined(separator: " · ")
+            }
+        }
         var parts: [String] = []
         if let mode = state.networkMode, !mode.isEmpty { parts.append(mode) }
         if let band = state.radioBand, !band.isEmpty { parts.append(band) }

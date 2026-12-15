@@ -107,9 +107,18 @@ final class RemoteRelayAudioEngine {
     }
 
     func setCallKitAudioActive(_ active: Bool) {
+        let wasCallKitActive = callKitAudioActive
         callKitAudioActive = active
         if active && desiredActive {
-            startEngineIfNeeded()
+            // If engine was previously started before CallKit activated the audio session,
+            // rebuild the AVAudioEngine graph on CallKit's active voiceChat session so mic & earpiece work!
+            if running && (!wasCallKitActive || appOwnedAudioSession) {
+                appOwnedAudioSession = false
+                restartEngineIfReady()
+            } else {
+                appOwnedAudioSession = false
+                startEngineIfNeeded()
+            }
         } else if !active && !appOwnedAudioSession {
             teardownEngine()
         }
@@ -223,6 +232,14 @@ final class RemoteRelayAudioEngine {
             self.encoder = encoder
             self.scheduledBuffers = 0
             self.running = true
+            let inRate = inputFormat.sampleRate
+            Task {
+                await AgentVerboseTraceRecorder.shared.recordEvent(
+                    source: "ios", category: "remote_relay", phase: "audio_engine_ready",
+                    title: "Remote Relay voice engine is up",
+                    fields: ["input_rate": String(inRate), "callkit_audio": String(callKitAudioActive)]
+                )
+            }
 
             if let old = configChangeObserver { NotificationCenter.default.removeObserver(old) }
             configChangeObserver = NotificationCenter.default.addObserver(
@@ -237,6 +254,14 @@ final class RemoteRelayAudioEngine {
             }
             drainPlaybackQueue()
         } catch {
+            let errText = error.localizedDescription
+            Task {
+                await AgentVerboseTraceRecorder.shared.recordEvent(
+                    source: "ios", category: "remote_relay", phase: "audio_engine_failed",
+                    title: "Remote Relay voice engine failed",
+                    detail: errText, isFailure: true
+                )
+            }
             teardownEngine()
         }
     }
@@ -433,11 +458,30 @@ final class RemoteRelayController: ObservableObject {
 
     func ensureRemoteAudioStarted(managedByCallKit: Bool, callKitAudioActive: Bool) async {
         let callID = activeCallID ?? "remote-call"
-        if mediaRequestedForCallID != callID {
-            mediaRequestedForCallID = callID
-            _ = try? await sendCommand("start_media", callID: callID, timeout: 10)
-        }
+        // Start local audio engine immediately in parallel with Android start_media negotiation
         await audioEngine.prepareAndStart(managedByCallKit: managedByCallKit, callKitAudioActive: callKitAudioActive)
+        if mediaRequestedForCallID != callID {
+            for attempt in 1...3 {
+                guard hasActiveCall, (activeCallID ?? "remote-call") == callID else { return }
+                let reply = try? await sendCommand("start_media", callID: callID, timeout: 8)
+                let ok = reply?.ok == true
+                Task {
+                    await AgentVerboseTraceRecorder.shared.recordEvent(
+                        source: "ios", category: "remote_relay", phase: "start_media",
+                        title: "Remote Relay start_media",
+                        fields: ["attempt": String(attempt), "ok": String(ok), "detail": reply?.detail ?? "timeout"],
+                        isFailure: !ok
+                    )
+                }
+                if ok {
+                    mediaRequestedForCallID = callID
+                    break
+                }
+                if attempt < 3 {
+                    try? await Task.sleep(for: .milliseconds(attempt == 1 ? 350 : 750))
+                }
+            }
+        }
     }
 
     func setCallKitAudioActive(_ active: Bool) {
@@ -614,7 +658,7 @@ final class RemoteRelayController: ObservableObject {
     }
 
     private func sendAudioPCM(_ pcm16: Data) {
-        guard isReadyForCommands, let socket = socketTask else { return }
+        guard enabled, isConnected, hasActiveCall, let socket = socketTask else { return }
         let mulaw = VoBLEMULaw.encode(pcm16)
         guard !mulaw.isEmpty else { return }
         let seq = audioUplinkSeq
@@ -853,8 +897,11 @@ final class RemoteRelayController: ObservableObject {
            let agentID = rawObj["agent_id"] as? String, !agentID.isEmpty {
             if let current = deviceInformation,
                let merged = try? AndroidAgentMetadata.mergingMetrics(data, expectedID: agentID, into: current) {
+                let changed = !merged.isVisuallyEquivalent(to: current)
                 deviceInformation = merged
-                onMetricsUpdated?()
+                if changed {
+                    onMetricsUpdated?()
+                }
                 return
             }
             if let decoded = try? AndroidAgentMetadata.decode(data, expectedID: agentID) {

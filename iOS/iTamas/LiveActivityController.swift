@@ -505,12 +505,11 @@ final class LiveActivityController {
         force: Bool = false
     ) async {
         guard enabled else { return }
-        let effectiveForce = force || cloudOnline
         desired = Request(state: LiveActivityStateBuilder.make(
             call: call, callerName: callerName, moduleOnline: moduleOnline, cloudOnline: cloudOnline,
             transport: transport, radio: radio, agent: agent, idleStartedAt: idleStartedAt,
             downloadBytesPerSecond: downloadBytesPerSecond, uploadBytesPerSecond: uploadBytesPerSecond),
-            appIsActive: appIsActive, force: effectiveForce)
+            appIsActive: appIsActive, force: force)
         revision &+= 1
         needsSync = true
         await drain()
@@ -661,18 +660,21 @@ final class LiveActivityController {
                     }
                 }
                 // Compare actual ActivityKit content, not a cache of our last write:
-                // a remote update or a recovered handle may have changed it.
-                if request.force || selected.isStale || selected.state != request.state {
-                    if coalesceUpdates, !request.force, !selected.isStale {
+                // NEVER burn SpringBoard's Live Activity update budget on identical ContentState!
+                let stateChanged = selected.state != request.state
+                if selected.isStale || stateChanged {
+                    if coalesceUpdates, !selected.isStale {
                         let now = Date()
                         let elapsed = now.timeIntervalSince(lastUpdateAt)
                         let phaseChanged = selected.state.phase != request.state.phase
                             || selected.state.bluetoothOnline != request.state.bluetoothOnline
                             || selected.state.cloudOnline != request.state.cloudOnline
+                            || selected.state.transport != request.state.transport
                         let hydratingMissingMetrics =
                             (selected.state.agentBatteryPercent == nil && request.state.agentBatteryPercent != nil)
                             || ((selected.state.cellularSIMs?.isEmpty ?? true) && !(request.state.cellularSIMs?.isEmpty ?? true))
-                        let criticalChange = phaseChanged
+                        let criticalChange = request.force
+                            || phaseChanged
                             || hydratingMissingMetrics
                             || selected.state.agentBatteryCharging != request.state.agentBatteryCharging
                             || selected.state.missedCallCount != request.state.missedCallCount
@@ -684,14 +686,16 @@ final class LiveActivityController {
                             || selected.state.bluetoothSignalLevel != request.state.bluetoothSignalLevel
                             || selected.state.cellLevels != request.state.cellLevels
                             || selected.state.cellularSIMs?.map(\.mode) != request.state.cellularSIMs?.map(\.mode)
+                            || selected.state.cellularSIMs?.map(\.name) != request.state.cellularSIMs?.map(\.name)
+                            || selected.state.cellularSIMs?.map(\.level) != request.state.cellularSIMs?.map(\.level)
                         if !request.appIsActive && !criticalChange && !meaningfulMetricChange {
                             continue
                         }
                         // Instant (0s) for online/offline/charging/SMS/missed-call/initial-hydration;
-                        // crisp 1.0s (foreground) / 1.5s (background) coalescing for battery/signal metrics,
-                        // ALWAYS flushing deferred updates via UIBackgroundTask.
+                        // SpringBoard-safe 0.8s (foreground) / 1.2s (background) coalescing for signal/battery
+                        // so iOS never rate-limits or drops Live Activity updates!
                         let minInterval: TimeInterval = criticalChange ? 0.0
-                            : (meaningfulMetricChange ? (request.appIsActive ? 0.25 : 0.35) : 1.5)
+                            : (meaningfulMetricChange ? (request.appIsActive ? 0.8 : 1.2) : 3.0)
                         if minInterval > 0 && elapsed < minInterval {
                             let wait = minInterval - elapsed
                             deferredSyncTask?.cancel()

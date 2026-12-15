@@ -26,6 +26,7 @@ public final class RemoteRelayBridge {
     private static volatile boolean mediaRunning;
     private static volatile ExecutorService mediaPumps;
     private static final ArrayBlockingQueue<byte[]> UPLINK_QUEUE = new ArrayBlockingQueue<>(4);
+    private static final java.util.concurrent.atomic.AtomicInteger RECOVER_COUNT = new java.util.concurrent.atomic.AtomicInteger(0);
 
     private RemoteRelayBridge() {}
 
@@ -226,6 +227,7 @@ public final class RemoteRelayBridge {
     }
 
     public static void onCallEnded(Context context, String callId) {
+        RECOVER_COUNT.set(0);
         if (callId != null && (callId.equals(activeCallId) || activeCallId.isEmpty() || "remote-call".equals(activeCallId))) {
             stopMedia(context);
         }
@@ -297,8 +299,19 @@ public final class RemoteRelayBridge {
                         }
                     } catch (Exception err) {
                         if (mediaRunning) {
+                            final String recoverId = activeCallId;
                             BridgeLog.info("remote_relay_downlink_stopped reason=" + err.getClass().getSimpleName());
                             stopMedia(app);
+                            if (recoverId != null && !recoverId.isEmpty()
+                                    && CallRepository.state(recoverId) == android.telecom.Call.STATE_ACTIVE
+                                    && RECOVER_COUNT.incrementAndGet() <= 3) {
+                                BridgeLog.info("remote_relay_bridge_auto_recovering call_id=" + recoverId);
+                                new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
+                                    if (!mediaRunning && CallRepository.state(recoverId) == android.telecom.Call.STATE_ACTIVE) {
+                                        new Thread(() -> startMedia(app, recoverId), "itamas-remote-recover").start();
+                                    }
+                                }, 300L);
+                            }
                         }
                     }
                 });

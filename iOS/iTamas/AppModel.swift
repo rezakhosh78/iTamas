@@ -1397,6 +1397,16 @@ final class AppModel: ObservableObject {
         let cloudSlots = (cloudAgentDirectory ?? cloudAgentStatus)?.agents
             .first { $0.agentID == agentID }?.simSlots
         if ConnectionModePreference.selected() == .cloud, cloudSlots?.isEmpty == false { return cloudSlots ?? [] }
+        // 1. Live Bluetooth (.ready) has highest priority
+        if let liveBLE = vobleHub.session(for: agentID)?.deviceInformation?.simSlots, !liveBLE.isEmpty {
+            return liveBLE
+        }
+        // 2. Live Remote Server takes priority over stale/disconnected Bluetooth cache
+        if remoteRelay.isReadyForCommands,
+           remoteRelay.deviceInformation?.agentID == agentID,
+           let liveRemote = remoteRelay.deviceInformation?.simSlots, !liveRemote.isEmpty {
+            return liveRemote
+        }
         if let bundle = vobleHub.retainedBundle(for: agentID),
            let slots = bundle.central.deviceInformation?.simSlots, !slots.isEmpty {
             return slots
@@ -1417,9 +1427,17 @@ final class AppModel: ObservableObject {
     }
 
     func radioSlots(for agentID: String) -> [AndroidSIMSlot] {
-        if let slots = vobleHub.session(for: agentID)?.deviceInformation?.radioSlots {
-            return slots
+        // 1. Live Bluetooth (.ready)
+        if let liveBLE = vobleHub.session(for: agentID)?.deviceInformation?.radioSlots, !liveBLE.isEmpty {
+            return liveBLE
         }
+        // 2. Live Remote Server (never shadowed by stale disconnected Bluetooth cache!)
+        if remoteRelay.isReadyForCommands,
+           remoteRelay.deviceInformation?.agentID == agentID,
+           let liveRemote = remoteRelay.deviceInformation?.radioSlots, !liveRemote.isEmpty {
+            return liveRemote
+        }
+        // 3. Cached Bluetooth or cached Remote fallback
         if let slots = vobleHub.retainedBundle(for: agentID)?.central.deviceInformation?.radioSlots,
            !slots.isEmpty { return slots }
         if remoteRelay.deviceInformation?.agentID == agentID,
@@ -2049,8 +2067,7 @@ final class AppModel: ObservableObject {
             guard let self else { return }
             self.notifyObjectWillChangeOnMain()
             self.publishWidgetSnapshot()
-            self.refreshVoBLELiveActivity(force: true, allowGraceBypass: true)
-            Task { await self.refreshLiveActivityIdle(force: true) }
+            self.refreshVoBLELiveActivity(force: false, allowGraceBypass: true)
         }
         remoteRelay.onConnectionChanged = { [weak self] in
             guard let self else { return }
@@ -2060,7 +2077,6 @@ final class AppModel: ObservableObject {
             self.notifyObjectWillChangeOnMain()
             self.publishWidgetSnapshot()
             self.refreshVoBLELiveActivity(force: true, allowGraceBypass: true)
-            Task { await self.refreshLiveActivityIdle(force: true) }
         }
         vobleHub.onSessionCreated = { [weak self] bundle in self?.configureVoBLESession(bundle) }
         configureVoBLESession(vobleHub.placeholder)
@@ -3677,7 +3693,7 @@ final class AppModel: ObservableObject {
         await liveActivity.update(
             call: nil,
             callerName: nil,
-            moduleOnline: isOnline,
+            moduleOnline: isOnline || boundBluetoothReady,
             cloudOnline: remoteRelay.isReadyForCommands || (CloudModePreference.isEnabled() && cloudAgentStatus?.cloudOnline == true),
             transport: liveActivityTransport,
             radio: modemStatus,
@@ -4456,6 +4472,16 @@ final class AppModel: ObservableObject {
 
     private func startCallAudioIfReady() async {
         guard !Task.isCancelled else { return }
+        if remoteRelay.hasActiveCall && currentCallTransport != .bluetooth {
+            backgroundStandby.suspendForCall()
+            if callLifecycleSnapshot.state == .active || remoteRelay.activeCallState == "active" {
+                await remoteRelay.ensureRemoteAudioStarted(
+                    managedByCallKit: callKit.managesCurrentCall,
+                    callKitAudioActive: callKit.audioSessionIsActive
+                )
+            }
+            return
+        }
         if callLifecycleSnapshot.state == .connecting { startEarlyMediaIfEligible() }
         let cloudSession = IPhoneCloudCallSession.shared
         cloudSession.onEarlyPlayback = { [weak self, weak cloudSession] in
@@ -4476,6 +4502,14 @@ final class AppModel: ObservableObject {
 
     private func performCallAudioStartup() async {
         guard !Task.isCancelled else { return }
+        if remoteRelay.hasActiveCall && currentCallTransport != .bluetooth {
+            backgroundStandby.suspendForCall()
+            await remoteRelay.ensureRemoteAudioStarted(
+                managedByCallKit: callKit.managesCurrentCall,
+                callKitAudioActive: callKit.audioSessionIsActive
+            )
+            return
+        }
         if let key = presentedDeviceCall, deviceCallRouter.route(for: key) != nil {
             guard deviceCallContext.media.owner == key, currentCallTransport == .vowlan else { return }
         }
@@ -5851,8 +5885,10 @@ extension AppModel: CallKitActionHandling {
             return
         }
         if remoteRelay.hasActiveCall {
+            backgroundStandby.suspendForCall()
             remoteRelay.setCallKitAudioActive(true)
-            if remoteRelay.activeCallState == "active" {
+            if remoteRelay.activeCallState == "active" || remoteRelay.activeCallState == "dialing"
+                || callLifecycleSnapshot.state == .active {
                 Task {
                     await remoteRelay.ensureRemoteAudioStarted(managedByCallKit: true, callKitAudioActive: true)
                 }
@@ -6703,7 +6739,7 @@ extension AppModel {
         if remoteRelay.deviceInformation?.agentID == agentID,
            let relayBattery = remoteRelay.deviceInformation?.battery {
             samples.append(relayBattery)
-            if (0...100).contains(relayBattery.percent) {
+            if remoteRelay.isReadyForCommands, (0...100).contains(relayBattery.percent) {
                 liveBluetoothReadings.append(relayBattery)
             }
         }
