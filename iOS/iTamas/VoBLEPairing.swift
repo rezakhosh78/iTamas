@@ -241,6 +241,14 @@ final class VoBLEPairingStore: VoBLEPairingStoring, @unchecked Sendable {
         }
     }
 
+    func revokeAll() {
+        let allQuery: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+        ]
+        SecItemDelete(allQuery as CFDictionary)
+    }
+
     private func query(account: String) -> [String: Any] {
         [
             kSecClass as String: kSecClassGenericPassword,

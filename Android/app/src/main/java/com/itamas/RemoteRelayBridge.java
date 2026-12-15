@@ -22,6 +22,7 @@ public final class RemoteRelayBridge {
     private static final Object MEDIA_LOCK = new Object();
     private static volatile VoBLEPCMBridgeSession activePcm;
     private static volatile String activeCallId = "";
+    private static volatile long pendingRemoteDialAtMs = 0L;
     private static volatile boolean mediaRunning;
     private static volatile ExecutorService mediaPumps;
     private static final ArrayBlockingQueue<byte[]> UPLINK_QUEUE = new ArrayBlockingQueue<>(4);
@@ -86,13 +87,20 @@ public final class RemoteRelayBridge {
                 String normalized = "hangup".equals(action) ? "end" : action;
                 String effectiveCallId = (callId != null && !callId.isEmpty()) ? callId : CallRepository.firstId();
                 if ("end".equals(normalized) || "reject".equals(normalized)) {
+                    pendingRemoteDialAtMs = 0L;
                     stopMedia(app);
-                } else if ("answer".equals(normalized) && effectiveCallId != null && !effectiveCallId.isEmpty()) {
-                    synchronized (MEDIA_LOCK) {
-                        activeCallId = effectiveCallId;
-                        RemoteAudioSessionRegistry.setCloud(MEDIA_LOCK, true, effectiveCallId);
+                } else if ("dial".equals(normalized)) {
+                    pendingRemoteDialAtMs = android.os.SystemClock.elapsedRealtime();
+                } else if ("answer".equals(normalized)) {
+                    String liveId = (effectiveCallId != null && !effectiveCallId.isEmpty() && !"pending-remote".equals(effectiveCallId))
+                            ? effectiveCallId : CallRepository.firstId();
+                    if (liveId != null && !liveId.isEmpty()) {
+                        synchronized (MEDIA_LOCK) {
+                            activeCallId = liveId;
+                            RemoteAudioSessionRegistry.setCloud(MEDIA_LOCK, true, liveId);
+                        }
+                        iTamasInCallService.reassertAudioSilence();
                     }
-                    iTamasInCallService.reassertAudioSilence();
                 }
                 CallRepository.ActionResult res = CallRepository.executeRemote(
                         app, "relay-" + System.currentTimeMillis(), normalized,
@@ -165,8 +173,28 @@ public final class RemoteRelayBridge {
         }
     }
 
+    public static void onTelecomCallEvent(Context context, String callId, String direction, String state) {
+        if (callId == null || callId.isEmpty()) return;
+        if ("ended".equals(state)) {
+            pendingRemoteDialAtMs = 0L;
+            onCallEnded(context, callId);
+            return;
+        }
+        boolean recentRemoteDial = "outgoing".equals(direction)
+                && pendingRemoteDialAtMs > 0L
+                && (android.os.SystemClock.elapsedRealtime() - pendingRemoteDialAtMs) < 10_000L;
+        if (recentRemoteDial || mediaRunning) {
+            if (recentRemoteDial) pendingRemoteDialAtMs = 0L;
+            synchronized (MEDIA_LOCK) {
+                activeCallId = callId;
+                RemoteAudioSessionRegistry.setCloud(MEDIA_LOCK, true, callId);
+            }
+            iTamasInCallService.reassertAudioSilence();
+        }
+    }
+
     public static void onCallEnded(Context context, String callId) {
-        if (callId != null && callId.equals(activeCallId)) {
+        if (callId != null && (callId.equals(activeCallId) || activeCallId.isEmpty() || "remote-call".equals(activeCallId))) {
             stopMedia(context);
         }
     }
@@ -207,8 +235,11 @@ public final class RemoteRelayBridge {
                     if (!mediaRunning || pcm16 == null || pcm16.length == 0) return;
                     while (!UPLINK_QUEUE.offer(pcm16)) UPLINK_QUEUE.poll();
                 });
-                String ownId = CallRepository.callIDs().contains(callId) ? callId : CallRepository.firstId();
-                RemoteAudioSessionRegistry.setCloud(MEDIA_LOCK, true, (ownId != null && !ownId.isEmpty()) ? ownId : callId);
+                String resolvedLiveId = (callId != null && CallRepository.callIDs().contains(callId))
+                        ? callId : CallRepository.firstId();
+                String finalOwnId = (resolvedLiveId != null && !resolvedLiveId.isEmpty()) ? resolvedLiveId : callId;
+                activeCallId = finalOwnId;
+                RemoteAudioSessionRegistry.setCloud(MEDIA_LOCK, true, finalOwnId);
                 iTamasInCallService.reassertAudioSilence();
 
                 final VoBLEPCMBridgeSession bound = opened;

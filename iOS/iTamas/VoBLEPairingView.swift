@@ -262,24 +262,34 @@ struct VoBLEPairingView: View {
             Section {
                 Button {
                     if BridgeUserConnection.paused { model.resumeBridgeConnection(.bluetooth) }
-                    else { model.disconnectBridgeConnection() }
+                    else { model.disconnectBluetoothOnly() }
                 } label: {
                     Label(
                         BridgeUserConnection.paused
-                            ? dashboardText("Connect", "اتصال")
-                            : dashboardText("Disconnect", "قطع اتصال"),
+                            ? dashboardText("Connect Bluetooth", "اتصال بلوتوث")
+                            : dashboardText("Disconnect Bluetooth", "قطع اتصال بلوتوث"),
                         systemImage: BridgeUserConnection.paused ? "link" : "link.slash"
                     )
                 }
                 .disabled(model.callLifecycleSnapshot.state.representsCall)
 
-                if model.voble.authenticatedIdentity != nil || model.voble.recoverableIdentity != nil {
+                if canForgetBluetooth {
                     Button(role: .destructive) {
                         showingUnpairConfirmation = true
                     } label: {
-                        Label(dashboardText("Forget Android Device", "حذف دستگاه اندروید"), systemImage: "trash")
+                        Label(dashboardText("Forget & Reset Bluetooth Pairing", "حذف و ریست جفت‌سازی بلوتوث"), systemImage: "trash")
                     }
                     .disabled(unpairing || model.callLifecycleSnapshot.state.representsCall)
+                }
+
+                if model.voble.errorMessage != nil {
+                    Button {
+                        if let url = URL(string: UIApplication.openSettingsURLString) {
+                            UIApplication.shared.open(url)
+                        }
+                    } label: {
+                        Label(dashboardText("Open iPhone Settings (Clear Stale Bond)", "باز کردن تنظیمات آیفون (حذف Bond قدیمی)"), systemImage: "gear")
+                    }
                 }
             }
         }
@@ -305,37 +315,61 @@ struct VoBLEPairingView: View {
             isPresented: $showingUnpairConfirmation,
             titleVisibility: .visible
         ) {
-            Button(dashboardText("Forget Device", "حذف جفت‌سازی"), role: .destructive) {
+            Button(dashboardText("Forget & Reset Bluetooth", "حذف و ریست بلوتوث"), role: .destructive) {
                 unpairing = true
+                qrMessage = ""
+                enteredCode = ""
+                codeMismatch = false
                 Task {
                     defer { unpairing = false }
-                    model.vobleHub.radio.removeAuthorizedAccessories()
-                    do { try await model.voble.unpairCurrentPeer() }
-                    catch { qrMessage = error.localizedDescription }
+                    await model.forceForgetAllBluetoothDevices()
+                    qrMessage = dashboardText(
+                        "Bluetooth pairing cleared. Tap Pair Android Device or New Device to pair fresh.",
+                        "جفت‌سازی بلوتوث پاک شد. برای اتصال مجدد روی «جفت‌سازی دستگاه اندروید» بزنید."
+                    )
                 }
             }
             Button(dashboardText("Cancel", "لغو"), role: .cancel) {}
         }
     }
 
+    private var canForgetBluetooth: Bool {
+        model.voble.authenticatedIdentity != nil
+            || model.voble.recoverableIdentity != nil
+            || !PairedAndroidDeviceStore.records().isEmpty
+            || !model.vobleHub.radio.authorizedAccessoryIDs.isEmpty
+            || model.vobleHub.selectedPeripheralID != nil
+            || !model.vobleHub.sessions.isEmpty
+            || model.vobleHub.pairingState != .stopped
+    }
+
     private func startDevicePairing(preferSystemPicker: Bool) {
         qrMessage = ""
-        model.resumeBridgeConnection(.bluetooth)
-        model.vobleHub.start()
+        enteredCode = ""
+        codeMismatch = false
 
-        if model.voble.pendingSAS != nil || pairingInProgress {
-            return
-        }
-        if let peer = visiblePeers.first, visiblePeers.count == 1 {
-            let alreadyAuthorized: Bool
-            if #available(iOS 18.0, *) {
-                alreadyAuthorized = model.vobleHub.radio.hasAuthorizedAccessory(peer.id)
-            } else {
-                alreadyAuthorized = true
-            }
-            if alreadyAuthorized || !preferSystemPicker {
-                model.vobleHub.connect(peer, qr: scannedQR)
+        if preferSystemPicker {
+            // Fresh New Device flow: cleanly abort any stuck/half-connected session so it never
+            // silently blocks or reconnects to the broken previous peripheral.
+            BridgeUserConnection.paused = false
+            model.vobleHub.prepareForNewDevicePairing()
+        } else {
+            model.resumeBridgeConnection(.bluetooth)
+            model.vobleHub.start()
+            if model.voble.pendingSAS != nil || pairingInProgress {
                 return
+            }
+            if let peer = visiblePeers.first, visiblePeers.count == 1 {
+                let alreadyAuthorized: Bool
+                if #available(iOS 18.0, *) {
+                    alreadyAuthorized = model.vobleHub.radio.hasAuthorizedAccessory(peer.id)
+                } else {
+                    alreadyAuthorized = true
+                }
+                if alreadyAuthorized {
+                    model.vobleHub.connect(peer, qr: scannedQR)
+                    return
+                }
             }
         }
 

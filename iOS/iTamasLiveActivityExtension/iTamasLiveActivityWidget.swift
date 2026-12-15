@@ -203,11 +203,11 @@ struct iTamasLiveActivityWidget: Widget {
                     } else if state.phase == .cloudStandby {
                         HStack(spacing: 5) {
                             Circle().fill(Color.cyan).frame(width: 7, height: 7)
-                            Text(PresentationLocalizer.t("Cloud Online"))
+                            Text(PresentationLocalizer.t("Remote Online"))
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(.cyan)
                         }
-                        Text(PresentationLocalizer.t("Public Relay Stay Connected · Receive incoming calls and SMS"))
+                        Text(standbyNetworkLine(state))
                             .font(.caption2)
                             .foregroundStyle(.white.opacity(0.62))
                             .lineLimit(1)

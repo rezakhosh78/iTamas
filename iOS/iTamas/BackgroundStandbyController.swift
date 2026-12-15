@@ -235,8 +235,13 @@ final class iTamasNotificationDelegate: NSObject, UIApplicationDelegate, @precon
     }
 
     func applicationWillTerminate(_ application: UIApplication) {
-        let bluetoothReady = iTamasIPadApp.productionModel.voble.state == .ready
+        let model = iTamasIPadApp.productionModel
+        let bluetoothReady = model.voble.state == .ready
+        let remoteEnabled = model.remoteRelay.enabled && !model.remoteRelay.serverURL.isEmpty
         LiveActivityController.prepareForTermination(bluetoothReady: bluetoothReady)
+        if remoteEnabled && !bluetoothReady {
+            AppReopenReminder.scheduleForRemoteTermination()
+        }
         Task {
             await AgentVerboseTraceRecorder.shared.recordEvent(
                 source: "ios", category: "ble_lifecycle", phase: "terminate",
@@ -1244,6 +1249,18 @@ final class IncomingSMSNotifier {
 @MainActor
 enum AppReopenReminder {
     static let identifier = "itamas.reopen-reminder"
+
+    static func scheduleForRemoteTermination() {
+        let content = UNMutableNotificationContent()
+        content.title = "iTamas · " + (L10n.effectiveLanguage == .fa ? "سرور از راه دور متوقف شد" : "Remote Server Paused")
+        content.body = L10n.effectiveLanguage == .fa
+            ? "اپ از Recent Apps بسته شد. برای دریافت تماس و پیامک از راه دور، لمس کنید تا دوباره باز شود (فقط به صفحه اصلی برگردید و نبندید)."
+            : "App was swiped closed. Tap to reopen so Remote Server can receive calls & SMS in the background."
+        content.sound = .default
+        let trigger = UNTimeIntervalNotificationTrigger(timeInterval: 1.0, repeats: false)
+        let req = UNNotificationRequest(identifier: identifier, content: content, trigger: trigger)
+        UNUserNotificationCenter.current().add(req) { _ in }
+    }
 
     static func cancel() {
         let center = UNUserNotificationCenter.current()

@@ -329,6 +329,15 @@ public final class RemoteRelayClient {
 
     public void publishEvent(String command, String callId, long generation, JSONObject body) {
         if (!connected || !isEnabled()) return;
+        final String wakeHint;
+        if ("sms_event".equals(command)) {
+            wakeHint = "incoming_sms";
+        } else if ("call_state".equals(command) && body != null
+                && ("incoming".equals(body.optString("state", "")) || "waiting".equals(body.optString("state", "")))) {
+            wakeHint = "incoming_call";
+        } else {
+            wakeHint = null;
+        }
         sendQueue.execute(() -> {
             try {
                 JSONObject envelope = new JSONObject()
@@ -338,7 +347,7 @@ public final class RemoteRelayClient {
                         .put("generation", generation)
                         .put("body", body == null ? new JSONObject() : body)
                         .put("ts", System.currentTimeMillis());
-                sendEncryptedJson(envelope);
+                sendEncryptedJson(envelope, wakeHint);
             } catch (Exception error) {
                 BridgeLog.error("remote_relay_publish_failed cmd=" + command, error);
             }
@@ -682,6 +691,10 @@ public final class RemoteRelayClient {
     }
 
     private void sendEncryptedJson(JSONObject plain) throws Exception {
+        sendEncryptedJson(plain, null);
+    }
+
+    private void sendEncryptedJson(JSONObject plain, String wakeHint) throws Exception {
         byte[] iv = new byte[12];
         random.nextBytes(iv);
         Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
@@ -691,6 +704,9 @@ public final class RemoteRelayClient {
                 .put("v", "e2ee")
                 .put("iv", Base64.getEncoder().encodeToString(iv))
                 .put("ct", Base64.getEncoder().encodeToString(ct));
+        if (wakeHint != null && !wakeHint.isEmpty()) {
+            wrapped.put("wake_hint", wakeHint);
+        }
         sendWsFrame(0x1, wrapped.toString().getBytes(StandardCharsets.UTF_8));
     }
 

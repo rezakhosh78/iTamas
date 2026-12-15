@@ -529,8 +529,8 @@ final class LiveActivityController {
     /// Refreshes an activity only if SpringBoard marked an older build's activity stale.
     func renewKeepaliveIfNeeded() async {
         guard enabled, coalesceUpdates, let request = desired,
-              request.state.phase == .standby,
-              request.state.bluetoothOnline == true else { return }
+              (request.state.phase == .standby || request.state.phase == .cloudStandby),
+              (request.state.bluetoothOnline == true || request.state.cloudOnline == true) else { return }
         let hasStale = store.entries().contains { $0.isRunning && $0.isStale }
         guard hasStale else { return }
         desired = Request(state: request.state, appIsActive: request.appIsActive, force: true)
@@ -667,6 +667,7 @@ final class LiveActivityController {
                         let elapsed = now.timeIntervalSince(lastUpdateAt)
                         let phaseChanged = selected.state.phase != request.state.phase
                             || selected.state.bluetoothOnline != request.state.bluetoothOnline
+                            || selected.state.cloudOnline != request.state.cloudOnline
                         let hydratingMissingMetrics =
                             (selected.state.agentBatteryPercent == nil && request.state.agentBatteryPercent != nil)
                             || ((selected.state.cellularSIMs?.isEmpty ?? true) && !(request.state.cellularSIMs?.isEmpty ?? true))

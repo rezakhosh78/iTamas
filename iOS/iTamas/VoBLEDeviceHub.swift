@@ -196,6 +196,8 @@ final class VoBLEDeviceHub: ObservableObject, VoBLECentralControlling {
     func stop() { stop(except: nil) }
     func stop(except agentID: String?) {
         if enabled { enabled = false }
+        disarmInteractivePairing()
+        authorizedAccessoryIDs.removeAll()
         pending.removeAll(); handshake = nil
         recoveryCandidates.removeAll(); recoveryAgentID = nil
         reconnectTasks.values.forEach { $0.cancel() }
@@ -206,6 +208,80 @@ final class VoBLEDeviceHub: ObservableObject, VoBLECentralControlling {
             radio.cancel(peripheralID: id)
         }
         if agentID == nil { radio.stop() }
+        objectWillChange.send()
+    }
+
+    /// Cleanly tears down any stuck/half-connected session before starting a fresh New Device pairing
+    /// so tapping "New Device" never gets stuck reconnecting to the broken previous peripheral.
+    func prepareForNewDevicePairing() {
+        disarmInteractivePairing()
+        authorizedAccessoryIDs.removeAll()
+        pending.removeAll()
+        handshake = nil
+        recoveryCandidates.removeAll()
+        recoveryAgentID = nil
+        reconnectTasks.values.forEach { $0.cancel() }
+        reconnectTasks.removeAll()
+        reconnectAttempts.removeAll()
+        for (id, value) in sessions {
+            value.central.stop()
+            radio.cancel(peripheralID: id)
+        }
+        sessions.removeAll()
+        observations.removeAll()
+        selectedPeripheralID = nil
+        enabled = true
+        radio.cancelAllConnectionsAndClearPeers()
+        radio.start()
+        radio.rescan()
+        syncMediaScanPolicy()
+        objectWillChange.send()
+    }
+
+    /// Force-forgets ALL Bluetooth sessions, AccessorySetupKit authorizations, and Keychain VoBLE keys —
+    /// even when the link is half-connected, stuck in CBError 14, or has nil authenticatedIdentity.
+    func forceForgetAllBluetooth() async {
+        for value in sessions.values where value.central.state == .ready {
+            _ = try? await value.central.send(command: "unpair")
+        }
+        var identities = Set<String>()
+        for value in sessions.values {
+            if let id = value.central.authenticatedIdentity { identities.insert(id) }
+            if let id = value.central.recoverableIdentity { identities.insert(id) }
+        }
+        for rec in PairedAndroidDeviceStore.records() { identities.insert(rec.id) }
+
+        disarmInteractivePairing()
+        authorizedAccessoryIDs.removeAll()
+        pending.removeAll()
+        handshake = nil
+        recoveryCandidates.removeAll()
+        recoveryAgentID = nil
+        reconnectTasks.values.forEach { $0.cancel() }
+        reconnectTasks.removeAll()
+        reconnectAttempts.removeAll()
+
+        for (id, value) in sessions {
+            value.central.stop()
+            radio.cancel(peripheralID: id)
+        }
+        sessions.removeAll()
+        observations.removeAll()
+        selectedPeripheralID = nil
+
+        radio.removeAuthorizedAccessories()
+        radio.cancelAllConnectionsAndClearPeers()
+
+        let worker = VoBLEPairingWorker(store: pairingStore)
+        for id in identities {
+            try? await worker.revoke(identity: id)
+        }
+        if let store = pairingStore as? VoBLEPairingStore {
+            store.revokeAll()
+        }
+        UserDefaults.standard.removeObject(forKey: "airsim.voble.peripheral")
+        syncMediaScanPolicy()
+        objectWillChange.send()
     }
     func select(peripheralID: UUID) {
         guard sessions[peripheralID] != nil else { return }

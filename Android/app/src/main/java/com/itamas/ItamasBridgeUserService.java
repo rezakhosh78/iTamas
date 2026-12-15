@@ -53,7 +53,7 @@ public final class ItamasBridgeUserService extends Binder {
     private volatile LocalOutputMuteController outputMute;
     private volatile String outputStrategy = "vowlan";
     private volatile CallOutputPolicyMute callOutputPolicyMute;
-    static final int SERVICE_REVISION = 21;
+    static final int SERVICE_REVISION = 22;
     private static final int DEVICE_OUT_WIRED_HEADSET = 0x4;
     private static final int DEVICE_OUT_WIRED_HEADPHONE = 0x8;
     private static final String VIRTUAL_HEADPHONE_NAME = "iTamas";
@@ -1062,11 +1062,20 @@ public final class ItamasBridgeUserService extends Binder {
 
     private String setAirplaneMode(boolean enabled) throws Exception {
         verifyIdentity();
-        // Keep Bluetooth out of the radios disabled by airplane mode so the
-        // paired iPhone remains connected to the gateway.
-        try { runCommand(new String[]{"settings", "put", "global", "airplane_mode_radios", "cell,wifi,nfc,wimax"}, 2_000L); }
+        // Record whether Wi-Fi and Bluetooth were ON before enabling Airplane Mode so OEM ROMs
+        // never drop our Bluetooth (VoBLE) or Wi-Fi (Remote Server) bridge.
+        boolean wifiWasOn = false;
+        boolean btWasOn = false;
+        if (enabled) {
+            try { wifiWasOn = "1".equals(runCommand(new String[]{"settings", "get", "global", "wifi_on"}, 1_500L).trim()); }
+            catch (Exception ignored) { }
+            try { btWasOn = "1".equals(runCommand(new String[]{"settings", "get", "global", "bluetooth_on"}, 1_500L).trim()); }
+            catch (Exception ignored) { }
+        }
+        // Exclude BOTH Wi-Fi and Bluetooth from airplane_mode_radios so neither VoBLE nor Remote Server disconnects.
+        try { runCommand(new String[]{"settings", "put", "global", "airplane_mode_radios", "cell,nfc,wimax"}, 2_000L); }
         catch (Exception ignored) { }
-        try { runCommand(new String[]{"settings", "put", "global", "airplane_mode_toggleable_radios", "bluetooth,nfc"}, 2_000L); }
+        try { runCommand(new String[]{"settings", "put", "global", "airplane_mode_toggleable_radios", "bluetooth,wifi,nfc"}, 2_000L); }
         catch (Exception ignored) { }
         String expected = enabled ? "1" : "0";
         Exception cmdError = null;
@@ -1091,6 +1100,27 @@ public final class ItamasBridgeUserService extends Binder {
         if (!expected.equals(actual)) {
             throw new IOException("Android did not apply airplane mode"
                     + (cmdError == null ? "" : " (" + rootCauseSummary(cmdError) + ")"), cmdError);
+        }
+        // Best-effort guard: if an OEM ROM ignored airplane_mode_radios and turned Wi-Fi or Bluetooth off, restore them immediately.
+        if (enabled) {
+            if (wifiWasOn) {
+                try {
+                    if (!"1".equals(runCommand(new String[]{"settings", "get", "global", "wifi_on"}, 1_500L).trim())) {
+                        runCommand(new String[]{"svc", "wifi", "enable"}, 2_500L);
+                    }
+                } catch (Exception ignored) {
+                    try { runCommand(new String[]{"cmd", "wifi", "set-wifi-enabled", "enabled"}, 2_500L); } catch (Exception ignored2) { }
+                }
+            }
+            if (btWasOn) {
+                try {
+                    if (!"1".equals(runCommand(new String[]{"settings", "get", "global", "bluetooth_on"}, 1_500L).trim())) {
+                        runCommand(new String[]{"svc", "bluetooth", "enable"}, 2_500L);
+                    }
+                } catch (Exception ignored) {
+                    try { runCommand(new String[]{"cmd", "bluetooth_manager", "enable"}, 2_500L); } catch (Exception ignored2) { }
+                }
+            }
         }
         return "ok";
     }

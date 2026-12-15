@@ -383,6 +383,8 @@ final class AppModel: ObservableObject {
     let vowlan = VoWLANController()
     let vobleHub: VoBLEDeviceHub
     let remoteRelay = RemoteRelayController()
+    private var remoteRelayCallUUID: UUID?
+    private var recentIncomingSMSKeys: [String] = []
     var voble: VoBLECentralController { vobleHub.selected.central }
     private(set) lazy var localDevices = LocalDeviceDirectory(bluetoothReady: { [weak self] id in
         self?.vobleHub.session(for: id) != nil
@@ -1810,7 +1812,16 @@ final class AppModel: ObservableObject {
     }
 
     var dialPadTransportPresentation: DialPadTransportPresentation? {
-        if let primary = DialPadTransportPresentation.make(
+        if boundBluetoothReady && !BridgeUserConnection.paused && remoteRelay.isReadyForCommands {
+            return DialPadTransportPresentation(
+                title: dashboardText("Bluetooth + Remote", "بلوتوث + ریموت"),
+                detail: dashboardText("Dual-path active: automatic failover between Bluetooth and Remote Server", "اتصال همزمان فعال: جابه‌جایی خودکار بین بلوتوث و سرور از راه دور"),
+                systemImage: "wave.3.right",
+                transport: .bluetooth
+            )
+        }
+        if !BridgeUserConnection.paused,
+           let primary = DialPadTransportPresentation.make(
             mode: ConnectionModePreference.selected(),
             vowlanOnline: verifiedVoWLANAPI() != nil,
             cloudOnline: boundCloudReady,
@@ -2031,11 +2042,15 @@ final class AppModel: ObservableObject {
         }
         remoteRelay.onMetricsUpdated = { [weak self] in
             guard let self else { return }
+            self.notifyObjectWillChangeOnMain()
             self.publishWidgetSnapshot()
             Task { await self.refreshLiveActivityIdle(force: false) }
         }
         remoteRelay.onConnectionChanged = { [weak self] in
-            self?.notifyObjectWillChangeOnMain()
+            guard let self else { return }
+            self.notifyObjectWillChangeOnMain()
+            self.publishWidgetSnapshot()
+            Task { await self.refreshLiveActivityIdle(force: true) }
         }
         vobleHub.onSessionCreated = { [weak self] bundle in self?.configureVoBLESession(bundle) }
         configureVoBLESession(vobleHub.placeholder)
@@ -2306,7 +2321,8 @@ final class AppModel: ObservableObject {
                 ?? self.lifecycleRecord(from: self.activeCall)
             let bleState = self.voble.state
             let bluetoothReady = bleState == .ready
-            if bluetoothReady || call != nil {
+            let remoteReady = self.remoteRelay.isReadyForCommands
+            if bluetoothReady || remoteReady || call != nil {
                 self.bleOfflineLiveActivityTask?.cancel()
                 self.bleOfflineLiveActivityTask = nil
             } else if !allowGraceBypass {
@@ -2362,8 +2378,8 @@ final class AppModel: ObservableObject {
             case .cloud, nil:
                 localRouteReady = false
             }
-            let cloudReady = transport == .cloud && CloudModePreference.isEnabled()
-                && (self.cloudAgentStatus?.cloudOnline == true || call != nil)
+            let cloudReady = remoteReady || (transport == .cloud && CloudModePreference.isEnabled()
+                && (self.cloudAgentStatus?.cloudOnline == true || call != nil))
             await self.liveActivity.update(
                 call: call,
                 callerName: call?.number.map { self.contacts.displayName(for: $0) },
@@ -2613,6 +2629,32 @@ final class AppModel: ObservableObject {
         if !policy.startsVoWLAN, !(deviceCalls.active != nil && currentCallTransport == .vowlan) {
             localDevices.stop()
         }
+    }
+
+    func disconnectBluetoothOnly() {
+        BridgeUserConnection.paused = true
+        vobleHub.stop()
+        refreshVoBLELiveActivity(force: true, allowGraceBypass: true)
+        publishWidgetSnapshot()
+        objectWillChange.send()
+    }
+
+    func forceForgetAllBluetoothDevices() async {
+        guard !callLifecycleSnapshot.state.representsCall else { return }
+        let knownIDs = PairedAndroidDeviceStore.records().map(\.id)
+        for id in knownIDs {
+            PairedAndroidDeviceStore.forget(id)
+            SMSSIMPreference.forget(agentID: id)
+            vowlan.forget(id)
+        }
+        AndroidAgentBindingPreference.set(nil)
+        CloudAgentTargetStore.forget()
+        pairedDeviceRecords = PairedAndroidDeviceStore.records()
+        BridgeUserConnection.paused = false
+        await vobleHub.forceForgetAllBluetooth()
+        refreshVoBLELiveActivity(force: true, allowGraceBypass: true)
+        publishWidgetSnapshot()
+        objectWillChange.send()
     }
 
     func disconnectBridgeConnection() {
@@ -3219,12 +3261,12 @@ final class AppModel: ObservableObject {
             mode: ConnectionModePreference.selected(),
             vowlanReady: verifiedVoWLANAPI() != nil,
             bluetoothReady: boundBluetoothReady,
-            cloudReady: boundCloudReady
+            cloudReady: boundCloudReady || remoteRelay.isReadyForCommands
         ) {
         case .vowlan: return .vowlan
         case .bluetooth: return .bluetooth
         case .cloud: return .cloud
-        case nil: return nil
+        case nil: return remoteRelay.isReadyForCommands ? .cloud : nil
         }
     }
 
@@ -3626,7 +3668,7 @@ final class AppModel: ObservableObject {
             call: nil,
             callerName: nil,
             moduleOnline: isOnline,
-            cloudOnline: CloudModePreference.isEnabled() && cloudAgentStatus?.cloudOnline == true,
+            cloudOnline: remoteRelay.isReadyForCommands || (CloudModePreference.isEnabled() && cloudAgentStatus?.cloudOnline == true),
             transport: liveActivityTransport,
             radio: modemStatus,
             agent: liveActivityAgentSnapshot,
@@ -3879,13 +3921,29 @@ final class AppModel: ObservableObject {
             if localReachable {
                 result = try await localAPI!.sendSMS(to: target, message: body, simAccount: smsSlot)
             } else if voBLEReady {
-                let response = try await voble.sendSMS(
-                    to: target, message: body, simAccount: smsSlot)
-                guard response.success else {
-                    throw VoBLECentralError.bluetooth(
-                        response.detail.isEmpty ? response.code : response.detail)
+                do {
+                    let response = try await voble.sendSMS(
+                        to: target, message: body, simAccount: smsSlot)
+                    guard response.success else {
+                        throw VoBLECentralError.bluetooth(
+                            response.detail.isEmpty ? response.code : response.detail)
+                    }
+                    result = SMSSendResult(sent: true, segments: Int(response.detail) ?? 1)
+                } catch {
+                    // Seamless failover to Remote Server if Bluetooth just dropped out of range
+                    if remoteRelay.isReadyForCommands {
+                        smsRoute = "remote_relay_failover"
+                        var fields: [String: Any] = ["number": target, "message": body]
+                        if let smsSlot { fields["sim_account"] = smsSlot }
+                        let response = try await remoteRelay.sendCommand("sms_send", body: fields, timeout: 25)
+                        guard response.ok else {
+                            throw RemoteRelayError.serverError(response.detail.isEmpty ? response.code : response.detail)
+                        }
+                        result = SMSSendResult(sent: true, segments: Int(response.detail) ?? 1)
+                    } else {
+                        throw error
+                    }
                 }
-                result = SMSSendResult(sent: true, segments: Int(response.detail) ?? 1)
             } else if remoteRelay.isReadyForCommands {
                 var fields: [String: Any] = ["number": target, "message": body]
                 if let smsSlot { fields["sim_account"] = smsSlot }
@@ -3987,6 +4045,12 @@ final class AppModel: ObservableObject {
 
     private func receiveVoBLESMS(_ sms: VoBLEAndroidSMS, agentID: String?) {
         guard !sms.content.isEmpty else { return }
+        let dedupKey = sms.deliveryID.isEmpty
+            ? "\(sms.sender)|\(sms.content)|\(sms.timestamp)"
+            : "id:\(sms.deliveryID)"
+        if recentIncomingSMSKeys.contains(dedupKey) { return }
+        recentIncomingSMSKeys.append(dedupKey)
+        if recentIncomingSMSKeys.count > 64 { recentIncomingSMSKeys.removeFirst(16) }
         let started = ProcessInfo.processInfo.systemUptime
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
@@ -5271,13 +5335,22 @@ extension AppModel: CallKitActionHandling {
                     throw RemoteRelayError.serverError(reply.detail.isEmpty ? reply.code : reply.detail)
                 }
                 let now = Date()
+                let callUUID = callKit.currentSystemCallUUID ?? UUID()
+                remoteRelayCallUUID = callUUID
                 remoteRelay.beginCall(callID: "pending-remote", direction: "outgoing", number: number, state: "dialing")
                 let record = CallRecord(
                     id: "pending-remote", index: 0, direction: "outgoing", state: "dialing",
-                    number: number, startedAt: now, updatedAt: now, endedAt: nil, missed: false
+                    number: number, startedAt: now, updatedAt: now, endedAt: nil, missed: false,
+                    sourceAgentID: agentID
                 )
+                _ = applyCallLifecycle(CallLifecycleEvent(
+                    callID: "pending-remote", callUUID: callUUID, generation: 1,
+                    state: .connecting, source: .relay, timestamp: now,
+                    traceID: "remote-dial", failure: nil
+                ))
                 pendingOutgoingCall = record
                 remoteCall = record
+                callPresentationSurface = .app
                 consumeDialedInput()
                 return
             }
@@ -5412,14 +5485,21 @@ extension AppModel: CallKitActionHandling {
         defer { callAnswerInFlight = false }
         if remoteRelay.hasActiveCall && !boundBluetoothReady {
             let callID = remoteRelay.activeCallID ?? ""
+            let callUUID = remoteRelayCallUUID ?? callKit.currentSystemCallUUID ?? UUID()
+            remoteRelayCallUUID = callUUID
             audio.stopCallTone(deactivateSession: false)
             backgroundStandby.suspendForCall()
-            callPresentationSurface = origin == .app ? .app : .system
+            callPresentationSurface = .app
             let reply = try await remoteRelay.sendCommand("answer", callID: callID, timeout: 12)
             guard reply.ok else {
                 throw RemoteRelayError.serverError(reply.detail.isEmpty ? reply.code : reply.detail)
             }
             remoteRelay.updateCallState(callID: callID, state: "active")
+            _ = applyCallLifecycle(CallLifecycleEvent(
+                callID: callID, callUUID: callUUID, generation: max(1, callLifecycleSnapshot.generation),
+                state: .active, source: .relay, timestamp: Date(),
+                traceID: "remote-answer", failure: nil
+            ))
             updateRemoteCallState("active")
             await remoteRelay.ensureRemoteAudioStarted(
                 managedByCallKit: callKit.managesCurrentCall,
@@ -5607,13 +5687,26 @@ extension AppModel: CallKitActionHandling {
         )
         if remoteRelay.hasActiveCall {
             let callID = remoteRelay.activeCallID ?? ""
+            let callUUID = remoteRelayCallUUID ?? callKit.currentSystemCallUUID ?? UUID()
             let cmd = (remoteRelay.activeCallState == "incoming" || wasRinging) ? "reject" : "end"
             remoteRelay.clearActiveCall()
+            remoteRelayCallUUID = nil
+            _ = applyCallLifecycle(CallLifecycleEvent(
+                callID: callID.isEmpty ? "pending-remote" : callID, callUUID: callUUID,
+                generation: max(1, callLifecycleSnapshot.generation),
+                state: .ended, source: .app, timestamp: Date(),
+                traceID: "remote-end", failure: nil
+            ))
             remoteCall = nil
             pendingOutgoingCall = nil
+            callPresentationSurface = nil
             _ = try? await remoteRelay.sendCommand(cmd, callID: callID, timeout: 8)
             _ = try? await remoteRelay.sendCommand("stop_media", callID: callID, timeout: 6)
             backgroundStandby.resumeAfterCall()
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(400))
+                self?.backgroundStandby.resumeAfterCall()
+            }
             return
         }
         if currentCallTransport == .bluetooth {
@@ -5940,7 +6033,12 @@ extension AppModel {
     }
 
     private func handleRemoteRelayCallState(_ event: RemoteRelayCallEvent) {
-        // Never interfere with an active local Bluetooth/VoWLAN call.
+        // Dual VoBLE + Remote priority: when Bluetooth is actively connected and we are NOT already
+        // in an active Remote call, let Bluetooth handle the call so iPhone never double-rings.
+        // The moment Bluetooth drops, Remote Server takes over seamlessly.
+        if boundBluetoothReady && !BridgeUserConnection.paused && !remoteRelay.hasActiveCall {
+            return
+        }
         if boundBluetoothReady && (currentCallTransport == .bluetooth || deviceCalls.active != nil) {
             return
         }
@@ -5950,16 +6048,26 @@ extension AppModel {
         let slotIdx: Int? = event.slotIndex >= 0 ? event.slotIndex : nil
         let agentID = remoteRelay.deviceInformation?.agentID
 
+        let gen = max(1, max(event.generation, callLifecycleSnapshot.generation))
+
         if normalizedState == "ended" || normalizedState == "failed" {
             guard remoteRelay.hasActiveCall || remoteCall?.id == event.callID else { return }
             let endedNum = displayNum.isEmpty ? remoteCall?.number : displayNum
             let wasRinging = remoteRelay.activeCallState == "incoming" || remoteCall?.state == "incoming"
             let dir = remoteRelay.activeCallDirection ?? event.direction
+            let callUUID = remoteRelayCallUUID ?? callKit.currentSystemCallUUID ?? UUID()
+            let endedCallID = event.callID.isEmpty ? (remoteRelay.activeCallID ?? UUID().uuidString) : event.callID
             remoteRelay.clearActiveCall()
+            remoteRelayCallUUID = nil
+            _ = applyCallLifecycle(CallLifecycleEvent(
+                callID: endedCallID, callUUID: callUUID, generation: gen,
+                state: .ended, source: .relay, timestamp: now,
+                traceID: "remote-ended", failure: nil
+            ))
             audio.stopCallTone()
             callKit.reportCurrentCallEnded(reason: wasRinging && dir == "incoming" ? .unanswered : .remoteEnded)
             let endedRecord = CallRecord(
-                id: event.callID.isEmpty ? UUID().uuidString : event.callID,
+                id: endedCallID,
                 index: 0,
                 direction: dir,
                 state: "ended",
@@ -5976,12 +6084,19 @@ extension AppModel {
             }
             remoteCall = nil
             pendingOutgoingCall = nil
+            callPresentationSurface = nil
             backgroundStandby.resumeAfterCall()
-            Task { await refreshLiveActivityIdle(force: true) }
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(400))
+                self?.backgroundStandby.resumeAfterCall()
+                await self?.refreshLiveActivityIdle(force: true)
+            }
             return
         }
 
         if normalizedState == "incoming" || normalizedState == "waiting" {
+            let callUUID = remoteRelayCallUUID ?? UUID()
+            remoteRelayCallUUID = callUUID
             let record = CallRecord(
                 id: event.callID,
                 index: 0,
@@ -5996,7 +6111,13 @@ extension AppModel {
                 slotIndex: slotIdx
             )
             remoteRelay.beginCall(callID: event.callID, direction: "incoming", number: displayNum, state: "incoming")
+            _ = applyCallLifecycle(CallLifecycleEvent(
+                callID: event.callID, callUUID: callUUID, generation: gen,
+                state: .ringing, source: .relay, timestamp: now,
+                traceID: "remote-incoming", failure: nil
+            ))
             remoteCall = record
+            if appIsActive { callPresentationSurface = .app }
             let callerName = contacts.displayName(for: record.number)
             callKit.synchronize(call: record, previous: nil, callerName: callerName)
             return
@@ -6004,6 +6125,8 @@ extension AppModel {
 
         if normalizedState == "dialing" || normalizedState == "connecting" {
             let dir = remoteRelay.activeCallDirection ?? event.direction
+            let callUUID = remoteRelayCallUUID ?? callKit.currentSystemCallUUID ?? UUID()
+            remoteRelayCallUUID = callUUID
             let record = CallRecord(
                 id: event.callID,
                 index: 0,
@@ -6018,14 +6141,26 @@ extension AppModel {
                 slotIndex: slotIdx
             )
             remoteRelay.beginCall(callID: event.callID, direction: dir, number: displayNum, state: "dialing")
+            // Replace provisional "pending-remote" lifecycle ID with authoritative Telecom callID
+            if callLifecycleSnapshot.callID == "pending-remote" {
+                callLifecycleStore.retire(callID: "pending-remote", uuid: callUUID)
+            }
+            _ = applyCallLifecycle(CallLifecycleEvent(
+                callID: event.callID, callUUID: callUUID, generation: gen,
+                state: .connecting, source: .relay, timestamp: now,
+                traceID: "remote-dialing", failure: nil
+            ))
             pendingOutgoingCall = record
             remoteCall = record
+            callPresentationSurface = .app
             callKit.synchronize(call: record, previous: nil, callerName: contacts.displayName(for: record.number))
             return
         }
 
         if normalizedState == "active" {
             let dir = remoteRelay.activeCallDirection ?? event.direction
+            let callUUID = remoteRelayCallUUID ?? callKit.currentSystemCallUUID ?? UUID()
+            remoteRelayCallUUID = callUUID
             let record = CallRecord(
                 id: event.callID,
                 index: 0,
@@ -6041,8 +6176,17 @@ extension AppModel {
                 slotIndex: slotIdx
             )
             remoteRelay.updateCallState(callID: event.callID, state: "active", number: displayNum)
+            if callLifecycleSnapshot.callID == "pending-remote" {
+                callLifecycleStore.retire(callID: "pending-remote", uuid: callUUID)
+            }
+            _ = applyCallLifecycle(CallLifecycleEvent(
+                callID: event.callID, callUUID: callUUID, generation: gen,
+                state: .active, source: .relay, timestamp: now,
+                traceID: "remote-active", failure: nil
+            ))
             pendingOutgoingCall = nil
             remoteCall = record
+            callPresentationSurface = .app
             audio.stopCallTone(deactivateSession: false)
             if dir == "outgoing" {
                 callKit.reportCurrentOutgoingConnected()
@@ -6243,12 +6387,17 @@ extension AppModel {
         if let agent = currentAndroidAgent,
            let central = vobleHub.session(for: agent.id),
            central.state == .ready, central.authenticatedIdentity == agent.id {
-            let result = try await central.androidNetworkCommand(command,
-                fields: ["subscription": sub, field: value])
-            if !(command == "apn" && value == ":list") {
-                await central.refreshDeviceInformation(preserveCachedUntilResponse: true)
+            do {
+                let result = try await central.androidNetworkCommand(command,
+                    fields: ["subscription": sub, field: value])
+                if !(command == "apn" && value == ":list") {
+                    await central.refreshDeviceInformation(preserveCachedUntilResponse: true)
+                }
+                return result
+            } catch {
+                if !remoteRelay.isReadyForCommands { throw error }
+                // Fall through seamlessly to Remote Server below
             }
-            return result
         }
         if remoteRelay.isReadyForCommands {
             let reply = try await remoteRelay.sendCommand(command, body: ["subscription": sub, field: value], timeout: 28)

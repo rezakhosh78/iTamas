@@ -91,19 +91,38 @@ public final class StandaloneAgentService extends Service {
         writer.println("mode=local_only running=" + running);
     }
 
+    private String lastRemoteMetricsKey = "";
+    private long lastRemoteMetricsAtMs = 0L;
+
     private void loop() {
         update("Local bridge ready");
+        int ticks = 0;
         while (running) {
             try {
-                SMSInboxScanner.scanIfDue(this);
+                if (ticks % 5 == 0) {
+                    SMSInboxScanner.scanIfDue(this);
+                }
                 RemoteRelayClient relay = RemoteRelayClient.get(this);
                 if (relay.isPartnerOnline() && !com.itamas.voble.VoBLEGatewayService.isAuthenticated()) {
-                    relay.publishEvent("metrics_update", "", 0, RemoteRelayBridge.buildDeviceSnapshot(this));
+                    org.json.JSONObject snap = RemoteRelayBridge.buildDeviceSnapshot(this);
+                    String key = snap.optString("airplane_mode") + "|" + snap.opt("hotspot_enabled")
+                            + "|" + snap.optBoolean("mobile_data_enabled")
+                            + "|" + (snap.optJSONObject("battery") != null
+                                ? snap.optJSONObject("battery").optInt("percent", -1) + ":" + snap.optJSONObject("battery").optBoolean("charging") : "")
+                            + "|" + (snap.optJSONArray("radio_slots") != null ? snap.optJSONArray("radio_slots").toString() : "");
+                    long now = android.os.SystemClock.elapsedRealtime();
+                    if (!key.equals(lastRemoteMetricsKey) || now - lastRemoteMetricsAtMs >= 20_000L) {
+                        lastRemoteMetricsKey = key;
+                        lastRemoteMetricsAtMs = now;
+                        relay.publishEvent("metrics_update", "", 0, snap);
+                    }
                 }
             } catch (Exception error) {
                 BridgeLog.error("standalone_local_cycle_failed", error);
             }
-            try { Thread.sleep(15_000); }
+            ticks++;
+            long sleepMs = RemoteRelayClient.get(this).isPartnerOnline() ? 3_000L : 15_000L;
+            try { Thread.sleep(sleepMs); }
             catch (InterruptedException stopped) { Thread.currentThread().interrupt(); return; }
         }
     }

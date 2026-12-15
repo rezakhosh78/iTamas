@@ -26,6 +26,7 @@ extension VoBLERadioIO {
     func observe(_ peripheral: CBPeripheral) {}
     func clearObserved() {}
     func connect(_ id: UUID, enableAutoReconnect: Bool) { connect(id) }
+    func cancelAllConnectedPeripherals() {}
 }
 
 @MainActor
@@ -68,6 +69,17 @@ final class VoBLESystemRadioIO: VoBLERadioIO {
     func cancel(_ id: UUID) {
         guard let value = peripheral(id) else { return }
         manager?.cancelPeripheralConnection(value)
+    }
+    func cancelAllConnectedPeripherals() {
+        guard let manager else { return }
+        for p in observed.values {
+            manager.cancelPeripheralConnection(p)
+        }
+        let connected = manager.retrieveConnectedPeripherals(withServices: [VoBLECentralController.serviceUUID])
+        for p in connected {
+            manager.cancelPeripheralConnection(p)
+        }
+        observed.removeAll()
     }
 }
 
@@ -157,8 +169,21 @@ final class VoBLERadioController: NSObject, ObservableObject {
         mediaPaused = false
         if scanning { io.stopScan() }
         scanning = false
-        for id in sessions.keys { cancel(peripheralID: id) }
+        var allIDs = Set(sessions.keys)
+        allIDs.formUnion(discoveredPeers.map(\.id))
+        allIDs.formUnion(authorizedAccessoryIDs)
+        for id in allIDs { cancel(peripheralID: id) }
+        io.cancelAllConnectedPeripherals()
         trace("scan_stopped")
+    }
+
+    func cancelAllConnectionsAndClearPeers() {
+        var allIDs = Set(sessions.keys)
+        allIDs.formUnion(discoveredPeers.map(\.id))
+        allIDs.formUnion(authorizedAccessoryIDs)
+        for id in allIDs { cancel(peripheralID: id) }
+        io.cancelAllConnectedPeripherals()
+        discoveredPeers.removeAll()
     }
     func connect(peripheralID: UUID, enableAutoReconnect: Bool = true) {
         guard enabled, poweredOn else { return }

@@ -25,7 +25,10 @@ struct BridgeDashboardView: View {
 
     private var agent: AndroidAgentPresentation? { model.currentAndroidAgent }
     private var route: DialPadTransportPresentation? {
-        BridgeUserConnection.paused ? nil : model.dialPadTransportPresentation
+        if BridgeUserConnection.paused {
+            return model.remoteRelay.isReadyForCommands ? model.dialPadTransportPresentation : nil
+        }
+        return model.dialPadTransportPresentation
     }
     private var online: Bool { route != nil }
     private var connecting: Bool {

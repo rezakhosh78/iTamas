@@ -8,7 +8,7 @@ final class RemoteCallAudioScope {
     private final java.util.Map<Object, String> owners = new java.util.IdentityHashMap<>();
     synchronized void bind(Object owner, String confirmedCall) {
         if (owner == null || confirmedCall == null || confirmedCall.isEmpty()) return;
-        owners.putIfAbsent(owner, confirmedCall);
+        owners.put(owner, confirmedCall);
     }
     synchronized String release(Object owner) { return owners.remove(owner); }
     synchronized boolean ownsCall(String callID) {

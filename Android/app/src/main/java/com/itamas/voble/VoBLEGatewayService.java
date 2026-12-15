@@ -273,10 +273,8 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                             .put("state", state)
                             .put("number", number == null ? "" : number)
                             .put("slot_index", slotIndex);
+                    com.itamas.RemoteRelayBridge.onTelecomCallEvent(context, callId, direction, state);
                     RemoteRelayClient.get(context).publishEvent("call_state", callId, 0, callBody);
-                    if ("ended".equals(state)) {
-                        com.itamas.RemoteRelayBridge.onCallEnded(context, callId);
-                    }
                 }
             } catch (Exception ignored) { }
             start(context);
@@ -890,6 +888,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                     .put("number", number == null ? "" : number).put("slot_index", slotIndex);
         } catch (Exception ignored) { }
         if (callBody != null) {
+            com.itamas.RemoteRelayBridge.onTelecomCallEvent(this, callId, direction, state);
             RemoteRelayClient.get(this).publishEvent("call_state", callId, generation, callBody);
         }
         SessionContext target = session;
@@ -1336,12 +1335,21 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                 String effectiveCallId = (callId != null && !callId.isEmpty()) ? callId : CallRepository.firstId();
                 if ("end".equals(normalized) || "reject".equals(normalized)) {
                     stopRemoteRelayMedia();
-                } else if ("answer".equals(normalized) && effectiveCallId != null && !effectiveCallId.isEmpty()) {
-                    synchronized (remoteMediaLock) {
-                        remoteRelayCallId = effectiveCallId;
-                        RemoteAudioSessionRegistry.setCloud(remoteMediaLock, true, effectiveCallId);
+                    com.itamas.RemoteRelayBridge.onCallEnded(this, effectiveCallId);
+                } else if ("dial".equals(normalized)) {
+                    // Mark pending remote dial so Android silences speaker as soon as Telecom adds the call
+                    try { com.itamas.RemoteRelayBridge.executeCommand(this, "dial", "", 0, body); } catch (Exception ignored) { }
+                    return new JSONObject().put("ok", true).put("code", "ok").put("detail", "accepted");
+                } else if ("answer".equals(normalized)) {
+                    String liveId = (effectiveCallId != null && !effectiveCallId.isEmpty() && !"pending-remote".equals(effectiveCallId))
+                            ? effectiveCallId : CallRepository.firstId();
+                    if (liveId != null && !liveId.isEmpty()) {
+                        synchronized (remoteMediaLock) {
+                            remoteRelayCallId = liveId;
+                            RemoteAudioSessionRegistry.setCloud(remoteMediaLock, true, liveId);
+                        }
+                        com.itamas.iTamasInCallService.reassertAudioSilence();
                     }
-                    com.itamas.iTamasInCallService.reassertAudioSilence();
                 }
                 CallRepository.ActionResult res = CallRepository.executeRemote(
                         this, "relay-" + System.currentTimeMillis(), normalized,
@@ -1397,9 +1405,10 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                         remoteUplinkQueue.poll();
                     }
                 });
-                String ownId = CallRepository.callIDs().contains(callId) ? callId : CallRepository.firstId();
-                RemoteAudioSessionRegistry.setCloud(remoteMediaLock, true,
-                        (ownId != null && !ownId.isEmpty()) ? ownId : callId);
+                String ownId = (callId != null && CallRepository.callIDs().contains(callId)) ? callId : CallRepository.firstId();
+                String finalOwnId = (ownId != null && !ownId.isEmpty()) ? ownId : callId;
+                remoteRelayCallId = finalOwnId;
+                RemoteAudioSessionRegistry.setCloud(remoteMediaLock, true, finalOwnId);
                 com.itamas.iTamasInCallService.reassertAudioSilence();
 
                 final VoBLEPCMBridgeSession activeBridge = opened;

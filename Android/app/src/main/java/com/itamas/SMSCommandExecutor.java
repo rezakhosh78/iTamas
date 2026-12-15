@@ -57,34 +57,31 @@ public final class SMSCommandExecutor {
             int defaultSubscription = defaultSmsSubscription(context);
             int subscriptionID = defaultSubscription;
             if (!command.simAccount.isEmpty()) {
-                try {
-                    subscriptionID = DefaultCallAccount.smsSubscription(
-                            DefaultCallAccount.snapshot(context), command.simAccount);
-                } catch (IllegalStateException error) {
-                    return AgentCommandDispatcher.Result.failure(error.getMessage());
+                int resolvedSub = resolveFlexibleSubscription(context, command.simAccount);
+                if (resolvedSub != SubscriptionManager.INVALID_SUBSCRIPTION_ID) {
+                    subscriptionID = resolvedSub;
+                } else if (defaultSubscription != SubscriptionManager.INVALID_SUBSCRIPTION_ID) {
+                    subscriptionID = defaultSubscription;
+                } else {
+                    try {
+                        subscriptionID = DefaultCallAccount.smsSubscription(
+                                DefaultCallAccount.snapshot(context), command.simAccount);
+                    } catch (IllegalStateException error) {
+                        return AgentCommandDispatcher.Result.failure(error.getMessage());
+                    }
                 }
             }
 
             if (subscriptionID == SubscriptionManager.INVALID_SUBSCRIPTION_ID) {
+                subscriptionID = firstActiveSubscription(context);
+            }
+            if (subscriptionID == SubscriptionManager.INVALID_SUBSCRIPTION_ID) {
                 return AgentCommandDispatcher.Result.failure("Please on Android SIM Select Default SMS in Card Settings SIM");
             }
-            PrivilegedSender privileged = privilegedSender;
-            if (privileged != null) {
-                String result = privileged.send(destination, command.message, subscriptionID);
-                if (result != null && result.startsWith("ok:")) {
-                    int segments = segments(result);
-                    BridgeLog.info("sms_send_itamas accepted segments=" + segments);
-                    return AgentCommandDispatcher.Result.success(segments);
-                }
-                if (!SMSPrivilegedResult.mayFallback(result)) {
-                    BridgeLog.info("sms_send_itamas_unconfirmed no_fallback=true failure_class="
-                            + SMSPrivilegedResult.diagnosticClass(result));
-                    return AgentCommandDispatcher.Result.failure(SMSPrivilegedResult.failureMessage(result));
-                }
-                BridgeLog.info("sms_send_itamas_fallback failure_class="
-                        + SMSPrivilegedResult.diagnosticClass(result));
-            }
-            BridgeLog.info("sms_send_path=system subscription=" + subscriptionID);
+            // Always send via the app's own confirmed SmsManager path first (waits for real modem RESULT_OK).
+            // The privileged uid=2000 shell path does not receive sentIntent receipts and can be silently
+            // dropped by Android 14-16 AppOps/carrier policies, so use it only as a fallback if system send throws.
+            BridgeLog.info("sms_send_path=system_confirmed subscription=" + subscriptionID);
             SmsManager manager = managerForSubscription(context, subscriptionID);
             if (manager == null) {
                 return AgentCommandDispatcher.Result.failure("System SMS service not available");
@@ -161,7 +158,18 @@ public final class SMSCommandExecutor {
             Thread.currentThread().interrupt();
             return AgentCommandDispatcher.Result.failure("Please check if the text message is sent, do not try again.");
         } catch (RuntimeException error) {
-            BridgeLog.error("sms_send_failed", error);
+            BridgeLog.error("sms_send_system_failed", error);
+            PrivilegedSender privileged = privilegedSender;
+            if (privileged != null) {
+                int fallbackSub = defaultSmsSubscription(context);
+                if (fallbackSub == SubscriptionManager.INVALID_SUBSCRIPTION_ID) fallbackSub = firstActiveSubscription(context);
+                String privRes = privileged.send(destination, command.message, fallbackSub);
+                if (privRes != null && privRes.startsWith("ok:")) {
+                    int segments = segments(privRes);
+                    BridgeLog.info("sms_send_privileged_fallback_accepted segments=" + segments);
+                    return AgentCommandDispatcher.Result.success(segments);
+                }
+            }
             return AgentCommandDispatcher.Result.failure("Android SMS sending failed:" + error.getClass().getSimpleName());
         }
     }
@@ -177,6 +185,47 @@ public final class SMSCommandExecutor {
     private static int segments(String result) {
         try { return Math.max(1, Integer.parseInt(result.substring(3))); }
         catch (NumberFormatException ignored) { return 1; }
+    }
+
+    private static int resolveFlexibleSubscription(Context context, String rawKey) {
+        if (rawKey == null || rawKey.trim().isEmpty()) return SubscriptionManager.INVALID_SUBSCRIPTION_ID;
+        String key = rawKey.trim();
+        try {
+            int exact = DefaultCallAccount.smsSubscription(DefaultCallAccount.snapshot(context), key);
+            if (exact >= 0) return exact;
+        } catch (Exception ignored) { }
+        // Accept sub:<id>, radio:<id>, or plain numeric subId
+        String numericPart = key;
+        if (numericPart.startsWith("sub:")) numericPart = numericPart.substring(4);
+        else if (numericPart.startsWith("radio:")) numericPart = numericPart.substring(6);
+        if (numericPart.matches("[0-9]{1,6}")) {
+            try {
+                int id = Integer.parseInt(numericPart);
+                SubscriptionManager sm = context.getSystemService(SubscriptionManager.class);
+                if (sm != null && sm.getActiveSubscriptionInfo(id) != null) return id;
+            } catch (Exception ignored) { }
+        }
+        // Extract middle line from PhoneAccountHandle key ("component\n<id>\nUserHandle{0}")
+        String[] lines = key.split("\r?\n");
+        if (lines.length >= 2 && lines[1].trim().matches("[0-9]{1,6}")) {
+            try {
+                int id = Integer.parseInt(lines[1].trim());
+                SubscriptionManager sm = context.getSystemService(SubscriptionManager.class);
+                if (sm != null && sm.getActiveSubscriptionInfo(id) != null) return id;
+            } catch (Exception ignored) { }
+        }
+        return SubscriptionManager.INVALID_SUBSCRIPTION_ID;
+    }
+
+    private static int firstActiveSubscription(Context context) {
+        try {
+            SubscriptionManager sm = context.getSystemService(SubscriptionManager.class);
+            if (sm != null) {
+                java.util.List<android.telephony.SubscriptionInfo> list = sm.getActiveSubscriptionInfoList();
+                if (list != null && !list.isEmpty()) return list.get(0).getSubscriptionId();
+            }
+        } catch (Exception ignored) { }
+        return SubscriptionManager.INVALID_SUBSCRIPTION_ID;
     }
 
     private static int defaultSmsSubscription(Context context) {
