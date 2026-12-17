@@ -653,6 +653,34 @@ struct SwitchAndroidDataSIMIntent: LiveActivityIntent {
     }
 }
 
+/// Control Center circular Hotspot toggle (iOS 18+). Executes in the host app
+/// process in the background via LiveActivityIntent + iTamasWidgetControlBridge.
+@available(iOS 18.0, *)
+struct ToggleAndroidHotspotIntent: SetValueIntent, LiveActivityIntent {
+    static var title: LocalizedStringResource = "Android Hotspot"
+    static var isDiscoverable: Bool = false
+    static var openAppWhenRun = false
+    @available(iOS 26.0, *)
+    static var supportedModes: IntentModes { .background }
+
+    @Parameter(title: "Hotspot")
+    var value: Bool
+
+    init() {}
+    init(value: Bool) { self.value = value }
+
+    func perform() async throws -> some IntentResult {
+        guard await iTamasWidgetControlBridge.perform(
+            action: "hotspot",
+            expected: "",
+            target: value ? "on" : "off"
+        ) else {
+            throw iTamasWidgetSwitchError.unavailable
+        }
+        return .result()
+    }
+}
+
 private enum iTamasWidgetSwitchError: LocalizedError {
     case unavailable
     var errorDescription: String? { "Can’t switch at the moment. Please end the call or try again after the widget refreshes." }

@@ -1,3 +1,4 @@
+import AudioToolbox
 import SwiftUI
 import AVFoundation
 import UIKit
@@ -587,6 +588,12 @@ struct DialPadView: View {
                     set: { if !$0 { model.ussdResponseMessage = nil } }
                 )
             ) {
+                Button(dashboardText("Copy", "کپی")) {
+                    if let msg = model.ussdResponseMessage, !msg.isEmpty {
+                        UIPasteboard.general.string = msg
+                    }
+                    model.ussdResponseMessage = nil
+                }
                 Button(L10n.t("OK"), role: .cancel) { model.ussdResponseMessage = nil }
             } message: {
                 Text(model.ussdResponseMessage ?? "")
@@ -630,15 +637,20 @@ struct DialPadView: View {
                     .fill(Color(red: 0.17, green: 0.81, blue: 0.36))
                     .frame(width: metrics.keySize, height: metrics.keySize)
                     .overlay {
-                        Image(systemName: "phone.fill")
-                            .font(.system(size: metrics.callIconSize, weight: .semibold))
-                            .foregroundStyle(.white)
+                        if model.ussdBusy {
+                            ProgressView().tint(.white)
+                        } else {
+                            Image(systemName: "phone.fill")
+                                .font(.system(size: metrics.callIconSize, weight: .semibold))
+                                .foregroundStyle(.white)
+                        }
                     }
             }
             .buttonStyle(DialCallButtonStyle())
             .disabled(
                 model.numberInput.isEmpty
                     || model.isBusy
+                    || model.ussdBusy
                     || !model.canStartOutgoingCommand
             )
 
@@ -970,43 +982,19 @@ enum DialToneTiming {
 
 @MainActor private final class LocalDialTone {
     static let shared = LocalDialTone()
-    private var player: AVAudioPlayer?
-    private var startedAt: TimeInterval = 0
-    private var releaseTask: Task<Void, Never>?
+    private static let dtmfSystemSounds: [String: SystemSoundID] = [
+        "0": 1200, "1": 1201, "2": 1202, "3": 1203, "4": 1204,
+        "5": 1205, "6": 1206, "7": 1207, "8": 1208, "9": 1209,
+        "*": 1210, "#": 1211
+    ]
     func start(_ digit: String) {
-        stop()
-        let rows = ["123", "456", "789", "*0#"]
-        guard let row = rows.firstIndex(where: { $0.contains(digit) }),
-              let column = rows[row].firstIndex(of: Character(digit)) else { return }
-        let low = [697.0,770,852,941][row], high = [1209.0,1336,1477][rows[row].distance(from: rows[row].startIndex, to: column)]
-        let rate = 44100, count = 8820
-        var pcm = Data()
-        for n in 0..<count {
-            let t = Double(n) / Double(rate)
-            let envelope = min(1, min(Double(n)/160, Double(count-1-n)/160))
-            var sample = Int16((sin(2 * .pi * low * t) + sin(2 * .pi * high * t)) * 4500 * envelope).littleEndian
-            withUnsafeBytes(of: &sample) { pcm.append(contentsOf: $0) }
-        }
-        var wav = Data()
-        func word<T: FixedWidthInteger>(_ number: T) { var value = number.littleEndian; withUnsafeBytes(of: &value) { wav.append(contentsOf: $0) } }
-        wav.append(Data("RIFF".utf8)); word(UInt32(36 + pcm.count)); wav.append(Data("WAVEfmt ".utf8))
-        word(UInt32(16)); word(UInt16(1)); word(UInt16(1)); word(UInt32(rate)); word(UInt32(rate*2)); word(UInt16(2)); word(UInt16(16))
-        wav.append(Data("data".utf8)); word(UInt32(pcm.count)); wav.append(pcm)
-        // Never change AVAudioSession category/activation or PCM routing.
-        startedAt = ProcessInfo.processInfo.systemUptime
-        player = try? AVAudioPlayer(data: wav); player?.numberOfLoops = -1; player?.volume = 0.55; player?.play()
+        // Native iOS DTMF system sounds play cleanly without activating AVAudioSession,
+        // so background music (Apple Music, Spotify, Podcasts) never pauses or interrupts!
+        guard let soundID = Self.dtmfSystemSounds[digit] else { return }
+        AudioServicesPlaySystemSound(soundID)
     }
     func stop(respectingMinimum: Bool = false) {
-        releaseTask?.cancel(); releaseTask = nil
-        let remaining = DialToneTiming.releaseDelay(held: ProcessInfo.processInfo.systemUptime - startedAt)
-        if respectingMinimum, player != nil, remaining > 0 {
-            releaseTask = Task { @MainActor [weak self] in
-                do { try await Task.sleep(for: .seconds(remaining)) } catch { return }
-                self?.stop()
-            }
-            return
-        }
-        player?.stop(); player = nil
+        // System DTMF tones are self-terminating; nothing to tear down.
     }
 }
 

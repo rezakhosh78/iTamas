@@ -4,32 +4,16 @@ import SwiftUI
 import WidgetKit
 
 @main
-struct iTamasLiveActivityBundleEntry {
-    @MainActor
-    static func main() {
+struct iTamasLiveActivityBundle: WidgetBundle {
+    var body: some Widget {
+        iTamasLiveActivityWidget()
+        iTamasDeviceWidget()
         if #available(iOS 18.0, *) {
-            iTamasLiveActivityBundle18.main()
-        } else {
-            iTamasLiveActivityBundleLegacy.main()
+            iTamasAirplaneModeControl()
+            iTamasMobileDataControl()
+            iTamasDataSIMControl()
+            iTamasHotspotControl()
         }
-    }
-}
-
-struct iTamasLiveActivityBundleLegacy: WidgetBundle {
-    var body: some Widget {
-        iTamasLiveActivityWidget()
-        iTamasDeviceWidget()
-    }
-}
-
-@available(iOS 18.0, *)
-struct iTamasLiveActivityBundle18: WidgetBundle {
-    var body: some Widget {
-        iTamasLiveActivityWidget()
-        iTamasDeviceWidget()
-        iTamasAirplaneModeControl()
-        iTamasMobileDataControl()
-        iTamasDataSIMControl()
     }
 }
 

@@ -216,6 +216,30 @@ final class RootBridgeTransport implements PrivilegedBridgeCoordinator.Transport
         return request("hotspot_config_set", new JSONObject().put("config", configJson));
     }
 
+    String setWifiEnabled(boolean enabled) throws Exception {
+        return request("wifi_set", new JSONObject().put("enabled", enabled));
+    }
+
+    String wifiStatus() throws Exception {
+        return request("wifi_status", new JSONObject());
+    }
+
+    String wifiScan() throws Exception {
+        return request("wifi_scan", new JSONObject());
+    }
+
+    String wifiConnect(String configJson) throws Exception {
+        return request("wifi_connect", new JSONObject().put("config", configJson));
+    }
+
+    String wifiForget(int networkId) throws Exception {
+        return request("wifi_forget", new JSONObject().put("network_id", networkId));
+    }
+
+    String sendUssd(int subscription, String code) throws Exception {
+        return request("ussd", new JSONObject().put("subscription", subscription).put("code", code));
+    }
+
     String hotspotStatus() throws Exception {
         return request("hotspot_status", new JSONObject());
     }
@@ -258,6 +282,8 @@ final class RootBridgeTransport implements PrivilegedBridgeCoordinator.Transport
             socket.connect(new InetSocketAddress(InetAddress.getByAddress(new byte[]{127, 0, 0, 1}), port), 1_500);
             int soTimeout = "hotspot_set".equals(op) ? 22_000
                     : "apn".equals(op) ? 22_000
+                    : "ussd".equals(op) ? 24_000
+                    : ("wifi_scan".equals(op) || "wifi_connect".equals(op)) ? 20_000
                     : "status".equals(op) ? 4_000
                     : 10_000;
             socket.setSoTimeout(soTimeout);

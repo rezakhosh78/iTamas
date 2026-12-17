@@ -285,10 +285,40 @@ struct AndroidHotspotCommandResult: Decodable, Sendable {
     let password: String?
 }
 
+struct AndroidWiFiNetwork: Codable, Equatable, Identifiable, Sendable {
+    var id: String { ssid }
+    let ssid: String
+    let rssi: Int
+    let level: Int
+    let secured: Bool
+    let security: String
+    let connected: Bool
+    let saved: Bool
+    let networkID: Int
+
+    enum CodingKeys: String, CodingKey {
+        case ssid, rssi, level, secured, security, connected, saved
+        case networkID = "network_id"
+    }
+}
+
+struct AndroidWiFiScanResult: Codable, Equatable, Sendable {
+    let enabled: Bool
+    let connectedSSID: String
+    let networks: [AndroidWiFiNetwork]
+
+    enum CodingKeys: String, CodingKey {
+        case enabled, networks
+        case connectedSSID = "connected_ssid"
+    }
+}
+
 struct AndroidAgentMetadata: Codable, Equatable, Sendable {
     var airplaneMode: Bool? = nil
     var hotspotEnabled: Bool? = nil
     var mobileDataEnabled: Bool? = nil
+    var wifiEnabled: Bool? = nil
+    var wifiSSID: String? = nil
     var radioSlots: [AndroidSIMSlot]? = nil
     var battery: AndroidBatteryReading? = nil
     let agentID: String
@@ -299,10 +329,13 @@ struct AndroidAgentMetadata: Codable, Equatable, Sendable {
     let simSlots: [AndroidSIMSlot]?
     init(agentID: String, deviceName: String, phoneNumber: String?, agentKind: String?,
          callGeneration: UInt64? = nil, simSlots: [AndroidSIMSlot]? = nil, battery: AndroidBatteryReading? = nil,
-         airplaneMode: Bool? = nil, hotspotEnabled: Bool? = nil, mobileDataEnabled: Bool? = nil, radioSlots: [AndroidSIMSlot]? = nil) {
+         airplaneMode: Bool? = nil, hotspotEnabled: Bool? = nil, mobileDataEnabled: Bool? = nil,
+         wifiEnabled: Bool? = nil, wifiSSID: String? = nil, radioSlots: [AndroidSIMSlot]? = nil) {
         self.airplaneMode = airplaneMode
         self.hotspotEnabled = hotspotEnabled
         self.mobileDataEnabled = mobileDataEnabled
+        self.wifiEnabled = wifiEnabled
+        self.wifiSSID = wifiSSID
         self.radioSlots = radioSlots
         self.agentID = agentID; self.deviceName = deviceName; self.phoneNumber = phoneNumber
         self.agentKind = agentKind; self.callGeneration = callGeneration; self.simSlots = simSlots
@@ -312,6 +345,8 @@ struct AndroidAgentMetadata: Codable, Equatable, Sendable {
         case airplaneMode = "airplane_mode"
         case hotspotEnabled = "hotspot_enabled"
         case mobileDataEnabled = "mobile_data_enabled"
+        case wifiEnabled = "wifi_enabled"
+        case wifiSSID = "wifi_ssid"
         case radioSlots = "radio_slots"
         case battery
         case agentID = "agent_id", deviceName = "device_name"
@@ -327,7 +362,7 @@ struct AndroidAgentMetadata: Codable, Equatable, Sendable {
                     phoneNumber: number?.isEmpty == false ? number : nil, agentKind: value.agentKind,
                     callGeneration: value.callGeneration, simSlots: value.simSlots ?? [], battery: value.battery,
                     airplaneMode: value.airplaneMode, hotspotEnabled: value.hotspotEnabled, mobileDataEnabled: value.mobileDataEnabled,
-                    radioSlots: value.radioSlots)
+                    wifiEnabled: value.wifiEnabled, wifiSSID: value.wifiSSID, radioSlots: value.radioSlots)
     }
 
     static func mergingMetrics(_ data: Data, expectedID: String, into previous: Self) throws -> Self {
@@ -345,6 +380,8 @@ struct AndroidAgentMetadata: Codable, Equatable, Sendable {
             airplaneMode: metrics.airplaneMode ?? previous.airplaneMode,
             hotspotEnabled: metrics.hotspotEnabled ?? previous.hotspotEnabled,
             mobileDataEnabled: metrics.mobileDataEnabled ?? previous.mobileDataEnabled,
+            wifiEnabled: metrics.wifiEnabled ?? previous.wifiEnabled,
+            wifiSSID: metrics.wifiSSID ?? previous.wifiSSID,
             radioSlots: metrics.radioSlots ?? previous.radioSlots)
     }
 
@@ -356,6 +393,8 @@ struct AndroidAgentMetadata: Codable, Equatable, Sendable {
             && airplaneMode == other.airplaneMode
             && hotspotEnabled == other.hotspotEnabled
             && mobileDataEnabled == other.mobileDataEnabled
+            && wifiEnabled == other.wifiEnabled
+            && wifiSSID == other.wifiSSID
             && battery?.percent == other.battery?.percent
             && battery?.charging == other.battery?.charging
             && simSlots == other.simSlots
@@ -371,6 +410,8 @@ private struct AndroidAgentMetrics: Decodable {
     let airplaneMode: Bool?
     let hotspotEnabled: Bool?
     let mobileDataEnabled: Bool?
+    let wifiEnabled: Bool?
+    let wifiSSID: String?
     let radioSlots: [AndroidSIMSlot]?
 
     enum CodingKeys: String, CodingKey {
@@ -381,6 +422,8 @@ private struct AndroidAgentMetrics: Decodable {
         case airplaneMode = "airplane_mode"
         case hotspotEnabled = "hotspot_enabled"
         case mobileDataEnabled = "mobile_data_enabled"
+        case wifiEnabled = "wifi_enabled"
+        case wifiSSID = "wifi_ssid"
         case radioSlots = "radio_slots"
     }
 }

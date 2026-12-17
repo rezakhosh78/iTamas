@@ -150,7 +150,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
     private final java.util.concurrent.atomic.AtomicInteger vobleMediaRecoverCount = new java.util.concurrent.atomic.AtomicInteger(0);
     private final java.util.concurrent.atomic.AtomicInteger remoteMediaRecoverCount = new java.util.concurrent.atomic.AtomicInteger(0);
     private final java.util.concurrent.ArrayBlockingQueue<byte[]> remoteUplinkQueue =
-            new java.util.concurrent.ArrayBlockingQueue<>(2);
+            new java.util.concurrent.ArrayBlockingQueue<>(4);
     private volatile SessionContext session;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private Runnable pendingBluetoothRestart;
@@ -296,6 +296,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                 },
                 1000, 2000, java.util.concurrent.TimeUnit.MILLISECONDS);
         START_GATE.created(this);
+        SimSlotJson.startDisplayListeners(this, this::triggerInstantMetricsPush);
         createNotificationChannel();
         Notification notification = new Notification.Builder(this, CHANNEL_ID)
                 .setSmallIcon(getResources().getIdentifier("itamas_notification", "drawable", getPackageName()))
@@ -545,6 +546,8 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                     || "network_set".equals(action) || "apn".equals(action) || "data_sim".equals(action)
                     || "hotspot_set".equals(action) || "mobile_data_set".equals(action)
                     || "hotspot_config_get".equals(action) || "hotspot_config_set".equals(action)
+                    || "wifi_set".equals(action) || "wifi_scan".equals(action)
+                    || "wifi_connect".equals(action) || "wifi_forget".equals(action)
                     || "record_seen".equals(action) || "local_mode_status".equals(action)
                     || "local_mode_set".equals(action) || "history_begin".equals(action)
                     || "history_chunk".equals(action) || "history_end".equals(action)
@@ -598,6 +601,8 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
             if ("airplane_set".equals(action) || "network_set".equals(action) || "apn".equals(action)
                     || "ussd".equals(action) || "hotspot_set".equals(action) || "mobile_data_set".equals(action)
                     || "hotspot_config_get".equals(action) || "hotspot_config_set".equals(action)
+                    || "wifi_set".equals(action) || "wifi_scan".equals(action)
+                    || "wifi_connect".equals(action) || "wifi_forget".equals(action)
                     || "data_sim".equals(action)) {
                 networkQueue.execute(() -> {
                     PowerManager.WakeLock wl = acquireShortWakeLock("iTamas:NetworkAction", 25_000L);
@@ -642,7 +647,8 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                                 } catch (Exception ignored) { }
                             }
                             if (finalReply.success() && !"apn".equals(action) && !"ussd".equals(action)
-                                    && !"hotspot_config_get".equals(action) && !"hotspot_config_set".equals(action)) {
+                                    && !"hotspot_config_get".equals(action) && !"hotspot_config_set".equals(action)
+                                    && !"wifi_scan".equals(action)) {
                                 triggerInstantMetricsPush();
                             }
                         });
@@ -706,6 +712,8 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                         .put("airplane_mode", airplaneMode())
                         .put("hotspot_enabled", hotspotState)
                         .put("mobile_data_enabled", com.itamas.ItamasBridgeManager.isMobileDataEnabled(this))
+                        .put("wifi_enabled", com.itamas.ItamasBridgeManager.isWifiEnabled(this))
+                        .put("wifi_ssid", com.itamas.ItamasBridgeManager.connectedWifiSsid(this))
                         .put("agent_id", AndroidAgentIdentity.agentID(this))
                         .put("device_name", AndroidAgentIdentity.deviceName(this))
                         .put("agent_kind", RuntimeMode.isStandalone(this) ? "standalone" : "avf")
@@ -726,6 +734,8 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                         .put("airplane_mode", airplaneMode())
                         .put("hotspot_enabled", hotspotState)
                         .put("mobile_data_enabled", com.itamas.ItamasBridgeManager.isMobileDataEnabled(this))
+                        .put("wifi_enabled", com.itamas.ItamasBridgeManager.isWifiEnabled(this))
+                        .put("wifi_ssid", com.itamas.ItamasBridgeManager.connectedWifiSsid(this))
                         .put("radio_slots", SimSlotJson.radioSlots(this)).toString());
             } else if ("start_media".equals(action) || "start_early_media".equals(action)) {
                 result = calls.executeOnce(request, true,
@@ -918,7 +928,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
         boolean bleReady = target != null && channel.isReady(target.deviceId);
         boolean relayReady = RemoteRelayClient.get(this).isPartnerOnline();
         if (!bleReady && !relayReady) return;
-        if (!CallRepository.firstId().isEmpty()) return;
+        if (!CallRepository.firstId().isEmpty() || media != null) return;
         PowerManager.WakeLock wl = acquireShortWakeLock("iTamas:MetricsPush", 2_500L);
         try {
             JSONObject battery = com.itamas.AndroidBatteryStatus.snapshot(this);
@@ -933,6 +943,8 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                     .put("airplane_mode", airplaneMode())
                     .put("hotspot_enabled", hotspotState)
                     .put("mobile_data_enabled", com.itamas.ItamasBridgeManager.isMobileDataEnabled(this))
+                    .put("wifi_enabled", com.itamas.ItamasBridgeManager.isWifiEnabled(this))
+                    .put("wifi_ssid", com.itamas.ItamasBridgeManager.connectedWifiSsid(this))
                     .put("radio_slots", SimSlotJson.radioSlots(this));
             String fingerprint = metricsFingerprint(metrics, battery);
             long now = android.os.SystemClock.elapsedRealtime();
@@ -962,6 +974,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
         sb.append(metrics.optBoolean("airplane_mode", false)).append('|');
         sb.append(metrics.opt("hotspot_enabled")).append('|');
         sb.append(metrics.optBoolean("mobile_data_enabled", false)).append('|');
+        sb.append(metrics.optBoolean("wifi_enabled", false)).append(':').append(metrics.optString("wifi_ssid", "")).append('|');
         if (battery != null) {
             sb.append(battery.optInt("percent", -1)).append(':').append(battery.optBoolean("charging", false));
         }
@@ -994,7 +1007,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
     private void triggerInstantMetricsPush() {
         if (destroyed) return;
         if (!instantMetricsPending.compareAndSet(false, true)) return;
-        mainHandler.postDelayed(debouncedMetricsPush, 100L);
+        mainHandler.postDelayed(debouncedMetricsPush, 350L);
     }
 
     private void registerInstantMetricsObservers() {
@@ -1094,8 +1107,22 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
         } else if ("ussd".equals(action)) {
             try {
                 int sub = body.optInt("subscription", -1);
-                String code = body.optString("value", "").trim();
+                String rawCode = body.optString("value", "").trim();
+                StringBuilder norm = new StringBuilder(rawCode.length());
+                for (int i = 0; i < rawCode.length(); i++) {
+                    char ch = rawCode.charAt(i);
+                    if (ch >= '\u06F0' && ch <= '\u06F9') norm.append((char) ('0' + (ch - '\u06F0')));
+                    else if (ch >= '\u0660' && ch <= '\u0669') norm.append((char) ('0' + (ch - '\u0660')));
+                    else norm.append(ch);
+                }
+                String code = norm.toString().trim();
                 if (code.isEmpty()) throw new IllegalArgumentException("Empty USSD code");
+                try {
+                    String shellReply = com.itamas.ItamasBridgeManager.sendUssd(this, sub, code);
+                    if (shellReply != null && !shellReply.trim().isEmpty()) {
+                        return VoBLECallController.Result.success(shellReply);
+                    }
+                } catch (Exception ignored) { }
                 android.telephony.TelephonyManager tm = getSystemService(android.telephony.TelephonyManager.class);
                 if (tm == null) throw new IllegalStateException("Telephony unavailable");
                 if (sub >= 0) tm = tm.createForSubscriptionId(sub);
@@ -1112,7 +1139,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                         latch.countDown();
                     }
                 }, new android.os.Handler(android.os.Looper.getMainLooper()));
-                boolean done = latch.await(15, java.util.concurrent.TimeUnit.SECONDS);
+                boolean done = latch.await(20, java.util.concurrent.TimeUnit.SECONDS);
                 if (!done) {
                     return VoBLECallController.Result.failure("ussd_timeout", "USSD request timed out");
                 } else if (errRef.get() != null) {
@@ -1154,6 +1181,36 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
             } catch (Exception unavailable) {
                 return VoBLECallController.Result.failure("hotspot_config_failed",
                         unavailable.getMessage() == null ? "Android hotspot settings could not be saved" : unavailable.getMessage());
+            }
+        } else if ("wifi_set".equals(action)) {
+            try {
+                com.itamas.ItamasBridgeManager.setWifiEnabled(this, body.getBoolean("enabled"));
+                return VoBLECallController.Result.success("ok");
+            } catch (Exception unavailable) {
+                return VoBLECallController.Result.failure("wifi_unavailable",
+                        unavailable.getMessage() == null ? "Android Wi-Fi could not be changed" : unavailable.getMessage());
+            }
+        } else if ("wifi_scan".equals(action)) {
+            try {
+                return VoBLECallController.Result.success(com.itamas.ItamasBridgeManager.wifiScan(this));
+            } catch (Exception unavailable) {
+                return VoBLECallController.Result.failure("wifi_scan_failed",
+                        unavailable.getMessage() == null ? "Android Wi-Fi scan failed" : unavailable.getMessage());
+            }
+        } else if ("wifi_connect".equals(action)) {
+            try {
+                return VoBLECallController.Result.success(com.itamas.ItamasBridgeManager.wifiConnect(this, body.getString("config")));
+            } catch (Exception unavailable) {
+                return VoBLECallController.Result.failure("wifi_connect_failed",
+                        unavailable.getMessage() == null ? "Android Wi-Fi connect failed" : unavailable.getMessage());
+            }
+        } else if ("wifi_forget".equals(action)) {
+            try {
+                com.itamas.ItamasBridgeManager.wifiForget(this, body.getInt("network_id"));
+                return VoBLECallController.Result.success("ok");
+            } catch (Exception unavailable) {
+                return VoBLECallController.Result.failure("wifi_forget_failed",
+                        unavailable.getMessage() == null ? "Android Wi-Fi forget failed" : unavailable.getMessage());
             }
         } else if ("data_sim".equals(action)) {
             try {
@@ -1295,6 +1352,8 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                         .put("airplane_mode", airplaneMode())
                         .put("hotspot_enabled", hotspotState)
                         .put("mobile_data_enabled", com.itamas.ItamasBridgeManager.isMobileDataEnabled(this))
+                        .put("wifi_enabled", com.itamas.ItamasBridgeManager.isWifiEnabled(this))
+                        .put("wifi_ssid", com.itamas.ItamasBridgeManager.connectedWifiSsid(this))
                         .put("agent_id", AndroidAgentIdentity.agentID(this))
                         .put("device_name", AndroidAgentIdentity.deviceName(this))
                         .put("agent_kind", RuntimeMode.isStandalone(this) ? "standalone" : "avf")
@@ -1317,9 +1376,11 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
             if ("airplane_set".equals(action) || "network_set".equals(action) || "apn".equals(action)
                     || "ussd".equals(action) || "hotspot_set".equals(action) || "mobile_data_set".equals(action)
                     || "hotspot_config_get".equals(action) || "hotspot_config_set".equals(action)
+                    || "wifi_set".equals(action) || "wifi_scan".equals(action)
+                    || "wifi_connect".equals(action) || "wifi_forget".equals(action)
                     || "data_sim".equals(action)) {
                 VoBLECallController.Result res = executeAsyncNetworkAction(action, body);
-                if (res.success() && !"apn".equals(action)) triggerInstantMetricsPush();
+                if (res.success() && !"apn".equals(action) && !"wifi_scan".equals(action)) triggerInstantMetricsPush();
                 return new JSONObject().put("ok", res.success()).put("code", res.code()).put("detail", res.detail());
             }
             if ("start_media".equals(action)) {
@@ -1874,6 +1935,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
         }
         stopRemoteRelayMedia();
         if (instance == this) instance = null;
+        SimSlotJson.stopDisplayListeners();
         START_GATE.destroyed(this);
         pendingPairingCode = "";
         diagnostics = VoBLEDiagnostics.idle(RuntimeMode.agentLabel(this));

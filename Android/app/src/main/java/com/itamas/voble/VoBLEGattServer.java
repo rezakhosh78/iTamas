@@ -65,7 +65,7 @@ public final class VoBLEGattServer implements AutoCloseable {
     private final Set<String> audioBatchPeers = new HashSet<>();
     private final Map<String, Integer> sentFragmentCounts = new HashMap<>();
     private final Map<String, Long> sendingStartedAtNanos = new HashMap<>();
-    private static final long IN_FLIGHT_STALL_TIMEOUT_NANOS = 120_000_000L;
+    private static final long IN_FLIGHT_STALL_TIMEOUT_NANOS = 300_000_000L;
     private final Map<String, AudioSendStats> audioSendStats = new HashMap<>();
     private static final class AudioSendStats {
         long attempts, accepted, queueFull, notSubscribed, previousFailure, sendRejected;
@@ -121,7 +121,7 @@ public final class VoBLEGattServer implements AutoCloseable {
     // Up to 80 ms of audio, including the in-flight packet. Keep the next
     // frame queued so onNotificationSent can feed the stack immediately rather
     // than waiting for the PCM producer's 5 ms retry (which can miss a BLE event).
-    private static final int MAX_QUEUED_AUDIO_FRAMES = 2;
+    private static final int MAX_QUEUED_AUDIO_FRAMES = 3;
     private record Outbound(BluetoothGattCharacteristic characteristic, byte[] value,
                             boolean confirm, boolean packetEnd) {}
 

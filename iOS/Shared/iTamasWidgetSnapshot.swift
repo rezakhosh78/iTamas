@@ -309,3 +309,39 @@ struct iTamasMobileDataControlStore: Sendable {
         } catch { return false }
     }
 }
+
+/// Shared Control Center state for Android Hotspot toggle (iOS 18+).
+struct iTamasHotspotControlState: Codable, Equatable, Sendable {
+    static let kind = "iTamasHotspotControl"
+    var enabled: Bool
+    var updatedAt: Date
+
+    static var defaultState: Self { .init(enabled: false, updatedAt: .distantPast) }
+}
+
+struct iTamasHotspotControlStore: Sendable {
+    let fileURL: URL?
+    init(fileURL: URL? = nil) {
+        if let fileURL { self.fileURL = fileURL; return }
+        guard let group = Bundle.main.object(forInfoDictionaryKey: "iTamasWidgetAppGroup") as? String,
+              group.hasPrefix("group."), !group.contains("$("),
+              let container = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group)
+        else { self.fileURL = nil; return }
+        self.fileURL = container.appendingPathComponent("hotspot-control-v1.json")
+    }
+    func load() -> iTamasHotspotControlState {
+        guard let fileURL, let data = try? Data(contentsOf: fileURL), data.count < 8_192,
+              let state = try? JSONDecoder().decode(iTamasHotspotControlState.self, from: data)
+        else { return .defaultState }
+        return state
+    }
+    @discardableResult
+    func save(_ state: iTamasHotspotControlState) -> Bool {
+        guard let fileURL else { return false }
+        do {
+            let data = try JSONEncoder().encode(state)
+            try data.write(to: fileURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            return true
+        } catch { return false }
+    }
+}

@@ -739,7 +739,7 @@ final class AudioSessionController: ObservableObject {
             options: [.allowBluetoothHFP]
         )
         try session.setPreferredSampleRate(48_000)
-        try session.setPreferredIOBufferDuration(0.01)
+        try session.setPreferredIOBufferDuration(0.02)
     }
 
     private func handleTransportEvent(_ event: NetworkPCMTransport.Event) {
@@ -1468,8 +1468,7 @@ final class VoicePCMEncoder: @unchecked Sendable {
     }
 }
 
-/// Crisp speech-band conditioner: 100 Hz HPF removes rumble/DC, 3.75 kHz LPF prevents 8 kHz aliasing
-/// while preserving consonant intelligibility, and tanh soft-limiting prevents harsh clipping.
+/// Two-stage low pass avoids downsampling mixing, high pass removes DC and desktop low frequency vibration.
 private struct VoiceCaptureConditioner {
     private var sampleRate = 0.0
     private var previousInput: Float = 0
@@ -1481,16 +1480,16 @@ private struct VoiceCaptureConditioner {
         guard sampleRate > 0, !samples.isEmpty else { return [] }
         if self.sampleRate != sampleRate { reset(sampleRate: sampleRate) }
         let timeStep = 1 / sampleRate
-        let highPassRC = 1 / (2 * Double.pi * 100)
+        let highPassRC = 1 / (2 * Double.pi * 80)
         let highPassAlpha = Float(highPassRC / (highPassRC + timeStep))
-        let lowPassCutoff = min(3_750, sampleRate * 0.46)
+        let lowPassCutoff = min(3_400, sampleRate * 0.45)
         let lowPassAlpha = Float(1 - exp(-2 * Double.pi * lowPassCutoff / sampleRate))
         return samples.map { sample in
             highPassOutput = highPassAlpha * (highPassOutput + sample - previousInput)
             previousInput = sample
             lowPassStage1 += lowPassAlpha * (highPassOutput - lowPassStage1)
             lowPassStage2 += lowPassAlpha * (lowPassStage1 - lowPassStage2)
-            return tanhf(lowPassStage2 * 1.08)
+            return max(-1, min(1, lowPassStage2))
         }
     }
 
@@ -1500,50 +1499,6 @@ private struct VoiceCaptureConditioner {
         highPassOutput = 0
         lowPassStage1 = 0
         lowPassStage2 = 0
-    }
-}
-
-/// Zero-latency 8 kHz downlink speech enhancer: removes DC/hum (90 Hz HPF), softens G.711 mu-law
-/// quantization harshness, applies gentle adaptive speech leveling, and soft-limits peaks.
-final class VoicePlaybackConditioner {
-    private var prevIn: Float = 0
-    private var hpOut: Float = 0
-    private var lpOut: Float = 0
-    private var envelope: Float = 0.08
-
-    // Precomputed coefficients for 8 kHz mono telephony audio
-    private let hpAlpha: Float = 0.934
-    private let lpAlpha: Float = 0.86
-
-    func reset() {
-        prevIn = 0
-        hpOut = 0
-        lpOut = 0
-        envelope = 0.08
-    }
-
-    func processInPlace(_ samples: UnsafeMutablePointer<Float>, count: Int) {
-        guard count > 0 else { return }
-        var peak: Float = 0
-        for i in 0..<count {
-            let x = samples[i]
-            hpOut = hpAlpha * (hpOut + x - prevIn)
-            prevIn = x
-            lpOut += lpAlpha * (hpOut - lpOut)
-            samples[i] = lpOut
-            let a = abs(lpOut)
-            if a > peak { peak = a }
-        }
-        // Smooth adaptive gain: gently lifts quiet callers (up to 1.65x) without pumping noise floor.
-        if peak > 0.015 {
-            envelope = envelope * 0.88 + peak * 0.12
-        } else {
-            envelope = envelope * 0.98 + 0.08 * 0.02
-        }
-        let targetGain = min(1.65, max(0.85, 0.38 / max(envelope, 0.12)))
-        for i in 0..<count {
-            samples[i] = tanhf(samples[i] * targetGain)
-        }
     }
 }
 

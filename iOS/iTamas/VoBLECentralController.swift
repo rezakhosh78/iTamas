@@ -337,6 +337,8 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
     private var writeBatches: [WriteBatch] = []
     private var messageID: UInt16 = 0
     private var sessionID = Data()
+    private var generationSyncedSessionID = Data()
+    private var syncedCallGenerationFloor: UInt64 = 0
     private var activePeer: VoBLEStoredPeer?
     let commandMailbox = VoBLECommandMailbox()
     private var connectionTimeoutTask: Task<Void, Never>?
@@ -489,6 +491,10 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
                 }
             } else {
                 let decoded = try AndroidAgentMetadata.decode(payload, expectedID: identity)
+                if let gen = decoded.callGeneration, gen < UInt64(Int.max) {
+                    generationSyncedSessionID = session
+                    syncedCallGenerationFloor = max(syncedCallGenerationFloor, gen)
+                }
                 Self.saveCachedDeviceInformation(decoded)
                 if decoded != deviceInformation { deviceInformation = decoded }
             }
@@ -516,6 +522,12 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
     func synchronizeCallGeneration() async throws -> UInt64 {
         guard state == .ready, let identity = authenticatedIdentity else { throw VoBLECentralError.notReady }
         let session = sessionID
+        // Fast path: if we already synced callGeneration during this exact authenticated BLE session,
+        // avoid blocking outgoing dial on a full multi-packet `device_info` BLE round-trip!
+        if !session.isEmpty, generationSyncedSessionID == session,
+           deviceInformation?.agentID == identity {
+            return syncedCallGenerationFloor
+        }
         let response = try await send(command: "device_info", callID: "", generation: 0,
                                       fields: ["number": ""], timeout: .seconds(5))
         guard state == .ready, authenticatedIdentity == identity, sessionID == session else {
@@ -529,6 +541,8 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
         // using another device's cached metadata or changing any credentials.
         let floor = metadata.callGeneration ?? 0
         guard floor < UInt64(Int.max) else { throw VoBLECentralError.invalidResponse }
+        generationSyncedSessionID = session
+        syncedCallGenerationFloor = max(syncedCallGenerationFloor, floor)
         return floor
     }
 
@@ -661,8 +675,14 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
         await AgentVerboseTraceRecorder.shared.recordEvent(source: "ios", category: "network", phase: "request",
             title: "Android network command", fields: safeFields)
         do {
+            let timeoutSec: Int = switch command {
+            case "hotspot_set": 30
+            case "apn", "ussd": 28
+            case "wifi_scan", "wifi_connect": 25
+            default: 15
+            }
             let reply = try await send(command: command, callID: "", generation: 0, fields: fields,
-                timeout: .seconds(command == "hotspot_set" ? 30 : (command == "apn" ? 28 : 15)))
+                timeout: .seconds(timeoutSec))
             guard reply.success else {
                 let bridgeState = reply.detail.contains("Direct ADB bridge disconnected") ? "adb_disconnected"
                     : reply.detail.contains("SecurityException") ? "permission_denied" : "android_rejected"
@@ -1264,7 +1284,7 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
         guard !Task.isCancelled, connectionRevision == revision, enabled else { return }
         activePeer = peer; authenticatedIdentity = peer.identity
         recoverableIdentity = peer.identity
-        sessionID = try randomData(count: 16); replayWindow = VoBLEReplayWindow()
+        sessionID = try randomData(count: 16); generationSyncedSessionID = Data(); replayWindow = VoBLEReplayWindow()
         UserDefaults.standard.removeObject(forKey: peripheralPreferenceKey)
         PairedAndroidDeviceStore.rememberPeripheral(peripheral.identifier.uuidString, for: peer.identity)
         explicitPairingPeripheral = nil

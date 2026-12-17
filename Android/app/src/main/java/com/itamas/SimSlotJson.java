@@ -16,6 +16,83 @@ public final class SimSlotJson {
             new java.util.concurrent.ConcurrentHashMap<>();
     private static final java.util.concurrent.ConcurrentHashMap<Integer, Long> PREFERRED_MODES_AT =
             new java.util.concurrent.ConcurrentHashMap<>();
+    private static final java.util.concurrent.ConcurrentHashMap<Integer, String> LIVE_DISPLAY_MODES =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    private static final java.util.Map<Integer, Object> REGISTERED_CALLBACKS = new java.util.HashMap<>();
+    private static android.telephony.TelephonyManager registeredTelephonyRoot;
+
+    public static synchronized void startDisplayListeners(Context context, Runnable onChange) {
+        stopDisplayListeners();
+        if (context == null || android.os.Build.VERSION.SDK_INT < 31) return;
+        try {
+            android.telephony.SubscriptionManager sm = context.getSystemService(android.telephony.SubscriptionManager.class);
+            android.telephony.TelephonyManager tm = context.getSystemService(android.telephony.TelephonyManager.class);
+            if (sm == null || tm == null) return;
+            java.util.List<android.telephony.SubscriptionInfo> active = sm.getActiveSubscriptionInfoList();
+            if (active == null) return;
+            registeredTelephonyRoot = tm;
+            java.util.concurrent.Executor exec = context.getMainExecutor();
+            for (android.telephony.SubscriptionInfo info : active) {
+                final int sub = info.getSubscriptionId();
+                if (sub < 0) continue;
+                android.telephony.TelephonyManager scoped = tm.createForSubscriptionId(sub);
+                android.telephony.TelephonyCallback cb = new DisplayInfoCallback(sub, onChange);
+                try {
+                    scoped.registerTelephonyCallback(exec, cb);
+                    REGISTERED_CALLBACKS.put(sub, cb);
+                } catch (Throwable ignored) { }
+            }
+        } catch (Throwable ignored) { }
+    }
+
+    public static synchronized void stopDisplayListeners() {
+        if (android.os.Build.VERSION.SDK_INT >= 31 && registeredTelephonyRoot != null) {
+            for (java.util.Map.Entry<Integer, Object> entry : REGISTERED_CALLBACKS.entrySet()) {
+                try {
+                    registeredTelephonyRoot.createForSubscriptionId(entry.getKey())
+                            .unregisterTelephonyCallback((android.telephony.TelephonyCallback) entry.getValue());
+                } catch (Throwable ignored) { }
+            }
+        }
+        REGISTERED_CALLBACKS.clear();
+        registeredTelephonyRoot = null;
+    }
+
+    @androidx.annotation.RequiresApi(31)
+    private static final class DisplayInfoCallback extends android.telephony.TelephonyCallback
+            implements android.telephony.TelephonyCallback.DisplayInfoListener {
+        private final int subscription;
+        private final Runnable onChange;
+        DisplayInfoCallback(int subscription, Runnable onChange) {
+            this.subscription = subscription;
+            this.onChange = onChange;
+        }
+        @Override
+        public void onDisplayInfoChanged(android.telephony.TelephonyDisplayInfo info) {
+            String label = labelForDisplayInfo(info);
+            String prev = LIVE_DISPLAY_MODES.get(subscription);
+            if (label != null && !label.isEmpty()) {
+                LIVE_DISPLAY_MODES.put(subscription, label);
+            } else {
+                LIVE_DISPLAY_MODES.remove(subscription);
+            }
+            if (!java.util.Objects.equals(prev, label) && onChange != null) {
+                try { onChange.run(); } catch (Throwable ignored) { }
+            }
+        }
+    }
+
+    @androidx.annotation.RequiresApi(30)
+    private static String labelForDisplayInfo(android.telephony.TelephonyDisplayInfo info) {
+        if (info == null) return "";
+        int override = info.getOverrideNetworkType();
+        if (override == android.telephony.TelephonyDisplayInfo.OVERRIDE_NETWORK_TYPE_NR_ADVANCED) return "5G+";
+        if (override == android.telephony.TelephonyDisplayInfo.OVERRIDE_NETWORK_TYPE_NR_NSA
+                || override == 4 /* OVERRIDE_NETWORK_TYPE_NR_NSA_MMWAVE */) return "5G";
+        if (override == android.telephony.TelephonyDisplayInfo.OVERRIDE_NETWORK_TYPE_LTE_ADVANCED_PRO
+                || override == android.telephony.TelephonyDisplayInfo.OVERRIDE_NETWORK_TYPE_LTE_CA) return "LTE+";
+        return normalizeTech(info.getNetworkType());
+    }
 
     public static void recordPreferredMode(int subscription, String mode) {
         if (subscription < 0 || mode == null) return;
@@ -96,7 +173,12 @@ public final class SimSlotJson {
         try {
             android.telephony.TelephonyManager manager = context.getSystemService(android.telephony.TelephonyManager.class);
             android.telephony.TelephonyManager scoped = manager.createForSubscriptionId(subscription);
-            // 1. Check live 5G NSA/SA via ServiceState on Android 11+
+            // 0. Exact live Android status-bar DisplayInfo (5G+, 5G, LTE+, LTE, 3G, 2G)
+            String displayLive = LIVE_DISPLAY_MODES.get(subscription);
+            if (displayLive != null && !displayLive.isEmpty()) {
+                return displayLive;
+            }
+            // 1. Check live 5G NSA/SA and LTE+ via ServiceState on Android 11+
             String live = "";
             if (android.os.Build.VERSION.SDK_INT >= 30) {
                 try {
@@ -105,13 +187,18 @@ public final class SimSlotJson {
                         for (android.telephony.NetworkRegistrationInfo nri : ss.getNetworkRegistrationInfoList()) {
                             if (nri == null) continue;
                             String s = nri.toString();
-                            if (s.contains("nrState=CONNECTED")) {
+                            if (s.contains("nrState=CONNECTED") || s.contains("nrState=NOT_RESTRICTED")) {
                                 live = "5G";
                                 break;
                             }
-                            if (live.isEmpty() && nri.isRegistered()) {
+                            if (nri.isRegistered()) {
                                 String t = normalizeTech(nri.getAccessNetworkTechnology());
-                                if (!t.isEmpty()) live = t;
+                                if ("5G".equals(t)) { live = "5G"; break; }
+                                if ("LTE".equals(t) && s.contains("isUsingCarrierAggregation=true")) {
+                                    live = "LTE+";
+                                } else if (live.isEmpty() && !t.isEmpty()) {
+                                    live = t;
+                                }
                             }
                         }
                     }

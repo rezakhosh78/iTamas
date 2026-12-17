@@ -346,6 +346,7 @@ final class AppModel: ObservableObject {
     private var historyTransferTask: Task<Void, Never>?
     @Published var numberInput = ""
     @Published var ussdResponseMessage: String?
+    @Published var ussdBusy = false
     @Published var isOnline = false
     @Published private(set) var isReconnecting = false
     @Published var connectionMessage: String?
@@ -2471,6 +2472,9 @@ final class AppModel: ObservableObject {
         if voble.state == .ready { Task { await voble.refreshDeviceInformation() } }
         remoteRelay.startIfEnabled()
         if remoteRelay.isReadyForCommands { Task { await remoteRelay.refreshDeviceInformation() } }
+        if #available(iOS 18.0, *) {
+            ControlCenter.shared.reloadAllControls()
+        }
         let discoveryWasAlreadyStarted = initialPermissionCoordinator.didStartDiscovery
         let callWasActive = callLifecycleSnapshot.state.representsCall
             || IPhoneCloudCallSession.shared.hasActiveCall
@@ -3457,17 +3461,45 @@ final class AppModel: ObservableObject {
         return local + " · " + detail
     }
 
-    func sendUSSDCode(_ code: String) async {
+    private static func normalizeUSSDCode(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        var out = ""
+        out.reserveCapacity(trimmed.count)
+        for scalar in trimmed.unicodeScalars {
+            if scalar.value >= 0x06F0 && scalar.value <= 0x06F9 {
+                out.append(Character(UnicodeScalar(0x30 + (scalar.value - 0x06F0))!))
+            } else if scalar.value >= 0x0660 && scalar.value <= 0x0669 {
+                out.append(Character(UnicodeScalar(0x30 + (scalar.value - 0x0660))!))
+            } else {
+                out.append(Character(scalar))
+            }
+        }
+        return out
+    }
+
+    func sendUSSDCode(_ rawCode: String) async {
+        guard !ussdBusy else { return }
+        let code = Self.normalizeUSSDCode(rawCode)
         guard let agent = currentAndroidAgent else {
-            ussdResponseMessage = dashboardText("Connect the Android phone via Bluetooth", "گوشی اندروید را از طریق بلوتوث متصل کنید")
+            ussdResponseMessage = dashboardText("Connect the Android phone via Bluetooth or Remote Server",
+                                                "گوشی اندروید را از طریق بلوتوث یا سرور ریموت متصل کنید")
             return
         }
-        let slots = radioSlots(for: agent.id)
+        let rSlots = radioSlots(for: agent.id)
+        let sSlots = simSlots(for: agent.id)
         let selectedID = selectedSIMSlotID(for: agent.id)
-        guard let slot = slots.first(where: { $0.id == selectedID }) ?? slots.first else {
+        let selectedCallSIM = sSlots.first(where: { $0.id == selectedID })
+        let slot: AndroidSIMSlot? = rSlots.first(where: { r in
+            if let sub = selectedCallSIM?.subID, r.subID == sub { return true }
+            if let idx = selectedCallSIM?.slotIndex, r.slotIndex == idx { return true }
+            return r.id == selectedID
+        }) ?? selectedCallSIM ?? rSlots.first ?? sSlots.first
+        guard let slot else {
             ussdResponseMessage = dashboardText("No active SIM found on Android", "سیم‌کارت فعالی روی اندروید یافت نشد")
             return
         }
+        ussdBusy = true
+        defer { ussdBusy = false }
         do {
             let reply = try await androidNetworkCommand("ussd", slot: slot, value: code)
             ussdResponseMessage = reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -3480,7 +3512,7 @@ final class AppModel: ObservableObject {
 
     func dial(explicitNumber: String? = nil) async {
         let rawInput = explicitNumber ?? numberInput
-        let rawTrimmed = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawTrimmed = Self.normalizeUSSDCode(rawInput)
         if (rawTrimmed.hasPrefix("*") || rawTrimmed.hasPrefix("#")),
            rawTrimmed.hasSuffix("#"), rawTrimmed.count >= 3 {
             await sendUSSDCode(rawTrimmed)
@@ -5368,7 +5400,12 @@ extension AppModel: CallKitActionHandling {
             let selectedMode = ConnectionModePreference.selected()
             let runtimePolicy = ConnectionModeRuntimePolicy(mode: selectedMode)
             if selectedMode != .cloud {
-                if runtimePolicy.startsVoWLAN { await refreshLocalDeviceDirectory() }
+                let hasReadyBLE = vobleHub.sessions.values.contains { $0.central.state == .ready }
+                let shouldProbeWLAN = runtimePolicy.startsVoWLAN
+                    && (!hasReadyBLE || selectedMode == .vowlan || !vowlan.discoveredAgents.isEmpty)
+                if shouldProbeWLAN && !vowlan.discoveredAgents.isEmpty {
+                    await refreshLocalDeviceDirectory()
+                }
                 // Only verified local peers count. A stale peer whose poll failed
                 // remains in LocalDeviceDirectory.agentIDs but is not dialable and
                 // must not force a false "multiple devices" refusal.
@@ -5378,7 +5415,10 @@ extension AppModel: CallKitActionHandling {
                 if boundAtStart == nil, known.count > 1 { throw DeviceCallRoutingError.noSelection }
                 let target = boundAtStart ?? (known.count == 1 ? known.first : nil)
                 if let target {
-                    if runtimePolicy.startsVoWLAN, let endpoint = localDevices.routes(for: target)?.vowlan {
+                    let targetBLEReady = vobleHub.bundle(for: target) != nil
+                    if runtimePolicy.startsVoWLAN,
+                       (!targetBLEReady || selectedMode == .vowlan),
+                       let endpoint = localDevices.routes(for: target)?.vowlan {
                         try? await localDevices.verify(agentID: target, endpoint: endpoint)
                     }
                     guard outgoingAttemptID == attempt, !Task.isCancelled else { throw CancellationError() }
@@ -6379,6 +6419,109 @@ extension AppModel {
                       userInfo: [NSLocalizedDescriptionKey: L10n.t("Connect via Bluetooth")])
     }
 
+    func androidWifiEnabled(for agentID: String) -> Bool? {
+        vobleHub.session(for: agentID)?.deviceInformation?.wifiEnabled
+            ?? (remoteRelay.deviceInformation?.agentID == agentID ? remoteRelay.deviceInformation?.wifiEnabled : nil)
+    }
+
+    func androidWifiSSID(for agentID: String) -> String? {
+        let raw = vobleHub.session(for: agentID)?.deviceInformation?.wifiSSID
+            ?? (remoteRelay.deviceInformation?.agentID == agentID ? remoteRelay.deviceInformation?.wifiSSID : nil)
+        let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    func changeAndroidWifi(_ enabled: Bool, agentID: String) async -> Bool {
+        if let central = vobleHub.session(for: agentID),
+           central.state == .ready, central.authenticatedIdentity == agentID {
+            do {
+                let result = try await central.androidNetworkCommand("wifi_set", fields: ["enabled": enabled])
+                guard result == "ok" else { return false }
+                await central.refreshDeviceInformation(preserveCachedUntilResponse: true)
+                objectWillChange.send()
+                return true
+            } catch {
+                errorMessage = error.localizedDescription
+                return false
+            }
+        }
+        if remoteRelay.isReadyForCommands {
+            do {
+                let reply = try await remoteRelay.sendCommand("wifi_set", body: ["enabled": enabled], timeout: 15)
+                guard reply.ok else { errorMessage = reply.detail; return false }
+                await remoteRelay.refreshDeviceInformation()
+                objectWillChange.send()
+                return true
+            } catch {
+                errorMessage = error.localizedDescription
+                return false
+            }
+        }
+        errorMessage = L10n.t("Connect via Bluetooth")
+        return false
+    }
+
+    func scanAndroidWifi(agentID: String) async throws -> AndroidWiFiScanResult {
+        if let central = vobleHub.session(for: agentID),
+           central.state == .ready, central.authenticatedIdentity == agentID {
+            let reply = try await central.androidNetworkCommand("wifi_scan", fields: [:])
+            return try JSONDecoder().decode(AndroidWiFiScanResult.self, from: Data(reply.utf8))
+        }
+        if remoteRelay.isReadyForCommands {
+            let reply = try await remoteRelay.sendCommand("wifi_scan", body: [:], timeout: 22)
+            guard reply.ok else { throw RemoteRelayError.serverError(reply.detail) }
+            return try JSONDecoder().decode(AndroidWiFiScanResult.self, from: Data(reply.detail.utf8))
+        }
+        throw NSError(domain: "AndroidNetwork", code: 1,
+                      userInfo: [NSLocalizedDescriptionKey: L10n.t("Connect via Bluetooth")])
+    }
+
+    func connectAndroidWifi(ssid: String, password: String, security: String, networkID: Int, agentID: String) async throws -> String {
+        let cfgObj: [String: Any] = [
+            "ssid": ssid,
+            "password": password,
+            "security": security,
+            "network_id": networkID
+        ]
+        let cfgData = try JSONSerialization.data(withJSONObject: cfgObj)
+        let cfgStr = String(data: cfgData, encoding: .utf8) ?? "{}"
+        if let central = vobleHub.session(for: agentID),
+           central.state == .ready, central.authenticatedIdentity == agentID {
+            let reply = try await central.androidNetworkCommand("wifi_connect", fields: ["config": cfgStr])
+            await central.refreshDeviceInformation(preserveCachedUntilResponse: true)
+            objectWillChange.send()
+            return reply
+        }
+        if remoteRelay.isReadyForCommands {
+            let reply = try await remoteRelay.sendCommand("wifi_connect", body: ["config": cfgStr], timeout: 25)
+            guard reply.ok else { throw RemoteRelayError.serverError(reply.detail) }
+            await remoteRelay.refreshDeviceInformation()
+            objectWillChange.send()
+            return reply.detail
+        }
+        throw NSError(domain: "AndroidNetwork", code: 1,
+                      userInfo: [NSLocalizedDescriptionKey: L10n.t("Connect via Bluetooth")])
+    }
+
+    func forgetAndroidWifi(networkID: Int, agentID: String) async throws {
+        if let central = vobleHub.session(for: agentID),
+           central.state == .ready, central.authenticatedIdentity == agentID {
+            _ = try await central.androidNetworkCommand("wifi_forget", fields: ["network_id": networkID])
+            await central.refreshDeviceInformation(preserveCachedUntilResponse: true)
+            objectWillChange.send()
+            return
+        }
+        if remoteRelay.isReadyForCommands {
+            let reply = try await remoteRelay.sendCommand("wifi_forget", body: ["network_id": networkID], timeout: 15)
+            guard reply.ok else { throw RemoteRelayError.serverError(reply.detail) }
+            await remoteRelay.refreshDeviceInformation()
+            objectWillChange.send()
+            return
+        }
+        throw NSError(domain: "AndroidNetwork", code: 1,
+                      userInfo: [NSLocalizedDescriptionKey: L10n.t("Connect via Bluetooth")])
+    }
+
     func androidMobileDataEnabled(for agentID: String) -> Bool? {
         vobleHub.session(for: agentID)?.deviceInformation?.mobileDataEnabled
             ?? (remoteRelay.deviceInformation?.agentID == agentID ? remoteRelay.deviceInformation?.mobileDataEnabled : nil)
@@ -6461,10 +6604,14 @@ extension AppModel {
 
             if useBLE, let central {
                 await central.refreshDeviceInformation(preserveCachedUntilResponse: true)
-                return central.deviceInformation?.hotspotEnabled == enabled || confirmedState == enabled
+                let ok = central.deviceInformation?.hotspotEnabled == enabled || confirmedState == enabled
+                if ok { syncHotspotControlCenterState(explicit: enabled) }
+                return ok
             } else {
                 await remoteRelay.refreshDeviceInformation()
-                return remoteRelay.deviceInformation?.hotspotEnabled == enabled || confirmedState == enabled
+                let ok = remoteRelay.deviceInformation?.hotspotEnabled == enabled || confirmedState == enabled
+                if ok { syncHotspotControlCenterState(explicit: enabled) }
+                return ok
             }
         } catch {
             errorMessage = error.localizedDescription
@@ -6735,6 +6882,20 @@ extension AppModel {
         WidgetCenter.shared.reloadTimelines(ofKind: iTamasWidgetSnapshot.kind)
         syncAirplaneControlCenterState()
         syncMobileDataControlCenterState()
+        syncHotspotControlCenterState()
+    }
+
+    private func syncHotspotControlCenterState(explicit: Bool? = nil) {
+        let agentID = currentAndroidAgent?.id ?? boundAgentID ?? pairedAndroidAgents.first?.id
+        guard let current = explicit ?? agentID.flatMap({ androidHotspotEnabled(for: $0) }) else { return }
+        let store = iTamasHotspotControlStore()
+        let prev = store.load()
+        if prev.enabled != current || prev.updatedAt == .distantPast {
+            store.save(iTamasHotspotControlState(enabled: current, updatedAt: Date()))
+            if #available(iOS 18.0, *) {
+                ControlCenter.shared.reloadControls(ofKind: iTamasHotspotControlState.kind)
+            }
+        }
     }
 
     private func syncMobileDataControlCenterState(explicitEnabled: Bool? = nil, explicitSubID: Int? = nil) {
@@ -6934,6 +7095,27 @@ extension AppModel {
             publishWidgetSnapshot()
             await refreshLiveActivityIdle()
             return true
+        case "hotspot":
+            let desired = (target == "on" || target == "true" || target == "1")
+            if !canChangeAndroidAirplaneMode {
+                for _ in 0..<20 {
+                    guard !Task.isCancelled else { return false }
+                    try? await Task.sleep(for: .milliseconds(200))
+                    if canChangeAndroidAirplaneMode { break }
+                }
+            }
+            guard let agentID = currentAndroidAgent?.id ?? boundAgentID ?? pairedAndroidAgents.first?.id,
+                  canChangeAndroidHotspot(for: agentID) else {
+                syncHotspotControlCenterState()
+                return false
+            }
+            let ok = await changeAndroidHotspot(desired, agentID: agentID)
+            syncHotspotControlCenterState(explicit: ok ? desired : androidHotspotEnabled(for: agentID))
+            if ok {
+                publishWidgetSnapshot()
+                await refreshLiveActivityIdle()
+            }
+            return ok
         default: return false
         }
         publishWidgetSnapshot()

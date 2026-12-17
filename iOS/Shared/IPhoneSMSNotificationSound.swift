@@ -3,8 +3,31 @@ import UserNotifications
 
 enum IPhoneSMSNotificationSound {
     static let preferenceKey = "itamas.sms-notification-sound"
+    static let modePreferenceKey = "itamas.sms-notification-mode"
     static let defaultValue = "itamas"
     static let includedTone = "iTamasTextTone.caf"
+
+    enum AlertMode: String, CaseIterable, Identifiable {
+        case ringAndVibrate = "ring_vibrate"
+        case vibrateOnly = "vibrate"
+        case silent = "silent"
+
+        var id: String { rawValue }
+        var englishTitle: String {
+            switch self {
+            case .ringAndVibrate: return "Ring + Vibrate"
+            case .vibrateOnly: return "Vibrate"
+            case .silent: return "Silent"
+            }
+        }
+        var persianTitle: String {
+            switch self {
+            case .ringAndVibrate: return "زنگ + ویبره"
+            case .vibrateOnly: return "ویبره"
+            case .silent: return "سایلنت"
+            }
+        }
+    }
 
     struct Option: Identifiable, Equatable {
         let id: String
@@ -39,8 +62,30 @@ enum IPhoneSMSNotificationSound {
         sharedDefaults?.string(forKey: preferenceKey) ?? defaultValue
     }
 
+    static var selectedMode: AlertMode {
+        if let raw = sharedDefaults?.string(forKey: modePreferenceKey),
+           let mode = AlertMode(rawValue: raw) {
+            return mode
+        }
+        if selectedValue == "off" { return .silent }
+        return .ringAndVibrate
+    }
+
+    static var shouldVibrate: Bool {
+        switch selectedMode {
+        case .ringAndVibrate, .vibrateOnly: return true
+        case .silent: return false
+        }
+    }
+
     static var selectedSound: UNNotificationSound? {
-        sound(for: selectedValue)
+        switch selectedMode {
+        case .silent, .vibrateOnly:
+            return nil
+        case .ringAndVibrate:
+            let val = selectedValue
+            return sound(for: val == "off" ? defaultValue : val)
+        }
     }
 
     static func option(for value: String) -> Option {

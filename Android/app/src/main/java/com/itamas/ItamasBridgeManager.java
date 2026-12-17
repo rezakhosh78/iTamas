@@ -743,6 +743,67 @@ public final class ItamasBridgeManager {
         return manager.awaitDirectControlBridge().setHotspotConfig(configJson);
     }
 
+    public static boolean isWifiEnabled(Context context) {
+        try {
+            Context appCtx = context != null ? context.getApplicationContext()
+                    : (instance != null ? instance.app : null);
+            if (appCtx != null) {
+                android.net.wifi.WifiManager wm = appCtx.getSystemService(android.net.wifi.WifiManager.class);
+                if (wm != null) return wm.isWifiEnabled();
+            }
+        } catch (Exception ignored) { }
+        return false;
+    }
+
+    public static String connectedWifiSsid(Context context) {
+        try {
+            Context appCtx = context != null ? context.getApplicationContext()
+                    : (instance != null ? instance.app : null);
+            if (appCtx != null) {
+                android.net.wifi.WifiManager wm = appCtx.getSystemService(android.net.wifi.WifiManager.class);
+                if (wm != null && wm.isWifiEnabled()) {
+                    @SuppressWarnings("deprecation")
+                    android.net.wifi.WifiInfo info = wm.getConnectionInfo();
+                    if (info != null && info.getSSID() != null) {
+                        String raw = info.getSSID().trim();
+                        if (raw.startsWith("\"") && raw.endsWith("\"") && raw.length() >= 2) {
+                            raw = raw.substring(1, raw.length() - 1);
+                        }
+                        if (!raw.isEmpty() && !"<unknown ssid>".equalsIgnoreCase(raw)) return raw;
+                    }
+                }
+            }
+        } catch (Exception ignored) { }
+        return "";
+    }
+
+    public static void setWifiEnabled(Context context, boolean enabled) throws Exception {
+        ItamasBridgeManager manager = requireManager(context);
+        if ("ok".equals(manager.awaitDirectControlBridge().setWifiEnabled(enabled))) return;
+        throw new IllegalStateException("Android Wi-Fi command failed");
+    }
+
+    public static String wifiScan(Context context) throws Exception {
+        ItamasBridgeManager manager = requireManager(context);
+        return manager.awaitDirectControlBridge().wifiScan();
+    }
+
+    public static String wifiConnect(Context context, String configJson) throws Exception {
+        ItamasBridgeManager manager = requireManager(context);
+        return manager.awaitDirectControlBridge().wifiConnect(configJson);
+    }
+
+    public static void wifiForget(Context context, int networkId) throws Exception {
+        ItamasBridgeManager manager = requireManager(context);
+        if ("ok".equals(manager.awaitDirectControlBridge().wifiForget(networkId))) return;
+        throw new IllegalStateException("Android Wi-Fi forget failed");
+    }
+
+    public static String sendUssd(Context context, int subscription, String code) throws Exception {
+        ItamasBridgeManager manager = requireManager(context);
+        return manager.awaitDirectControlBridge().sendUssd(subscription, code);
+    }
+
     public static String setHotspot(boolean enabled) throws Exception {
         return setHotspot(null, enabled);
     }

@@ -25,7 +25,7 @@ public final class RemoteRelayBridge {
     private static volatile long pendingRemoteDialAtMs = 0L;
     private static volatile boolean mediaRunning;
     private static volatile ExecutorService mediaPumps;
-    private static final ArrayBlockingQueue<byte[]> UPLINK_QUEUE = new ArrayBlockingQueue<>(2);
+    private static final ArrayBlockingQueue<byte[]> UPLINK_QUEUE = new ArrayBlockingQueue<>(4);
     private static final java.util.concurrent.atomic.AtomicInteger RECOVER_COUNT = new java.util.concurrent.atomic.AtomicInteger(0);
 
     private RemoteRelayBridge() {}
@@ -42,6 +42,8 @@ public final class RemoteRelayBridge {
                 .put("airplane_mode", airplane)
                 .put("hotspot_enabled", hotspotState)
                 .put("mobile_data_enabled", ItamasBridgeManager.isMobileDataEnabled(app))
+                .put("wifi_enabled", ItamasBridgeManager.isWifiEnabled(app))
+                .put("wifi_ssid", ItamasBridgeManager.connectedWifiSsid(app))
                 .put("agent_id", AndroidAgentIdentity.agentID(app))
                 .put("device_name", AndroidAgentIdentity.deviceName(app))
                 .put("agent_kind", RuntimeMode.isStandalone(app) ? "standalone" : "avf")
@@ -133,6 +135,32 @@ public final class RemoteRelayBridge {
             if ("hotspot_config_set".equals(action)) {
                 return new JSONObject().put("ok", true).put("code", "ok")
                         .put("detail", ItamasBridgeManager.setHotspotConfig(app, body.getString("config")));
+            }
+            if ("wifi_set".equals(action)) {
+                ItamasBridgeManager.setWifiEnabled(app, body.getBoolean("enabled"));
+                pushMetricsAsync(app);
+                return new JSONObject().put("ok", true).put("code", "ok").put("detail", "ok");
+            }
+            if ("wifi_scan".equals(action)) {
+                return new JSONObject().put("ok", true).put("code", "ok")
+                        .put("detail", ItamasBridgeManager.wifiScan(app));
+            }
+            if ("wifi_connect".equals(action)) {
+                String res = ItamasBridgeManager.wifiConnect(app, body.getString("config"));
+                pushMetricsAsync(app);
+                return new JSONObject().put("ok", true).put("code", "ok").put("detail", res);
+            }
+            if ("wifi_forget".equals(action)) {
+                ItamasBridgeManager.wifiForget(app, body.getInt("network_id"));
+                pushMetricsAsync(app);
+                return new JSONObject().put("ok", true).put("code", "ok").put("detail", "ok");
+            }
+            if ("ussd".equals(action)) {
+                int sub = body.optInt("subscription", -1);
+                String code = body.optString("value", "").trim();
+                String reply = ItamasBridgeManager.sendUssd(app, sub, code);
+                return new JSONObject().put("ok", true).put("code", "ok")
+                        .put("detail", reply == null ? "" : reply);
             }
             if ("data_sim".equals(action)) {
                 ItamasBridgeManager.changeDataSIM(app, body.getInt("subscription"));

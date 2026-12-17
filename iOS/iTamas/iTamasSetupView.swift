@@ -598,6 +598,7 @@ struct iTamasSettingsView: View {
     @State private var airplaneBusy = false
     @State private var airplaneFailed = false
     @State private var hotspotBusy = false
+    @State private var wifiBusy = false
     @State private var mobileDataBusy = false
     let dashboard: BridgeDashboardView
     private enum SelfTestPhase {
@@ -624,6 +625,8 @@ struct iTamasSettingsView: View {
     @AppStorage(UnknownSendersPreference.filterKey) private var filterUnknownSenders = false
     @AppStorage(IPhoneSMSNotificationSound.preferenceKey, store: IPhoneSMSNotificationSound.sharedDefaults)
     private var smsNotificationSound = IPhoneSMSNotificationSound.defaultValue
+    @AppStorage(IPhoneSMSNotificationSound.modePreferenceKey, store: IPhoneSMSNotificationSound.sharedDefaults)
+    private var smsNotificationModeRaw = IPhoneSMSNotificationSound.AlertMode.ringAndVibrate.rawValue
     @AppStorage(FeedbackUploader.descriptionKey) private var feedbackDescription = ""
     @AppStorage(FeedbackUploader.remarkKey) private var feedbackRemark = ""
     @State private var feedbackUploadStatus = ""
@@ -838,6 +841,8 @@ struct iTamasSettingsView: View {
                         Divider().padding(.leading, 42)
                         androidHotspotRow(agentID: agent.id)
                         Divider().padding(.leading, 42)
+                        androidWifiRow(agentID: agent.id)
+                        Divider().padding(.leading, 42)
                         androidMobileDataRow(agentID: agent.id)
                         androidDataSimRow(agentID: agent.id)
                     }
@@ -898,6 +903,25 @@ struct iTamasSettingsView: View {
                 }
 
                 bridgeSettingsGroup("Notification", "اعلان‌ها") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        bridgeSettingsRow(dashboardText("Alert Mode", "حالت اعلان"),
+                            "speaker.wave.2.fill", .orange) { EmptyView() }
+                        Picker("", selection: $smsNotificationModeRaw) {
+                            ForEach(IPhoneSMSNotificationSound.AlertMode.allCases) { mode in
+                                Text(dashboardText(mode.englishTitle, mode.persianTitle))
+                                    .tag(mode.rawValue)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        Text(dashboardText(
+                            "In Ring + Vibrate mode, switching iPhone to Silent automatically vibrates unless you select Silent here.",
+                            "در حالت زنگ + ویبره، با سایلنت شدن آیفون اعلان خودکار روی ویبره می‌رود مگر اینکه دستی حالت سایلنت را انتخاب کنید."
+                        ))
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    }
+                    .padding(.vertical, 4)
+                    Divider().padding(.leading, 42)
                     NavigationLink {
                         SMSNotificationSoundPickerView(selectedSound: $smsNotificationSound)
                     } label: {
@@ -1112,6 +1136,43 @@ struct iTamasSettingsView: View {
             }))
             .labelsHidden()
             .disabled(!model.canChangeAndroidHotspot(for: agentID) || hotspotBusy)
+        }
+    }
+
+    @ViewBuilder
+    private func androidWifiRow(agentID: String) -> some View {
+        HStack(spacing: 12) {
+            NavigationLink {
+                AndroidWiFiListView(agentID: agentID).environmentObject(model)
+            } label: {
+                let connectedSSID = model.androidWifiSSID(for: agentID)
+                bridgeSettingsRow(
+                    dashboardText("Android Wi-Fi", "وای‌فای اندروید"),
+                    "wifi", .blue,
+                    detail: (model.androidWifiEnabled(for: agentID) == true) ? connectedSSID : nil
+                ) {
+                    if wifiBusy {
+                        ProgressView()
+                    } else {
+                        Image(systemName: "chevron.forward")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+            }
+            .buttonStyle(.plain)
+            Toggle("", isOn: Binding(get: {
+                model.androidWifiEnabled(for: agentID) ?? false
+            }, set: { enabled in
+                guard !wifiBusy else { return }
+                wifiBusy = true
+                Task {
+                    _ = await model.changeAndroidWifi(enabled, agentID: agentID)
+                    wifiBusy = false
+                }
+            }))
+            .labelsHidden()
+            .disabled(!model.canChangeAndroidHotspot(for: agentID) || wifiBusy)
         }
     }
 
@@ -2544,11 +2605,14 @@ private struct AndroidSIMPreferredNetworkView: View {
                 _ = try await model.androidNetworkCommand("network_set", slot: slot, value: mode)
                 selectedNetwork = target
                 UserDefaults.standard.set(target, forKey: Self.preferredNetworkKey(subID: slot.subID))
-                if let agentID = model.currentAndroidAgent?.id,
-                   let central = model.vobleHub.session(for: agentID) {
-                    for _ in 0..<2 {
-                        try? await Task.sleep(for: .milliseconds(700))
+                for delayMs in [1_200, 2_200] {
+                    try? await Task.sleep(for: .milliseconds(delayMs))
+                    if let agentID = model.currentAndroidAgent?.id,
+                       let central = model.vobleHub.session(for: agentID),
+                       central.state == .ready {
                         await central.refreshDeviceInformation(preserveCachedUntilResponse: true)
+                    } else if model.remoteRelay.isReadyForCommands {
+                        await model.remoteRelay.refreshDeviceInformation()
                     }
                 }
                 status = dashboardText("Applied on Android", "روی اندروید اعمال شد")
@@ -3483,6 +3547,284 @@ private struct RemoteRelayQRScannerView: UIViewControllerRepresentable {
             AudioServicesPlaySystemSound(SystemSoundID(kSystemSoundID_Vibrate))
             DispatchQueue.global(qos: .userInitiated).async { [session] in session.stopRunning() }
             onScan(value)
+        }
+    }
+}
+
+
+private struct AndroidWiFiListView: View {
+    @EnvironmentObject private var model: AppModel
+    let agentID: String
+
+    @State private var wifiEnabled = false
+    @State private var connectedSSID = ""
+    @State private var networks: [AndroidWiFiNetwork] = []
+    @State private var loading = false
+    @State private var toggling = false
+    @State private var connectingSSID: String?
+    @State private var statusMessage: String?
+    @State private var passwordPromptTarget: AndroidWiFiNetwork?
+    @State private var passwordInput = ""
+
+    var body: some View {
+        List {
+            Section {
+                Toggle(isOn: Binding(get: { wifiEnabled }, set: { next in
+                    guard !toggling else { return }
+                    toggling = true
+                    statusMessage = nil
+                    Task {
+                        let ok = await model.changeAndroidWifi(next, agentID: agentID)
+                        toggling = false
+                        if ok {
+                            wifiEnabled = next
+                            if next {
+                                try? await Task.sleep(for: .milliseconds(900))
+                                await refreshScan()
+                            } else {
+                                connectedSSID = ""
+                                networks = []
+                            }
+                        } else {
+                            statusMessage = model.errorMessage
+                        }
+                    }
+                })) {
+                    HStack(spacing: 10) {
+                        DashboardIcon(symbol: "wifi", color: .blue)
+                        Text(dashboardText("Android Wi-Fi", "وای‌فای اندروید"))
+                            .font(.body)
+                        if toggling { Spacer(); ProgressView() }
+                    }
+                }
+                .disabled(!model.canChangeAndroidHotspot(for: agentID) || toggling)
+            }
+
+            if wifiEnabled {
+                if !connectedSSID.isEmpty {
+                    Section(dashboardText("Connected", "متصل")) {
+                        let currentNet = networks.first(where: { $0.connected || $0.ssid == connectedSSID })
+                        HStack(spacing: 12) {
+                            Image(systemName: "checkmark.circle.fill")
+                                .foregroundStyle(.green)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(connectedSSID).font(.body.weight(.medium))
+                                Text(dashboardText("Connected on Android", "متصل روی گوشی اندروید"))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            if let nid = currentNet?.networkID, nid >= 0 {
+                                Button(dashboardText("Forget", "فراموش"), role: .destructive) {
+                                    forgetNetwork(nid)
+                                }
+                                .font(.caption.weight(.semibold))
+                                .buttonStyle(.borderless)
+                            }
+                        }
+                    }
+                }
+
+                Section {
+                    if loading && networks.isEmpty {
+                        HStack(spacing: 10) {
+                            ProgressView()
+                            Text(dashboardText("Scanning nearby Wi-Fi networks…", "در حال جستجوی شبکه‌های وای‌فای…"))
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
+                    } else if networks.isEmpty {
+                        Text(dashboardText("No Wi-Fi networks found. Pull to refresh.", "شبکه وای‌فایی پیدا نشد. برای اسکن مجدد بکشید."))
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(networks) { net in
+                            Button {
+                                handleTap(net)
+                            } label: {
+                                HStack(spacing: 12) {
+                                    Image(systemName: wifiSignalSymbol(level: net.level))
+                                        .foregroundStyle(net.connected ? .green : .blue)
+                                        .frame(width: 22)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(net.ssid)
+                                            .font(.body)
+                                            .foregroundStyle(.primary)
+                                        HStack(spacing: 6) {
+                                            if net.connected {
+                                                Text(dashboardText("Connected", "متصل"))
+                                                    .foregroundStyle(.green)
+                                            } else if net.saved {
+                                                Text(dashboardText("Saved", "ذخیره‌شده"))
+                                                    .foregroundStyle(.blue)
+                                            }
+                                            Text("\(net.rssi) dBm")
+                                                .foregroundStyle(.secondary)
+                                                .environment(\.layoutDirection, .leftToRight)
+                                        }
+                                        .font(.caption2)
+                                    }
+                                    Spacer()
+                                    if connectingSSID == net.ssid {
+                                        ProgressView()
+                                    } else {
+                                        if net.secured {
+                                            Image(systemName: "lock.fill")
+                                                .font(.caption)
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        if net.connected {
+                                            Image(systemName: "checkmark")
+                                                .font(.caption.bold())
+                                                .foregroundStyle(.green)
+                                        }
+                                    }
+                                }
+                            }
+                            .disabled(connectingSSID != nil)
+                            .swipeActions(edge: .trailing) {
+                                if net.saved && net.networkID >= 0 {
+                                    Button(dashboardText("Forget", "فراموش"), role: .destructive) {
+                                        forgetNetwork(net.networkID)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } header: {
+                    HStack {
+                        Text(dashboardText("Networks", "شبکه‌ها"))
+                        Spacer()
+                        if loading { ProgressView().controlSize(.small) }
+                    }
+                }
+            }
+
+            if let statusMessage, !statusMessage.isEmpty {
+                Section {
+                    Text(statusMessage)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .navigationTitle(dashboardText("Android Wi-Fi", "وای‌فای اندروید"))
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    Task { await refreshScan() }
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                }
+                .disabled(loading)
+            }
+        }
+        .refreshable {
+            await refreshScan()
+        }
+        .task {
+            wifiEnabled = model.androidWifiEnabled(for: agentID) ?? false
+            connectedSSID = model.androidWifiSSID(for: agentID) ?? ""
+            await refreshScan()
+        }
+        .sheet(item: $passwordPromptTarget) { net in
+            NavigationStack {
+                Form {
+                    Section(dashboardText("Enter Password for \(net.ssid)", "رمز عبور \(net.ssid)")) {
+                        SecureField(dashboardText("Wi-Fi Password", "رمز وای‌فای"), text: $passwordInput)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                    }
+                    Section {
+                        Button(dashboardText("Connect", "اتصال")) {
+                            let pwd = passwordInput
+                            passwordPromptTarget = nil
+                            passwordInput = ""
+                            connectTo(net, password: pwd)
+                        }
+                        .disabled(passwordInput.count < 8)
+                    }
+                }
+                .navigationTitle(net.ssid)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button(L10n.t("Cancel")) {
+                            passwordPromptTarget = nil
+                            passwordInput = ""
+                        }
+                    }
+                }
+            }
+            .presentationDetents([.medium])
+        }
+    }
+
+    private func wifiSignalSymbol(level: Int) -> String {
+        switch level {
+        case ...1: return "wifi.exclamationmark"
+        default: return "wifi"
+        }
+    }
+
+    private func handleTap(_ net: AndroidWiFiNetwork) {
+        if net.connected { return }
+        if !net.secured || (net.saved && net.networkID >= 0) {
+            connectTo(net, password: "")
+        } else {
+            passwordInput = ""
+            passwordPromptTarget = net
+        }
+    }
+
+    private func refreshScan() async {
+        guard !loading else { return }
+        loading = true
+        statusMessage = nil
+        defer { loading = false }
+        do {
+            let result = try await model.scanAndroidWifi(agentID: agentID)
+            wifiEnabled = result.enabled
+            connectedSSID = result.connectedSSID
+            networks = result.networks
+        } catch {
+            statusMessage = error.localizedDescription
+        }
+    }
+
+    private func connectTo(_ net: AndroidWiFiNetwork, password: String) {
+        connectingSSID = net.ssid
+        statusMessage = nil
+        Task {
+            defer { connectingSSID = nil }
+            do {
+                let state = try await model.connectAndroidWifi(
+                    ssid: net.ssid,
+                    password: password,
+                    security: net.security,
+                    networkID: net.networkID,
+                    agentID: agentID
+                )
+                statusMessage = state == "connected"
+                    ? dashboardText("Connected to \(net.ssid)", "به \(net.ssid) متصل شد")
+                    : dashboardText("Connecting to \(net.ssid)…", "در حال اتصال به \(net.ssid)…")
+                await refreshScan()
+            } catch {
+                statusMessage = error.localizedDescription
+            }
+        }
+    }
+
+    private func forgetNetwork(_ networkID: Int) {
+        statusMessage = nil
+        Task {
+            do {
+                try await model.forgetAndroidWifi(networkID: networkID, agentID: agentID)
+                await refreshScan()
+            } catch {
+                statusMessage = error.localizedDescription
+            }
         }
     }
 }

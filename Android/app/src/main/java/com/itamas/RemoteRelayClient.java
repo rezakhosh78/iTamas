@@ -102,7 +102,7 @@ public final class RemoteRelayClient {
         return t;
     });
     private final java.util.concurrent.ArrayBlockingQueue<byte[]> audioOutQueue =
-            new java.util.concurrent.ArrayBlockingQueue<>(2);
+            new java.util.concurrent.ArrayBlockingQueue<>(4);
     private final java.util.concurrent.atomic.AtomicInteger audioOutSeq = new java.util.concurrent.atomic.AtomicInteger();
     private volatile Thread audioSendThread;
     private volatile BinaryAudioListener audioListener;

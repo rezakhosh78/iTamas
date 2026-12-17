@@ -5,7 +5,7 @@
 	<key>iTamasWidgetAppGroup</key>
 	<string>$(AIRSIM_WIDGET_APP_GROUP)</string>
 	<key>CFBundleDisplayName</key>
-	<string>iTamas Calls</string>
+	<string>iTamas</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>

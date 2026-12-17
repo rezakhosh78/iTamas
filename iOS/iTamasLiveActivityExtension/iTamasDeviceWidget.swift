@@ -224,3 +224,42 @@ struct iTamasDataSIMControl: ControlWidget {
         .description("Switch Android Mobile Data between SIM 1 and SIM 2.")
     }
 }
+
+@available(iOS 18.0, *)
+struct iTamasHotspotControlProvider: ControlValueProvider {
+    var previewValue: Bool { false }
+
+    func currentValue() async throws -> Bool {
+        iTamasHotspotControlStore().load().enabled
+    }
+}
+
+/// Circular 1x1 Control Center toggle for Android Personal Hotspot (iOS 18+).
+@available(iOS 18.0, *)
+struct iTamasHotspotControl: ControlWidget {
+    static let kind: String = iTamasHotspotControlState.kind
+
+    private static var controlTitle: String {
+        PresentationLocalizer.selectedLanguage == "fa" ? "هات‌اسپات اندروید" : "Android Hotspot"
+    }
+
+    private static func statusLabel(_ isEnabled: Bool) -> String {
+        let isFa = PresentationLocalizer.selectedLanguage == "fa"
+        return isEnabled ? (isFa ? "روشن" : "On") : (isFa ? "خاموش" : "Off")
+    }
+
+    var body: some ControlWidgetConfiguration {
+        StaticControlConfiguration(kind: Self.kind, provider: iTamasHotspotControlProvider()) { isEnabled in
+            ControlWidgetToggle(
+                Self.controlTitle,
+                isOn: isEnabled,
+                action: ToggleAndroidHotspotIntent()
+            ) { isOn in
+                Label(Self.statusLabel(isOn), systemImage: "personalhotspot")
+            }
+            .tint(.green)
+        }
+        .displayName("iTamas Hotspot")
+        .description("Toggle Android phone Hotspot from Control Center.")
+    }
+}

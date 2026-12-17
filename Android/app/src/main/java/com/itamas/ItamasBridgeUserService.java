@@ -53,7 +53,8 @@ public final class ItamasBridgeUserService extends Binder {
     private volatile LocalOutputMuteController outputMute;
     private volatile String outputStrategy = "vowlan";
     private volatile CallOutputPolicyMute callOutputPolicyMute;
-    static final int SERVICE_REVISION = 23;
+    static final int SERVICE_REVISION = 24;
+    private static final String SAVED_HOTSPOT_CFG_PATH = "/data/local/tmp/itamas_hotspot_cfg.json";
     private static final int DEVICE_OUT_WIRED_HEADSET = 0x4;
     private static final int DEVICE_OUT_WIRED_HEADPHONE = 0x8;
     private static final String VIRTUAL_HEADPHONE_NAME = "iTamas";
@@ -192,6 +193,12 @@ public final class ItamasBridgeUserService extends Binder {
             case "mobile_data_set" -> setMobileData(request.getBoolean("enabled"));
             case "hotspot_config_get" -> getHotspotConfig();
             case "hotspot_config_set" -> setHotspotConfig(request.getString("config"));
+            case "wifi_set" -> setWifiEnabled(request.getBoolean("enabled"));
+            case "wifi_status" -> wifiStatus();
+            case "wifi_scan" -> wifiScanAndList();
+            case "wifi_connect" -> wifiConnect(request.getString("config"));
+            case "wifi_forget" -> wifiForget(request.getInt("network_id"));
+            case "ussd" -> sendUssd(request.optInt("subscription", -1), request.optString("code", ""));
             case "ensure_dialer_role" -> ensureDialerRole();
             case "mic_muted" -> setLocalMicMuted(request.optBoolean("muted", false));
             case "sleep_screen" -> sleepScreen();
@@ -1248,8 +1255,40 @@ public final class ItamasBridgeUserService extends Binder {
         return cur.getClass().getSimpleName() + (msg == null || msg.isEmpty() ? "" : ":" + msg);
     }
 
+    private JSONObject readSavedHotspotOverride() {
+        try {
+            java.io.File file = new java.io.File(SAVED_HOTSPOT_CFG_PATH);
+            if (file.isFile() && file.canRead() && file.length() > 2 && file.length() < 4096) {
+                String raw = new String(java.nio.file.Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8);
+                JSONObject obj = new JSONObject(raw);
+                if (!obj.optString("ssid", "").trim().isEmpty()) return obj;
+            }
+        } catch (Exception ignored) { }
+        return null;
+    }
+
+    private void writeSavedHotspotOverride(String ssid, String password, int band) {
+        try {
+            JSONObject obj = new JSONObject()
+                    .put("ssid", ssid)
+                    .put("password", password)
+                    .put("band", band == 2 ? 2 : 1);
+            java.nio.file.Files.write(
+                    java.nio.file.Paths.get(SAVED_HOTSPOT_CFG_PATH),
+                    obj.toString().getBytes(StandardCharsets.UTF_8));
+        } catch (Exception ignored) { }
+    }
+
     private String getHotspotConfig() throws Exception {
         verifyIdentity();
+        JSONObject saved = readSavedHotspotOverride();
+        if (saved != null) {
+            return new JSONObject()
+                    .put("ssid", saved.optString("ssid", ""))
+                    .put("password", saved.optString("password", ""))
+                    .put("band", saved.optInt("band", 1))
+                    .toString();
+        }
         String[] creds = readHotspotCredentials();
         int band = 1;
         try {
@@ -1275,16 +1314,18 @@ public final class ItamasBridgeUserService extends Binder {
         JSONObject req = new JSONObject(json);
         String ssid = req.optString("ssid", "").trim();
         String password = req.optString("password", "");
-        int band = req.optInt("band", 1);
+        int band = req.optInt("band", 1) == 2 ? 2 : 1;
         if (ssid.isEmpty()) throw new IllegalArgumentException("Hotspot name cannot be empty");
         if (!password.isEmpty() && password.length() < 8)
             throw new IllegalArgumentException("Hotspot password must be at least 8 characters");
+
         android.net.wifi.WifiManager wifi = shellContext().getSystemService(android.net.wifi.WifiManager.class);
-        if (wifi == null) throw new IOException("WifiManager unavailable");
         Class<?> softApClass = Class.forName("android.net.wifi.SoftApConfiguration");
         Class<?> builderClass = Class.forName("android.net.wifi.SoftApConfiguration$Builder");
         Object existing = null;
-        try { existing = wifi.getClass().getMethod("getSoftApConfiguration").invoke(wifi); } catch (Exception ignored) { }
+        if (wifi != null) {
+            try { existing = wifi.getClass().getMethod("getSoftApConfiguration").invoke(wifi); } catch (Exception ignored) { }
+        }
         Object builder = existing != null
                 ? builderClass.getConstructor(softApClass).newInstance(existing)
                 : builderClass.getConstructor().newInstance();
@@ -1295,61 +1336,88 @@ public final class ItamasBridgeUserService extends Binder {
             builderClass.getMethod("setPassphrase", String.class, int.class).invoke(builder, password, 1);
         }
         try {
-            builderClass.getMethod("setBand", int.class).invoke(builder, band == 2 ? 2 : 1);
+            builderClass.getMethod("setBand", int.class).invoke(builder, band);
         } catch (Exception ignored) { }
         Object updated = builderClass.getMethod("build").invoke(builder);
-        Exception apiFailure = null;
+
         boolean appliedOk = false;
-        try {
-            Object applied = wifi.getClass().getMethod("setSoftApConfiguration", softApClass).invoke(wifi, updated);
-            appliedOk = !Boolean.FALSE.equals(applied);
-        } catch (Exception err) {
-            apiFailure = err;
+        if (wifi != null) {
+            try {
+                Object applied = wifi.getClass().getMethod("setSoftApConfiguration", softApClass).invoke(wifi, updated);
+                appliedOk = !Boolean.FALSE.equals(applied);
+            } catch (Exception ignored) { }
         }
         if (!appliedOk) {
-            // Android 13-15 blocks WifiManager.setSoftApConfiguration() from uid=2000 (NETWORK_SETTINGS),
-            // whereas `cmd wifi start-softap` is explicitly allowed for shell uid=2000.
-            boolean wasOn = false;
-            try { wasOn = "true".equals(hotspotStatus()); } catch (Exception ignored) { }
-            java.util.List<String> args = new java.util.ArrayList<>();
-            args.add("cmd");
-            args.add("wifi");
-            args.add("start-softap");
-            args.add(ssid);
-            if (password.isEmpty()) {
-                args.add("open");
-            } else {
-                args.add("wpa2");
-                args.add(password);
-            }
-            args.add("-b");
-            args.add(band == 2 ? "5" : "2");
             try {
-                if (wasOn) {
-                    try { runCommand(new String[]{"cmd", "wifi", "stop-softap"}, 3_000L); } catch (Exception ignored) { }
-                    try { Thread.sleep(350L); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
+                Class<?> sm = Class.forName("android.os.ServiceManager");
+                Object binder = sm.getMethod("getService", String.class).invoke(null, "wifi");
+                if (binder != null) {
+                    Class<?> stub = Class.forName("android.net.wifi.IWifiManager$Stub");
+                    Object iwifi = stub.getMethod("asInterface", android.os.IBinder.class).invoke(null, binder);
+                    for (java.lang.reflect.Method m : iwifi.getClass().getMethods()) {
+                        if (!"setSoftApConfiguration".equals(m.getName())) continue;
+                        Class<?>[] pts = m.getParameterTypes();
+                        if (pts.length == 2 && pts[0].isAssignableFrom(softApClass) && pts[1] == String.class) {
+                            Object r = m.invoke(iwifi, updated, "com.android.shell");
+                            if (!Boolean.FALSE.equals(r)) { appliedOk = true; break; }
+                        }
+                    }
                 }
-                String out = runCommand(args.toArray(new String[0]), 5_000L);
-                if (out != null && out.toLowerCase(java.util.Locale.ROOT).contains("error")) {
-                    throw new IOException("cmd wifi start-softap rejected: " + out.trim());
-                }
-                if (!wasOn) {
-                    try { Thread.sleep(450L); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
-                    try { runCommand(new String[]{"cmd", "wifi", "stop-softap"}, 3_000L); } catch (Exception ignored) { }
-                }
-                appliedOk = true;
-            } catch (Exception cmdErr) {
-                if (apiFailure != null) {
-                    throw new IOException("Android blocked hotspot edit from shell (requires root or changing directly in Android Settings): "
-                            + rootCauseSummary(cmdErr), apiFailure);
-                }
-                throw cmdErr;
-            }
+            } catch (Exception ignored) { }
         }
+
+        boolean wasOn = false;
+        try { wasOn = "true".equals(hotspotStatus()); } catch (Exception ignored) { }
+
+        writeSavedHotspotOverride(ssid, password, band);
+
+        if (!appliedOk) {
+            if (wasOn) {
+                try { invokeTetheringManager(false, true, 2_500L); } catch (Exception ignored) { }
+                try { runCommand(new String[]{"cmd", "wifi", "stop-softap"}, 3_000L); } catch (Exception ignored) { }
+                try { Thread.sleep(450L); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
+            }
+            java.util.List<String[]> candidates = new java.util.ArrayList<>();
+            if (password.isEmpty()) {
+                candidates.add(new String[]{"cmd", "wifi", "start-softap", ssid, "open", "-b", band == 2 ? "5" : "2"});
+                candidates.add(new String[]{"cmd", "wifi", "start-softap", ssid, "open", "-b", band == 2 ? "5g" : "2g"});
+                candidates.add(new String[]{"cmd", "wifi", "start-softap", ssid, "open"});
+            } else {
+                candidates.add(new String[]{"cmd", "wifi", "start-softap", ssid, "wpa2", password, "-b", band == 2 ? "5" : "2"});
+                candidates.add(new String[]{"cmd", "wifi", "start-softap", ssid, "wpa2", password, "-b", band == 2 ? "5g" : "2g"});
+                candidates.add(new String[]{"cmd", "wifi", "start-softap", ssid, "wpa2", password});
+                candidates.add(new String[]{"cmd", "wifi", "start-softap", ssid, "wpa3_transition", password});
+            }
+            for (String[] cmd : candidates) {
+                try {
+                    String out = runCommand(cmd, 5_000L);
+                    String low = out == null ? "" : out.toLowerCase(java.util.Locale.ROOT);
+                    if (!low.contains("error") && !low.contains("invalid") && !low.contains("usage") && !low.contains("unknown")) {
+                        appliedOk = true;
+                        break;
+                    }
+                } catch (Exception ignored) { }
+            }
+            if (appliedOk && !wasOn) {
+                try { Thread.sleep(450L); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
+                try { runCommand(new String[]{"cmd", "wifi", "stop-softap"}, 3_000L); } catch (Exception ignored) { }
+            }
+            if (!appliedOk && wasOn) {
+                try { setHotspot(true); } catch (Exception ignored) { }
+            }
+        } else if (wasOn) {
+            try {
+                invokeTetheringManager(false, true, 2_500L);
+                Thread.sleep(400L);
+                setHotspot(true);
+            } catch (Exception ignored) { }
+        }
+
         return new JSONObject()
                 .put("ssid", ssid)
                 .put("password", password)
-                .put("band", band == 2 ? 2 : 1)
+                .put("band", band)
+                .put("applied_live", appliedOk)
                 .toString();
     }
 
@@ -1363,6 +1431,11 @@ public final class ItamasBridgeUserService extends Binder {
     }
 
     private String[] readHotspotCredentials() {
+        JSONObject saved = readSavedHotspotOverride();
+        if (saved != null) {
+            String s = saved.optString("ssid", "").trim();
+            if (!s.isEmpty()) return new String[]{s, saved.optString("password", "")};
+        }
         try {
             android.net.wifi.WifiManager wifi = shellContext().getSystemService(android.net.wifi.WifiManager.class);
             if (wifi != null && Build.VERSION.SDK_INT >= 30) {
@@ -1584,6 +1657,259 @@ public final class ItamasBridgeUserService extends Binder {
         };
         cachedShellContext = wrapped;
         return wrapped;
+    }
+
+    private String setWifiEnabled(boolean enabled) throws Exception {
+        verifyIdentity();
+        try {
+            runCommand(new String[]{"cmd", "wifi", "set-wifi-enabled", enabled ? "enabled" : "disabled"}, 5_000L);
+            return "ok";
+        } catch (Exception cmdErr) {
+            try {
+                android.net.wifi.WifiManager wifi = shellContext().getSystemService(android.net.wifi.WifiManager.class);
+                if (wifi != null) {
+                    @SuppressWarnings("deprecation")
+                    boolean ok = wifi.setWifiEnabled(enabled);
+                    if (ok) return "ok";
+                }
+            } catch (Exception ignored) { }
+            throw cmdErr;
+        }
+    }
+
+    private String wifiStatus() throws Exception {
+        verifyIdentity();
+        try {
+            String out = runCommand(new String[]{"cmd", "wifi", "status"}, 3_500L);
+            if (out != null) {
+                String low = out.toLowerCase(java.util.Locale.ROOT);
+                if (low.contains("wifi is enabled")) return "true";
+                if (low.contains("wifi is disabled")) return "false";
+            }
+        } catch (Exception ignored) { }
+        try {
+            android.net.wifi.WifiManager wifi = shellContext().getSystemService(android.net.wifi.WifiManager.class);
+            if (wifi != null) return Boolean.toString(wifi.isWifiEnabled());
+        } catch (Exception ignored) { }
+        return "false";
+    }
+
+    private String wifiScanAndList() throws Exception {
+        verifyIdentity();
+        boolean enabled = "true".equals(wifiStatus());
+        String connectedSsid = "";
+        try {
+            String st = runCommand(new String[]{"cmd", "wifi", "status"}, 3_500L);
+            if (st != null) {
+                var m = java.util.regex.Pattern.compile("SSID:\\s*\"?([^\",\\r\\n]+)\"?").matcher(st);
+                if (m.find()) {
+                    String candidate = m.group(1).trim();
+                    if (!"<unknown ssid>".equalsIgnoreCase(candidate) && !"none".equalsIgnoreCase(candidate)) {
+                        connectedSsid = candidate;
+                    }
+                }
+            }
+        } catch (Exception ignored) { }
+
+        java.util.Map<String, Integer> savedMap = new java.util.LinkedHashMap<>();
+        try {
+            String savedOut = runCommand(new String[]{"cmd", "wifi", "list-networks"}, 4_000L);
+            if (savedOut != null) {
+                for (String line : savedOut.split("\\r?\\n")) {
+                    String trimmed = line.trim();
+                    if (trimmed.isEmpty() || trimmed.toLowerCase(java.util.Locale.ROOT).startsWith("network id")) continue;
+                    var lm = java.util.regex.Pattern.compile("^(\\d+)\\s+(.+?)\\s+(?:wpa\\S*|open|owe|sae|eap|wep|none|psk).*$",
+                            java.util.regex.Pattern.CASE_INSENSITIVE).matcher(trimmed);
+                    if (lm.find()) {
+                        int nid = Integer.parseInt(lm.group(1));
+                        String s = lm.group(2).trim();
+                        if (s.startsWith("\"") && s.endsWith("\"") && s.length() >= 2) s = s.substring(1, s.length() - 1);
+                        if (!s.isEmpty()) savedMap.put(s, nid);
+                    } else {
+                        String[] parts = trimmed.split("\\s+");
+                        if (parts.length >= 2 && parts[0].matches("\\d+")) {
+                            int nid = Integer.parseInt(parts[0]);
+                            String s = parts[1].replace("\"", "").trim();
+                            if (!s.isEmpty()) savedMap.put(s, nid);
+                        }
+                    }
+                }
+            }
+        } catch (Exception ignored) { }
+
+        java.util.Map<String, JSONObject> bySsid = new java.util.LinkedHashMap<>();
+        if (enabled) {
+            try { runCommand(new String[]{"cmd", "wifi", "start-scan"}, 3_000L); } catch (Exception ignored) { }
+            try { Thread.sleep(850L); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
+            try {
+                String scanOut = runCommand(new String[]{"cmd", "wifi", "list-scan-results"}, 5_000L);
+                if (scanOut != null) {
+                    var rowPattern = java.util.regex.Pattern.compile(
+                            "^([0-9a-fA-F:]{17})\\s+(\\d+)\\s+(-?\\d+)\\s+\\S+\\s+(.*?)\\s*(\\[.*\\])\\s*$");
+                    for (String line : scanOut.split("\\r?\\n")) {
+                        String trimmed = line.trim();
+                        if (trimmed.isEmpty() || trimmed.startsWith("BSSID")) continue;
+                        var m = rowPattern.matcher(trimmed);
+                        if (!m.find()) continue;
+                        int rssi = -80;
+                        try { rssi = Integer.parseInt(m.group(3)); } catch (Exception ignored) { }
+                        String ssid = m.group(4).trim();
+                        String flags = m.group(5) == null ? "" : m.group(5).toUpperCase(java.util.Locale.ROOT);
+                        if (ssid.isEmpty() || "<unknown ssid>".equalsIgnoreCase(ssid)) continue;
+                        boolean secured = flags.contains("WPA") || flags.contains("WEP") || flags.contains("SAE") || flags.contains("EAP") || flags.contains("PSK");
+                        String security = !secured ? "open" : (flags.contains("SAE") || flags.contains("WPA3") ? "wpa3" : "wpa2");
+                        int level = rssi >= -55 ? 4 : (rssi >= -67 ? 3 : (rssi >= -78 ? 2 : 1));
+                        JSONObject prev = bySsid.get(ssid);
+                        if (prev != null && prev.optInt("rssi", -120) >= rssi) continue;
+                        Integer savedId = savedMap.get(ssid);
+                        bySsid.put(ssid, new JSONObject()
+                                .put("ssid", ssid)
+                                .put("rssi", rssi)
+                                .put("level", level)
+                                .put("secured", secured)
+                                .put("security", security)
+                                .put("connected", ssid.equals(connectedSsid))
+                                .put("saved", savedId != null)
+                                .put("network_id", savedId == null ? -1 : savedId));
+                    }
+                }
+            } catch (Exception ignored) { }
+        }
+
+        if (!connectedSsid.isEmpty() && !bySsid.containsKey(connectedSsid)) {
+            Integer savedId = savedMap.get(connectedSsid);
+            bySsid.put(connectedSsid, new JSONObject()
+                    .put("ssid", connectedSsid).put("rssi", -50).put("level", 4)
+                    .put("secured", true).put("security", "wpa2")
+                    .put("connected", true).put("saved", savedId != null)
+                    .put("network_id", savedId == null ? -1 : savedId));
+        }
+
+        java.util.List<JSONObject> list = new java.util.ArrayList<>(bySsid.values());
+        list.sort((a, b) -> {
+            boolean ca = a.optBoolean("connected", false), cb = b.optBoolean("connected", false);
+            if (ca != cb) return ca ? -1 : 1;
+            boolean sa = a.optBoolean("saved", false), sb = b.optBoolean("saved", false);
+            if (sa != sb) return sa ? -1 : 1;
+            return Integer.compare(b.optInt("rssi", -120), a.optInt("rssi", -120));
+        });
+        JSONArray arr = new JSONArray();
+        for (int i = 0; i < Math.min(25, list.size()); i++) arr.put(list.get(i));
+        return new JSONObject()
+                .put("enabled", enabled)
+                .put("connected_ssid", connectedSsid)
+                .put("networks", arr)
+                .toString();
+    }
+
+    private String wifiConnect(String json) throws Exception {
+        verifyIdentity();
+        JSONObject req = new JSONObject(json);
+        String ssid = req.optString("ssid", "").trim();
+        String password = req.optString("password", "");
+        String security = req.optString("security", "wpa2").trim().toLowerCase(java.util.Locale.ROOT);
+        int networkId = req.optInt("network_id", -1);
+        if (ssid.isEmpty()) throw new IllegalArgumentException("Wi-Fi SSID cannot be empty");
+
+        try { runCommand(new String[]{"cmd", "wifi", "set-wifi-enabled", "enabled"}, 4_000L); } catch (Exception ignored) { }
+
+        boolean issued = false;
+        if (password.isEmpty() && networkId >= 0) {
+            try {
+                android.net.wifi.WifiManager wifi = shellContext().getSystemService(android.net.wifi.WifiManager.class);
+                if (wifi != null) {
+                    @SuppressWarnings("deprecation")
+                    boolean en = wifi.enableNetwork(networkId, true);
+                    @SuppressWarnings("deprecation")
+                    boolean rec = wifi.reconnect();
+                    if (en || rec) issued = true;
+                }
+            } catch (Exception ignored) { }
+        }
+        if (!issued) {
+            java.util.List<String[]> cmds = new java.util.ArrayList<>();
+            if (password.isEmpty() || "open".equals(security)) {
+                cmds.add(new String[]{"cmd", "wifi", "connect-network", ssid, "open"});
+                cmds.add(new String[]{"cmd", "wifi", "connect-network", ssid, "owe"});
+            } else if ("wpa3".equals(security)) {
+                cmds.add(new String[]{"cmd", "wifi", "connect-network", ssid, "wpa3", password});
+                cmds.add(new String[]{"cmd", "wifi", "connect-network", ssid, "wpa2", password});
+            } else {
+                cmds.add(new String[]{"cmd", "wifi", "connect-network", ssid, "wpa2", password});
+                cmds.add(new String[]{"cmd", "wifi", "connect-network", ssid, "wpa3", password});
+            }
+            Exception lastErr = null;
+            for (String[] cmd : cmds) {
+                try {
+                    String out = runCommand(cmd, 8_000L);
+                    String low = out == null ? "" : out.toLowerCase(java.util.Locale.ROOT);
+                    if (!low.contains("failed") && !low.contains("error") && !low.contains("invalid")) {
+                        issued = true;
+                        break;
+                    }
+                    lastErr = new IOException(out.trim());
+                } catch (Exception e) {
+                    lastErr = e;
+                }
+            }
+            if (!issued && lastErr != null) throw lastErr;
+        }
+
+        long deadline = android.os.SystemClock.elapsedRealtime() + 5_500L;
+        while (android.os.SystemClock.elapsedRealtime() < deadline) {
+            try {
+                String st = runCommand(new String[]{"cmd", "wifi", "status"}, 2_500L);
+                if (st != null && st.contains(ssid) && st.toLowerCase(java.util.Locale.ROOT).contains("connected")) {
+                    return "connected";
+                }
+            } catch (Exception ignored) { }
+            try { Thread.sleep(600L); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); break; }
+        }
+        return "connecting";
+    }
+
+    private String wifiForget(int networkId) throws Exception {
+        verifyIdentity();
+        if (networkId < 0) throw new IllegalArgumentException("Invalid network_id");
+        runCommand(new String[]{"cmd", "wifi", "forget-network", Integer.toString(networkId)}, 4_000L);
+        return "ok";
+    }
+
+    private String sendUssd(int subscription, String rawCode) throws Exception {
+        verifyIdentity();
+        String code = rawCode == null ? "" : rawCode.trim();
+        if (code.isEmpty()) throw new IllegalArgumentException("Empty USSD code");
+        android.telephony.TelephonyManager tm = shellTelephony(subscription);
+        if (tm == null) throw new IOException("Shell TelephonyManager unavailable");
+        final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+        final java.util.concurrent.atomic.AtomicReference<String> replyRef = new java.util.concurrent.atomic.AtomicReference<>("");
+        final java.util.concurrent.atomic.AtomicReference<String> errRef = new java.util.concurrent.atomic.AtomicReference<>(null);
+        android.os.HandlerThread ht = new android.os.HandlerThread("itamas-ussd-shell");
+        ht.start();
+        try {
+            android.os.Handler handler = new android.os.Handler(ht.getLooper());
+            long ident = Binder.clearCallingIdentity();
+            try {
+                tm.sendUssdRequest(code, new android.telephony.TelephonyManager.UssdResponseCallback() {
+                    @Override public void onReceiveUssdResponse(android.telephony.TelephonyManager telephonyManager, String request, CharSequence response) {
+                        replyRef.set(response == null ? "" : response.toString());
+                        latch.countDown();
+                    }
+                    @Override public void onReceiveUssdResponseFailed(android.telephony.TelephonyManager telephonyManager, String request, int failureCode) {
+                        errRef.set("USSD failed (code " + failureCode + ")");
+                        latch.countDown();
+                    }
+                }, handler);
+            } finally {
+                Binder.restoreCallingIdentity(ident);
+            }
+            boolean done = latch.await(20, TimeUnit.SECONDS);
+            if (!done) throw new IOException("USSD request timed out");
+            if (errRef.get() != null) throw new IOException(errRef.get());
+            return replyRef.get();
+        } finally {
+            ht.quitSafely();
+        }
     }
 
     private String hotspotStatus() throws Exception {

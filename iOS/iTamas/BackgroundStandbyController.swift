@@ -1249,10 +1249,10 @@ final class IncomingSMSNotifier {
             info["otp_code"] = otp
         }
         content.userInfo = info
-        let selectedTone = IPhoneSMSNotificationSound.selectedSound
-        content.sound = selectedTone
-        content.interruptionLevel = .timeSensitive
-        if IPhoneSMSNotificationSound.selectedValue != "off" {
+        let alertMode = IPhoneSMSNotificationSound.selectedMode
+        content.sound = IPhoneSMSNotificationSound.selectedSound
+        content.interruptionLevel = alertMode == .silent ? .passive : .timeSensitive
+        if IPhoneSMSNotificationSound.shouldVibrate {
             AudioServicesPlaySystemSound(kSystemSoundID_Vibrate)
         }
         let request = UNNotificationRequest(

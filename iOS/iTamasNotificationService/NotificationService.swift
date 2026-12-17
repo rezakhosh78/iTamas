@@ -1,3 +1,4 @@
+import AudioToolbox
 import UserNotifications
 
 /// Replaces the Relay's placeholder ("iTamas／New text messages") for end-to-end encrypted SMS (issue #24) with
@@ -36,7 +37,12 @@ final class NotificationService: UNNotificationServiceExtension {
         let outcome = E2ESMSPush.open(request.content.userInfo, store: KeychainE2EKeyStore.shared)
         if request.content.userInfo["event"] as? String == "incoming_sms" {
             content.categoryIdentifier = "itamas.incoming_sms"
+            let alertMode = IPhoneSMSNotificationSound.selectedMode
             content.sound = IPhoneSMSNotificationSound.selectedSound
+            content.interruptionLevel = alertMode == .silent ? .passive : .timeSensitive
+            if alertMode == .vibrateOnly {
+                AudioServicesPlaySystemSound(kSystemSoundID_Vibrate)
+            }
         }
         if let notification = E2ESMSPush.notification(for: outcome) {
             content.title = notification.title

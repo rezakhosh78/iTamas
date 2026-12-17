@@ -44,7 +44,6 @@ final class RemoteRelayAudioEngine {
     private var captureSink: AVAudioSinkNode?
     private var encoder: VoicePCMEncoder?
     private var playbackFormat: AVAudioFormat?
-    private let playbackConditioner = VoicePlaybackConditioner()
     private var pendingCapture = Data()
     private var downlinkQueue: [Data] = []
     private var scheduledBuffers = 0
@@ -94,7 +93,7 @@ final class RemoteRelayAudioEngine {
             let session = AVAudioSession.sharedInstance()
             try? session.setCategory(.playAndRecord, mode: .voiceChat, options: [.allowBluetoothHFP])
             try? session.setPreferredSampleRate(48_000)
-            try? session.setPreferredIOBufferDuration(0.01)
+            try? session.setPreferredIOBufferDuration(0.02)
             try? session.setActive(true)
             appOwnedAudioSession = true
         }
@@ -132,9 +131,9 @@ final class RemoteRelayAudioEngine {
 
     func enqueueDownlinkPCM(_ pcm16: Data) {
         guard desiredActive, !pcm16.isEmpty else { return }
-        // Keep max 4 frames (80ms) queued and trim to 2 frames (40ms) on burst for snappy Remote voice.
-        if downlinkQueue.count >= 4 {
-            downlinkQueue.removeFirst(downlinkQueue.count - 2)
+        // Keep max 8 frames (160ms) queued to absorb internet jitter without building latency.
+        if downlinkQueue.count >= 8 {
+            downlinkQueue.removeFirst(downlinkQueue.count - 5)
         }
         downlinkQueue.append(pcm16)
         if running {
@@ -281,7 +280,6 @@ final class RemoteRelayAudioEngine {
         captureSink = nil
         encoder = nil
         scheduledBuffers = 0
-        playbackConditioner.reset()
         running = false
     }
 
@@ -298,7 +296,7 @@ final class RemoteRelayAudioEngine {
     private func drainPlaybackQueue() {
         guard running, let player, let format = playbackFormat else { return }
         if !player.isPlaying { player.play() }
-        while scheduledBuffers < 3, !downlinkQueue.isEmpty {
+        while scheduledBuffers < 6, !downlinkQueue.isEmpty {
             let pcm = downlinkQueue.removeFirst()
             let sampleCount = pcm.count / 2
             guard sampleCount > 0,
@@ -311,7 +309,6 @@ final class RemoteRelayAudioEngine {
                     channel[i] = Float(Int16(littleEndian: ints[i])) / 32768.0
                 }
             }
-            playbackConditioner.processInPlace(channel, count: sampleCount)
             scheduledBuffers += 1
             player.scheduleBuffer(buffer, completionCallbackType: .dataConsumed) { [weak self] _ in
                 Task { @MainActor [weak self] in
