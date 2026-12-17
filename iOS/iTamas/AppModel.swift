@@ -6315,7 +6315,7 @@ extension AppModel {
                 updatedAt: now,
                 endedAt: now,
                 missed: wasRinging && dir == "incoming" && remoteCall?.connectedAt == nil
-                && !wasCallLocallyEnded(key: nil, callID: cid, backendID: remoteCall?.androidID),
+                && !wasCallLocallyEnded(key: nil, callID: endedCallID, backendID: remoteCall?.androidID),
                 connectedAt: remoteCall?.connectedAt,
                 androidID: endedCallID,
                 sourceAgentID: agentID,

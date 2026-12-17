@@ -248,9 +248,7 @@ final class iTamasNotificationDelegate: NSObject, UIApplicationDelegate, @precon
             iTamasWidgetControlBridge.bootstrap = {
                 guard UIApplication.shared.isProtectedDataAvailable else { return }
                 let activeModel = iTamasIPadApp.productionModel
-                if !activeModel.hasStarted {
-                    activeModel.start(sceneIsActive: UIApplication.shared.applicationState == .active)
-                }
+                activeModel.start(sceneIsActive: UIApplication.shared.applicationState == .active)
             }
         }
         if launchOptions?[.bluetoothCentrals] != nil
