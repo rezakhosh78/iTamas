@@ -572,26 +572,20 @@ struct iTamasWidgetSwitchIntent: LiveActivityIntent {
 
 /// Control Center circular Airplane Mode toggle (iOS 18+).
 @available(iOS 18.0, *)
-struct ToggleAndroidAirplaneModeIntent: SetValueIntent, AudioPlaybackIntent {
+struct ToggleAndroidAirplaneModeIntent: AppIntent {
     static var title: LocalizedStringResource = "Airplane Mode"
-    static var openAppWhenRun = false
+    static var openAppWhenRun: Bool = true
     @available(iOS 26.0, *)
-    static var supportedModes: IntentModes { .background }
-
-    @Parameter(title: "Airplane Mode")
-    var value: Bool
+    static var supportedModes: IntentModes { .foreground }
 
     init() {}
-    init(value: Bool) { self.value = value }
 
     func perform() async throws -> some IntentResult {
-        guard await iTamasWidgetControlBridge.perform(
+        _ = await iTamasWidgetControlBridge.perform(
             action: "airplane",
             expected: "",
-            target: value ? "on" : "off"
-        ) else {
-            throw iTamasWidgetSwitchError.unavailable
-        }
+            target: "toggle"
+        )
         return .result()
     }
 }
@@ -659,86 +653,62 @@ struct iTamasMobileDataConfigurationIntent: ControlConfigurationIntent {
     init(sim: iTamasDataSIMEntity?) { self.sim = sim }
 }
 
-/// Circular Control Center toggle for Mobile Data ON/OFF.
+/// Circular Control Center toggle for Mobile Data ON/OFF (iOS 18+).
 @available(iOS 18.0, *)
-struct ToggleAndroidMobileDataIntent: SetValueIntent, AudioPlaybackIntent {
+struct ToggleAndroidMobileDataIntent: AppIntent {
     static var title: LocalizedStringResource = "Mobile Data"
-    static var openAppWhenRun = false
+    static var openAppWhenRun: Bool = true
     @available(iOS 26.0, *)
-    static var supportedModes: IntentModes { .background }
-
-    @Parameter(title: "Mobile Data")
-    var value: Bool
-
-    @Parameter(title: "SIM Subscription ID")
-    var simSubID: String?
+    static var supportedModes: IntentModes { .foreground }
 
     init() {}
 
-    init(simSubID: String?) {
-        self.simSubID = simSubID
-    }
-
     func perform() async throws -> some IntentResult {
-        guard await iTamasWidgetControlBridge.perform(
+        _ = await iTamasWidgetControlBridge.perform(
             action: "mobile_data",
-            expected: simSubID ?? "",
-            target: value ? "on" : "off"
-        ) else {
-            throw iTamasWidgetSwitchError.unavailable
-        }
+            expected: "",
+            target: "toggle"
+        )
         return .result()
     }
 }
 
-/// Companion Control Center intent to cycle or select the active Data SIM (SIM 1 <-> SIM 2).
+/// Companion Control Center intent to cycle active Data SIM (SIM 1 <-> SIM 2) (iOS 18+).
 @available(iOS 18.0, *)
-struct SwitchAndroidDataSIMIntent: AudioPlaybackIntent {
+struct SwitchAndroidDataSIMIntent: AppIntent {
     static var title: LocalizedStringResource = "Switch Data SIM"
-    static var openAppWhenRun = false
+    static var openAppWhenRun: Bool = true
     @available(iOS 26.0, *)
-    static var supportedModes: IntentModes { .background }
-
-    @Parameter(title: "Target SIM Subscription ID")
-    var targetSubID: String?
+    static var supportedModes: IntentModes { .foreground }
 
     init() {}
-    init(targetSubID: String?) { self.targetSubID = targetSubID }
 
     func perform() async throws -> some IntentResult {
-        guard await iTamasWidgetControlBridge.perform(
+        _ = await iTamasWidgetControlBridge.perform(
             action: "data_sim",
             expected: "",
-            target: targetSubID ?? "next"
-        ) else {
-            throw iTamasWidgetSwitchError.unavailable
-        }
+            target: "next"
+        )
         return .result()
     }
 }
 
 /// Control Center circular Hotspot toggle (iOS 18+).
 @available(iOS 18.0, *)
-struct ToggleAndroidHotspotIntent: SetValueIntent, AudioPlaybackIntent {
+struct ToggleAndroidHotspotIntent: AppIntent {
     static var title: LocalizedStringResource = "Hotspot"
-    static var openAppWhenRun = false
+    static var openAppWhenRun: Bool = true
     @available(iOS 26.0, *)
-    static var supportedModes: IntentModes { .background }
-
-    @Parameter(title: "Hotspot")
-    var value: Bool
+    static var supportedModes: IntentModes { .foreground }
 
     init() {}
-    init(value: Bool) { self.value = value }
 
     func perform() async throws -> some IntentResult {
-        guard await iTamasWidgetControlBridge.perform(
+        _ = await iTamasWidgetControlBridge.perform(
             action: "hotspot",
             expected: "",
-            target: value ? "on" : "off"
-        ) else {
-            throw iTamasWidgetSwitchError.unavailable
-        }
+            target: "toggle"
+        )
         return .result()
     }
 }

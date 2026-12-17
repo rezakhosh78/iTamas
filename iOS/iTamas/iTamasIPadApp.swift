@@ -35,11 +35,10 @@ struct iTamasIPadApp: App {
                 _ = await activeModel.sendSMS(to: sender, content: text)
             }
             iTamasWidgetControlBridge.bootstrap = {
-                // A locked cold launch must not overwrite protected history or
-                // take ownership away from an incoming PushKit call handler.
-                guard UIApplication.shared.isProtectedDataAvailable,
-                      !CallKitController.shared.managesCurrentCall else { return }
-                _ = Self.productionModel
+                // A locked cold launch must not overwrite protected history.
+                guard UIApplication.shared.isProtectedDataAvailable else { return }
+                let activeModel = Self.productionModel
+                activeModel.start(sceneIsActive: UIApplication.shared.applicationState == .active)
             }
         }
     }

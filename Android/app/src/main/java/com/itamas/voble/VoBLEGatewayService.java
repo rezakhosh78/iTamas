@@ -1152,55 +1152,8 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                 String code = norm.toString().trim();
                 if (code.isEmpty()) throw new IllegalArgumentException("Empty USSD code");
 
-                // 1. Fast locked-screen-safe path via app's TelephonyManager.sendUssdRequest (has CALL_PHONE + ROLE_DIALER)
-                boolean isMmiConfig = code.startsWith("*#") || code.startsWith("**") || code.startsWith("##");
-                if (!isMmiConfig) {
-                    try {
-                        android.telephony.TelephonyManager tm = getSystemService(android.telephony.TelephonyManager.class);
-                        if (tm != null) {
-                            if (sub >= 0) tm = tm.createForSubscriptionId(sub);
-                            final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
-                            final java.util.concurrent.atomic.AtomicReference<String> replyRef = new java.util.concurrent.atomic.AtomicReference<>("");
-                            final java.util.concurrent.atomic.AtomicReference<Integer> errCodeRef = new java.util.concurrent.atomic.AtomicReference<>(null);
-                            tm.sendUssdRequest(code, new android.telephony.TelephonyManager.UssdResponseCallback() {
-                                @Override public void onReceiveUssdResponse(android.telephony.TelephonyManager telephonyManager, String request, CharSequence response) {
-                                    replyRef.set(response == null ? "" : response.toString());
-                                    latch.countDown();
-                                }
-                                @Override public void onReceiveUssdResponseFailed(android.telephony.TelephonyManager telephonyManager, String request, int failureCode) {
-                                    errCodeRef.set(failureCode);
-                                    latch.countDown();
-                                }
-                            }, new android.os.Handler(android.os.Looper.getMainLooper()));
-                            if (latch.await(7, java.util.concurrent.TimeUnit.SECONDS) && errCodeRef.get() == null) {
-                                String fastReply = replyRef.get();
-                                if (fastReply != null && !fastReply.trim().isEmpty()) {
-                                    return VoBLECallController.Result.success(
-                                            new JSONObject().put("text", fastReply).put("interactive", false).toString());
-                                }
-                            }
-                        }
-                    } catch (Exception ignored) { }
-                }
-
-                // 2. App-owned TelecomManager.placeCall (permitted for default dialer iTamas, no CALL_PRIVILEGED!)
-                //    + shell uiautomator dialog capture for interactive menus & MMI codes!
-                try {
-                    android.telecom.TelecomManager telecom = getSystemService(android.telecom.TelecomManager.class);
-                    if (telecom != null) {
-                        android.os.Bundle extras = new android.os.Bundle();
-                        android.telecom.PhoneAccountHandle h = com.itamas.DefaultCallAccount.resolveHandleForSubscription(this, sub);
-                        if (h != null) extras.putParcelable(android.telecom.TelecomManager.EXTRA_PHONE_ACCOUNT_HANDLE, h);
-                        android.net.Uri uri = android.net.Uri.fromParts("tel", code, null);
-                        telecom.placeCall(uri, extras);
-                        String dialogReply = com.itamas.ItamasBridgeManager.waitUssdDialog(this, false);
-                        if (dialogReply != null && !dialogReply.trim().isEmpty()) {
-                            return VoBLECallController.Result.success(dialogReply);
-                        }
-                    }
-                } catch (Exception ignored) { }
-
-                // 3. Privileged shell fallback (uses ITelephony / standard ACTION_CALL)
+                // Single unified USSD pipeline: fast headless sendUssdRequest (4s) -> Binder handleMmi/placeCall
+                // + in-process UiAutomation multi-window reader (works even when screen is LOCKED!).
                 String shellReply = com.itamas.ItamasBridgeManager.sendUssd(this, sub, code);
                 if (shellReply != null && !shellReply.trim().isEmpty()) {
                     return VoBLECallController.Result.success(shellReply);

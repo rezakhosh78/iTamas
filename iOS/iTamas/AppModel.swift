@@ -7195,10 +7195,13 @@ extension AppModel {
             else { publishWidgetSnapshot(); return false }
             bindAndroidAgent(target)
         case "airplane":
-            let desired = (target == "on" || target == "true" || target == "1")
-            // Allow up to 4s for Bluetooth/Remote Server to finish connecting on a background Control Center wake.
+            await AgentVerboseTraceRecorder.shared.recordEvent(
+                source: "ios", category: "control_center", phase: "trigger",
+                title: "Control Center action", fields: ["action": action, "target": target]
+            )
+            // Allow up to 5s for Bluetooth/Remote Server to finish connecting on a Control Center launch.
             if !canChangeAndroidAirplaneMode {
-                for _ in 0..<20 {
+                for _ in 0..<25 {
                     guard !Task.isCancelled else { return false }
                     try? await Task.sleep(for: .milliseconds(200))
                     if canChangeAndroidAirplaneMode { break }
@@ -7208,6 +7211,9 @@ extension AppModel {
                 syncAirplaneControlCenterState()
                 return false
             }
+            let desired: Bool = (target == "toggle")
+                ? !(androidAirplaneMode ?? false)
+                : (target == "on" || target == "true" || target == "1")
             let ok = await changeAndroidAirplaneMode(desired)
             syncAirplaneControlCenterState(explicit: ok ? desired : androidAirplaneMode)
             if ok {
@@ -7217,10 +7223,13 @@ extension AppModel {
             if #available(iOS 18.0, *) { ControlCenter.shared.reloadAllControls() }
             return ok
         case "mobile_data":
-            let desired = (target == "on" || target == "true" || target == "1")
+            await AgentVerboseTraceRecorder.shared.recordEvent(
+                source: "ios", category: "control_center", phase: "trigger",
+                title: "Control Center action", fields: ["action": action, "target": target]
+            )
             let requestedSubID = Int(expected)
             if !canChangeAndroidAirplaneMode {
-                for _ in 0..<20 {
+                for _ in 0..<25 {
                     guard !Task.isCancelled else { return false }
                     try? await Task.sleep(for: .milliseconds(200))
                     if canChangeAndroidAirplaneMode { break }
@@ -7231,6 +7240,9 @@ extension AppModel {
                 syncMobileDataControlCenterState()
                 return false
             }
+            let desired: Bool = (target == "toggle")
+                ? !(androidMobileDataEnabled(for: agentID) ?? false)
+                : (target == "on" || target == "true" || target == "1")
             if desired, let requestedSubID {
                 let slots = radioSlots(for: agentID)
                 if let targetSlot = slots.first(where: { $0.subID == requestedSubID }),
@@ -7250,6 +7262,10 @@ extension AppModel {
             if #available(iOS 18.0, *) { ControlCenter.shared.reloadAllControls() }
             return ok
         case "data_sim":
+            await AgentVerboseTraceRecorder.shared.recordEvent(
+                source: "ios", category: "control_center", phase: "trigger",
+                title: "Control Center action", fields: ["action": action, "target": target]
+            )
             if !canChangeAndroidAirplaneMode {
                 for _ in 0..<20 {
                     guard !Task.isCancelled else { return false }
@@ -7281,9 +7297,12 @@ extension AppModel {
             if #available(iOS 18.0, *) { ControlCenter.shared.reloadAllControls() }
             return true
         case "hotspot":
-            let desired = (target == "on" || target == "true" || target == "1")
+            await AgentVerboseTraceRecorder.shared.recordEvent(
+                source: "ios", category: "control_center", phase: "trigger",
+                title: "Control Center action", fields: ["action": action, "target": target]
+            )
             if !canChangeAndroidAirplaneMode {
-                for _ in 0..<20 {
+                for _ in 0..<25 {
                     guard !Task.isCancelled else { return false }
                     try? await Task.sleep(for: .milliseconds(200))
                     if canChangeAndroidAirplaneMode { break }
@@ -7294,6 +7313,9 @@ extension AppModel {
                 syncHotspotControlCenterState()
                 return false
             }
+            let desired: Bool = (target == "toggle")
+                ? !(androidHotspotEnabled(for: agentID) ?? false)
+                : (target == "on" || target == "true" || target == "1")
             let ok = await changeAndroidHotspot(desired, agentID: agentID)
             syncHotspotControlCenterState(explicit: ok ? desired : androidHotspotEnabled(for: agentID))
             if ok {

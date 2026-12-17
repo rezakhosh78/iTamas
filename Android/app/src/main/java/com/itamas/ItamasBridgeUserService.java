@@ -53,7 +53,11 @@ public final class ItamasBridgeUserService extends Binder {
     private volatile LocalOutputMuteController outputMute;
     private volatile String outputStrategy = "vowlan";
     private volatile CallOutputPolicyMute callOutputPolicyMute;
-    static final int SERVICE_REVISION = 28;
+    static final int SERVICE_REVISION = 29;
+    private final Object uiAutoLock = new Object();
+    private android.os.HandlerThread uiAutoThread;
+    private android.app.UiAutomation uiAutomation;
+    private volatile long uiAutoLastUsedMs = 0L;
     private static final java.util.concurrent.ExecutorService CF_CALLBACK_EXEC =
             java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
                 Thread t = new Thread(r, "itamas-cf-cb");
@@ -2063,7 +2067,268 @@ public final class ItamasBridgeUserService extends Binder {
         return m.find() ? unescapeXml(m.group(1)) : "";
     }
 
+    private android.app.UiAutomation ensureUiAutomation() {
+        synchronized (uiAutoLock) {
+            uiAutoLastUsedMs = android.os.SystemClock.elapsedRealtime();
+            if (uiAutomation != null) return uiAutomation;
+            try {
+                if (uiAutoThread == null || !uiAutoThread.isAlive()) {
+                    uiAutoThread = new android.os.HandlerThread("itamas-uiauto");
+                    uiAutoThread.start();
+                }
+                Class<?> connCls = Class.forName("android.app.UiAutomationConnection");
+                Class<?> iConnCls = Class.forName("android.app.IUiAutomationConnection");
+                Object conn = connCls.getDeclaredConstructor().newInstance();
+                java.lang.reflect.Constructor<android.app.UiAutomation> ctor =
+                        android.app.UiAutomation.class.getDeclaredConstructor(android.os.Looper.class, iConnCls);
+                ctor.setAccessible(true);
+                android.app.UiAutomation ua = ctor.newInstance(uiAutoThread.getLooper(), conn);
+                boolean connected = false;
+                try {
+                    // FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES = 1
+                    java.lang.reflect.Method connectFlags = android.app.UiAutomation.class.getDeclaredMethod("connect", int.class);
+                    connectFlags.setAccessible(true);
+                    connectFlags.invoke(ua, 1);
+                    connected = true;
+                } catch (Throwable ignored) { }
+                if (!connected) {
+                    java.lang.reflect.Method connectNoArg = android.app.UiAutomation.class.getDeclaredMethod("connect");
+                    connectNoArg.setAccessible(true);
+                    connectNoArg.invoke(ua);
+                }
+                try {
+                    android.accessibilityservice.AccessibilityServiceInfo info = ua.getServiceInfo();
+                    if (info != null) {
+                        info.flags |= android.accessibilityservice.AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+                                | android.accessibilityservice.AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS;
+                        ua.setServiceInfo(info);
+                    }
+                } catch (Throwable ignored) { }
+                uiAutomation = ua;
+                return ua;
+            } catch (Throwable ignored) {
+                return null;
+            }
+        }
+    }
+
+    private void releaseUiAutomation() {
+        synchronized (uiAutoLock) {
+            android.app.UiAutomation ua = uiAutomation;
+            uiAutomation = null;
+            if (ua != null) {
+                try {
+                    java.lang.reflect.Method disc = android.app.UiAutomation.class.getDeclaredMethod("disconnect");
+                    disc.setAccessible(true);
+                    disc.invoke(ua);
+                } catch (Throwable ignored) { }
+            }
+        }
+    }
+
+    private static boolean isUssdPackage(String pkg) {
+        if (pkg == null || pkg.isEmpty()) return false;
+        return "com.android.phone".equals(pkg)
+                || "com.android.server.telecom".equals(pkg)
+                || "com.android.incallui".equals(pkg)
+                || "android".equals(pkg)
+                || pkg.contains("telephony")
+                || pkg.contains("telecom");
+    }
+
+    private static boolean isTransientUssdProgress(String msg) {
+        if (msg == null) return true;
+        String trimmed = msg.trim();
+        if (trimmed.isEmpty() || "...".equals(trimmed)) return true;
+        String low = trimmed.toLowerCase(java.util.Locale.ROOT);
+        return low.contains("ussd code running")
+                || low.contains("mmi code started")
+                || low.contains("running ussd")
+                || trimmed.contains("در حال اجرا")
+                || trimmed.contains("در حال بررسی")
+                || trimmed.contains("کد ussd");
+    }
+
+    private static boolean isPositiveButtonNode(String rid, String txt, boolean clickable) {
+        String low = txt == null ? "" : txt.trim().toLowerCase(java.util.Locale.ROOT);
+        if ("android:id/button1".equals(rid) || rid.endsWith(":id/button1")
+                || rid.endsWith(":id/positive_button") || rid.endsWith(":id/send")
+                || rid.endsWith(":id/btn_send") || rid.endsWith(":id/ok")) {
+            return true;
+        }
+        return clickable && ("send".equals(low) || "ok".equals(low) || "yes".equals(low)
+                || "ارسال".equals(txt) || "تأیید".equals(txt) || "تایید".equals(txt) || "بله".equals(txt));
+    }
+
+    private static boolean isNegativeButtonNode(String rid, String txt, boolean clickable) {
+        String low = txt == null ? "" : txt.trim().toLowerCase(java.util.Locale.ROOT);
+        if ("android:id/button2".equals(rid) || rid.endsWith(":id/button2")
+                || rid.endsWith(":id/negative_button") || rid.endsWith(":id/cancel")
+                || rid.endsWith(":id/btn_cancel") || rid.endsWith(":id/dismiss")) {
+            return true;
+        }
+        return clickable && ("cancel".equals(low) || "dismiss".equals(low) || "close".equals(low)
+                || "انصراف".equals(txt) || "لغو".equals(txt) || "بستن".equals(txt));
+    }
+
+    private static final class LiveUssdWindow {
+        final String text;
+        final boolean interactive;
+        final android.view.accessibility.AccessibilityNodeInfo root;
+        final android.view.accessibility.AccessibilityNodeInfo editNode;
+        final android.view.accessibility.AccessibilityNodeInfo okNode;
+        final android.view.accessibility.AccessibilityNodeInfo cancelNode;
+        final int[] editCenter;
+        final int[] okCenter;
+        final int[] cancelCenter;
+        LiveUssdWindow(String text, boolean interactive,
+                       android.view.accessibility.AccessibilityNodeInfo root,
+                       android.view.accessibility.AccessibilityNodeInfo editNode,
+                       android.view.accessibility.AccessibilityNodeInfo okNode,
+                       android.view.accessibility.AccessibilityNodeInfo cancelNode,
+                       int[] editCenter, int[] okCenter, int[] cancelCenter) {
+            this.text = text;
+            this.interactive = interactive;
+            this.root = root;
+            this.editNode = editNode;
+            this.okNode = okNode;
+            this.cancelNode = cancelNode;
+            this.editCenter = editCenter;
+            this.okCenter = okCenter;
+            this.cancelCenter = cancelCenter;
+        }
+        UssdDialogSnapshot toSnapshot() {
+            return new UssdDialogSnapshot(text, interactive, editCenter, okCenter, cancelCenter);
+        }
+    }
+
+    private static int[] nodeCenter(android.view.accessibility.AccessibilityNodeInfo node) {
+        if (node == null) return null;
+        android.graphics.Rect r = new android.graphics.Rect();
+        node.getBoundsInScreen(r);
+        if (r.width() <= 0 || r.height() <= 0) return null;
+        return new int[]{r.centerX(), r.centerY()};
+    }
+
+    private LiveUssdWindow findLiveUssdWindow() {
+        android.app.UiAutomation ua = ensureUiAutomation();
+        if (ua == null) return null;
+        java.util.List<android.view.accessibility.AccessibilityNodeInfo> roots = new java.util.ArrayList<>();
+        try {
+            java.util.List<android.view.accessibility.AccessibilityWindowInfo> windows = ua.getWindows();
+            if (windows != null) {
+                // Scan all windows (including com.android.phone AlertDialog behind Keyguard!)
+                for (int i = windows.size() - 1; i >= 0; i--) {
+                    try {
+                        android.view.accessibility.AccessibilityNodeInfo r = windows.get(i).getRoot();
+                        if (r != null) roots.add(r);
+                    } catch (Throwable ignored) { }
+                }
+            }
+        } catch (Throwable ignored) { }
+        try {
+            android.view.accessibility.AccessibilityNodeInfo active = ua.getRootInActiveWindow();
+            if (active != null) roots.add(active);
+        } catch (Throwable ignored) { }
+
+        for (android.view.accessibility.AccessibilityNodeInfo root : roots) {
+            String rootPkg = root.getPackageName() == null ? "" : root.getPackageName().toString();
+            if ("com.android.systemui".equals(rootPkg)) continue;
+            if (!isUssdPackage(rootPkg)) {
+                // Check if any descendant belongs to com.android.phone / telecom
+                boolean hasTelChild = false;
+                java.util.ArrayDeque<android.view.accessibility.AccessibilityNodeInfo> probe = new java.util.ArrayDeque<>();
+                probe.add(root);
+                int visited = 0;
+                while (!probe.isEmpty() && visited < 40) {
+                    android.view.accessibility.AccessibilityNodeInfo cur = probe.poll();
+                    visited++;
+                    String p = cur.getPackageName() == null ? "" : cur.getPackageName().toString();
+                    if ("com.android.phone".equals(p) || "com.android.server.telecom".equals(p) || p.contains("telephony")) {
+                        hasTelChild = true;
+                        break;
+                    }
+                    int cc = cur.getChildCount();
+                    for (int k = 0; k < cc; k++) {
+                        android.view.accessibility.AccessibilityNodeInfo ch = cur.getChild(k);
+                        if (ch != null) probe.add(ch);
+                    }
+                }
+                if (!hasTelChild) continue;
+            }
+
+            String messageText = "";
+            String bestFallback = "";
+            android.view.accessibility.AccessibilityNodeInfo editNode = null;
+            android.view.accessibility.AccessibilityNodeInfo okNode = null;
+            android.view.accessibility.AccessibilityNodeInfo cancelNode = null;
+
+            java.util.ArrayDeque<android.view.accessibility.AccessibilityNodeInfo> q = new java.util.ArrayDeque<>();
+            q.add(root);
+            int visited = 0;
+            while (!q.isEmpty() && visited < 120) {
+                android.view.accessibility.AccessibilityNodeInfo node = q.poll();
+                visited++;
+                String cls = node.getClassName() == null ? "" : node.getClassName().toString();
+                String rid = node.getViewIdResourceName() == null ? "" : node.getViewIdResourceName();
+                String txt = node.getText() == null ? "" : node.getText().toString().trim();
+                boolean clickable = node.isClickable() || cls.endsWith("Button");
+
+                if (editNode == null && (node.isEditable() || cls.endsWith("EditText"))) {
+                    editNode = node;
+                }
+                if (okNode == null && isPositiveButtonNode(rid, txt, clickable)) {
+                    okNode = node;
+                } else if (cancelNode == null && isNegativeButtonNode(rid, txt, clickable)) {
+                    cancelNode = node;
+                }
+                if ("android:id/message".equals(rid) || rid.endsWith(":id/message")
+                        || rid.endsWith(":id/dialog_message") || rid.endsWith(":id/ussd_message")) {
+                    if (!txt.isEmpty()) messageText = txt;
+                } else if (!txt.isEmpty() && cls.endsWith("TextView")
+                        && !rid.endsWith("alertTitle") && !rid.endsWith("title")
+                        && !isPositiveButtonNode(rid, txt, true) && !isNegativeButtonNode(rid, txt, true)
+                        && txt.length() > bestFallback.length()) {
+                    bestFallback = txt;
+                }
+                int cc = node.getChildCount();
+                for (int k = 0; k < cc; k++) {
+                    android.view.accessibility.AccessibilityNodeInfo ch = node.getChild(k);
+                    if (ch != null) q.add(ch);
+                }
+            }
+
+            String finalMsg = !messageText.isEmpty() ? messageText : bestFallback;
+            if (isTransientUssdProgress(finalMsg)) continue;
+            // Require at least one dialog button or EditText so we never accidentally match a random system banner
+            if (editNode == null && okNode == null && cancelNode == null && messageText.isEmpty()) continue;
+            return new LiveUssdWindow(
+                    finalMsg, editNode != null, root, editNode, okNode, cancelNode,
+                    nodeCenter(editNode), nodeCenter(okNode), nodeCenter(cancelNode));
+        }
+        return null;
+    }
+
+    private static boolean clickAccessibilityNode(android.view.accessibility.AccessibilityNodeInfo node) {
+        android.view.accessibility.AccessibilityNodeInfo cur = node;
+        for (int depth = 0; depth < 4 && cur != null; depth++) {
+            try {
+                if (cur.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK)) {
+                    return true;
+                }
+            } catch (Throwable ignored) { }
+            try { cur = cur.getParent(); } catch (Throwable ignored) { break; }
+        }
+        return false;
+    }
+
     private UssdDialogSnapshot inspectUssdDialog() {
+        // 1. Primary: in-process UiAutomation (reads ALL windows even behind Lock Screen, 5ms, never stalls on cursor!)
+        LiveUssdWindow live = findLiveUssdWindow();
+        if (live != null) {
+            return live.toSnapshot();
+        }
+        // 2. Fallback: uiautomator dump XML (only if UiAutomation unavailable on exotic ROM)
         try {
             runCommand(new String[]{"uiautomator", "dump", USSD_DUMP_PATH}, 4_000L);
             java.io.File dumpFile = new java.io.File(USSD_DUMP_PATH);
@@ -2083,24 +2348,12 @@ public final class ItamasBridgeUserService extends Binder {
                 String rid = xmlAttr(tag, "resource-id");
                 String txt = xmlAttr(tag, "text").trim();
                 String bounds = xmlAttr(tag, "bounds");
-                if ("com.android.phone".equals(pkg) || "com.android.server.telecom".equals(pkg)
-                        || "com.android.incallui".equals(pkg) || pkg.contains("telephony")) {
-                    hasPhoneOrTelecom = true;
-                }
-                if (cls.endsWith("EditText")) {
-                    editCenter = parseBoundsCenter(bounds);
-                }
-                String txtLow = txt.toLowerCase(java.util.Locale.ROOT);
+                if (isUssdPackage(pkg)) hasPhoneOrTelecom = true;
+                if (cls.endsWith("EditText")) editCenter = parseBoundsCenter(bounds);
                 boolean isButtonCls = cls.endsWith("Button") || "true".equals(xmlAttr(tag, "clickable"));
-                if ("android:id/button1".equals(rid) || rid.endsWith(":id/button1")
-                        || rid.endsWith(":id/positive_button") || rid.endsWith(":id/send")
-                        || (isButtonCls && ("send".equals(txtLow) || "ok".equals(txtLow)
-                        || "ارسال".equals(txt) || "تأیید".equals(txt) || "تایید".equals(txt) || "بله".equals(txt)))) {
+                if (isPositiveButtonNode(rid, txt, isButtonCls)) {
                     okCenter = parseBoundsCenter(bounds);
-                } else if ("android:id/button2".equals(rid) || rid.endsWith(":id/button2")
-                        || rid.endsWith(":id/negative_button") || rid.endsWith(":id/cancel")
-                        || (isButtonCls && ("cancel".equals(txtLow) || "dismiss".equals(txtLow)
-                        || "انصراف".equals(txt) || "لغو".equals(txt) || "بستن".equals(txt)))) {
+                } else if (isNegativeButtonNode(rid, txt, isButtonCls)) {
                     cancelCenter = parseBoundsCenter(bounds);
                 }
                 if ("android:id/message".equals(rid) || rid.endsWith(":id/message") || rid.endsWith(":id/dialog_message")) {
@@ -2108,18 +2361,12 @@ public final class ItamasBridgeUserService extends Binder {
                 } else if (!txt.isEmpty() && cls.endsWith("TextView")
                         && !rid.endsWith("alertTitle") && !rid.endsWith("title")
                         && txt.length() > bestFallbackText.length()
-                        && ("com.android.phone".equals(pkg) || "android".equals(pkg) || pkg.contains("telecom"))) {
+                        && isUssdPackage(pkg)) {
                     bestFallbackText = txt;
                 }
             }
             String finalMsg = !messageText.isEmpty() ? messageText : (hasPhoneOrTelecom ? bestFallbackText : "");
-            if (finalMsg.isEmpty()) return null;
-            String low = finalMsg.toLowerCase(java.util.Locale.ROOT);
-            if (low.contains("ussd code running") || low.contains("mmi code started")
-                    || finalMsg.contains("در حال اجرا") || finalMsg.contains("در حال بررسی")
-                    || "...".equals(finalMsg.trim())) {
-                return null;
-            }
+            if (isTransientUssdProgress(finalMsg)) return null;
             return new UssdDialogSnapshot(finalMsg, editCenter != null, editCenter, okCenter, cancelCenter);
         } catch (Exception ignored) {
             return null;
@@ -2128,6 +2375,14 @@ public final class ItamasBridgeUserService extends Binder {
 
     private void dismissUssdDialog(UssdDialogSnapshot snap) {
         try {
+            LiveUssdWindow live = findLiveUssdWindow();
+            if (live != null) {
+                android.view.accessibility.AccessibilityNodeInfo target = live.cancelNode != null ? live.cancelNode : live.okNode;
+                if (target != null && clickAccessibilityNode(target)) {
+                    releaseUiAutomation();
+                    return;
+                }
+            }
             int[] btn = (snap != null && snap.cancelCenter != null) ? snap.cancelCenter
                     : (snap != null && snap.okCenter != null ? snap.okCenter : null);
             if (btn != null) {
@@ -2136,6 +2391,7 @@ public final class ItamasBridgeUserService extends Binder {
                 runCommand(new String[]{"input", "keyevent", "KEYCODE_BACK"}, 2_000L);
             }
         } catch (Exception ignored) { }
+        releaseUiAutomation();
     }
 
     private android.telecom.PhoneAccountHandle phoneAccountForSubscription(int subscription) {
@@ -2284,14 +2540,17 @@ public final class ItamasBridgeUserService extends Binder {
     }
 
     private String executeNativeMmiOrUssd(int subscription, String code, boolean forceDismiss) throws Exception {
-        boolean wokeScreen = false;
-        try {
-            android.os.PowerManager pm = shellContext().getSystemService(android.os.PowerManager.class);
-            if (pm != null && !pm.isInteractive()) {
-                wokeScreen = true;
-            }
-        } catch (Exception ignored) { }
-        wakeAndDismissKeyguardIfNeeded();
+        // Connect UiAutomation BEFORE dialing so we capture com.android.phone's USSD AlertDialog
+        // across all window layers — even while the screen is LOCKED with PIN/fingerprint!
+        ensureUiAutomation();
+
+        // Dismiss any stale USSD dialog left over from an earlier session
+        LiveUssdWindow stale = findLiveUssdWindow();
+        if (stale != null) {
+            dismissUssdDialog(stale.toSnapshot());
+            ensureUiAutomation();
+            try { Thread.sleep(200L); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
+        }
 
         boolean placed = invokeDirectMmi(subscription, code);
         if (!placed) {
@@ -2317,30 +2576,25 @@ public final class ItamasBridgeUserService extends Binder {
         }
 
         if (!placed) {
-            // NEVER use CALL_PRIVILEGED on uid=2000 (denied by ActivityTaskSupervisor);
-            // standard android.intent.action.CALL is permitted for shell uid=2000!
             String encoded = Uri.encode(code);
             runCommand(new String[]{"am", "start", "-a", "android.intent.action.CALL", "-d", "tel:" + encoded}, 4_000L);
         }
 
-        long deadline = android.os.SystemClock.elapsedRealtime() + 14_000L;
+        long deadline = android.os.SystemClock.elapsedRealtime() + 13_000L;
         UssdDialogSnapshot captured = null;
-        try { Thread.sleep(1_300L); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
+        try { Thread.sleep(700L); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
         while (android.os.SystemClock.elapsedRealtime() < deadline) {
             captured = inspectUssdDialog();
             if (captured != null) break;
-            try { Thread.sleep(650L); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); break; }
+            try { Thread.sleep(300L); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); break; }
         }
         if (captured == null) {
-            if (wokeScreen) { try { sleepScreen(); } catch (Exception ignored) { } }
+            releaseUiAutomation();
             throw new IOException("No USSD response received from carrier");
         }
         boolean stayOpen = captured.interactive && !forceDismiss;
         if (!stayOpen) {
             dismissUssdDialog(captured);
-            if (wokeScreen) {
-                try { Thread.sleep(250L); sleepScreen(); } catch (Exception ignored) { }
-            }
         }
         return new JSONObject()
                 .put("text", captured.text)
@@ -2353,6 +2607,7 @@ public final class ItamasBridgeUserService extends Binder {
         String code = rawCode == null ? "" : rawCode.trim();
         if (code.isEmpty()) throw new IllegalArgumentException("Empty USSD code");
 
+        // 1. Fast headless TelephonyManager.sendUssdRequest (works completely headless & locked for single-step codes like *141*1#)
         boolean isMmiConfig = code.startsWith("*#") || code.startsWith("**") || code.startsWith("##");
         if (!isMmiConfig) {
             try {
@@ -2380,7 +2635,7 @@ public final class ItamasBridgeUserService extends Binder {
                         } finally {
                             Binder.restoreCallingIdentity(ident);
                         }
-                        if (latch.await(7, TimeUnit.SECONDS) && errCodeRef.get() == null) {
+                        if (latch.await(4, TimeUnit.SECONDS) && errCodeRef.get() == null) {
                             String fastReply = replyRef.get();
                             if (fastReply != null && !fastReply.trim().isEmpty()) {
                                 return new JSONObject().put("text", fastReply).put("interactive", false).toString();
@@ -2393,6 +2648,7 @@ public final class ItamasBridgeUserService extends Binder {
             } catch (Exception ignored) { }
         }
 
+        // 2. Interactive / MMI path via Binder handleMmi + in-process UiAutomation (works even when screen is LOCKED!)
         return executeNativeMmiOrUssd(subscription, code, false);
     }
 
@@ -2400,28 +2656,68 @@ public final class ItamasBridgeUserService extends Binder {
         verifyIdentity();
         String input = rawInput == null ? "" : rawInput.trim();
         if (input.isEmpty()) throw new IllegalArgumentException("Empty USSD reply");
-        wakeAndDismissKeyguardIfNeeded();
-        UssdDialogSnapshot before = inspectUssdDialog();
-        if (before == null) throw new IOException("USSD session is no longer open on Android");
-        String prevText = before.text;
-        if (before.editCenter != null) {
-            runCommand(new String[]{"input", "tap", Integer.toString(before.editCenter[0]), Integer.toString(before.editCenter[1])}, 2_000L);
-            Thread.sleep(320L);
-        }
-        runCommand(new String[]{"input", "text", input}, 3_000L);
-        Thread.sleep(280L);
-        // Re-inspect AFTER keyboard opens because the soft keyboard shifts the AlertDialog & Send button upward!
-        UssdDialogSnapshot afterTyping = inspectUssdDialog();
-        int[] sendBtn = (afterTyping != null && afterTyping.okCenter != null)
-                ? afterTyping.okCenter : before.okCenter;
-        if (sendBtn != null) {
-            runCommand(new String[]{"input", "tap", Integer.toString(sendBtn[0]), Integer.toString(sendBtn[1])}, 2_000L);
+
+        // Primary path: direct AccessibilityNodeInfo ACTION_SET_TEXT + ACTION_CLICK (works behind Lock Screen,
+        // zero keyboard shift, zero `uiautomator dump` idle-state failure!)
+        LiveUssdWindow live = findLiveUssdWindow();
+        String prevText;
+        boolean submittedViaA11y = false;
+        if (live != null) {
+            prevText = live.text;
+            if (live.editNode != null) {
+                try {
+                    live.editNode.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_FOCUS);
+                    android.os.Bundle args = new android.os.Bundle();
+                    args.putCharSequence(
+                            android.view.accessibility.AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
+                            input);
+                    boolean setOk = live.editNode.performAction(
+                            android.view.accessibility.AccessibilityNodeInfo.ACTION_SET_TEXT, args);
+                    if (setOk && live.okNode != null) {
+                        Thread.sleep(100L);
+                        submittedViaA11y = clickAccessibilityNode(live.okNode);
+                    }
+                } catch (Throwable ignored) { }
+            }
         } else {
-            runCommand(new String[]{"input", "keyevent", "KEYCODE_ENTER"}, 2_000L);
+            UssdDialogSnapshot before = inspectUssdDialog();
+            if (before == null) {
+                releaseUiAutomation();
+                throw new IOException("USSD session is no longer open on Android");
+            }
+            prevText = before.text;
+        }
+
+        if (!submittedViaA11y) {
+            // Fallback: tap & type if OEM EditText rejected ACTION_SET_TEXT
+            UssdDialogSnapshot before = live != null ? live.toSnapshot() : inspectUssdDialog();
+            if (before == null) {
+                releaseUiAutomation();
+                throw new IOException("USSD session is no longer open on Android");
+            }
+            if (before.editCenter != null) {
+                runCommand(new String[]{"input", "tap", Integer.toString(before.editCenter[0]), Integer.toString(before.editCenter[1])}, 2_000L);
+                Thread.sleep(280L);
+            }
+            runCommand(new String[]{"input", "text", input}, 3_000L);
+            Thread.sleep(220L);
+            LiveUssdWindow afterLive = findLiveUssdWindow();
+            if (afterLive != null && afterLive.okNode != null && clickAccessibilityNode(afterLive.okNode)) {
+                submittedViaA11y = true;
+            } else {
+                UssdDialogSnapshot afterTyping = afterLive != null ? afterLive.toSnapshot() : inspectUssdDialog();
+                int[] sendBtn = (afterTyping != null && afterTyping.okCenter != null)
+                        ? afterTyping.okCenter : before.okCenter;
+                if (sendBtn != null) {
+                    runCommand(new String[]{"input", "tap", Integer.toString(sendBtn[0]), Integer.toString(sendBtn[1])}, 2_000L);
+                } else {
+                    runCommand(new String[]{"input", "keyevent", "KEYCODE_ENTER"}, 2_000L);
+                }
+            }
         }
 
         long deadline = android.os.SystemClock.elapsedRealtime() + 12_000L;
-        try { Thread.sleep(1_100L); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
+        try { Thread.sleep(650L); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
         UssdDialogSnapshot next = null;
         while (android.os.SystemClock.elapsedRealtime() < deadline) {
             UssdDialogSnapshot cur = inspectUssdDialog();
@@ -2429,11 +2725,12 @@ public final class ItamasBridgeUserService extends Binder {
                 next = cur;
                 break;
             }
-            try { Thread.sleep(600L); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); break; }
+            try { Thread.sleep(300L); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); break; }
         }
         if (next == null) {
             UssdDialogSnapshot cur = inspectUssdDialog();
             if (cur == null) {
+                releaseUiAutomation();
                 return new JSONObject().put("text", "USSD session completed").put("interactive", false).toString();
             }
             next = cur;
@@ -2512,7 +2809,7 @@ public final class ItamasBridgeUserService extends Binder {
             } finally {
                 Binder.restoreCallingIdentity(ident);
             }
-            if (!latch.await(6, TimeUnit.SECONDS)) return null;
+            if (!latch.await(3, TimeUnit.SECONDS)) return null;
             Object info = infoRef.get();
             if (info == null) return null;
             boolean enabled = Boolean.TRUE.equals(info.getClass().getMethod("isEnabled").invoke(info));
@@ -2585,9 +2882,13 @@ public final class ItamasBridgeUserService extends Binder {
 
         String lastMessage = "";
         JSONArray rules = new JSONArray();
+        boolean apiAvailable = true;
         for (String r : reasons) {
-            boolean shouldRunMmiForThis = queryMmi && (specificReason == null || specificReason.isEmpty() || specificReason.equals(r));
-            JSONObject live = querySingleCfViaApi(tm, cfReasonCode(r));
+            boolean shouldRunMmiForThis = queryMmi && (
+                    (specificReason != null && !specificReason.isEmpty() && specificReason.equals(r))
+                    || ((specificReason == null || specificReason.isEmpty()) && "always".equals(r)));
+            JSONObject live = apiAvailable ? querySingleCfViaApi(tm, cfReasonCode(r)) : null;
+            if (live == null) apiAvailable = false;
             if (live != null) {
                 live.put("reason", r);
                 subCache.put(r, live);
