@@ -144,15 +144,35 @@ struct RecentCallNotificationDestination: Codable, Hashable {
     }
 
     func groupID(in history: [CallRecord]) -> String? {
-        let scoped = history.filter { agentID == nil || $0.sourceAgentID == agentID }
-        if let callID, let match = scoped.first(where: {
-            [$0.id, $0.androidID, $0.sourceCallID].contains(callID)
+        let groups = RecentCallGroup.grouped(history)
+        if let callID {
+            if let group = groups.first(where: { g in
+                g.records.contains { [$0.id, $0.androidID, $0.sourceCallID].contains(callID) }
+            }) {
+                return group.id
+            }
+        }
+        if let number {
+            if let group = groups.first(where: { RecentCallGroup.normalizedNumber($0.latest.number) == number }) {
+                return group.id
+            }
+        }
+        return nil
+    }
+
+    func matchingRecords(in history: [CallRecord]) -> [CallRecord] {
+        let groups = RecentCallGroup.grouped(history)
+        if let callID, let group = groups.first(where: { g in
+            g.records.contains { [$0.id, $0.androidID, $0.sourceCallID].contains(callID) }
         }) {
-            return RecentCallGroup.normalizedNumber(match.number) ?? "unknown:" + match.id
+            return group.records
         }
-        return number.flatMap { number in
-            scoped.contains { RecentCallGroup.normalizedNumber($0.number) == number } ? number : nil
+        if let number {
+            let matched = history.filter { RecentCallGroup.normalizedNumber($0.number) == number }
+                .sorted { $0.startedAt > $1.startedAt }
+            if !matched.isEmpty { return matched }
         }
+        return []
     }
 
     private static let pendingKey = "airsim.pending-recent-call"
@@ -242,9 +262,14 @@ final class iTamasNotificationDelegate: NSObject, UIApplicationDelegate, @precon
 
     func applicationWillTerminate(_ application: UIApplication) {
         let model = iTamasIPadApp.productionModel
-        let bluetoothReady = model.voble.state == .ready
+        let anyBLEReady = model.voble.state == .ready
+            || model.vobleHub.sessions.values.contains { $0.central.state == .ready }
+        let blePaired = !PairedAndroidDeviceStore.records().isEmpty && !BridgeUserConnection.paused
+        let remoteReady = model.remoteRelay.isReadyForCommands
         let remoteEnabled = model.remoteRelay.enabled && !model.remoteRelay.serverURL.isEmpty
-        LiveActivityController.prepareForTermination(bluetoothReady: bluetoothReady)
+        // Keep Dynamic Island & Lock Screen alive across swipe-away whenever BLE/Remote is active or paired;
+        // CoreBluetooth state restoration / AccessorySetupKit relaunches the app on real disconnects.
+        LiveActivityController.prepareForTermination(bluetoothReady: anyBLEReady || remoteReady || blePaired)
         if remoteEnabled && !bluetoothReady {
             AppReopenReminder.scheduleForRemoteTermination()
         }

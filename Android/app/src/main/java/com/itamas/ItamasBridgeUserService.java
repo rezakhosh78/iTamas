@@ -53,7 +53,13 @@ public final class ItamasBridgeUserService extends Binder {
     private volatile LocalOutputMuteController outputMute;
     private volatile String outputStrategy = "vowlan";
     private volatile CallOutputPolicyMute callOutputPolicyMute;
-    static final int SERVICE_REVISION = 26;
+    static final int SERVICE_REVISION = 27;
+    private static final java.util.concurrent.ExecutorService CF_CALLBACK_EXEC =
+            java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+                Thread t = new Thread(r, "itamas-cf-cb");
+                t.setDaemon(true);
+                return t;
+            });
     private static final String SAVED_HOTSPOT_CFG_PATH = "/data/local/tmp/itamas_hotspot_cfg.json";
     private static final String SAVED_WIFI_CREDS_PATH = "/data/local/tmp/itamas_wifi_creds.json";
     private static final String SAVED_CF_CACHE_PATH = "/data/local/tmp/itamas_cf_cache.json";
@@ -1871,90 +1877,146 @@ public final class ItamasBridgeUserService extends Binder {
         boolean issued = false;
         boolean confirmedConnected = false;
 
-        // 1. Saved Android network with no password available: try hidden WifiManager.connect(int, ActionListener)
+        // 1. Saved Android network with no password available: test real ActionListener result!
         if (password.isEmpty() && secured && networkId >= 0) {
+            boolean savedConnectAccepted = false;
             try {
                 android.net.wifi.WifiManager wifi = shellContext().getSystemService(android.net.wifi.WifiManager.class);
                 if (wifi != null) {
                     try {
                         Class<?> listenerCls = Class.forName("android.net.wifi.WifiManager$ActionListener");
+                        final CountDownLatch latch = new CountDownLatch(1);
+                        final AtomicBoolean okFlag = new AtomicBoolean(false);
+                        Object proxy = java.lang.reflect.Proxy.newProxyInstance(
+                                listenerCls.getClassLoader(), new Class<?>[]{listenerCls},
+                                (p, method, args) -> {
+                                    if ("onSuccess".equals(method.getName())) okFlag.set(true);
+                                    latch.countDown();
+                                    return null;
+                                });
                         java.lang.reflect.Method connectM = wifi.getClass().getMethod("connect", int.class, listenerCls);
-                        connectM.invoke(wifi, networkId, null);
-                        issued = true;
-                    } catch (Exception ignored) { }
-                    if (!issued) {
-                        @SuppressWarnings("deprecation")
-                        boolean en = wifi.enableNetwork(networkId, true);
-                        @SuppressWarnings("deprecation")
-                        boolean rec = wifi.reconnect();
-                        if (en && rec) issued = true;
-                    }
+                        long ident = Binder.clearCallingIdentity();
+                        try { connectM.invoke(wifi, networkId, proxy); }
+                        finally { Binder.restoreCallingIdentity(ident); }
+                        if (latch.await(4, TimeUnit.SECONDS) && okFlag.get()) {
+                            savedConnectAccepted = true;
+                        }
+                    } catch (Throwable ignored) { }
                 }
             } catch (Exception ignored) { }
-            if (!issued) {
-                // Never try `cmd wifi connect-network <ssid> open` on a secured saved network!
-                // Signal iPhone to ask for the Wi-Fi password once (which will then be cached).
-                return "need_password";
+
+            if (savedConnectAccepted) {
+                long checkEnd = android.os.SystemClock.elapsedRealtime() + 5_500L;
+                while (android.os.SystemClock.elapsedRealtime() < checkEnd) {
+                    if (isWifiAssociatedTo(ssid)) return "connected";
+                    try { Thread.sleep(650L); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); break; }
+                }
             }
+            // Android shell could not directly trigger the saved profile without credentials:
+            // ask iPhone for the password once (which will then be cached & applied via cmd wifi).
+            return "need_password";
         }
 
-        // 2. Open network or secured network with password: use `cmd wifi connect-network`
+        // 2. Open network or secured network with password: use `cmd wifi connect-network` (+ add-network fallback)
         if (!issued) {
             if (secured && password.isEmpty()) {
                 return "need_password";
             }
+            String secArg = (!secured || "open".equals(security)) ? "open"
+                    : ("wpa3".equals(security) ? "wpa3" : "wpa2");
             java.util.List<String[]> cmds = new java.util.ArrayList<>();
-            if (!secured || "open".equals(security)) {
+            if ("open".equals(secArg)) {
                 cmds.add(new String[]{"cmd", "wifi", "connect-network", ssid, "open"});
                 cmds.add(new String[]{"cmd", "wifi", "connect-network", ssid, "owe"});
-            } else if ("wpa3".equals(security)) {
+            } else if ("wpa3".equals(secArg)) {
                 cmds.add(new String[]{"cmd", "wifi", "connect-network", ssid, "wpa3", password});
                 cmds.add(new String[]{"cmd", "wifi", "connect-network", ssid, "wpa2", password});
             } else {
                 cmds.add(new String[]{"cmd", "wifi", "connect-network", ssid, "wpa2", password});
                 cmds.add(new String[]{"cmd", "wifi", "connect-network", ssid, "wpa3", password});
             }
+            String lastOutput = "";
             Exception lastErr = null;
-            for (String[] cmd : cmds) {
+            for (int pass = 0; pass < 2 && !issued; pass++) {
+                if (pass == 1 && networkId >= 0) {
+                    // Remove stale saved profile on retry so Android cleanly re-adds & associates
+                    try { runCommand(new String[]{"cmd", "wifi", "forget-network", Integer.toString(networkId)}, 3_500L); } catch (Exception ignored) { }
+                    try { Thread.sleep(300L); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
+                }
+                for (String[] cmd : cmds) {
+                    try {
+                        String out = runCommand(cmd, 16_000L);
+                        lastOutput = out == null ? "" : out.trim();
+                        String low = lastOutput.toLowerCase(java.util.Locale.ROOT);
+                        if (low.contains("connection succeeded")) {
+                            issued = true;
+                            confirmedConnected = true;
+                            break;
+                        }
+                        if (!low.contains("failed") && !low.contains("error") && !low.contains("invalid") && !low.contains("usage")) {
+                            issued = true;
+                            break;
+                        }
+                        lastErr = new IOException(lastOutput);
+                    } catch (Exception e) {
+                        lastErr = e;
+                    }
+                }
+            }
+            // Extra fallback: add-network then connect-network
+            if (!issued && !"open".equals(secArg)) {
                 try {
-                    String out = runCommand(cmd, 18_000L);
-                    String low = out == null ? "" : out.toLowerCase(java.util.Locale.ROOT);
-                    if (low.contains("connection succeeded")) {
+                    runCommand(new String[]{"cmd", "wifi", "add-network", ssid, secArg, password}, 6_000L);
+                    String out = runCommand(new String[]{"cmd", "wifi", "connect-network", ssid, secArg, password}, 14_000L);
+                    lastOutput = out == null ? "" : out.trim();
+                    String low = lastOutput.toLowerCase(java.util.Locale.ROOT);
+                    if (!low.contains("failed") && !low.contains("error") && !low.contains("invalid")) {
                         issued = true;
-                        confirmedConnected = true;
-                        break;
+                        if (low.contains("connection succeeded")) confirmedConnected = true;
                     }
-                    if (!low.contains("failed") && !low.contains("error") && !low.contains("invalid") && !low.contains("usage")) {
-                        issued = true;
-                        break;
-                    }
-                    lastErr = new IOException(out.trim());
                 } catch (Exception e) {
                     lastErr = e;
                 }
             }
             if (!issued) {
                 if (lastErr != null) throw lastErr;
-                throw new IOException("Android rejected Wi-Fi connection to " + ssid);
+                throw new IOException(lastOutput.isEmpty() ? ("Android rejected Wi-Fi connection to " + ssid) : lastOutput);
             }
             if (!password.isEmpty()) {
-                saveWifiCred(ssid, password, security);
+                saveWifiCred(ssid, password, secArg);
             }
         }
 
         if (confirmedConnected) return "connected";
 
-        long deadline = android.os.SystemClock.elapsedRealtime() + 7_000L;
+        long deadline = android.os.SystemClock.elapsedRealtime() + 8_000L;
         while (android.os.SystemClock.elapsedRealtime() < deadline) {
-            try {
-                String st = runCommand(new String[]{"cmd", "wifi", "status"}, 2_500L);
-                if (st != null && st.contains(ssid) && st.toLowerCase(java.util.Locale.ROOT).contains("connected")) {
-                    return "connected";
-                }
-            } catch (Exception ignored) { }
+            if (isWifiAssociatedTo(ssid)) return "connected";
             try { Thread.sleep(650L); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); break; }
         }
         return "connecting";
+    }
+
+    private boolean isWifiAssociatedTo(String ssid) {
+        try {
+            String st = runCommand(new String[]{"cmd", "wifi", "status"}, 2_500L);
+            if (st != null && st.contains(ssid) && st.toLowerCase(java.util.Locale.ROOT).contains("connected")) {
+                return true;
+            }
+        } catch (Exception ignored) { }
+        try {
+            android.net.wifi.WifiManager wifi = shellContext().getSystemService(android.net.wifi.WifiManager.class);
+            if (wifi != null && wifi.isWifiEnabled()) {
+                @SuppressWarnings("deprecation")
+                android.net.wifi.WifiInfo info = wifi.getConnectionInfo();
+                if (info != null && info.getSSID() != null) {
+                    String cur = info.getSSID().trim();
+                    if (cur.startsWith("\"") && cur.endsWith("\"") && cur.length() >= 2) cur = cur.substring(1, cur.length() - 1);
+                    if (ssid.equals(cur)) return true;
+                }
+            }
+        } catch (Exception ignored) { }
+        return false;
     }
 
     private String wifiForget(int networkId) throws Exception {
@@ -2025,13 +2087,19 @@ public final class ItamasBridgeUserService extends Binder {
                     hasPhoneOrTelecom = true;
                 }
                 if (cls.endsWith("EditText")) {
-                    if (hasPhoneOrTelecom || rid.contains("input") || rid.contains("ussd") || pkg.contains("phone")) {
-                        editCenter = parseBoundsCenter(bounds);
-                    }
+                    editCenter = parseBoundsCenter(bounds);
                 }
-                if ("android:id/button1".equals(rid) || rid.endsWith(":id/button1")) {
+                String txtLow = txt.toLowerCase(java.util.Locale.ROOT);
+                boolean isButtonCls = cls.endsWith("Button") || "true".equals(xmlAttr(tag, "clickable"));
+                if ("android:id/button1".equals(rid) || rid.endsWith(":id/button1")
+                        || rid.endsWith(":id/positive_button") || rid.endsWith(":id/send")
+                        || (isButtonCls && ("send".equals(txtLow) || "ok".equals(txtLow)
+                        || "ارسال".equals(txt) || "تأیید".equals(txt) || "تایید".equals(txt) || "بله".equals(txt)))) {
                     okCenter = parseBoundsCenter(bounds);
-                } else if ("android:id/button2".equals(rid) || rid.endsWith(":id/button2")) {
+                } else if ("android:id/button2".equals(rid) || rid.endsWith(":id/button2")
+                        || rid.endsWith(":id/negative_button") || rid.endsWith(":id/cancel")
+                        || (isButtonCls && ("cancel".equals(txtLow) || "dismiss".equals(txtLow)
+                        || "انصراف".equals(txt) || "لغو".equals(txt) || "بستن".equals(txt)))) {
                     cancelCenter = parseBoundsCenter(bounds);
                 }
                 if ("android:id/message".equals(rid) || rid.endsWith(":id/message") || rid.endsWith(":id/dialog_message")) {
@@ -2101,41 +2169,99 @@ public final class ItamasBridgeUserService extends Binder {
         }
     }
 
+    private void wakeAndDismissKeyguardIfNeeded() {
+        try {
+            runCommand(new String[]{"input", "keyevent", "KEYCODE_WAKEUP"}, 2_000L);
+            runCommand(new String[]{"wm", "dismiss-keyguard"}, 2_000L);
+            Thread.sleep(250L);
+        } catch (Exception ignored) { }
+    }
+
+    private boolean invokeDirectMmi(int subscription, String code) {
+        // 1. ITelephony.handlePinMmiForSubscriber bypasses default-dialer routing (works even when iTamas is default dialer!)
+        try {
+            Class<?> sm = Class.forName("android.os.ServiceManager");
+            IBinder binder = (IBinder) sm.getMethod("getService", String.class).invoke(null, "phone");
+            if (binder != null) {
+                Class<?> stub = Class.forName("com.android.internal.telephony.ITelephony$Stub");
+                Object itel = stub.getMethod("asInterface", IBinder.class).invoke(null, binder);
+                int effectiveSub = subscription >= 0 ? subscription
+                        : android.telephony.SubscriptionManager.getDefaultVoiceSubscriptionId();
+                long ident = Binder.clearCallingIdentity();
+                try {
+                    try {
+                        Object ok = itel.getClass()
+                                .getMethod("handlePinMmiForSubscriber", int.class, String.class)
+                                .invoke(itel, effectiveSub, code);
+                        if (Boolean.TRUE.equals(ok)) return true;
+                    } catch (NoSuchMethodException ignored) {
+                        Object ok = itel.getClass()
+                                .getMethod("handlePinMmi", String.class)
+                                .invoke(itel, code);
+                        if (Boolean.TRUE.equals(ok)) return true;
+                    }
+                } finally {
+                    Binder.restoreCallingIdentity(ident);
+                }
+            }
+        } catch (Throwable ignored) { }
+
+        // 2. TelecomManager.handleMmi(String, PhoneAccountHandle)
+        try {
+            Context ctx = shellContext();
+            android.telecom.TelecomManager telecom = ctx.getSystemService(android.telecom.TelecomManager.class);
+            if (telecom != null) {
+                android.telecom.PhoneAccountHandle handle = phoneAccountForSubscription(subscription);
+                long ident = Binder.clearCallingIdentity();
+                try {
+                    boolean handled = handle != null
+                            ? telecom.handleMmi(code, handle)
+                            : telecom.handleMmi(code);
+                    if (handled) return true;
+                } finally {
+                    Binder.restoreCallingIdentity(ident);
+                }
+            }
+        } catch (Throwable ignored) { }
+        return false;
+    }
+
     private String executeNativeMmiOrUssd(int subscription, String code, boolean forceDismiss) throws Exception {
         boolean wokeScreen = false;
         try {
             android.os.PowerManager pm = shellContext().getSystemService(android.os.PowerManager.class);
             if (pm != null && !pm.isInteractive()) {
-                runCommand(new String[]{"input", "keyevent", "KEYCODE_WAKEUP"}, 2_000L);
                 wokeScreen = true;
-                Thread.sleep(200L);
             }
         } catch (Exception ignored) { }
+        wakeAndDismissKeyguardIfNeeded();
 
-        boolean placed = false;
-        try {
-            Context ctx = shellContext();
-            android.telecom.TelecomManager telecom = ctx.getSystemService(android.telecom.TelecomManager.class);
-            if (telecom != null) {
-                android.os.Bundle extras = new android.os.Bundle();
-                android.telecom.PhoneAccountHandle handle = phoneAccountForSubscription(subscription);
-                if (handle != null) {
-                    extras.putParcelable(android.telecom.TelecomManager.EXTRA_PHONE_ACCOUNT_HANDLE, handle);
+        boolean placed = invokeDirectMmi(subscription, code);
+        if (!placed) {
+            try {
+                Context ctx = shellContext();
+                android.telecom.TelecomManager telecom = ctx.getSystemService(android.telecom.TelecomManager.class);
+                if (telecom != null) {
+                    android.os.Bundle extras = new android.os.Bundle();
+                    android.telecom.PhoneAccountHandle handle = phoneAccountForSubscription(subscription);
+                    if (handle != null) {
+                        extras.putParcelable(android.telecom.TelecomManager.EXTRA_PHONE_ACCOUNT_HANDLE, handle);
+                    }
+                    Uri uri = Uri.fromParts("tel", code, null);
+                    long ident = Binder.clearCallingIdentity();
+                    try {
+                        telecom.placeCall(uri, extras);
+                        placed = true;
+                    } finally {
+                        Binder.restoreCallingIdentity(ident);
+                    }
                 }
-                Uri uri = Uri.fromParts("tel", code, null);
-                long ident = Binder.clearCallingIdentity();
-                try {
-                    telecom.placeCall(uri, extras);
-                    placed = true;
-                } finally {
-                    Binder.restoreCallingIdentity(ident);
-                }
-            }
-        } catch (Exception ignored) { }
+            } catch (Exception ignored) { }
+        }
 
         if (!placed) {
             String encoded = Uri.encode(code);
-            runCommand(new String[]{"am", "start", "-a", "android.intent.action.CALL", "-d", "tel:" + encoded}, 4_000L);
+            runCommand(new String[]{"am", "start", "-a", "android.intent.action.CALL_PRIVILEGED", "-d", "tel:" + encoded}, 4_000L);
         }
 
         long deadline = android.os.SystemClock.elapsedRealtime() + 14_000L;
@@ -2215,17 +2341,22 @@ public final class ItamasBridgeUserService extends Binder {
         verifyIdentity();
         String input = rawInput == null ? "" : rawInput.trim();
         if (input.isEmpty()) throw new IllegalArgumentException("Empty USSD reply");
+        wakeAndDismissKeyguardIfNeeded();
         UssdDialogSnapshot before = inspectUssdDialog();
         if (before == null) throw new IOException("USSD session is no longer open on Android");
         String prevText = before.text;
         if (before.editCenter != null) {
             runCommand(new String[]{"input", "tap", Integer.toString(before.editCenter[0]), Integer.toString(before.editCenter[1])}, 2_000L);
-            Thread.sleep(150L);
+            Thread.sleep(320L);
         }
         runCommand(new String[]{"input", "text", input}, 3_000L);
-        Thread.sleep(150L);
-        if (before.okCenter != null) {
-            runCommand(new String[]{"input", "tap", Integer.toString(before.okCenter[0]), Integer.toString(before.okCenter[1])}, 2_000L);
+        Thread.sleep(280L);
+        // Re-inspect AFTER keyboard opens because the soft keyboard shifts the AlertDialog & Send button upward!
+        UssdDialogSnapshot afterTyping = inspectUssdDialog();
+        int[] sendBtn = (afterTyping != null && afterTyping.okCenter != null)
+                ? afterTyping.okCenter : before.okCenter;
+        if (sendBtn != null) {
+            runCommand(new String[]{"input", "tap", Integer.toString(sendBtn[0]), Integer.toString(sendBtn[1])}, 2_000L);
         } else {
             runCommand(new String[]{"input", "keyevent", "KEYCODE_ENTER"}, 2_000L);
         }
@@ -2318,7 +2449,7 @@ public final class ItamasBridgeUserService extends Binder {
                     "getCallForwarding", int.class, java.util.concurrent.Executor.class, cbClass);
             long ident = Binder.clearCallingIdentity();
             try {
-                getMethod.invoke(tm, reasonCode, (java.util.concurrent.Executor) Runnable::run, proxy);
+                getMethod.invoke(tm, reasonCode, CF_CALLBACK_EXEC, proxy);
             } finally {
                 Binder.restoreCallingIdentity(ident);
             }
@@ -2353,7 +2484,7 @@ public final class ItamasBridgeUserService extends Binder {
                     "setCallForwarding", infoCls, java.util.concurrent.Executor.class, java.util.function.Consumer.class);
             long ident = Binder.clearCallingIdentity();
             try {
-                setMethod.invoke(tm, cfInfo, (java.util.concurrent.Executor) Runnable::run, cb);
+                setMethod.invoke(tm, cfInfo, CF_CALLBACK_EXEC, cb);
             } finally {
                 Binder.restoreCallingIdentity(ident);
             }

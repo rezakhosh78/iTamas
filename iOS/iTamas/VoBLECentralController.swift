@@ -676,8 +676,8 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
             title: "Android network command", fields: safeFields)
         do {
             let timeoutSec: Int = switch command {
-            case "ussd", "ussd_reply", "cf_get", "cf_set": 35
-            case "wifi_connect": 32
+            case "ussd", "ussd_reply", "cf_get", "cf_set": 42
+            case "wifi_connect": 40
             case "hotspot_set": 30
             case "apn": 28
             case "wifi_scan": 25

@@ -2006,13 +2006,29 @@ final class AppModel: ObservableObject {
             return await self.selectAndroidAgent(agentID)
         }
         iTamasWidgetControlBridge.handler = { [weak self] action, expected, target in
-            guard let self, UIApplication.shared.isProtectedDataAvailable,
-                  !self.widgetSwitchBlocked else { return false }
-            // Widget execution can launch the process with no visible scene.
+            guard let self, UIApplication.shared.isProtectedDataAvailable else { return false }
+            let isDeviceOrModeSwitch = (action == "mode" || action == "device")
+            if isDeviceOrModeSwitch && self.widgetSwitchBlocked { return false }
+            // Widget / Control Center execution can launch the process with no visible scene.
             // start(false) restores state without requesting foreground permissions.
             if !self.hasStarted { self.start(sceneIsActive: false) }
             return await self.performWidgetControl(action: action, expected: expected, target: target)
         }
+        let darwinCenter = CFNotificationCenterGetDarwinNotifyCenter()
+        CFNotificationCenterAddObserver(
+            darwinCenter,
+            Unmanaged.passUnretained(self).toOpaque(),
+            { _, observer, _, _, _ in
+                guard let observer else { return }
+                let model = Unmanaged<AppModel>.fromOpaque(observer).takeUnretainedValue()
+                Task { @MainActor in
+                    await model.processPendingControlCenterIPC()
+                }
+            },
+            iTamasControlIPC.darwinNotificationName as CFString,
+            nil,
+            .deliverImmediately
+        )
         vowlan.onAvailabilityChange = { [weak self] availability in
             guard let self else { return }
             self.objectWillChange.send()
@@ -7091,8 +7107,20 @@ extension AppModel {
             || deviceCallRouter.hasPendingTermination
     }
 
+    private func processPendingControlCenterIPC() async {
+        guard let req = iTamasControlIPC.consumePendingRequest() else { return }
+        if !hasStarted { start(sceneIsActive: UIApplication.shared.applicationState == .active) }
+        vobleHub.radio.extendBackgroundWake(seconds: 8.0)
+        let ok = await performWidgetControl(action: req.action, expected: req.expected, target: req.target)
+        iTamasControlIPC.writeResponse(id: req.id, ok: ok)
+    }
+
     func performWidgetControl(action: String, expected: String, target: String) async -> Bool {
-        guard hasStarted, !widgetSwitchBlocked else { publishWidgetSnapshot(); return false }
+        guard hasStarted else { publishWidgetSnapshot(); return false }
+        if (action == "mode" || action == "device") && widgetSwitchBlocked {
+            publishWidgetSnapshot()
+            return false
+        }
         switch action {
         case "mode":
             let current = ConnectionModePreference.selected()
@@ -7130,6 +7158,7 @@ extension AppModel {
                 publishWidgetSnapshot()
                 await refreshLiveActivityIdle()
             }
+            if #available(iOS 18.0, *) { ControlCenter.shared.reloadAllControls() }
             return ok
         case "mobile_data":
             let desired = (target == "on" || target == "true" || target == "1")
@@ -7162,6 +7191,7 @@ extension AppModel {
                 publishWidgetSnapshot()
                 await refreshLiveActivityIdle()
             }
+            if #available(iOS 18.0, *) { ControlCenter.shared.reloadAllControls() }
             return ok
         case "data_sim":
             if !canChangeAndroidAirplaneMode {
@@ -7192,6 +7222,7 @@ extension AppModel {
             syncMobileDataControlCenterState(explicitSubID: chosenSlot.subID)
             publishWidgetSnapshot()
             await refreshLiveActivityIdle()
+            if #available(iOS 18.0, *) { ControlCenter.shared.reloadAllControls() }
             return true
         case "hotspot":
             let desired = (target == "on" || target == "true" || target == "1")
@@ -7213,6 +7244,7 @@ extension AppModel {
                 publishWidgetSnapshot()
                 await refreshLiveActivityIdle()
             }
+            if #available(iOS 18.0, *) { ControlCenter.shared.reloadAllControls() }
             return ok
         default: return false
         }

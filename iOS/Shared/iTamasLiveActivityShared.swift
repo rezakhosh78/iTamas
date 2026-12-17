@@ -463,6 +463,70 @@ struct HangUpiTamasCallIntent: LiveActivityIntent {
 
 /// Background intents use the host's existing connection/binding paths. The
 /// extension never changes preferences or establishes a transport on its own.
+/// Cross-process Control Center IPC fallback (Extension <-> Host App via App Group + Darwin Notify).
+enum iTamasControlIPC {
+    static let darwinNotificationName = "com.itamas.control.command"
+
+    struct Request: Codable, Sendable {
+        let id: String
+        let action: String
+        let expected: String
+        let target: String
+        let createdAt: Date
+    }
+
+    struct Response: Codable, Sendable {
+        let id: String
+        let ok: Bool
+        let finishedAt: Date
+    }
+
+    private static var containerURL: URL? {
+        guard let group = Bundle.main.object(forInfoDictionaryKey: "iTamasWidgetAppGroup") as? String,
+              group.hasPrefix("group."), !group.contains("$(") else { return nil }
+        return FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group)
+    }
+
+    private static var reqURL: URL? { containerURL?.appendingPathComponent("control-ipc-req.json") }
+    private static var resURL: URL? { containerURL?.appendingPathComponent("control-ipc-res.json") }
+
+    static func sendAndWait(action: String, expected: String, target: String) async -> Bool {
+        guard let reqURL, let resURL else { return false }
+        let reqID = UUID().uuidString
+        let req = Request(id: reqID, action: action, expected: expected, target: target, createdAt: Date())
+        guard let data = try? JSONEncoder().encode(req) else { return false }
+        do {
+            try data.write(to: reqURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        } catch { return false }
+        let center = CFNotificationCenterGetDarwinNotifyCenter()
+        CFNotificationCenterPostNotification(center, CFNotificationName(darwinNotificationName as CFString), nil, nil, true)
+        for _ in 0..<45 {
+            guard !Task.isCancelled else { return false }
+            try? await Task.sleep(for: .milliseconds(150))
+            if let resData = try? Data(contentsOf: resURL),
+               let res = try? JSONDecoder().decode(Response.self, from: resData),
+               res.id == reqID {
+                return res.ok
+            }
+        }
+        return false
+    }
+
+    static func consumePendingRequest() -> Request? {
+        guard let reqURL, let data = try? Data(contentsOf: reqURL),
+              let req = try? JSONDecoder().decode(Request.self, from: data),
+              Date().timeIntervalSince(req.createdAt) < 15 else { return nil }
+        try? FileManager.default.removeItem(at: reqURL)
+        return req
+    }
+
+    static func writeResponse(id: String, ok: Bool) {
+        guard let resURL,
+              let data = try? JSONEncoder().encode(Response(id: id, ok: ok, finishedAt: Date())) else { return }
+        try? data.write(to: resURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+    }
+}
+
 @MainActor
 enum iTamasWidgetControlBridge {
     static var handler: ((String, String, String) async -> Bool)?
@@ -470,13 +534,19 @@ enum iTamasWidgetControlBridge {
     static var bootstrap: (() -> Void)?
 
     static func perform(action: String, expected: String, target: String) async -> Bool {
-        for _ in 0..<50 {
-            guard !Task.isCancelled else { return false }
-            if handler == nil { bootstrap?() }
-            if let handler { return await handler(action, expected, target) }
-            try? await Task.sleep(for: .milliseconds(100))
+        // Fast path when executed in the host app process (LiveActivityIntent).
+        if handler == nil { bootstrap?() }
+        if handler != nil || bootstrap != nil {
+            for _ in 0..<50 {
+                guard !Task.isCancelled else { return false }
+                if handler == nil { bootstrap?() }
+                if let handler { return await handler(action, expected, target) }
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+            return false
         }
-        return false
+        // Fallback when iOS executes the Control Center intent inside the Widget Extension process.
+        return await iTamasControlIPC.sendAndWait(action: action, expected: expected, target: target)
     }
 }
 
@@ -504,9 +574,11 @@ struct iTamasWidgetSwitchIntent: LiveActivityIntent {
 
 /// Control Center circular Airplane Mode toggle (iOS 18+).
 @available(iOS 18.0, *)
-struct ToggleAndroidAirplaneModeIntent: SetValueIntent {
+struct ToggleAndroidAirplaneModeIntent: SetValueIntent, LiveActivityIntent {
     static var title: LocalizedStringResource = "Airplane Mode"
     static var openAppWhenRun = false
+    @available(iOS 26.0, *)
+    static var supportedModes: IntentModes { .background }
 
     @Parameter(title: "Airplane Mode")
     var value: Bool
@@ -589,11 +661,13 @@ struct iTamasMobileDataConfigurationIntent: ControlConfigurationIntent {
     init(sim: iTamasDataSIMEntity?) { self.sim = sim }
 }
 
-/// Circular Control Center toggle for Mobile Data ON/OFF (with optional selected Data SIM).
+/// Circular Control Center toggle for Mobile Data ON/OFF.
 @available(iOS 18.0, *)
-struct ToggleAndroidMobileDataIntent: SetValueIntent {
+struct ToggleAndroidMobileDataIntent: SetValueIntent, LiveActivityIntent {
     static var title: LocalizedStringResource = "Mobile Data"
     static var openAppWhenRun = false
+    @available(iOS 26.0, *)
+    static var supportedModes: IntentModes { .background }
 
     @Parameter(title: "Mobile Data")
     var value: Bool
@@ -621,9 +695,11 @@ struct ToggleAndroidMobileDataIntent: SetValueIntent {
 
 /// Companion Control Center intent to cycle or select the active Data SIM (SIM 1 <-> SIM 2).
 @available(iOS 18.0, *)
-struct SwitchAndroidDataSIMIntent: AppIntent {
+struct SwitchAndroidDataSIMIntent: LiveActivityIntent {
     static var title: LocalizedStringResource = "Switch Data SIM"
     static var openAppWhenRun = false
+    @available(iOS 26.0, *)
+    static var supportedModes: IntentModes { .background }
 
     @Parameter(title: "Target SIM Subscription ID")
     var targetSubID: String?
@@ -645,9 +721,11 @@ struct SwitchAndroidDataSIMIntent: AppIntent {
 
 /// Control Center circular Hotspot toggle (iOS 18+).
 @available(iOS 18.0, *)
-struct ToggleAndroidHotspotIntent: SetValueIntent {
+struct ToggleAndroidHotspotIntent: SetValueIntent, LiveActivityIntent {
     static var title: LocalizedStringResource = "Hotspot"
     static var openAppWhenRun = false
+    @available(iOS 26.0, *)
+    static var supportedModes: IntentModes { .background }
 
     @Parameter(title: "Hotspot")
     var value: Bool

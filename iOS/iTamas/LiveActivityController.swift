@@ -660,9 +660,9 @@ final class LiveActivityController {
                     }
                 }
                 // Compare actual ActivityKit content, not a cache of our last write:
-                // NEVER burn SpringBoard's Live Activity update budget on identical ContentState!
+                // allow explicit `force` refreshes (e.g. after background BLE restore or foreground return).
                 let stateChanged = selected.state != request.state
-                if selected.isStale || stateChanged {
+                if request.force || selected.isStale || stateChanged {
                     if coalesceUpdates, !selected.isStale {
                         let now = Date()
                         let elapsed = now.timeIntervalSince(lastUpdateAt)

@@ -88,7 +88,7 @@ public final class DirectBridgeMain {
                         }
                         pool.execute(() -> {
                             try (Socket s = client) {
-                                s.setSoTimeout(25_000);
+                                s.setSoTimeout(45_000);
                                 if (!handle(s, active, token)) {
                                     try { server.close(); } catch (Exception ignored) {}
                                 }

@@ -1090,8 +1090,16 @@ struct RecentsView: View {
             .background(Color(uiColor: .systemBackground))
             .navigationTitle(L10n.t("Recents"))
             .navigationDestination(for: RecentCallNotificationDestination.self) { destination in
-                if let group = destination.groupID(in: model.callHistory) {
-                    detail(group)
+                let matchedRecords = destination.matchingRecords(in: model.callHistory)
+                if !matchedRecords.isEmpty {
+                    RecentCallDetailsView(
+                        records: matchedRecords,
+                        onCall: onCall,
+                        onMessage: onMessage
+                    )
+                    .environmentObject(model)
+                    .environmentObject(contacts)
+                    .onAppear { model.markMissedCallsSeen(matchedRecords) }
                 } else {
                     List {
                         if let number = destination.number {
@@ -1290,7 +1298,10 @@ struct RecentsView: View {
         .foregroundStyle(.primary)
     }
     @ViewBuilder private func detail(_ id: String) -> some View {
-        let records = RecentCallGroup.grouped(model.callHistory).first { $0.id == id }?.records ?? []
+        let grouped = RecentCallGroup.grouped(model.callHistory)
+        let records: [CallRecord] = grouped.first(where: { $0.id == id })?.records
+            ?? grouped.first(where: { RecentCallGroup.normalizedNumber($0.latest.number) == id })?.records
+            ?? model.callHistory.filter { RecentCallGroup.normalizedNumber($0.number) == id }.sorted { $0.startedAt > $1.startedAt }
         RecentCallDetailsView(
             records: records,
             onCall: onCall,

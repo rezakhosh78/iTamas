@@ -3705,6 +3705,13 @@ private struct AndroidWiFiListView: View {
                                         forgetNetwork(net.networkID)
                                     }
                                 }
+                                if net.secured && !net.connected {
+                                    Button(dashboardText("Password", "رمز عبور")) {
+                                        passwordInput = ""
+                                        passwordPromptTarget = net
+                                    }
+                                    .tint(.blue)
+                                }
                             }
                         }
                     }

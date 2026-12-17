@@ -301,8 +301,8 @@ final class RootBridgeTransport implements PrivilegedBridgeCoordinator.Transport
             socket.connect(new InetSocketAddress(InetAddress.getByAddress(new byte[]{127, 0, 0, 1}), port), 1_500);
             int soTimeout = "hotspot_set".equals(op) ? 22_000
                     : "apn".equals(op) ? 22_000
-                    : ("ussd".equals(op) || "ussd_reply".equals(op) || "cf_get".equals(op) || "cf_set".equals(op)) ? 32_000
-                    : "wifi_connect".equals(op) ? 30_000
+                    : ("ussd".equals(op) || "ussd_reply".equals(op) || "cf_get".equals(op) || "cf_set".equals(op)) ? 38_000
+                    : "wifi_connect".equals(op) ? 36_000
                     : "wifi_scan".equals(op) ? 20_000
                     : "status".equals(op) ? 4_000
                     : 10_000;
