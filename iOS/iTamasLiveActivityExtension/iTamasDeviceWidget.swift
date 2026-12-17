@@ -78,7 +78,7 @@ struct iTamasAirplaneModeControl: ControlWidget {
     var body: some ControlWidgetConfiguration {
         StaticControlConfiguration(kind: Self.kind, provider: iTamasAirplaneModeControlProvider()) { isEnabled in
             ControlWidgetToggle(
-                LocalizedStringKey(Self.controlTitle),
+                Self.controlTitle,
                 isOn: isEnabled,
                 action: ToggleAndroidAirplaneModeIntent()
             ) { isOn in
@@ -170,7 +170,7 @@ struct iTamasMobileDataControl: ControlWidget {
             provider: iTamasMobileDataControlProvider()
         ) { value in
             ControlWidgetToggle(
-                LocalizedStringKey(Self.controlTitle),
+                Self.controlTitle,
                 isOn: value.isOn,
                 action: ToggleAndroidMobileDataIntent(simSubID: value.configuredSIMSubID)
             ) { isOn in
@@ -208,10 +208,6 @@ struct iTamasDataSIMControlProvider: ControlValueProvider {
 struct iTamasDataSIMControl: ControlWidget {
     static let kind: String = iTamasMobileDataControlState.simSwitchKind
 
-    private static var actionHintText: String {
-        PresentationLocalizer.selectedLanguage == "fa" ? "تغییر سیم‌کارت اینترنت" : "Switch Data SIM"
-    }
-
     private static func labelText(for value: iTamasDataSIMControlValue) -> String {
         value.networkMode.isEmpty
             ? value.activeSIMLabel
@@ -223,8 +219,6 @@ struct iTamasDataSIMControl: ControlWidget {
             ControlWidgetButton(action: SwitchAndroidDataSIMIntent()) {
                 Label(Self.labelText(for: value), systemImage: "simcard.2")
             }
-            .controlWidgetActionHint(LocalizedStringKey(Self.actionHintText))
-            .tint(.blue)
         }
         .displayName("iTamas Data SIM Switch")
         .description("Switch Android Mobile Data between SIM 1 and SIM 2.")

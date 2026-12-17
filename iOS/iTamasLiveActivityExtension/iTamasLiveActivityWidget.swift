@@ -5,6 +5,7 @@ import WidgetKit
 
 @main
 struct iTamasLiveActivityBundleEntry {
+    @MainActor
     static func main() {
         if #available(iOS 18.0, *) {
             iTamasLiveActivityBundle18.main()

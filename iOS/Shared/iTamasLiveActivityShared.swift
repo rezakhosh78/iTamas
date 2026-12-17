@@ -506,16 +506,16 @@ struct iTamasWidgetSwitchIntent: LiveActivityIntent {
 /// process in the background via LiveActivityIntent + iTamasWidgetControlBridge.
 @available(iOS 18.0, *)
 struct ToggleAndroidAirplaneModeIntent: SetValueIntent, LiveActivityIntent {
-    static let title: LocalizedStringResource = "Android Airplane Mode"
-    static let isDiscoverable: Bool = false
-    static let openAppWhenRun = false
+    static var title: LocalizedStringResource = "Android Airplane Mode"
+    static var isDiscoverable: Bool = false
+    static var openAppWhenRun = false
     @available(iOS 26.0, *)
     static var supportedModes: IntentModes { .background }
 
     @Parameter(title: "Airplane Mode")
     var value: Bool
 
-    init() { self.value = false }
+    init() {}
     init(value: Bool) { self.value = value }
 
     func perform() async throws -> some IntentResult {
@@ -555,7 +555,8 @@ struct iTamasDataSIMEntity: AppEntity, Hashable, Sendable {
 }
 
 @available(iOS 18.0, *)
-struct iTamasDataSIMQuery: EntityQuery {
+struct iTamasDataSIMQuery: EntityQuery, Sendable {
+    init() {}
     func entities(for identifiers: [String]) async throws -> [iTamasDataSIMEntity] {
         let all = allEntities()
         return identifiers.compactMap { id in all.first(where: { $0.id == id }) }
@@ -582,22 +583,22 @@ struct iTamasDataSIMQuery: EntityQuery {
 /// Control Center configuration intent allowing the user to pick/switch Data SIM on the widget (iOS 18+).
 @available(iOS 18.0, *)
 struct iTamasMobileDataConfigurationIntent: ControlConfigurationIntent {
-    static let title: LocalizedStringResource = "Mobile Data SIM"
-    static let isDiscoverable: Bool = false
+    static var title: LocalizedStringResource = "Mobile Data SIM"
+    static var isDiscoverable: Bool = false
 
     @Parameter(title: "Data SIM")
     var sim: iTamasDataSIMEntity?
 
-    init() { self.sim = nil }
+    init() {}
     init(sim: iTamasDataSIMEntity?) { self.sim = sim }
 }
 
 /// Circular Control Center toggle for Android Mobile Data ON/OFF (with optional pinned/selected Data SIM).
 @available(iOS 18.0, *)
 struct ToggleAndroidMobileDataIntent: SetValueIntent, LiveActivityIntent {
-    static let title: LocalizedStringResource = "Android Mobile Data"
-    static let isDiscoverable: Bool = false
-    static let openAppWhenRun = false
+    static var title: LocalizedStringResource = "Android Mobile Data"
+    static var isDiscoverable: Bool = false
+    static var openAppWhenRun = false
     @available(iOS 26.0, *)
     static var supportedModes: IntentModes { .background }
 
@@ -607,13 +608,9 @@ struct ToggleAndroidMobileDataIntent: SetValueIntent, LiveActivityIntent {
     @Parameter(title: "SIM Subscription ID")
     var simSubID: String?
 
-    init() {
-        self.value = false
-        self.simSubID = nil
-    }
+    init() {}
 
     init(simSubID: String?) {
-        self.value = false
         self.simSubID = simSubID
     }
 
@@ -632,16 +629,16 @@ struct ToggleAndroidMobileDataIntent: SetValueIntent, LiveActivityIntent {
 /// Companion Control Center intent to cycle or select the active Android Data SIM (SIM 1 <-> SIM 2).
 @available(iOS 18.0, *)
 struct SwitchAndroidDataSIMIntent: LiveActivityIntent {
-    static let title: LocalizedStringResource = "Switch Android Data SIM"
-    static let isDiscoverable: Bool = false
-    static let openAppWhenRun = false
+    static var title: LocalizedStringResource = "Switch Android Data SIM"
+    static var isDiscoverable: Bool = false
+    static var openAppWhenRun = false
     @available(iOS 26.0, *)
     static var supportedModes: IntentModes { .background }
 
     @Parameter(title: "Target SIM Subscription ID")
     var targetSubID: String?
 
-    init() { self.targetSubID = nil }
+    init() {}
     init(targetSubID: String?) { self.targetSubID = targetSubID }
 
     func perform() async throws -> some IntentResult {
