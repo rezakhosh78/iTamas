@@ -372,15 +372,11 @@ final class SystemLiveActivityStore: LiveActivityStore {
         case .incoming, .active, .held:
             return 100.0
         case .standby, .cloudStandby:
-            // Keep standby relevance modest so when another Dynamic Island app (Music, Timer, Maps, etc.)
-            // is active alongside iTamas, iOS automatically gives the main pill to that app and shows
-            // iTamas as the detached circular minimal antenna bubble!
-            if (state.missedCallCount ?? 0) > 0 || state.latestSMSName != nil || state.lastEvent != nil {
-                return 25.0
-            }
-            return 10.0
+            // Relevance 0.0 lets any active Dynamic Island app (Music, Timer, Navigation, etc.)
+            // take the main pill while iOS shows iTamas in the detached minimal mini circle (antenna only).
+            return 0.0
         case .offline:
-            return 5.0
+            return 0.0
         }
     }
 
@@ -564,7 +560,7 @@ final class LiveActivityController {
                         await activity.update(ActivityContent(
                             state: current,
                             staleDate: nil,
-                            relevanceScore: 10.0
+                            relevanceScore: 0.0
                         ))
                     }
                 } else if current.phase != .offline {
@@ -600,7 +596,7 @@ final class LiveActivityController {
                     await activity.update(ActivityContent(
                         state: offline,
                         staleDate: nil,
-                        relevanceScore: 5.0
+                        relevanceScore: 0.0
                     ))
                 }
             }
@@ -698,7 +694,7 @@ final class LiveActivityController {
                         // SpringBoard-safe 0.8s (foreground) / 1.2s (background) coalescing for signal/battery
                         // so iOS never rate-limits or drops Live Activity updates!
                         let minInterval: TimeInterval = criticalChange ? 0.0
-                            : (meaningfulMetricChange ? (request.appIsActive ? 0.8 : 1.2) : 3.0)
+                            : (meaningfulMetricChange ? (request.appIsActive ? 0.25 : 0.5) : 2.0)
                         if minInterval > 0 && elapsed < minInterval {
                             let wait = minInterval - elapsed
                             deferredSyncTask?.cancel()

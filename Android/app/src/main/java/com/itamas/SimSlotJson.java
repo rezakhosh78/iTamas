@@ -22,7 +22,7 @@ public final class SimSlotJson {
             new java.util.concurrent.ConcurrentHashMap<>();
     private static final java.util.concurrent.ConcurrentHashMap<Integer, String> LAST_5G_LABEL =
             new java.util.concurrent.ConcurrentHashMap<>();
-    private static final long NR_NSA_HOLD_MS = 45_000L;
+    private static final long NR_NSA_HOLD_MS = 3_000L;
     private static final java.util.Map<Integer, Object> REGISTERED_CALLBACKS = new java.util.HashMap<>();
     private static android.telephony.TelephonyManager registeredTelephonyRoot;
 
@@ -65,12 +65,19 @@ public final class SimSlotJson {
 
     @androidx.annotation.RequiresApi(31)
     private static final class DisplayInfoCallback extends android.telephony.TelephonyCallback
-            implements android.telephony.TelephonyCallback.DisplayInfoListener {
+            implements android.telephony.TelephonyCallback.DisplayInfoListener,
+                       android.telephony.TelephonyCallback.ServiceStateListener {
         private final int subscription;
         private final Runnable onChange;
         DisplayInfoCallback(int subscription, Runnable onChange) {
             this.subscription = subscription;
             this.onChange = onChange;
+        }
+        @Override
+        public void onServiceStateChanged(android.telephony.ServiceState serviceState) {
+            if (onChange != null) {
+                try { onChange.run(); } catch (Throwable ignored) { }
+            }
         }
         @Override
         public void onDisplayInfoChanged(android.telephony.TelephonyDisplayInfo info) {

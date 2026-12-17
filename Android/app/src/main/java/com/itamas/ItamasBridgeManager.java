@@ -814,6 +814,11 @@ public final class ItamasBridgeManager {
         manager.awaitDirectControlBridge().ussdCancel();
     }
 
+    public static String waitUssdDialog(Context context, boolean forceDismiss) throws Exception {
+        ItamasBridgeManager manager = requireManager(context);
+        return manager.awaitDirectControlBridge().waitUssdDialog(forceDismiss);
+    }
+
     public static String getCallForwarding(Context context, int subscription, boolean queryMmi, String reason) throws Exception {
         ItamasBridgeManager manager = requireManager(context);
         return manager.awaitDirectControlBridge().getCallForwarding(subscription, queryMmi, reason);

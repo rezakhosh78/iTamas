@@ -822,10 +822,11 @@ final class RemoteRelayController: ObservableObject {
             session.invalidateAndCancel()
             if socketTask === task { socketTask = nil }
             if wsSession === session { wsSession = nil; wsDelegate = nil }
+            let hadLink = isConnected || androidOnline
             isConnected = false
             androidOnline = false
             failAllPending(RemoteRelayError.notConnected)
-            onConnectionChanged?()
+            if hadLink { onConnectionChanged?() }
 
             guard !Task.isCancelled && enabled else { break }
             let waitSec = hasActiveCall ? min(backoff, 0.8) : backoff

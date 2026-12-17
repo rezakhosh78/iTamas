@@ -459,7 +459,7 @@ final class VoBLEGATTMediaTransport {
 
     func enqueueCapturedPCM(_ pcm: Data) {
         guard !receiveOnly, identity != nil, pcm.count == 320 else { return }
-        let discontinuity = queued.count + captured.count + (encodingEpoch == epoch ? 1 : 0) >= 2
+        let discontinuity = queued.count + captured.count + (encodingEpoch == epoch ? 1 : 0) >= 4
         if discontinuity {
             if !queued.isEmpty { queued.removeFirst() }
             else if !captured.isEmpty { captured.removeFirst() }

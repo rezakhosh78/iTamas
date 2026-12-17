@@ -244,6 +244,15 @@ final class iTamasNotificationDelegate: NSObject, UIApplicationDelegate, @precon
                 ]
             )
         }
+        if iTamasWidgetControlBridge.bootstrap == nil {
+            iTamasWidgetControlBridge.bootstrap = {
+                guard UIApplication.shared.isProtectedDataAvailable else { return }
+                let activeModel = iTamasIPadApp.productionModel
+                if !activeModel.hasStarted {
+                    activeModel.start(sceneIsActive: UIApplication.shared.applicationState == .active)
+                }
+            }
+        }
         if launchOptions?[.bluetoothCentrals] != nil
             || UIApplication.shared.applicationState == .background
             || policy.startsBluetooth {

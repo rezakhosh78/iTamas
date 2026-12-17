@@ -213,15 +213,40 @@ struct iTamasAirplaneControlState: Codable, Equatable, Sendable {
     static var defaultState: Self { .init(enabled: false, updatedAt: .distantPast) }
 }
 
+enum iTamasSharedGroupContainer {
+    static func containerURL() -> URL? {
+        var candidates: [String] = []
+        if let infoGroup = Bundle.main.object(forInfoDictionaryKey: "iTamasWidgetAppGroup") as? String,
+           infoGroup.hasPrefix("group."), !infoGroup.contains("$(") {
+            candidates.append(infoGroup)
+        }
+        if let bundleID = Bundle.main.bundleIdentifier, !bundleID.isEmpty {
+            let hostID: String
+            if let dot = bundleID.lastIndex(of: "."),
+               bundleID.hasSuffix(".liveactivity") || bundleID.hasSuffix(".notificationservice") {
+                hostID = String(bundleID[..<dot])
+            } else {
+                hostID = bundleID
+            }
+            candidates.append("group.\(hostID).widgets")
+            candidates.append("group.\(hostID)")
+        }
+        candidates.append("group.com.example.airsim.widgets")
+        var seen = Set<String>()
+        for group in candidates where seen.insert(group).inserted {
+            if let url = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group) {
+                return url
+            }
+        }
+        return nil
+    }
+}
+
 struct iTamasAirplaneControlStore: Sendable {
     let fileURL: URL?
     init(fileURL: URL? = nil) {
         if let fileURL { self.fileURL = fileURL; return }
-        guard let group = Bundle.main.object(forInfoDictionaryKey: "iTamasWidgetAppGroup") as? String,
-              group.hasPrefix("group."), !group.contains("$("),
-              let container = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group)
-        else { self.fileURL = nil; return }
-        self.fileURL = container.appendingPathComponent("airplane-control-v1.json")
+        self.fileURL = iTamasSharedGroupContainer.containerURL()?.appendingPathComponent("airplane-control-v1.json")
     }
     func load() -> iTamasAirplaneControlState {
         guard let fileURL, let data = try? Data(contentsOf: fileURL), data.count < 8_192,
@@ -287,11 +312,7 @@ struct iTamasMobileDataControlStore: Sendable {
     let fileURL: URL?
     init(fileURL: URL? = nil) {
         if let fileURL { self.fileURL = fileURL; return }
-        guard let group = Bundle.main.object(forInfoDictionaryKey: "iTamasWidgetAppGroup") as? String,
-              group.hasPrefix("group."), !group.contains("$("),
-              let container = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group)
-        else { self.fileURL = nil; return }
-        self.fileURL = container.appendingPathComponent("mobile-data-control-v1.json")
+        self.fileURL = iTamasSharedGroupContainer.containerURL()?.appendingPathComponent("mobile-data-control-v1.json")
     }
     func load() -> iTamasMobileDataControlState {
         guard let fileURL, let data = try? Data(contentsOf: fileURL), data.count < 32_768,
@@ -323,11 +344,7 @@ struct iTamasHotspotControlStore: Sendable {
     let fileURL: URL?
     init(fileURL: URL? = nil) {
         if let fileURL { self.fileURL = fileURL; return }
-        guard let group = Bundle.main.object(forInfoDictionaryKey: "iTamasWidgetAppGroup") as? String,
-              group.hasPrefix("group."), !group.contains("$("),
-              let container = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group)
-        else { self.fileURL = nil; return }
-        self.fileURL = container.appendingPathComponent("hotspot-control-v1.json")
+        self.fileURL = iTamasSharedGroupContainer.containerURL()?.appendingPathComponent("hotspot-control-v1.json")
     }
     func load() -> iTamasHotspotControlState {
         guard let fileURL, let data = try? Data(contentsOf: fileURL), data.count < 8_192,

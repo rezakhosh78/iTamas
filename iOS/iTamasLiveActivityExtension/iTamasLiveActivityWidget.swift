@@ -875,7 +875,7 @@ struct iTamasLiveActivityWidget: Widget {
             .interpolation(.high)
             .resizable()
             .scaledToFit()
-            .frame(width: 20, height: 20)
+            .frame(width: 17, height: 17)
             .opacity(state.phase == .offline ? 0.55 : 1.0)
             .environment(\.layoutDirection, .leftToRight)
             .accessibilityLabel(PresentationLocalizer.t(state.phase == .offline ? "Offline" : "Cellular signal"))

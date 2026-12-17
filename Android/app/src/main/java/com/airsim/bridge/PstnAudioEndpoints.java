@@ -38,6 +38,7 @@ final class PstnAudioEndpoints implements AutoCloseable {
                 t.setDaemon(true);
                 return t;
             });
+    private static final Object PSTN_LIFECYCLE_LOCK = new Object();
     private static volatile AudioManager shellManager;
     private static volatile Context shellContext;
     final AudioRecord record;
@@ -112,7 +113,9 @@ final class PstnAudioEndpoints implements AutoCloseable {
         Context context = shellContext;
         if (manager == null || context == null)
             throw new IllegalStateException("Shell audio context unavailable");
-        return openWithShellAttribution(manager, context, receiveOnly);
+        synchronized (PSTN_LIFECYCLE_LOCK) {
+            return openWithShellAttribution(manager, context, receiveOnly);
+        }
     }
 
     /** Prepare this before accepting PCM clients so the framework mode listener has a looper. */
@@ -161,6 +164,11 @@ final class PstnAudioEndpoints implements AutoCloseable {
         boolean ownsModeLock = false;
         boolean modeRedirectApplied = false;
         String modeRedirectError = "none";
+        if (!receiveOnly) {
+            try {
+                if (manager.isMicrophoneMute()) manager.setMicrophoneMute(false);
+            } catch (Exception | LinkageError ignored) { }
+        }
         try {
             manager.setMode(MODE_CALL_REDIRECT);
             ownsModeLock = true;
@@ -215,14 +223,9 @@ final class PstnAudioEndpoints implements AutoCloseable {
             record = recordBuilder.build();
             if (record == null || record.getState() != AudioRecord.STATE_INITIALIZED)
                 throw new IllegalStateException("PSTN downlink initialization failed");
-            // Attach hardware AEC if the OEM audio HAL exposes it on this session to suppress uplink->downlink echo.
-            try {
-                if (android.media.audiofx.AcousticEchoCanceler.isAvailable()) {
-                    android.media.audiofx.AcousticEchoCanceler aec =
-                            android.media.audiofx.AcousticEchoCanceler.create(record.getAudioSessionId());
-                    if (aec != null) aec.setEnabled(true);
-                }
-            } catch (Throwable ignored) { }
+            // Do NOT attach microphone AcousticEchoCanceler to VOICE_DOWNLINK capture;
+            // on Android 13-15 OEM HALs it can zero or suppress the remote caller's downlink voice.
+            // Echo cancellation is handled cleanly by iOS VoiceProcessingIO on the iPhone side.
 
             // During receive-only early media (ringback), do not allocate or start an unused
             // CALL_REDIRECT_PSTN uplink AudioTrack; an empty playing track can stall OEM call mixers.
@@ -373,7 +376,13 @@ final class PstnAudioEndpoints implements AutoCloseable {
         public int getDeviceId() { return 0; }
     }
 
-    @Override public synchronized void close() {
+    @Override public void close() {
+        synchronized (PSTN_LIFECYCLE_LOCK) {
+            closeLocked();
+        }
+    }
+
+    private synchronized void closeLocked() {
         if (closed) return;
         closed = true;
         try {

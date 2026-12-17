@@ -32,6 +32,10 @@ final class VoBLEAudioEngine: ObservableObject {
     private var startRetryCount = 0
     private var configChangeObserver: NSObjectProtocol?
     private var interruptionObserver: NSObjectProtocol?
+    private var routeChangeObserver: NSObjectProtocol?
+    private var lastPlaybackCompletionAt: TimeInterval = 0
+    private var engineStartedAt: TimeInterval = 0
+    private var watchdogRestartCount = 0
     private var playbackGeneration = UUID()
     private var playbackQueue = PlaybackQueueTracker(maximumFrames: 320)
     private var pendingCapture = Data()
@@ -105,11 +109,28 @@ final class VoBLEAudioEngine: ObservableObject {
                 self.restartEngineIfNeeded(reason: "interruption_ended")
             }
         }
+        routeChangeObserver = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.routeChangeNotification,
+            object: AVAudioSession.sharedInstance(),
+            queue: .main
+        ) { [weak self] notification in
+            let reasonRaw = (notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt) ?? 0
+            let reason = AVAudioSession.RouteChangeReason(rawValue: reasonRaw)
+            // Ignore internal category/override churn; react to actual device changes (AirPods, BT HFP, Speaker).
+            guard reason == .newDeviceAvailable || reason == .oldDeviceUnavailable || reason == .override else { return }
+            Task { @MainActor [weak self] in
+                guard let self, self.gate.canStart, self.running else { return }
+                if self.engine?.isRunning != true || self.player?.isPlaying != true {
+                    self.scheduleDebouncedRestart(reason: "route_change_\(reasonRaw)", delayMs: 120)
+                }
+            }
+        }
     }
 
     deinit {
         if let configChangeObserver { NotificationCenter.default.removeObserver(configChangeObserver) }
         if let interruptionObserver { NotificationCenter.default.removeObserver(interruptionObserver) }
+        if let routeChangeObserver { NotificationCenter.default.removeObserver(routeChangeObserver) }
     }
 
     func setMediaReady(_ ready: Bool) {
@@ -141,6 +162,7 @@ final class VoBLEAudioEngine: ObservableObject {
         Task { await AgentVerboseTraceRecorder.shared.recordEvent(source: "APP", category: "voble",
             phase: "audio_release", title: "VoBLE Release call audio", fields: fields) }
         gate = VoBLEAudioStartGate()
+        watchdogRestartCount = 0
         earlyMediaAudibleObserved = false
         pendingEarlyFrames.removeAll(keepingCapacity: false)
         stopEngine()
@@ -295,6 +317,9 @@ final class VoBLEAudioEngine: ObservableObject {
             startRetryCount = 0
             playbackGeneration = UUID()
             playbackQueue.reset()
+            let nowUptime = ProcessInfo.processInfo.systemUptime
+            engineStartedAt = nowUptime
+            lastPlaybackCompletionAt = nowUptime
             running = true; errorMessage = nil
             Task { await AgentVerboseTraceRecorder.shared.recordEvent(source: "ios", category: "voble",
                 phase: "engine_ready", title: "Bluetooth voice engine is up",
@@ -310,9 +335,28 @@ final class VoBLEAudioEngine: ObservableObject {
                 var ticks = 0
 #endif
                 while !Task.isCancelled {
-                    // This task only primes/restarts a starved player. Normal
-                    // replenishment follows the audio clock via completion,
-                    // not a drifting 20 ms MainActor timer.
+                    // This task primes/restarts a starved player and watches for stuck playback/capture.
+                    if let self, self.running {
+                        let now = ProcessInfo.processInfo.systemUptime
+                        // 1. Recover stalled playbackQueue (dropped completion callback on route switch)
+                        if self.playbackQueue.scheduledFrames >= self.playbackQueue.maximumFrames,
+                           (now - self.lastPlaybackCompletionAt) > 0.45 {
+                            self.playbackQueue.reset()
+                            self.lastPlaybackCompletionAt = now
+                            if let player = self.player, !player.isPlaying {
+                                try? ObjCExceptionBridge.run { player.play() }
+                            }
+                        }
+                        // 2. Self-heal dead microphone capture on full-duplex call (>1.5s with 0 captured buffers)
+                        if !self.receiveOnly,
+                           self.watchdogRestartCount < 3,
+                           (now - self.engineStartedAt) > 1.5,
+                           (self.encoder?.capturedBuffers ?? 0) == 0 {
+                            self.watchdogRestartCount += 1
+                            self.restartEngineIfNeeded(reason: "zero_capture_watchdog")
+                            return
+                        }
+                    }
                     self?.fillPlaybackQueue()
                     diagnosticTicks += 1
                     if diagnosticTicks % 200 == 0, let self {
@@ -464,6 +508,7 @@ final class VoBLEAudioEngine: ObservableObject {
                     [weak self] in
                     Task { @MainActor [weak self] in
                         guard let self, self.running, self.playbackGeneration == generation else { return }
+                        self.lastPlaybackCompletionAt = ProcessInfo.processInfo.systemUptime
                         self.playbackQueue.complete(frames: samples)
                         self.fillPlaybackQueue()
                     }

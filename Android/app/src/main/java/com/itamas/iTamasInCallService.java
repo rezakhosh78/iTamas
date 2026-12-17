@@ -63,7 +63,15 @@ public final class iTamasInCallService extends InCallService {
         };
         callbacks.put(call, callback);
         call.registerCallback(callback);
-        StandaloneAgentService.start(this);
+        if (call.getState() == Call.STATE_SELECT_PHONE_ACCOUNT) {
+            android.telecom.PhoneAccountHandle chosen = DefaultCallAccount.resolveDefaultDialHandle(this);
+            if (chosen != null) {
+                try { call.phoneAccountSelected(chosen, false); } catch (RuntimeException ignored) { }
+            }
+        }
+        MAIN.post(() -> {
+            try { StandaloneAgentService.start(getApplicationContext()); } catch (RuntimeException ignored) { }
+        });
         String dir = direction(call);
         if ("outgoing".equals(dir)) {
             boolean localDial = CallRepository.consumeLocalDialPending()
@@ -107,6 +115,12 @@ public final class iTamasInCallService extends InCallService {
     }
 
     private void emit(Call call, int state) {
+        if (state == Call.STATE_SELECT_PHONE_ACCOUNT) {
+            android.telecom.PhoneAccountHandle chosen = DefaultCallAccount.resolveDefaultDialHandle(this);
+            if (chosen != null) {
+                try { call.phoneAccountSelected(chosen, false); } catch (RuntimeException ignored) { }
+            }
+        }
         String cid = CallRepository.id(call);
         if (state == Call.STATE_ACTIVE
                 && !CallRepository.isRemoteOwned(cid)
@@ -192,10 +206,25 @@ public final class iTamasInCallService extends InCallService {
             enforceSilentCallAudioRoute();
         }
         localAudio.update(shouldSilence, policyTransport);
-        boolean muteMicPref = getSharedPreferences("call_audio_prefs", MODE_PRIVATE)
+        // On Android 13+ (API 33+), MODE_CALL_REDIRECT already decouples the local hardware mic
+        // and injects iPhone's uplink directly into the PSTN TX stream. Calling Telecom setMuted(true)
+        // or AudioManager.setMicrophoneMute(true) on Android 13-15 mutes the modem TX mixer itself,
+        // causing the remote caller to hear silence from iPhone!
+        boolean usesPstnRedirection = android.os.Build.VERSION.SDK_INT >= 33;
+        boolean muteMicPref = !usesPstnRedirection && getSharedPreferences("call_audio_prefs", MODE_PRIVATE)
                 .getBoolean("mute_android_mic_on_remote_call", true);
         boolean wantMicMute = shouldSilence && muteMicPref && !terminal;
-        if (wantMicMute && !remoteMicMutedByService) {
+        if (usesPstnRedirection && shouldSilence && !terminal) {
+            // Guarantee cellular TX is NOT muted when redirecting PSTN audio from iPhone.
+            try {
+                android.telecom.CallAudioState curAudio = getCallAudioState();
+                if (curAudio != null && curAudio.isMuted()) setMuted(false);
+            } catch (RuntimeException ignored) { }
+            if (remoteMicMutedByService) {
+                localAudio.setMicMuted(false);
+                remoteMicMutedByService = false;
+            }
+        } else if (wantMicMute && !remoteMicMutedByService) {
             try { setMuted(true); } catch (RuntimeException ignored) { }
             localAudio.setMicMuted(true);
             remoteMicMutedByService = true;
@@ -215,8 +244,10 @@ public final class iTamasInCallService extends InCallService {
                 lastSleptCallId = activeCallId;
                 MAIN.postDelayed(() -> {
                     if (instance == this && localAudio != null && activeCallId.equals(lastSleptCallId)) {
-                        try { setMuted(true); } catch (RuntimeException ignored) { }
-                        localAudio.setMicMuted(true);
+                        if (!usesPstnRedirection) {
+                            try { setMuted(true); } catch (RuntimeException ignored) { }
+                            localAudio.setMicMuted(true);
+                        }
                         enforceSilentCallAudioRoute();
                         localAudio.reassertIfSilencing();
                         localAudio.sleepScreen();
@@ -224,8 +255,10 @@ public final class iTamasInCallService extends InCallService {
                 }, 350L);
                 MAIN.postDelayed(() -> {
                     if (instance == this && localAudio != null && activeCallId.equals(lastSleptCallId)) {
-                        try { setMuted(true); } catch (RuntimeException ignored) { }
-                        localAudio.setMicMuted(true);
+                        if (!usesPstnRedirection) {
+                            try { setMuted(true); } catch (RuntimeException ignored) { }
+                            localAudio.setMicMuted(true);
+                        }
                         enforceSilentCallAudioRoute();
                         localAudio.reassertIfSilencing();
                     }

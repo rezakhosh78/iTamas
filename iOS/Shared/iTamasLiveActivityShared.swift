@@ -482,9 +482,7 @@ enum iTamasControlIPC {
     }
 
     private static var containerURL: URL? {
-        guard let group = Bundle.main.object(forInfoDictionaryKey: "iTamasWidgetAppGroup") as? String,
-              group.hasPrefix("group."), !group.contains("$(") else { return nil }
-        return FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group)
+        iTamasSharedGroupContainer.containerURL()
     }
 
     private static var reqURL: URL? { containerURL?.appendingPathComponent("control-ipc-req.json") }
@@ -574,7 +572,7 @@ struct iTamasWidgetSwitchIntent: LiveActivityIntent {
 
 /// Control Center circular Airplane Mode toggle (iOS 18+).
 @available(iOS 18.0, *)
-struct ToggleAndroidAirplaneModeIntent: SetValueIntent, LiveActivityIntent {
+struct ToggleAndroidAirplaneModeIntent: SetValueIntent, AudioPlaybackIntent {
     static var title: LocalizedStringResource = "Airplane Mode"
     static var openAppWhenRun = false
     @available(iOS 26.0, *)
@@ -663,7 +661,7 @@ struct iTamasMobileDataConfigurationIntent: ControlConfigurationIntent {
 
 /// Circular Control Center toggle for Mobile Data ON/OFF.
 @available(iOS 18.0, *)
-struct ToggleAndroidMobileDataIntent: SetValueIntent, LiveActivityIntent {
+struct ToggleAndroidMobileDataIntent: SetValueIntent, AudioPlaybackIntent {
     static var title: LocalizedStringResource = "Mobile Data"
     static var openAppWhenRun = false
     @available(iOS 26.0, *)
@@ -695,7 +693,7 @@ struct ToggleAndroidMobileDataIntent: SetValueIntent, LiveActivityIntent {
 
 /// Companion Control Center intent to cycle or select the active Data SIM (SIM 1 <-> SIM 2).
 @available(iOS 18.0, *)
-struct SwitchAndroidDataSIMIntent: LiveActivityIntent {
+struct SwitchAndroidDataSIMIntent: AudioPlaybackIntent {
     static var title: LocalizedStringResource = "Switch Data SIM"
     static var openAppWhenRun = false
     @available(iOS 26.0, *)
@@ -721,7 +719,7 @@ struct SwitchAndroidDataSIMIntent: LiveActivityIntent {
 
 /// Control Center circular Hotspot toggle (iOS 18+).
 @available(iOS 18.0, *)
-struct ToggleAndroidHotspotIntent: SetValueIntent, LiveActivityIntent {
+struct ToggleAndroidHotspotIntent: SetValueIntent, AudioPlaybackIntent {
     static var title: LocalizedStringResource = "Hotspot"
     static var openAppWhenRun = false
     @available(iOS 26.0, *)

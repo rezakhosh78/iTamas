@@ -53,7 +53,7 @@ public final class ItamasBridgeUserService extends Binder {
     private volatile LocalOutputMuteController outputMute;
     private volatile String outputStrategy = "vowlan";
     private volatile CallOutputPolicyMute callOutputPolicyMute;
-    static final int SERVICE_REVISION = 27;
+    static final int SERVICE_REVISION = 28;
     private static final java.util.concurrent.ExecutorService CF_CALLBACK_EXEC =
             java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
                 Thread t = new Thread(r, "itamas-cf-cb");
@@ -210,6 +210,7 @@ public final class ItamasBridgeUserService extends Binder {
             case "ussd" -> sendUssd(request.optInt("subscription", -1), request.optString("code", ""));
             case "ussd_reply" -> ussdReply(request.optString("input", ""));
             case "ussd_cancel" -> ussdCancel();
+            case "ussd_wait_dialog" -> waitUssdDialog(request.optBoolean("force_dismiss", false));
             case "cf_get" -> getCallForwarding(request.optInt("subscription", -1),
                     request.optBoolean("query_mmi", false), request.optString("reason", ""));
             case "cf_set" -> setCallForwarding(request.getString("config"));
@@ -2171,14 +2172,57 @@ public final class ItamasBridgeUserService extends Binder {
 
     private void wakeAndDismissKeyguardIfNeeded() {
         try {
-            runCommand(new String[]{"input", "keyevent", "KEYCODE_WAKEUP"}, 2_000L);
-            runCommand(new String[]{"wm", "dismiss-keyguard"}, 2_000L);
-            Thread.sleep(250L);
+            Context ctx = shellContext();
+            android.os.PowerManager pm = ctx.getSystemService(android.os.PowerManager.class);
+            if (pm != null && !pm.isInteractive()) {
+                runCommand(new String[]{"input", "keyevent", "KEYCODE_WAKEUP"}, 2_000L);
+                Thread.sleep(220L);
+            }
+            android.app.KeyguardManager km = ctx.getSystemService(android.app.KeyguardManager.class);
+            // Only dismiss non-secure swipe lock; never trigger PIN pad over the USSD/MMI dialog!
+            if (km != null && km.isKeyguardLocked() && !km.isKeyguardSecure()) {
+                runCommand(new String[]{"wm", "dismiss-keyguard"}, 2_000L);
+                Thread.sleep(180L);
+            }
         } catch (Exception ignored) { }
     }
 
+    private String waitUssdDialog(boolean forceDismiss) throws Exception {
+        verifyIdentity();
+        boolean wokeScreen = false;
+        try {
+            android.os.PowerManager pm = shellContext().getSystemService(android.os.PowerManager.class);
+            if (pm != null && !pm.isInteractive()) wokeScreen = true;
+        } catch (Exception ignored) { }
+        wakeAndDismissKeyguardIfNeeded();
+
+        long deadline = android.os.SystemClock.elapsedRealtime() + 15_000L;
+        UssdDialogSnapshot captured = null;
+        try { Thread.sleep(1_100L); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
+        while (android.os.SystemClock.elapsedRealtime() < deadline) {
+            captured = inspectUssdDialog();
+            if (captured != null) break;
+            try { Thread.sleep(550L); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); break; }
+        }
+        if (captured == null) {
+            if (wokeScreen) { try { sleepScreen(); } catch (Exception ignored) { } }
+            throw new IOException("No USSD response received from carrier");
+        }
+        boolean stayOpen = captured.interactive && !forceDismiss;
+        if (!stayOpen) {
+            dismissUssdDialog(captured);
+            if (wokeScreen) {
+                try { Thread.sleep(250L); sleepScreen(); } catch (Exception ignored) { }
+            }
+        }
+        return new JSONObject()
+                .put("text", captured.text)
+                .put("interactive", stayOpen)
+                .toString();
+    }
+
     private boolean invokeDirectMmi(int subscription, String code) {
-        // 1. ITelephony.handlePinMmiForSubscriber bypasses default-dialer routing (works even when iTamas is default dialer!)
+        // 1. ITelephony.handlePinMmiForSubscriber (supports 2-arg, 3-arg, 4-arg Android 11-16 signatures)
         try {
             Class<?> sm = Class.forName("android.os.ServiceManager");
             IBinder binder = (IBinder) sm.getMethod("getService", String.class).invoke(null, "phone");
@@ -2189,16 +2233,29 @@ public final class ItamasBridgeUserService extends Binder {
                         : android.telephony.SubscriptionManager.getDefaultVoiceSubscriptionId();
                 long ident = Binder.clearCallingIdentity();
                 try {
-                    try {
-                        Object ok = itel.getClass()
-                                .getMethod("handlePinMmiForSubscriber", int.class, String.class)
-                                .invoke(itel, effectiveSub, code);
-                        if (Boolean.TRUE.equals(ok)) return true;
-                    } catch (NoSuchMethodException ignored) {
-                        Object ok = itel.getClass()
-                                .getMethod("handlePinMmi", String.class)
-                                .invoke(itel, code);
-                        if (Boolean.TRUE.equals(ok)) return true;
+                    for (java.lang.reflect.Method m : itel.getClass().getMethods()) {
+                        String name = m.getName();
+                        Class<?>[] pts = m.getParameterTypes();
+                        if ("handlePinMmiForSubscriber".equals(name)) {
+                            if (pts.length == 2 && pts[0] == int.class && pts[1] == String.class) {
+                                Object ok = m.invoke(itel, effectiveSub, code);
+                                if (Boolean.TRUE.equals(ok)) return true;
+                            } else if (pts.length == 3 && pts[0] == int.class && pts[1] == String.class && pts[2] == String.class) {
+                                Object ok = m.invoke(itel, effectiveSub, code, "com.android.shell");
+                                if (Boolean.TRUE.equals(ok)) return true;
+                            } else if (pts.length == 4 && pts[0] == int.class && pts[1] == String.class) {
+                                Object ok = m.invoke(itel, effectiveSub, code, "com.android.shell", null);
+                                if (Boolean.TRUE.equals(ok)) return true;
+                            }
+                        } else if ("handlePinMmi".equals(name)) {
+                            if (pts.length == 1 && pts[0] == String.class) {
+                                Object ok = m.invoke(itel, code);
+                                if (Boolean.TRUE.equals(ok)) return true;
+                            } else if (pts.length == 2 && pts[0] == String.class && pts[1] == String.class) {
+                                Object ok = m.invoke(itel, code, "com.android.shell");
+                                if (Boolean.TRUE.equals(ok)) return true;
+                            }
+                        }
                     }
                 } finally {
                     Binder.restoreCallingIdentity(ident);
@@ -2260,8 +2317,10 @@ public final class ItamasBridgeUserService extends Binder {
         }
 
         if (!placed) {
+            // NEVER use CALL_PRIVILEGED on uid=2000 (denied by ActivityTaskSupervisor);
+            // standard android.intent.action.CALL is permitted for shell uid=2000!
             String encoded = Uri.encode(code);
-            runCommand(new String[]{"am", "start", "-a", "android.intent.action.CALL_PRIVILEGED", "-d", "tel:" + encoded}, 4_000L);
+            runCommand(new String[]{"am", "start", "-a", "android.intent.action.CALL", "-d", "tel:" + encoded}, 4_000L);
         }
 
         long deadline = android.os.SystemClock.elapsedRealtime() + 14_000L;

@@ -371,6 +371,9 @@ final class AppModel: ObservableObject {
     private var dialSubmissionInFlight = false
     private var directDialIntentID: UUID?
     private var localEndUUID: UUID?
+    private var locallyEndedCallKeys: Set<DeviceCallKey> = []
+    private var locallyEndedCallIDs: Set<String> = []
+    private var coldLaunchGraceUntil: Date = .distantPast
     private var endFeedback = OutgoingEndFeedbackPolicy()
     private var callEndFeedbackRevision: UInt64 = 0
     private var carrierEarlyMediaEnabled = CarrierRingbackPreference.isEnabled()
@@ -1067,11 +1070,36 @@ final class AppModel: ObservableObject {
         else { audio.updateCallTone(for: call) }
     }
 
+    private func markCallLocallyEnded(key: DeviceCallKey? = nil, callID: String? = nil, backendID: String? = nil, uuid: UUID? = nil) {
+        if let uuid { localEndUUID = uuid }
+        if let key {
+            locallyEndedCallKeys.insert(key)
+            locallyEndedCallIDs.insert(key.callID)
+            if locallyEndedCallKeys.count > 128 { locallyEndedCallKeys = [key] }
+        }
+        if let callID, !callID.isEmpty { locallyEndedCallIDs.insert(callID) }
+        if let backendID, !backendID.isEmpty { locallyEndedCallIDs.insert(backendID) }
+        if locallyEndedCallIDs.count > 256 {
+            locallyEndedCallIDs = Set([callID, backendID, key?.callID].compactMap { $0 }.filter { !$0.isEmpty })
+        }
+    }
+
+    private func wasCallLocallyEnded(key: DeviceCallKey?, callID: String, backendID: String? = nil) -> Bool {
+        if let key, locallyEndedCallKeys.contains(key) { return true }
+        if !callID.isEmpty, locallyEndedCallIDs.contains(callID) { return true }
+        if let backendID, !backendID.isEmpty, locallyEndedCallIDs.contains(backendID) { return true }
+        if let key, let uuid = localEndUUID, deviceCallRouter.route(for: key)?.systemUUID == uuid { return true }
+        return false
+    }
+
     private func persistOwnedTerminal(_ key: DeviceCallKey, event: DeviceCallEvent, previous: CallRecord?) {
         guard ownedHistoryFinished.insert(key).inserted else { return }
+        let userEndedOnPhone = wasCallLocallyEnded(key: key, callID: event.callID, backendID: event.backendCallID)
+        let wasAnswered = previous?.connectedAt != nil || previous?.state == "active" || previous?.state == "held"
+            || callKit.currentCallIsAnswered
         var record = CallRecord(id: event.backendCallID ?? event.callID, index: 0, direction: event.direction,
             state: "ended", number: event.number, startedAt: previous?.startedAt ?? Date(), updatedAt: Date(),
-            endedAt: Date(), missed: event.direction == "incoming" && previous?.connectedAt == nil && previous?.state != "active" && previous?.state != "held",
+            endedAt: Date(), missed: event.direction == "incoming" && !wasAnswered && !userEndedOnPhone,
             androidID: event.callID)
         record.connectedAt = previous?.connectedAt
         record.slotIndex = event.slotIndex.flatMap { $0 >= 0 ? $0 : nil } ?? previous?.slotIndex
@@ -2094,7 +2122,8 @@ final class AppModel: ObservableObject {
             }
             self.notifyObjectWillChangeOnMain()
             self.publishWidgetSnapshot()
-            self.refreshVoBLELiveActivity(force: true, allowGraceBypass: true)
+            // Never bypass BLE's reconnect/restore grace window when Remote Server disconnects or fails TLS.
+            self.refreshVoBLELiveActivity(force: self.remoteRelay.isReadyForCommands, allowGraceBypass: false)
         }
         vobleHub.onSessionCreated = { [weak self] bundle in self?.configureVoBLESession(bundle) }
         configureVoBLESession(vobleHub.placeholder)
@@ -2336,12 +2365,13 @@ final class AppModel: ObservableObject {
             id: identity.callID, index: 0, direction: identity.direction,
             state: callLifecycleSnapshot.state.callRecordState, number: identity.number,
             startedAt: Date(), updatedAt: Date(), endedAt: Date(), missed: false)
+        let userEndedOnPhone = wasCallLocallyEnded(key: key, callID: identity.callID, backendID: previous.androidID)
         let wasMissed = previous.direction == "incoming" && previous.connectedAt == nil
-            && previous.state != "active" && previous.state != "held"
+            && previous.state != "active" && previous.state != "held" && !userEndedOnPhone
         let ended = CallRecord(
             id: identity.callID, index: previous.index, direction: previous.direction,
             state: "ended", number: previous.number, startedAt: previous.startedAt,
-            updatedAt: Date(), endedAt: Date(), missed: previous.missed || wasMissed,
+            updatedAt: Date(), endedAt: Date(), missed: !userEndedOnPhone && (previous.missed || wasMissed),
             connectedAt: previous.connectedAt, androidID: identity.callID,
             sourceAgentID: agentID, slotIndex: identity.slotIndex)
         _ = persistDeviceHistory([ended], agentID: agentID)
@@ -2375,16 +2405,18 @@ final class AppModel: ObservableObject {
                 self.bleOfflineLiveActivityTask?.cancel()
                 self.bleOfflineLiveActivityTask = nil
             } else if !allowGraceBypass {
+                let inColdLaunchGrace = Date() < self.coldLaunchGraceUntil
+                    && !PairedAndroidDeviceStore.records().isEmpty
+                    && !BridgeUserConnection.paused
                 switch bleState {
                 case .connecting, .connected, .authenticating, .scanning:
                     // Background BLE relaunches (~1.1s) and self-healing GATT reconnects (~1.8s)
-                    // must never flash Offline on Dynamic Island. Real disconnects (BT off,
-                    // peer_disconnecting, stopped, failed) bypass this grace window immediately.
+                    // must never flash Offline on Dynamic Island.
                     if self.bleOfflineLiveActivityTask == nil {
                         let isActivelyHandshaking = bleState != .scanning
                         let graceSeconds: Double = isActivelyHandshaking
-                            ? (self.appIsActive ? 3.5 : 5.0)
-                            : (self.appIsActive ? 2.0 : 3.0)
+                            ? (self.appIsActive ? 4.0 : 7.0)
+                            : (self.appIsActive ? 2.5 : 5.5)
                         if !self.appIsActive {
                             self.vobleHub.radio.extendBackgroundWake(seconds: graceSeconds + 3.5)
                         }
@@ -2392,7 +2424,24 @@ final class AppModel: ObservableObject {
                             try? await Task.sleep(for: .seconds(graceSeconds))
                             guard !Task.isCancelled, let self else { return }
                             self.bleOfflineLiveActivityTask = nil
-                            if self.voble.state != .ready {
+                            if self.voble.state != .ready && !self.remoteRelay.isReadyForCommands {
+                                self.refreshVoBLELiveActivity(force: true, allowGraceBypass: true)
+                            }
+                        }
+                    }
+                    return
+                case .stopped where inColdLaunchGrace:
+                    // During the first moments after iOS relaunches the app in the background
+                    // following a Recents swipe, CBCentralManager may briefly report .stopped
+                    // before willRestoreState fires. Hold the live Dynamic Island cleanly!
+                    if self.bleOfflineLiveActivityTask == nil {
+                        let remaining = max(2.0, self.coldLaunchGraceUntil.timeIntervalSinceNow)
+                        self.vobleHub.radio.extendBackgroundWake(seconds: remaining + 3.0)
+                        self.bleOfflineLiveActivityTask = Task { @MainActor [weak self] in
+                            try? await Task.sleep(for: .seconds(remaining))
+                            guard !Task.isCancelled, let self else { return }
+                            self.bleOfflineLiveActivityTask = nil
+                            if self.voble.state != .ready && !self.remoteRelay.isReadyForCommands {
                                 self.refreshVoBLELiveActivity(force: true, allowGraceBypass: true)
                             }
                         }
@@ -2468,6 +2517,9 @@ final class AppModel: ObservableObject {
         }
         publishWidgetSnapshot()
         let startPolicy = ConnectionModeRuntimePolicy(mode: ConnectionModePreference.selected())
+        if !sceneIsActive && startPolicy.startsBluetooth && !BridgeUserConnection.paused {
+            coldLaunchGraceUntil = Date().addingTimeInterval(8.0)
+        }
         if startPolicy.startsBluetooth && !BridgeUserConnection.paused {
             vobleHub.setApplicationIsBackground(!sceneIsActive)
             vobleHub.start()
@@ -5391,8 +5443,10 @@ extension AppModel: CallKitActionHandling {
     }
 
     func callKitEnd(uuid: UUID) async throws {
-        if callLifecycleSnapshot.callUUID == uuid { localEndUUID = uuid }
+        markCallLocallyEnded(callID: callLifecycleSnapshot.callID, uuid: uuid)
         if let route = deviceCallRouter.route(for: uuid) {
+            markCallLocallyEnded(key: route.key, callID: route.key.callID,
+                                 backendID: deviceCalls.latestEvent(for: route.key)?.backendCallID, uuid: uuid)
             let ringing = deviceCalls.latestEvent(for: route.key)?.state == .ringing
             // Retire UI before the asynchronous backend reply; target is held by Router.
             try await deviceCallRouter.end(route.key, rejectIfRinging: ringing, source: "callkit")
@@ -5857,7 +5911,8 @@ extension AppModel: CallKitActionHandling {
     }
 
     func callKitEnd() async throws {
-        localEndUUID = callLifecycleSnapshot.callUUID
+        markCallLocallyEnded(key: presentedDeviceCall, callID: callLifecycleSnapshot.callID,
+                             backendID: remoteCall?.androidID, uuid: callLifecycleSnapshot.callUUID)
         if let key = presentedDeviceCall, let route = deviceCallRouter.route(for: key) {
             try await callKitEnd(uuid: route.systemUUID); return
         }
@@ -6259,7 +6314,8 @@ extension AppModel {
                 startedAt: remoteCall?.startedAt ?? now,
                 updatedAt: now,
                 endedAt: now,
-                missed: wasRinging && dir == "incoming" && remoteCall?.connectedAt == nil,
+                missed: wasRinging && dir == "incoming" && remoteCall?.connectedAt == nil
+                && !wasCallLocallyEnded(key: nil, callID: cid, backendID: remoteCall?.androidID),
                 connectedAt: remoteCall?.connectedAt,
                 androidID: endedCallID,
                 sourceAgentID: agentID,

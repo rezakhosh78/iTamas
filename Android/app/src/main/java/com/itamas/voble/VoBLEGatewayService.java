@@ -1041,7 +1041,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
     private void triggerInstantMetricsPush() {
         if (destroyed) return;
         if (!instantMetricsPending.compareAndSet(false, true)) return;
-        mainHandler.postDelayed(debouncedMetricsPush, 350L);
+        mainHandler.postDelayed(debouncedMetricsPush, 80L);
     }
 
     private void registerInstantMetricsObservers() {
@@ -1151,36 +1151,61 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                 }
                 String code = norm.toString().trim();
                 if (code.isEmpty()) throw new IllegalArgumentException("Empty USSD code");
+
+                // 1. Fast locked-screen-safe path via app's TelephonyManager.sendUssdRequest (has CALL_PHONE + ROLE_DIALER)
+                boolean isMmiConfig = code.startsWith("*#") || code.startsWith("**") || code.startsWith("##");
+                if (!isMmiConfig) {
+                    try {
+                        android.telephony.TelephonyManager tm = getSystemService(android.telephony.TelephonyManager.class);
+                        if (tm != null) {
+                            if (sub >= 0) tm = tm.createForSubscriptionId(sub);
+                            final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+                            final java.util.concurrent.atomic.AtomicReference<String> replyRef = new java.util.concurrent.atomic.AtomicReference<>("");
+                            final java.util.concurrent.atomic.AtomicReference<Integer> errCodeRef = new java.util.concurrent.atomic.AtomicReference<>(null);
+                            tm.sendUssdRequest(code, new android.telephony.TelephonyManager.UssdResponseCallback() {
+                                @Override public void onReceiveUssdResponse(android.telephony.TelephonyManager telephonyManager, String request, CharSequence response) {
+                                    replyRef.set(response == null ? "" : response.toString());
+                                    latch.countDown();
+                                }
+                                @Override public void onReceiveUssdResponseFailed(android.telephony.TelephonyManager telephonyManager, String request, int failureCode) {
+                                    errCodeRef.set(failureCode);
+                                    latch.countDown();
+                                }
+                            }, new android.os.Handler(android.os.Looper.getMainLooper()));
+                            if (latch.await(7, java.util.concurrent.TimeUnit.SECONDS) && errCodeRef.get() == null) {
+                                String fastReply = replyRef.get();
+                                if (fastReply != null && !fastReply.trim().isEmpty()) {
+                                    return VoBLECallController.Result.success(
+                                            new JSONObject().put("text", fastReply).put("interactive", false).toString());
+                                }
+                            }
+                        }
+                    } catch (Exception ignored) { }
+                }
+
+                // 2. App-owned TelecomManager.placeCall (permitted for default dialer iTamas, no CALL_PRIVILEGED!)
+                //    + shell uiautomator dialog capture for interactive menus & MMI codes!
                 try {
-                    String shellReply = com.itamas.ItamasBridgeManager.sendUssd(this, sub, code);
-                    if (shellReply != null && !shellReply.trim().isEmpty()) {
-                        return VoBLECallController.Result.success(shellReply);
+                    android.telecom.TelecomManager telecom = getSystemService(android.telecom.TelecomManager.class);
+                    if (telecom != null) {
+                        android.os.Bundle extras = new android.os.Bundle();
+                        android.telecom.PhoneAccountHandle h = com.itamas.DefaultCallAccount.resolveHandleForSubscription(this, sub);
+                        if (h != null) extras.putParcelable(android.telecom.TelecomManager.EXTRA_PHONE_ACCOUNT_HANDLE, h);
+                        android.net.Uri uri = android.net.Uri.fromParts("tel", code, null);
+                        telecom.placeCall(uri, extras);
+                        String dialogReply = com.itamas.ItamasBridgeManager.waitUssdDialog(this, false);
+                        if (dialogReply != null && !dialogReply.trim().isEmpty()) {
+                            return VoBLECallController.Result.success(dialogReply);
+                        }
                     }
                 } catch (Exception ignored) { }
-                android.telephony.TelephonyManager tm = getSystemService(android.telephony.TelephonyManager.class);
-                if (tm == null) throw new IllegalStateException("Telephony unavailable");
-                if (sub >= 0) tm = tm.createForSubscriptionId(sub);
-                final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
-                final java.util.concurrent.atomic.AtomicReference<String> replyRef = new java.util.concurrent.atomic.AtomicReference<>("");
-                final java.util.concurrent.atomic.AtomicReference<String> errRef = new java.util.concurrent.atomic.AtomicReference<>(null);
-                tm.sendUssdRequest(code, new android.telephony.TelephonyManager.UssdResponseCallback() {
-                    @Override public void onReceiveUssdResponse(android.telephony.TelephonyManager telephonyManager, String request, CharSequence response) {
-                        replyRef.set(response == null ? "" : response.toString());
-                        latch.countDown();
-                    }
-                    @Override public void onReceiveUssdResponseFailed(android.telephony.TelephonyManager telephonyManager, String request, int failureCode) {
-                        errRef.set("USSD failed (code " + failureCode + ")");
-                        latch.countDown();
-                    }
-                }, new android.os.Handler(android.os.Looper.getMainLooper()));
-                boolean done = latch.await(20, java.util.concurrent.TimeUnit.SECONDS);
-                if (!done) {
-                    return VoBLECallController.Result.failure("ussd_timeout", "USSD request timed out");
-                } else if (errRef.get() != null) {
-                    return VoBLECallController.Result.failure("ussd_failed", errRef.get());
-                } else {
-                    return VoBLECallController.Result.success(replyRef.get());
+
+                // 3. Privileged shell fallback (uses ITelephony / standard ACTION_CALL)
+                String shellReply = com.itamas.ItamasBridgeManager.sendUssd(this, sub, code);
+                if (shellReply != null && !shellReply.trim().isEmpty()) {
+                    return VoBLECallController.Result.success(shellReply);
                 }
+                return VoBLECallController.Result.failure("ussd_failed", "No USSD response received from carrier");
             } catch (Exception unavailable) {
                 return VoBLECallController.Result.failure("ussd_unavailable",
                         unavailable.getMessage() == null ? "USSD failed" : unavailable.getMessage());
@@ -1277,8 +1302,62 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
         } else if ("cf_set".equals(action)) {
             try {
                 String cfg = body.getString("config");
-                return VoBLECallController.Result.success(
-                        com.itamas.ItamasBridgeManager.setCallForwarding(this, cfg));
+                try {
+                    return VoBLECallController.Result.success(
+                            com.itamas.ItamasBridgeManager.setCallForwarding(this, cfg));
+                } catch (Exception shellErr) {
+                    // Fallback: dial the MMI code directly via iTamas app's TelecomManager (works as default dialer!)
+                    JSONObject req = new JSONObject(cfg);
+                    int sub = req.optInt("subscription", -1);
+                    String reason = req.optString("reason", "always").trim().toLowerCase(java.util.Locale.ROOT);
+                    boolean enabled = req.optBoolean("enabled", false);
+                    String number = req.optString("number", "").trim().replaceAll("[\\s-]+", "");
+                    int timerSec = req.optInt("timer_sec", 20);
+                    String mmiCode;
+                    if ("all".equals(reason)) {
+                        mmiCode = "##002#";
+                    } else {
+                        String prefix = switch (reason) {
+                            case "always" -> "21";
+                            case "busy" -> "67";
+                            case "unanswered" -> "61";
+                            case "unreachable" -> "62";
+                            default -> throw shellErr;
+                        };
+                        if (enabled) {
+                            mmiCode = ("unanswered".equals(reason) && timerSec >= 5 && timerSec <= 30)
+                                    ? ("**" + prefix + "*" + number + "*11*" + timerSec + "#")
+                                    : ("**" + prefix + "*" + number + "#");
+                        } else {
+                            mmiCode = "##" + prefix + "#";
+                        }
+                    }
+                    android.telecom.TelecomManager telecom = getSystemService(android.telecom.TelecomManager.class);
+                    if (telecom == null) throw shellErr;
+                    android.os.Bundle extras = new android.os.Bundle();
+                    android.telecom.PhoneAccountHandle h = com.itamas.DefaultCallAccount.resolveHandleForSubscription(this, sub);
+                    if (h != null) extras.putParcelable(android.telecom.TelecomManager.EXTRA_PHONE_ACCOUNT_HANDLE, h);
+                    telecom.placeCall(android.net.Uri.fromParts("tel", mmiCode, null), extras);
+                    String rawDialog = com.itamas.ItamasBridgeManager.waitUssdDialog(this, true);
+                    String carrierMsg = new JSONObject(rawDialog).optString("text", rawDialog);
+                    // Return refreshed rules payload with carrierMsg
+                    JSONObject snap = new JSONObject(com.itamas.ItamasBridgeManager.getCallForwarding(this, sub, false, ""));
+                    org.json.JSONArray rules = snap.optJSONArray("rules");
+                    if (rules != null) {
+                        for (int i = 0; i < rules.length(); i++) {
+                            JSONObject item = rules.optJSONObject(i);
+                            if (item == null) continue;
+                            String r = item.optString("reason", "");
+                            if ("all".equals(reason)) {
+                                item.put("enabled", false).put("number", "");
+                            } else if (reason.equals(r)) {
+                                item.put("enabled", enabled).put("number", enabled ? number : "").put("timer_sec", timerSec);
+                            }
+                        }
+                    }
+                    snap.put("message", carrierMsg);
+                    return VoBLECallController.Result.success(snap.toString());
+                }
             } catch (Exception unavailable) {
                 return VoBLECallController.Result.failure("cf_failed",
                         unavailable.getMessage() == null ? "Call forwarding update failed" : unavailable.getMessage());

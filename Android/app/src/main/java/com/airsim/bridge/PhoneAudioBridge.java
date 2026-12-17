@@ -392,17 +392,20 @@ public final class PhoneAudioBridge {
             emit(started, "pstn_probe", probe);
             pstnAttempted = true;
             if (streamRedirectedAudio(client, started, stats, false)) return;
-            // Retry PSTN redirection once after a brief pause when the device supports it:
+            // Retry PSTN redirection up to 4 times when the device supports it:
             // carrier/VoLTE transitions or early-media teardown can briefly delay mode readiness,
             // and falling back to legacy VOICE_DOWNLINK on Android 13+ produces silent downlink.
             if (!"no".equals(probe.get("pstn_interceptable")) && !"unsupported".equals(probe.get("pstn_interceptable"))) {
-                try { Thread.sleep(300L); }
-                catch (InterruptedException interrupted) {
-                    Thread.currentThread().interrupt();
-                    throw interrupted;
+                long[] retryDelays = {150L, 300L, 450L, 600L};
+                for (long delayMs : retryDelays) {
+                    try { Thread.sleep(delayMs); }
+                    catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        throw interrupted;
+                    }
+                    emit(started, "pstn_retry", PstnAudioEndpoints.probeFields());
+                    if (streamRedirectedAudio(client, started, stats, false)) return;
                 }
-                emit(started, "pstn_retry", PstnAudioEndpoints.probeFields());
-                if (streamRedirectedAudio(client, started, stats, false)) return;
             }
         }
         // Only the synchronous handshake callback mutates this phase holder.

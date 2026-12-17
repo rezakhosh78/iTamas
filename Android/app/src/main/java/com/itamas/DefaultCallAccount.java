@@ -188,11 +188,50 @@ public final class DefaultCallAccount {
     }
 
     /** Optional per-call override from the paired iPhone; empty keeps the app default. */
+    public static PhoneAccountHandle resolveDefaultDialHandle(Context context) {
+        try {
+            TelecomManager telecom = context.getSystemService(TelecomManager.class);
+            if (telecom == null) return null;
+            String key = selectedKey(context);
+            if (!key.isEmpty()) {
+                Snapshot snap = snapshot(context);
+                for (Account account : snap.accounts()) {
+                    if (key.equals(account.key())) return account.handle();
+                }
+            }
+            PhoneAccountHandle sysDefault = telecom.getDefaultOutgoingPhoneAccount("tel");
+            if (sysDefault != null) return sysDefault;
+            List<PhoneAccountHandle> capable = telecom.getCallCapablePhoneAccounts();
+            if (capable != null && !capable.isEmpty()) return capable.get(0);
+        } catch (RuntimeException ignored) { }
+        return null;
+    }
+
+    public static PhoneAccountHandle resolveHandleForSubscription(Context context, int subscription) {
+        try {
+            if (subscription >= 0) {
+                Snapshot snap = snapshot(context);
+                for (Account account : snap.accounts()) {
+                    if (account.subscriptionId() == subscription) return account.handle();
+                }
+            }
+        } catch (RuntimeException ignored) { }
+        return resolveDefaultDialHandle(context);
+    }
+
     public static Bundle dialExtras(Context context, String overrideKey) {
         Bundle extras = new Bundle();
         String key = overrideKey == null ? "" : overrideKey.trim();
         if (key.isEmpty()) key = selectedKey(context);
-        if (key.isEmpty()) return extras;
+        if (key.isEmpty()) {
+            // Explicitly attach default outgoing PhoneAccountHandle on dual-SIM phones so
+            // Android Telecom dials immediately instead of stalling in STATE_SELECT_PHONE_ACCOUNT!
+            PhoneAccountHandle fallback = resolveDefaultDialHandle(context);
+            if (fallback != null) {
+                extras.putParcelable(TelecomManager.EXTRA_PHONE_ACCOUNT_HANDLE, fallback);
+            }
+            return extras;
+        }
         Snapshot snapshot = snapshot(context);
         if (!snapshot.error().isEmpty()) throw new IllegalStateException(snapshot.error());
         for (Account account : snapshot.accounts()) {
