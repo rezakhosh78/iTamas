@@ -203,3 +203,109 @@ enum iTamasWidgetDestination: String, CaseIterable {
         return (destination, id)
     }
 }
+
+/// Shared Control Center state for Android Airplane Mode toggle (iOS 18+).
+struct iTamasAirplaneControlState: Codable, Equatable, Sendable {
+    static let kind = "iTamasAirplaneModeControl"
+    var enabled: Bool
+    var updatedAt: Date
+
+    static var defaultState: Self { .init(enabled: false, updatedAt: .distantPast) }
+}
+
+struct iTamasAirplaneControlStore {
+    let fileURL: URL?
+    init(fileURL: URL? = nil) {
+        if let fileURL { self.fileURL = fileURL; return }
+        guard let group = Bundle.main.object(forInfoDictionaryKey: "iTamasWidgetAppGroup") as? String,
+              group.hasPrefix("group."), !group.contains("$("),
+              let container = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group)
+        else { self.fileURL = nil; return }
+        self.fileURL = container.appendingPathComponent("airplane-control-v1.json")
+    }
+    func load() -> iTamasAirplaneControlState {
+        guard let fileURL, let data = try? Data(contentsOf: fileURL), data.count < 8_192,
+              let state = try? JSONDecoder().decode(iTamasAirplaneControlState.self, from: data)
+        else { return .defaultState }
+        return state
+    }
+    @discardableResult
+    func save(_ state: iTamasAirplaneControlState) -> Bool {
+        guard let fileURL else { return false }
+        do {
+            let data = try JSONEncoder().encode(state)
+            try data.write(to: fileURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            return true
+        } catch { return false }
+    }
+}
+
+/// Shared Control Center state for Android Mobile Data toggle & Data SIM switcher (iOS 18+).
+struct iTamasMobileDataControlState: Codable, Equatable, Sendable {
+    static let kind = "iTamasMobileDataControl"
+    static let simSwitchKind = "iTamasDataSIMControl"
+
+    struct SIMOption: Codable, Equatable, Sendable, Identifiable {
+        let id: String
+        let subID: Int
+        let slotIndex: Int
+        let label: String
+        let carrier: String
+        let networkMode: String
+        let isDefaultData: Bool
+
+        var displayTitle: String {
+            let cleanLabel = label.trimmingCharacters(in: .whitespacesAndNewlines)
+            let cleanCarrier = carrier.trimmingCharacters(in: CharacterSet(charactersIn: "_ "))
+            if !cleanLabel.isEmpty && !cleanCarrier.isEmpty && !cleanLabel.localizedCaseInsensitiveContains(cleanCarrier) {
+                return "\(cleanLabel) · \(cleanCarrier)"
+            }
+            if !cleanLabel.isEmpty { return cleanLabel }
+            if !cleanCarrier.isEmpty { return cleanCarrier }
+            return "SIM \(slotIndex + 1)"
+        }
+    }
+
+    var enabled: Bool
+    var activeSubID: Int?
+    var activeSIMLabel: String
+    var activeNetworkMode: String
+    var sims: [SIMOption]
+    var updatedAt: Date
+
+    static var defaultState: Self {
+        .init(enabled: false, activeSubID: nil, activeSIMLabel: "", activeNetworkMode: "", sims: [], updatedAt: .distantPast)
+    }
+
+    var visualSignature: String {
+        let simSig = sims.map { "\($0.subID):\($0.label):\($0.carrier):\($0.networkMode):\($0.isDefaultData)" }.joined(separator: "|")
+        return "\(enabled)|\(activeSubID ?? -1)|\(activeSIMLabel)|\(activeNetworkMode)|\(simSig)"
+    }
+}
+
+struct iTamasMobileDataControlStore: Sendable {
+    let fileURL: URL?
+    init(fileURL: URL? = nil) {
+        if let fileURL { self.fileURL = fileURL; return }
+        guard let group = Bundle.main.object(forInfoDictionaryKey: "iTamasWidgetAppGroup") as? String,
+              group.hasPrefix("group."), !group.contains("$("),
+              let container = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group)
+        else { self.fileURL = nil; return }
+        self.fileURL = container.appendingPathComponent("mobile-data-control-v1.json")
+    }
+    func load() -> iTamasMobileDataControlState {
+        guard let fileURL, let data = try? Data(contentsOf: fileURL), data.count < 32_768,
+              let state = try? JSONDecoder().decode(iTamasMobileDataControlState.self, from: data)
+        else { return .defaultState }
+        return state
+    }
+    @discardableResult
+    func save(_ state: iTamasMobileDataControlState) -> Bool {
+        guard let fileURL else { return false }
+        do {
+            let data = try JSONEncoder().encode(state)
+            try data.write(to: fileURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            return true
+        } catch { return false }
+    }
+}

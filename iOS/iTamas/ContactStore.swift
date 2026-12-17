@@ -259,6 +259,20 @@ final class ContactStore: ObservableObject {
         }
     }
 
+    func deleteContact(id: String) async throws {
+        guard isAuthorized else { return }
+        try await Task.detached(priority: .userInitiated) {
+            let store = CNContactStore()
+            let cn = try store.unifiedContact(withIdentifier: id, keysToFetch: [CNContactIdentifierKey as CNKeyDescriptor])
+            guard let mutable = cn.mutableCopy() as? CNMutableContact else { return }
+            let req = CNSaveRequest()
+            req.delete(mutable)
+            try store.execute(req)
+        }.value
+        contacts.removeAll { $0.id == id }
+        await loadIfAuthorized(force: true)
+    }
+
     func displayName(for number: String?) -> String {
         guard let number, !number.isEmpty else { return "Unknown number" }
         return contact(for: number)?.name ?? number

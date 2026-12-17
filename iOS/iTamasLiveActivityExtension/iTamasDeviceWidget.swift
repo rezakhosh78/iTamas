@@ -1,3 +1,4 @@
+import AppIntents
 import SwiftUI
 import WidgetKit
 
@@ -47,5 +48,170 @@ private struct iTamasDeviceWidgetEntryView: View {
     }
     private var content: some View {
         iTamasDeviceWidgetView(snapshot: entry.snapshot, date: entry.date, family: family)
+    }
+}
+
+
+@available(iOS 18.0, *)
+struct iTamasAirplaneModeControlProvider: ControlValueProvider {
+    var previewValue: Bool { false }
+
+    func currentValue() async throws -> Bool {
+        iTamasAirplaneControlStore().load().enabled
+    }
+}
+
+/// Circular 1x1 Control Center toggle for Android Airplane Mode (iOS 18+).
+@available(iOS 18.0, *)
+struct iTamasAirplaneModeControl: ControlWidget {
+    static let kind: String = iTamasAirplaneControlState.kind
+
+    var body: some ControlWidgetConfiguration {
+        StaticControlConfiguration(kind: Self.kind, provider: iTamasAirplaneModeControlProvider()) { isEnabled in
+            let isFa = PresentationLocalizer.selectedLanguage == "fa"
+            let title = isFa ? "حالت پرواز اندروید" : "Android Airplane Mode"
+            let statusText = isEnabled ? (isFa ? "روشن" : "On") : (isFa ? "خاموش" : "Off")
+            ControlWidgetToggle(
+                title,
+                isOn: isEnabled,
+                action: ToggleAndroidAirplaneModeIntent()
+            ) { _ in
+                Label(statusText, systemImage: "airplane")
+            }
+            .tint(.orange)
+        }
+        .displayName(LocalizedStringResource("iTamas Airplane Mode"))
+        .description(LocalizedStringResource("Toggle Android phone Airplane Mode from Control Center."))
+    }
+}
+
+@available(iOS 18.0, *)
+struct iTamasMobileDataControlValue: Sendable {
+    let isOn: Bool
+    let simLabel: String
+    let networkMode: String
+    let configuredSIMSubID: String?
+}
+
+@available(iOS 18.0, *)
+struct iTamasMobileDataControlProvider: AppIntentControlValueProvider {
+    typealias Value = iTamasMobileDataControlValue
+    typealias Configuration = iTamasMobileDataConfigurationIntent
+
+    func previewValue(configuration: iTamasMobileDataConfigurationIntent) -> iTamasMobileDataControlValue {
+        let isFa = PresentationLocalizer.selectedLanguage == "fa"
+        let label = configuration.sim?.label ?? (isFa ? "سیم ۱" : "SIM 1")
+        return iTamasMobileDataControlValue(
+            isOn: true,
+            simLabel: label,
+            networkMode: "5G",
+            configuredSIMSubID: configuration.sim?.subID.map(String.init)
+        )
+    }
+
+    func currentValue(configuration: iTamasMobileDataConfigurationIntent) async throws -> iTamasMobileDataControlValue {
+        let state = iTamasMobileDataControlStore().load()
+        let chosenSubID = configuration.sim?.subID.map(String.init)
+        let isOn: Bool
+        if let chosenSubID, !chosenSubID.isEmpty {
+            isOn = state.enabled && state.activeSubID.map(String.init) == chosenSubID
+        } else {
+            isOn = state.enabled
+        }
+        let displaySIM: String
+        if let sim = configuration.sim, sim.subID != nil {
+            displaySIM = sim.label
+        } else if !state.activeSIMLabel.isEmpty {
+            displaySIM = state.activeSIMLabel
+        } else {
+            displaySIM = PresentationLocalizer.selectedLanguage == "fa" ? "اینترنت" : "Cellular"
+        }
+        return iTamasMobileDataControlValue(
+            isOn: isOn,
+            simLabel: displaySIM,
+            networkMode: state.activeNetworkMode,
+            configuredSIMSubID: chosenSubID
+        )
+    }
+}
+
+/// Circular 1x1 Control Center toggle for Android Mobile Data with SIM selection config (iOS 18+).
+@available(iOS 18.0, *)
+struct iTamasMobileDataControl: ControlWidget {
+    static let kind: String = iTamasMobileDataControlState.kind
+
+    var body: some ControlWidgetConfiguration {
+        AppIntentControlConfiguration(
+            kind: Self.kind,
+            provider: iTamasMobileDataControlProvider()
+        ) { value in
+            let isFa = PresentationLocalizer.selectedLanguage == "fa"
+            let title = isFa ? "اینترنت همراه اندروید" : "Android Mobile Data"
+            let statusLabel: String = {
+                if value.isOn {
+                    if !value.networkMode.isEmpty && !value.simLabel.isEmpty {
+                        return "\(value.simLabel) · \(value.networkMode)"
+                    }
+                    return !value.simLabel.isEmpty ? value.simLabel : (isFa ? "روشن" : "On")
+                } else {
+                    if value.configuredSIMSubID != nil && !value.simLabel.isEmpty {
+                        return value.simLabel
+                    }
+                    return isFa ? "خاموش" : "Off"
+                }
+            }()
+            ControlWidgetToggle(
+                title,
+                isOn: value.isOn,
+                action: ToggleAndroidMobileDataIntent(simSubID: value.configuredSIMSubID)
+            ) { _ in
+                Label(statusLabel, systemImage: "antenna.radiowaves.left.and.right")
+            }
+            .tint(.green)
+        }
+        .displayName(LocalizedStringResource("iTamas Mobile Data"))
+        .description(LocalizedStringResource("Turn Android Mobile Data on/off and select the active Data SIM."))
+    }
+}
+
+@available(iOS 18.0, *)
+struct iTamasDataSIMControlValue: Sendable {
+    let activeSIMLabel: String
+    let networkMode: String
+}
+
+@available(iOS 18.0, *)
+struct iTamasDataSIMControlProvider: ControlValueProvider {
+    var previewValue: iTamasDataSIMControlValue {
+        .init(activeSIMLabel: "SIM 1", networkMode: "5G")
+    }
+
+    func currentValue() async throws -> iTamasDataSIMControlValue {
+        let state = iTamasMobileDataControlStore().load()
+        let isFa = PresentationLocalizer.selectedLanguage == "fa"
+        let label = state.activeSIMLabel.isEmpty ? (isFa ? "تغییر سیم دیتا" : "Data SIM") : state.activeSIMLabel
+        return iTamasDataSIMControlValue(activeSIMLabel: label, networkMode: state.activeNetworkMode)
+    }
+}
+
+/// Circular 1x1 Control Center button to switch Android active Internet SIM (SIM 1 <-> SIM 2).
+@available(iOS 18.0, *)
+struct iTamasDataSIMControl: ControlWidget {
+    static let kind: String = iTamasMobileDataControlState.simSwitchKind
+
+    var body: some ControlWidgetConfiguration {
+        StaticControlConfiguration(kind: Self.kind, provider: iTamasDataSIMControlProvider()) { value in
+            let isFa = PresentationLocalizer.selectedLanguage == "fa"
+            let labelText = value.networkMode.isEmpty
+                ? value.activeSIMLabel
+                : "\(value.activeSIMLabel) · \(value.networkMode)"
+            ControlWidgetButton(action: SwitchAndroidDataSIMIntent()) {
+                Label(labelText, systemImage: "simcard.2")
+            }
+            .tint(.blue)
+            .controlWidgetActionHint(isFa ? "تغییر سیم‌کارت اینترنت" : "Switch Data SIM")
+        }
+        .displayName(LocalizedStringResource("iTamas Data SIM Switch"))
+        .description(LocalizedStringResource("Switch Android Mobile Data between SIM 1 and SIM 2."))
     }
 }

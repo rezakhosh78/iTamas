@@ -280,6 +280,19 @@ final class VoBLECallCoordinator {
             try await requireSuccess("answer", identity: identity)
         } catch {
             if stillCurrent(), reducer.mediaRequested { return }
+            if stillCurrent() {
+                try? await Task.sleep(for: .milliseconds(450))
+                if stillCurrent(), !reducer.mediaRequested {
+                    do {
+                        try await requireSuccess("answer", identity: identity)
+                        if stillCurrent(), !reducer.mediaRequested { onState?(identity, .connecting) }
+                        return
+                    } catch {
+                        if stillCurrent(), reducer.mediaRequested { return }
+                        throw error
+                    }
+                }
+            }
             throw error
         }
         guard stillCurrent() else { throw CancellationError() }
@@ -332,7 +345,7 @@ final class VoBLECallCoordinator {
         recoveringIdentity = identity
         recoveryTask?.cancel()
         recoveryTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(3))
+            try? await Task.sleep(for: .seconds(12))
             guard !Task.isCancelled else { return }
             self?.failRecovery(identity)
         }
@@ -495,13 +508,19 @@ final class VoBLECallCoordinator {
             // start_media could double-start the Android media session.
             let retryable: Bool
             switch error {
-            case VoBLECentralError.disconnected, VoBLECentralError.notReady: retryable = true
-            default: retryable = false
+            case VoBLECentralError.disconnected, VoBLECentralError.notReady, VoBLECentralError.timedOut:
+                retryable = true
+            case VoBLECentralError.bluetooth(let detail):
+                let low = detail.lowercased()
+                retryable = low.contains("connectexception") || low.contains("pcm_unavailable")
+                    || low.contains("ioexception") || low.contains("timeout")
+            default:
+                retryable = false
             }
-            guard retryable, mediaStartAttempts == 0,
+            guard retryable, mediaStartAttempts < 3,
                   reducer.current == identity, mediaPermission(identity) else { return }
-            mediaStartAttempts = 1
-            try? await Task.sleep(for: .milliseconds(700))
+            mediaStartAttempts += 1
+            try? await Task.sleep(for: .milliseconds(750))
             guard !Task.isCancelled, reducer.current == identity else { return }
             await startMedia(for: identity)
         }

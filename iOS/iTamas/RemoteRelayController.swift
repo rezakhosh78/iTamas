@@ -44,6 +44,7 @@ final class RemoteRelayAudioEngine {
     private var captureSink: AVAudioSinkNode?
     private var encoder: VoicePCMEncoder?
     private var playbackFormat: AVAudioFormat?
+    private let playbackConditioner = VoicePlaybackConditioner()
     private var pendingCapture = Data()
     private var downlinkQueue: [Data] = []
     private var scheduledBuffers = 0
@@ -93,7 +94,7 @@ final class RemoteRelayAudioEngine {
             let session = AVAudioSession.sharedInstance()
             try? session.setCategory(.playAndRecord, mode: .voiceChat, options: [.allowBluetoothHFP])
             try? session.setPreferredSampleRate(48_000)
-            try? session.setPreferredIOBufferDuration(0.02)
+            try? session.setPreferredIOBufferDuration(0.01)
             try? session.setActive(true)
             appOwnedAudioSession = true
         }
@@ -131,9 +132,9 @@ final class RemoteRelayAudioEngine {
 
     func enqueueDownlinkPCM(_ pcm16: Data) {
         guard desiredActive, !pcm16.isEmpty else { return }
-        // Keep max 8 frames (160ms) queued to absorb internet jitter without building latency.
-        if downlinkQueue.count >= 8 {
-            downlinkQueue.removeFirst(downlinkQueue.count - 5)
+        // Keep max 4 frames (80ms) queued and trim to 2 frames (40ms) on burst for snappy Remote voice.
+        if downlinkQueue.count >= 4 {
+            downlinkQueue.removeFirst(downlinkQueue.count - 2)
         }
         downlinkQueue.append(pcm16)
         if running {
@@ -170,6 +171,8 @@ final class RemoteRelayAudioEngine {
             try ObjCExceptionBridge.run {
                 engine.attach(player)
                 try engine.inputNode.setVoiceProcessingEnabled(true)
+                engine.inputNode.isVoiceProcessingBypassed = false
+                engine.inputNode.isVoiceProcessingAGCEnabled = true
             }
             guard let format = AVAudioFormat(
                 commonFormat: .pcmFormatFloat32, sampleRate: 8_000,
@@ -278,6 +281,7 @@ final class RemoteRelayAudioEngine {
         captureSink = nil
         encoder = nil
         scheduledBuffers = 0
+        playbackConditioner.reset()
         running = false
     }
 
@@ -294,7 +298,7 @@ final class RemoteRelayAudioEngine {
     private func drainPlaybackQueue() {
         guard running, let player, let format = playbackFormat else { return }
         if !player.isPlaying { player.play() }
-        while scheduledBuffers < 6, !downlinkQueue.isEmpty {
+        while scheduledBuffers < 3, !downlinkQueue.isEmpty {
             let pcm = downlinkQueue.removeFirst()
             let sampleCount = pcm.count / 2
             guard sampleCount > 0,
@@ -307,6 +311,7 @@ final class RemoteRelayAudioEngine {
                     channel[i] = Float(Int16(littleEndian: ints[i])) / 32768.0
                 }
             }
+            playbackConditioner.processInPlace(channel, count: sampleCount)
             scheduledBuffers += 1
             player.scheduleBuffer(buffer, completionCallbackType: .dataConsumed) { [weak self] _ in
                 Task { @MainActor [weak self] in
@@ -733,6 +738,17 @@ final class RemoteRelayController: ObservableObject {
                     self.isConnected = true
                     self.lastError = nil
                     self.syncBarkConfigToServer()
+                    if self.hasActiveCall, let cid = self.activeCallID {
+                        self.mediaRequestedForCallID = nil
+                        Task { @MainActor [weak self] in
+                            guard let self else { return }
+                            await self.ensureRemoteAudioStarted(
+                                managedByCallKit: CallKitController.shared.managesCurrentCall,
+                                callKitAudioActive: CallKitController.shared.audioSessionIsActive
+                            )
+                            _ = cid
+                        }
+                    }
                     self.onConnectionChanged?()
                     await AgentVerboseTraceRecorder.shared.recordEvent(
                         source: "ios", category: "remote_relay", phase: "connected",
@@ -815,8 +831,9 @@ final class RemoteRelayController: ObservableObject {
             onConnectionChanged?()
 
             guard !Task.isCancelled && enabled else { break }
-            try? await Task.sleep(for: .seconds(backoff))
-            backoff = min(15.0, backoff * 2.0)
+            let waitSec = hasActiveCall ? min(backoff, 0.8) : backoff
+            try? await Task.sleep(for: .seconds(waitSec))
+            backoff = hasActiveCall ? 0.8 : min(15.0, backoff * 2.0)
         }
         loopTask = nil
     }

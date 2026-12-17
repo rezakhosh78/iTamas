@@ -759,7 +759,7 @@ final class AppModel: ObservableObject {
                 "transport": String(describing: event.transport)
             ])
         }
-        if effects.contains(.ended(key)) {
+        if effects.contains(.ended(key)) || latest.state.isTerminal {
             persistOwnedTerminal(key, event: latest, previous: previousRecord)
             if let observed = observedWatchCalls.removeValue(forKey: key) {
                 WatchCallCoordinator.shared.publish(callID: observed.id, callUUID: observed.uuid,
@@ -2318,10 +2318,15 @@ final class AppModel: ObservableObject {
             id: identity.callID, index: 0, direction: identity.direction,
             state: callLifecycleSnapshot.state.callRecordState, number: identity.number,
             startedAt: Date(), updatedAt: Date(), endedAt: Date(), missed: false)
+        let wasMissed = previous.direction == "incoming" && previous.connectedAt == nil
+            && previous.state != "active" && previous.state != "held"
         let ended = CallRecord(
             id: identity.callID, index: previous.index, direction: previous.direction,
             state: "ended", number: previous.number, startedAt: previous.startedAt,
-            updatedAt: Date(), endedAt: Date(), missed: previous.missed)
+            updatedAt: Date(), endedAt: Date(), missed: previous.missed || wasMissed,
+            connectedAt: previous.connectedAt, androidID: identity.callID,
+            sourceAgentID: agentID, slotIndex: identity.slotIndex)
+        _ = persistDeviceHistory([ended], agentID: agentID)
         guard applyCallLifecycle(CallLifecycleEvent(
             callID: identity.callID, callUUID: identity.uuid,
             generation: identity.generation, state: .ended, source: .agent,
@@ -4117,7 +4122,9 @@ final class AppModel: ObservableObject {
             simSlot: sms.simSlot.isEmpty ? nil : sms.simSlot
         )
         if let agentID, !agentID.isEmpty { message.sourceAgentID = agentID }
-        let silenceUnknown = UnknownSendersPreference.isFilterEnabled()
+        let hasVerificationCode = SMSVerificationCodeExtractor.extract(from: message.content) != nil
+        let silenceUnknown = !hasVerificationCode
+            && UnknownSendersPreference.isFilterEnabled()
             && UnknownSendersPreference.isSilenceNotificationsEnabled()
             && contacts.contact(for: message.sender) == nil
         if !silenceUnknown && historyStore.canNotifyBeforeIngestion(message) {
@@ -6125,21 +6132,13 @@ extension AppModel {
         let gen = max(1, max(event.generation, callLifecycleSnapshot.generation))
 
         if normalizedState == "ended" || normalizedState == "failed" {
-            guard remoteRelay.hasActiveCall || remoteCall?.id == event.callID else { return }
+            let isTrackedRemoteCall = remoteRelay.hasActiveCall || remoteCall?.id == event.callID
             let endedNum = displayNum.isEmpty ? remoteCall?.number : displayNum
-            let wasRinging = remoteRelay.activeCallState == "incoming" || remoteCall?.state == "incoming"
+            let wasRinging = remoteRelay.activeCallState == "incoming"
+                || remoteCall?.state == "incoming"
+                || (!isTrackedRemoteCall && event.direction == "incoming")
             let dir = remoteRelay.activeCallDirection ?? event.direction
-            let callUUID = remoteRelayCallUUID ?? callKit.currentSystemCallUUID ?? UUID()
             let endedCallID = event.callID.isEmpty ? (remoteRelay.activeCallID ?? UUID().uuidString) : event.callID
-            remoteRelay.clearActiveCall()
-            remoteRelayCallUUID = nil
-            _ = applyCallLifecycle(CallLifecycleEvent(
-                callID: endedCallID, callUUID: callUUID, generation: gen,
-                state: .ended, source: .relay, timestamp: now,
-                traceID: "remote-ended", failure: nil
-            ))
-            audio.stopCallTone()
-            callKit.reportCurrentCallEnded(reason: wasRinging && dir == "incoming" ? .unanswered : .remoteEnded)
             let endedRecord = CallRecord(
                 id: endedCallID,
                 index: 0,
@@ -6149,13 +6148,24 @@ extension AppModel {
                 startedAt: remoteCall?.startedAt ?? now,
                 updatedAt: now,
                 endedAt: now,
-                missed: wasRinging && dir == "incoming",
+                missed: wasRinging && dir == "incoming" && remoteCall?.connectedAt == nil,
+                connectedAt: remoteCall?.connectedAt,
+                androidID: endedCallID,
                 sourceAgentID: agentID,
                 slotIndex: slotIdx
             )
-            if !callHistory.contains(where: { $0.id == endedRecord.id }) {
-                callHistory.insert(endedRecord, at: 0)
-            }
+            _ = persistDeviceHistory([endedRecord], agentID: agentID ?? "remote-agent")
+            guard isTrackedRemoteCall else { return }
+            let callUUID = remoteRelayCallUUID ?? callKit.currentSystemCallUUID ?? UUID()
+            remoteRelay.clearActiveCall()
+            remoteRelayCallUUID = nil
+            _ = applyCallLifecycle(CallLifecycleEvent(
+                callID: endedCallID, callUUID: callUUID, generation: gen,
+                state: .ended, source: .relay, timestamp: now,
+                traceID: "remote-ended", failure: nil
+            ))
+            audio.stopCallTone()
+            callKit.reportCurrentCallEnded(reason: wasRinging && dir == "incoming" ? .unanswered : .remoteEnded)
             remoteCall = nil
             pendingOutgoingCall = nil
             callPresentationSurface = nil
@@ -6381,6 +6391,7 @@ extension AppModel {
                 let result = try await central.androidNetworkCommand("mobile_data_set", fields: ["enabled": enabled])
                 guard result == "ok" else { return false }
                 await central.refreshDeviceInformation(preserveCachedUntilResponse: true)
+                syncMobileDataControlCenterState(explicitEnabled: enabled)
                 return true
             } catch {
                 errorMessage = error.localizedDescription
@@ -6392,6 +6403,7 @@ extension AppModel {
                 let reply = try await remoteRelay.sendCommand("mobile_data_set", body: ["enabled": enabled], timeout: 15)
                 guard reply.ok else { errorMessage = reply.detail; return false }
                 await remoteRelay.refreshDeviceInformation()
+                syncMobileDataControlCenterState(explicitEnabled: enabled)
                 return true
             } catch {
                 errorMessage = error.localizedDescription
@@ -6528,7 +6540,10 @@ extension AppModel {
                     guard central.state == .ready, central.authenticatedIdentity == identity else { return false }
                     if attempt > 0 { try await Task.sleep(for: .milliseconds(450)) }
                     await central.refreshDeviceInformation(preserveCachedUntilResponse: true)
-                    if central.deviceInformation?.airplaneMode == enabled { return true }
+                    if central.deviceInformation?.airplaneMode == enabled {
+                        syncAirplaneControlCenterState(explicit: enabled)
+                        return true
+                    }
                 }
             } catch {
                 errorMessage = error.localizedDescription
@@ -6541,6 +6556,7 @@ extension AppModel {
                 let reply = try await remoteRelay.sendCommand("airplane_set", body: ["enabled": enabled], timeout: 15)
                 guard reply.ok else { errorMessage = reply.detail; return false }
                 await remoteRelay.refreshDeviceInformation()
+                syncAirplaneControlCenterState(explicit: enabled)
                 return true
             } catch {
                 errorMessage = error.localizedDescription
@@ -6558,6 +6574,7 @@ extension AppModel {
             do {
                 try await central.updateAndroidRecord("data_sim", fields: ["subscription": subscription])
                 await central.refreshDeviceInformation(preserveCachedUntilResponse: true)
+                syncMobileDataControlCenterState(explicitSubID: subscription)
                 objectWillChange.send()
             } catch { errorMessage = error.localizedDescription }
             return
@@ -6567,6 +6584,7 @@ extension AppModel {
                 let reply = try await remoteRelay.sendCommand("data_sim", body: ["subscription": subscription], timeout: 15)
                 if !reply.ok { errorMessage = reply.detail }
                 await remoteRelay.refreshDeviceInformation()
+                if reply.ok { syncMobileDataControlCenterState(explicitSubID: subscription) }
                 objectWillChange.send()
             } catch { errorMessage = error.localizedDescription }
             return
@@ -6715,6 +6733,62 @@ extension AppModel {
         lastWidgetSnapshot = snapshot
         lastWidgetReloadAt = now
         WidgetCenter.shared.reloadTimelines(ofKind: iTamasWidgetSnapshot.kind)
+        syncAirplaneControlCenterState()
+        syncMobileDataControlCenterState()
+    }
+
+    private func syncMobileDataControlCenterState(explicitEnabled: Bool? = nil, explicitSubID: Int? = nil) {
+        let agentID = currentAndroidAgent?.id ?? boundAgentID ?? pairedAndroidAgents.first?.id
+        guard let agentID, !agentID.isEmpty else { return }
+        let slots = radioSlots(for: agentID).sorted { ($0.slotIndex ?? 99) < ($1.slotIndex ?? 99) }
+        let enabled = explicitEnabled ?? androidMobileDataEnabled(for: agentID)
+        guard enabled != nil || !slots.isEmpty else { return }
+        let store = iTamasMobileDataControlStore()
+        let prev = store.load()
+        let resolvedEnabled = enabled ?? prev.enabled
+        let options: [iTamasMobileDataControlState.SIMOption] = slots.compactMap { slot in
+            guard let sub = slot.subID, sub >= 0 else { return nil }
+            let idx = slot.slotIndex ?? 0
+            let customOrLabel = SIMCustomNameStore.displayName(for: slot)
+            let isDefault = explicitSubID != nil ? (sub == explicitSubID) : (slot.defaultData == true)
+            return iTamasMobileDataControlState.SIMOption(
+                id: String(sub),
+                subID: sub,
+                slotIndex: idx,
+                label: customOrLabel,
+                carrier: slot.carrierName ?? "",
+                networkMode: slot.networkMode ?? "",
+                isDefaultData: isDefault
+            )
+        }
+        let activeSIM = options.first(where: \.isDefaultData) ?? options.first
+        let next = iTamasMobileDataControlState(
+            enabled: resolvedEnabled,
+            activeSubID: explicitSubID ?? activeSIM?.subID ?? prev.activeSubID,
+            activeSIMLabel: activeSIM?.label ?? prev.activeSIMLabel,
+            activeNetworkMode: activeSIM?.networkMode ?? prev.activeNetworkMode,
+            sims: options.isEmpty ? prev.sims : options,
+            updatedAt: Date()
+        )
+        if prev.visualSignature != next.visualSignature || prev.updatedAt == .distantPast {
+            store.save(next)
+            if #available(iOS 18.0, *) {
+                ControlCenter.shared.reloadControls(ofKind: iTamasMobileDataControlState.kind)
+                ControlCenter.shared.reloadControls(ofKind: iTamasMobileDataControlState.simSwitchKind)
+            }
+        }
+    }
+
+    private func syncAirplaneControlCenterState(explicit: Bool? = nil) {
+        guard let current = explicit ?? androidAirplaneMode else { return }
+        let store = iTamasAirplaneControlStore()
+        let prev = store.load()
+        if prev.enabled != current || prev.updatedAt == .distantPast {
+            store.save(iTamasAirplaneControlState(enabled: current, updatedAt: Date()))
+            if #available(iOS 18.0, *) {
+                ControlCenter.shared.reloadControls(ofKind: iTamasAirplaneControlState.kind)
+            }
+        }
     }
 
     private var widgetPureLocalEnabled: Bool {
@@ -6777,6 +6851,89 @@ extension AppModel {
                   PairedAndroidDeviceStore.permits(target)
             else { publishWidgetSnapshot(); return false }
             bindAndroidAgent(target)
+        case "airplane":
+            let desired = (target == "on" || target == "true" || target == "1")
+            // Allow up to 4s for Bluetooth/Remote Server to finish connecting on a background Control Center wake.
+            if !canChangeAndroidAirplaneMode {
+                for _ in 0..<20 {
+                    guard !Task.isCancelled else { return false }
+                    try? await Task.sleep(for: .milliseconds(200))
+                    if canChangeAndroidAirplaneMode { break }
+                }
+            }
+            guard canChangeAndroidAirplaneMode else {
+                syncAirplaneControlCenterState()
+                return false
+            }
+            let ok = await changeAndroidAirplaneMode(desired)
+            syncAirplaneControlCenterState(explicit: ok ? desired : androidAirplaneMode)
+            if ok {
+                publishWidgetSnapshot()
+                await refreshLiveActivityIdle()
+            }
+            return ok
+        case "mobile_data":
+            let desired = (target == "on" || target == "true" || target == "1")
+            let requestedSubID = Int(expected)
+            if !canChangeAndroidAirplaneMode {
+                for _ in 0..<20 {
+                    guard !Task.isCancelled else { return false }
+                    try? await Task.sleep(for: .milliseconds(200))
+                    if canChangeAndroidAirplaneMode { break }
+                }
+            }
+            guard let agentID = currentAndroidAgent?.id ?? boundAgentID ?? pairedAndroidAgents.first?.id,
+                  canChangeAndroidHotspot(for: agentID) else {
+                syncMobileDataControlCenterState()
+                return false
+            }
+            if desired, let requestedSubID {
+                let slots = radioSlots(for: agentID)
+                if let targetSlot = slots.first(where: { $0.subID == requestedSubID }),
+                   targetSlot.defaultData != true {
+                    await selectDataSIM(targetSlot, agentID: agentID)
+                }
+            }
+            let ok = await changeAndroidMobileData(desired, agentID: agentID)
+            syncMobileDataControlCenterState(
+                explicitEnabled: ok ? desired : androidMobileDataEnabled(for: agentID),
+                explicitSubID: (ok && desired) ? requestedSubID : nil
+            )
+            if ok {
+                publishWidgetSnapshot()
+                await refreshLiveActivityIdle()
+            }
+            return ok
+        case "data_sim":
+            if !canChangeAndroidAirplaneMode {
+                for _ in 0..<20 {
+                    guard !Task.isCancelled else { return false }
+                    try? await Task.sleep(for: .milliseconds(200))
+                    if canChangeAndroidAirplaneMode { break }
+                }
+            }
+            guard let agentID = currentAndroidAgent?.id ?? boundAgentID ?? pairedAndroidAgents.first?.id,
+                  canChangeAndroidHotspot(for: agentID) else {
+                syncMobileDataControlCenterState()
+                return false
+            }
+            let slots = radioSlots(for: agentID)
+                .filter { ($0.subID ?? -1) >= 0 }
+                .sorted { ($0.slotIndex ?? 99) < ($1.slotIndex ?? 99) }
+            guard !slots.isEmpty else { return false }
+            let chosenSlot: AndroidSIMSlot
+            if let explicitSub = Int(target), let matched = slots.first(where: { $0.subID == explicitSub }) {
+                chosenSlot = matched
+            } else if slots.count >= 2, let currentIdx = slots.firstIndex(where: { $0.defaultData == true }) {
+                chosenSlot = slots[(currentIdx + 1) % slots.count]
+            } else {
+                chosenSlot = slots[0]
+            }
+            await selectDataSIM(chosenSlot, agentID: agentID)
+            syncMobileDataControlCenterState(explicitSubID: chosenSlot.subID)
+            publishWidgetSnapshot()
+            await refreshLiveActivityIdle()
+            return true
         default: return false
         }
         publishWidgetSnapshot()

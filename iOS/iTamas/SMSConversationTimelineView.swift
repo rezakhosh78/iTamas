@@ -505,12 +505,30 @@ final class SMSConversationTimelineController: UIViewController, UICollectionVie
             let reactionMenu = SMSTapbackReaction.contextMenu(current: currentReaction) { [weak self] reaction in
                 self?.applyTapback(reaction, to: id)
             }
-            return UIMenu(children: [
-                reactionMenu,
-                UIAction(title: L10n.t("Copy"), image: UIImage(systemName: "doc.on.doc")) { [weak self] _ in self?.copyMessage(id) },
-                UIAction(title: L10n.t("Select"), image: UIImage(systemName: "text.cursor")) { [weak self] _ in self?.pendingMenuAction = .text(id) },
-                UIAction(title: L10n.t("More…"), image: UIImage(systemName: "ellipsis.circle")) { [weak self] _ in self?.pendingMenuAction = .more(id) }
-            ])
+            var menuItems: [UIMenuElement] = [reactionMenu]
+            if let msg = self.items.first(where: { $0.id == id })?.message,
+               let otp = msg.code.flatMap({ $0.isEmpty ? nil : $0 }) ?? SMSVerificationCodeExtractor.extract(from: msg.content) {
+                menuItems.append(UIAction(
+                    title: dashboardText("Copy Code · \(otp)", "کپی کد · \(otp)"),
+                    image: UIImage(systemName: "number.circle")
+                ) { _ in
+                    UIPasteboard.general.string = otp
+                    UINotificationFeedbackGenerator().notificationOccurred(.success)
+                })
+            }
+            menuItems += [
+                UIAction(title: dashboardText("Copy", "کپی"), image: UIImage(systemName: "doc.on.doc")) { [weak self] _ in
+                    self?.copyMessage(id)
+                    UINotificationFeedbackGenerator().notificationOccurred(.success)
+                },
+                UIAction(title: dashboardText("Select", "انتخاب متن"), image: UIImage(systemName: "selection.pin.in.out")) { [weak self] _ in
+                    self?.pendingMenuAction = .text(id)
+                },
+                UIAction(title: dashboardText("More…", "بیشتر…"), image: UIImage(systemName: "ellipsis.circle")) { [weak self] _ in
+                    self?.pendingMenuAction = .more(id)
+                }
+            ]
+            return UIMenu(children: menuItems)
         }
     }
 
@@ -870,7 +888,7 @@ private final class SMSConversationCell: UICollectionViewCell, UIEditMenuInterac
         simLabel.text = statusText
         simLabel.isHidden = statusText == nil
         simLabel.textAlignment = outgoing ? .right : .left
-        detailLabel.text = item.message.timestamp.formatted(Date.FormatStyle(date: .omitted, time: .shortened, locale: locale))
+        detailLabel.text = iTamasTime24H.timeString(item.message.timestamp)
         detailLabel.textAlignment = .right
         setTapback(tapback, animated: false)
         revealTime(0)
@@ -960,6 +978,27 @@ private final class SMSConversationCell: UICollectionViewCell, UIEditMenuInterac
         return false
     }
 
+    @available(iOS 17.0, *)
+    func textView(_ textView: UITextView, menuConfigurationFor textItem: UITextItem,
+                  defaultMenu: UIMenu) -> UITextItem.MenuConfiguration? {
+        if case .link(let url) = textItem.content, url.scheme == "airsim-code", let code = highlightedCode {
+            let menu = UIMenu(children: [
+                UIAction(title: dashboardText("Copy Code · \(code)", "کپی کد · \(code)"),
+                         image: UIImage(systemName: "doc.on.doc")) { _ in
+                    UIPasteboard.general.string = code
+                    UINotificationFeedbackGenerator().notificationOccurred(.success)
+                },
+                UIAction(title: dashboardText("Copy Message", "کپی کل پیام"),
+                         image: UIImage(systemName: "doc.on.clipboard")) { [weak self] _ in
+                    self?.onCopy?()
+                    UINotificationFeedbackGenerator().notificationOccurred(.success)
+                }
+            ])
+            return UITextItem.MenuConfiguration(preview: nil, menu: menu)
+        }
+        return nil
+    }
+
     private var pendingContextAction: (() -> Void)?
 
     func contextMenuInteraction(_ interaction: UIContextMenuInteraction,
@@ -973,14 +1012,18 @@ private final class SMSConversationCell: UICollectionViewCell, UIEditMenuInterac
                 }
             ]
             if let code = self.highlightedCode {
-                actions.append(UIAction(title: L10n.t("Copy the captcha"), image: UIImage(systemName: "number")) { _ in
+                actions.append(UIAction(title: dashboardText("Copy Code · \(code)", "کپی کد · \(code)"), image: UIImage(systemName: "number.circle")) { _ in
                     UIPasteboard.general.string = code
+                    UINotificationFeedbackGenerator().notificationOccurred(.success)
                 })
             }
             actions += [
-                UIAction(title: L10n.t("Copy"), image: UIImage(systemName: "doc.on.doc")) { [weak self] _ in self?.onCopy?() },
-                UIAction(title: L10n.t("Select"), image: UIImage(systemName: "text.cursor")) { [weak self] _ in self?.pendingContextAction = self?.onSelectText },
-                UIAction(title: L10n.t("More…"), image: UIImage(systemName: "ellipsis.circle")) { [weak self] _ in self?.pendingContextAction = self?.onMore }
+                UIAction(title: dashboardText("Copy", "کپی"), image: UIImage(systemName: "doc.on.doc")) { [weak self] _ in
+                    self?.onCopy?()
+                    UINotificationFeedbackGenerator().notificationOccurred(.success)
+                },
+                UIAction(title: dashboardText("Select", "انتخاب متن"), image: UIImage(systemName: "selection.pin.in.out")) { [weak self] _ in self?.pendingContextAction = self?.onSelectText },
+                UIAction(title: dashboardText("More…", "بیشتر…"), image: UIImage(systemName: "ellipsis.circle")) { [weak self] _ in self?.pendingContextAction = self?.onMore }
             ]
             return UIMenu(children: actions)
         }

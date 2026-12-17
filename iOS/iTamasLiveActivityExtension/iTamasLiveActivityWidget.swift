@@ -8,6 +8,11 @@ struct iTamasLiveActivityBundle: WidgetBundle {
     var body: some Widget {
         iTamasLiveActivityWidget()
         iTamasDeviceWidget()
+        if #available(iOS 18.0, *) {
+            iTamasAirplaneModeControl()
+            iTamasMobileDataControl()
+            iTamasDataSIMControl()
+        }
     }
 }
 

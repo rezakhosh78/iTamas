@@ -501,6 +501,160 @@ struct iTamasWidgetSwitchIntent: LiveActivityIntent {
     }
 }
 
+/// Control Center circular Airplane Mode toggle (iOS 18+). Executes in the host app
+/// process in the background via LiveActivityIntent + iTamasWidgetControlBridge.
+@available(iOS 18.0, *)
+struct ToggleAndroidAirplaneModeIntent: SetValueIntent, LiveActivityIntent {
+    static var title: LocalizedStringResource = "Android Airplane Mode"
+    static var isDiscoverable: Bool = false
+    static var openAppWhenRun = false
+    @available(iOS 26.0, *)
+    static var supportedModes: IntentModes { .background }
+
+    @Parameter(title: "Airplane Mode")
+    var value: Bool
+
+    init() { self.value = false }
+    init(value: Bool) { self.value = value }
+
+    func perform() async throws -> some IntentResult {
+        guard await iTamasWidgetControlBridge.perform(
+            action: "airplane",
+            expected: "",
+            target: value ? "on" : "off"
+        ) else {
+            throw iTamasWidgetSwitchError.unavailable
+        }
+        return .result()
+    }
+}
+
+/// Synced Android SIM entity exposed to the Control Center Mobile Data configuration picker (iOS 18+).
+@available(iOS 18.0, *)
+struct iTamasDataSIMEntity: AppEntity, Hashable, Sendable {
+    static var typeDisplayRepresentation: TypeDisplayRepresentation = "Data SIM"
+    static var defaultQuery = iTamasDataSIMQuery()
+
+    let id: String
+    let label: String
+    let subID: Int?
+
+    var displayRepresentation: DisplayRepresentation {
+        DisplayRepresentation(title: "\(label)")
+    }
+
+    static var activeDefault: iTamasDataSIMEntity {
+        let isFa = PresentationLocalizer.selectedLanguage == "fa"
+        return iTamasDataSIMEntity(
+            id: "auto",
+            label: isFa ? "سیم‌کارت فعال (خودکار)" : "Active SIM (Auto)",
+            subID: nil
+        )
+    }
+}
+
+@available(iOS 18.0, *)
+struct iTamasDataSIMQuery: EntityQuery {
+    func entities(for identifiers: [String]) async throws -> [iTamasDataSIMEntity] {
+        let all = allEntities()
+        return identifiers.compactMap { id in all.first(where: { $0.id == id }) }
+    }
+
+    func suggestedEntities() async throws -> [iTamasDataSIMEntity] {
+        allEntities()
+    }
+
+    func defaultResult() async -> iTamasDataSIMEntity? {
+        .activeDefault
+    }
+
+    private func allEntities() -> [iTamasDataSIMEntity] {
+        let state = iTamasMobileDataControlStore().load()
+        var items: [iTamasDataSIMEntity] = [.activeDefault]
+        for sim in state.sims {
+            items.append(iTamasDataSIMEntity(id: sim.id, label: sim.displayTitle, subID: sim.subID))
+        }
+        return items
+    }
+}
+
+/// Control Center configuration intent allowing the user to pick/switch Data SIM on the widget (iOS 18+).
+@available(iOS 18.0, *)
+struct iTamasMobileDataConfigurationIntent: ControlConfigurationIntent {
+    static var title: LocalizedStringResource = "Mobile Data SIM"
+    static var isDiscoverable: Bool = false
+
+    @Parameter(title: "Data SIM")
+    var sim: iTamasDataSIMEntity?
+
+    init() { self.sim = nil }
+    init(sim: iTamasDataSIMEntity?) { self.sim = sim }
+}
+
+/// Circular Control Center toggle for Android Mobile Data ON/OFF (with optional pinned/selected Data SIM).
+@available(iOS 18.0, *)
+struct ToggleAndroidMobileDataIntent: SetValueIntent, LiveActivityIntent {
+    static var title: LocalizedStringResource = "Android Mobile Data"
+    static var isDiscoverable: Bool = false
+    static var openAppWhenRun = false
+    @available(iOS 26.0, *)
+    static var supportedModes: IntentModes { .background }
+
+    @Parameter(title: "Mobile Data")
+    var value: Bool
+
+    @Parameter(title: "SIM Subscription ID")
+    var simSubID: String?
+
+    init() {
+        self.value = false
+        self.simSubID = nil
+    }
+
+    init(simSubID: String?) {
+        self.value = false
+        self.simSubID = simSubID
+    }
+
+    func perform() async throws -> some IntentResult {
+        guard await iTamasWidgetControlBridge.perform(
+            action: "mobile_data",
+            expected: simSubID ?? "",
+            target: value ? "on" : "off"
+        ) else {
+            throw iTamasWidgetSwitchError.unavailable
+        }
+        return .result()
+    }
+}
+
+/// Companion Control Center intent to cycle or select the active Android Data SIM (SIM 1 <-> SIM 2).
+@available(iOS 18.0, *)
+struct SwitchAndroidDataSIMIntent: AppIntent, LiveActivityIntent {
+    static var title: LocalizedStringResource = "Switch Android Data SIM"
+    static var isDiscoverable: Bool = false
+    static var openAppWhenRun = false
+    @available(iOS 26.0, *)
+    static var supportedModes: IntentModes { .background }
+
+    @Parameter(title: "Target SIM Subscription ID")
+    var targetSubID: String?
+
+    init() { self.targetSubID = nil }
+    init(targetSubID: String?) { self.targetSubID = targetSubID }
+
+    func perform() async throws -> some IntentResult {
+        guard await iTamasWidgetControlBridge.perform(
+            action: "data_sim",
+            expected: "",
+            target: targetSubID ?? "next"
+        ) else {
+            throw iTamasWidgetSwitchError.unavailable
+        }
+        return .result()
+    }
+}
+
 private enum iTamasWidgetSwitchError: LocalizedError {
     case unavailable
     var errorDescription: String? { "Can’t switch at the moment. Please end the call or try again after the widget refreshes." }

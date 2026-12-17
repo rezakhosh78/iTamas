@@ -464,7 +464,7 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
 
     func refreshDeviceInformation(preserveCachedUntilResponse: Bool = true, lightweight: Bool = false) async {
         guard state == .ready, let identity = authenticatedIdentity else { return }
-        if lightweight, deviceInformation == nil { return }
+        if lightweight, (deviceInformation == nil || CallKitController.shared.managesCurrentCall) { return }
         guard !deviceInformationRequestInFlight else { return }
         deviceInformationRequestInFlight = true
         defer { deviceInformationRequestInFlight = false }
@@ -478,6 +478,7 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
             guard response.success, state == .ready, authenticatedIdentity == identity, sessionID == session,
                   deviceInformationRevision == revision else { return }
             consecutiveMetadataFailures = 0
+            lastMetricsUpdateAt = Date()
             let payload = Data(response.detail.utf8)
             if lightweight, let current = deviceInformation {
                 let merged = try AndroidAgentMetadata.mergingMetrics(payload, expectedID: identity, into: current)
@@ -1441,6 +1442,7 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
                 }
                 if !updated { onKeepalive?() }
             } else if envelope.command == "sms_event" {
+                radio.extendBackgroundWake(seconds: 6.0)
                 let sentAt = Date(timeIntervalSince1970: Double(timestamp) / 1_000)
                 let transportMS = Int(Date().timeIntervalSince(sentAt) * 1_000)
                 traceConnectionEvent(phase: "sms_gatt_received", title: "Authenticated VoBLE SMS received",

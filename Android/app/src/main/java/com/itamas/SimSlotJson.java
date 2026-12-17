@@ -14,17 +14,22 @@ import org.json.JSONObject;
 public final class SimSlotJson {
     private static final java.util.concurrent.ConcurrentHashMap<Integer, String> PREFERRED_MODES =
             new java.util.concurrent.ConcurrentHashMap<>();
+    private static final java.util.concurrent.ConcurrentHashMap<Integer, Long> PREFERRED_MODES_AT =
+            new java.util.concurrent.ConcurrentHashMap<>();
 
     public static void recordPreferredMode(int subscription, String mode) {
         if (subscription < 0 || mode == null) return;
         String label = switch (mode.toLowerCase(java.util.Locale.ROOT)) {
-            case "5g", "auto" -> "NR";
+            case "5g", "auto" -> "5G";
             case "lte" -> "LTE";
             case "3g" -> "3G";
             case "2g" -> "2G";
             default -> "";
         };
-        if (!label.isEmpty()) PREFERRED_MODES.put(subscription, label);
+        if (!label.isEmpty()) {
+            PREFERRED_MODES.put(subscription, label);
+            PREFERRED_MODES_AT.put(subscription, android.os.SystemClock.elapsedRealtime());
+        }
     }
 
     private SimSlotJson() {}
@@ -75,44 +80,66 @@ public final class SimSlotJson {
         } catch (RuntimeException unavailable) { return null; }
     }
 
+    private static String normalizeTech(int type) {
+        return switch (type) {
+            case 20 -> "5G";
+            case 13, 19 -> "LTE";
+            case 3, 5, 6, 8, 9, 10, 12, 14, 15, 17 -> "3G";
+            case 1, 2, 4, 7, 11, 16 -> "2G";
+            case 18 -> "Wi-Fi";
+            default -> "";
+        };
+    }
+
     private static String networkMode(Context context, int subscription) {
         if (subscription < 0) return "";
         try {
             android.telephony.TelephonyManager manager = context.getSystemService(android.telephony.TelephonyManager.class);
             android.telephony.TelephonyManager scoped = manager.createForSubscriptionId(subscription);
-            int type = scoped.getDataNetworkType();
-            String active = switch (type) {
-                case 1 -> "GPRS";
-                case 2 -> "EDGE";
-                case 3 -> "UMTS";
-                case 4 -> "CDMA";
-                case 5 -> "EVDO_0";
-                case 6 -> "EVDO_A";
-                case 7 -> "1xRTT";
-                case 8 -> "HSDPA";
-                case 9 -> "HSUPA";
-                case 10 -> "HSPA";
-                case 11 -> "iDEN";
-                case 12 -> "EVDO_B";
-                case 13 -> "LTE";
-                case 14 -> "eHRPD";
-                case 15 -> "HSPA+";
-                case 16 -> "GSM";
-                case 17 -> "TD_SCDMA";
-                case 18 -> "IWLAN";
-                case 19 -> "LTE_CA";
-                case 20 -> "NR";
-                default -> "";
-            };
-            String preferred = PREFERRED_MODES.getOrDefault(subscription, "");
-            if (preferred.isEmpty()) preferred = preferredModeLabel(scoped);
-            if (!preferred.isEmpty()) {
-                if ("NR".equals(preferred)) return "NR".equals(active) || active.isEmpty() ? "5G" : "5G (" + active + ")";
-                if ("LTE".equals(preferred)) return active.isEmpty() ? "LTE" : "LTE".equals(active) || "LTE_CA".equals(active) ? "LTE" : "LTE (" + active + ")";
-                if ("3G".equals(preferred)) return "3G";
-                if ("2G".equals(preferred)) return "2G";
+            // 1. Check live 5G NSA/SA via ServiceState on Android 11+
+            String live = "";
+            if (android.os.Build.VERSION.SDK_INT >= 30) {
+                try {
+                    android.telephony.ServiceState ss = scoped.getServiceState();
+                    if (ss != null) {
+                        for (android.telephony.NetworkRegistrationInfo nri : ss.getNetworkRegistrationInfoList()) {
+                            if (nri == null) continue;
+                            String s = nri.toString();
+                            if (s.contains("nrState=CONNECTED")) {
+                                live = "5G";
+                                break;
+                            }
+                            if (live.isEmpty() && nri.isRegistered()) {
+                                String t = normalizeTech(nri.getAccessNetworkTechnology());
+                                if (!t.isEmpty()) live = t;
+                            }
+                        }
+                    }
+                } catch (Throwable ignored) { }
             }
-            return active.isEmpty() ? "UNKNOWN" : active;
+            // 2. Live data network type (authoritative for internet SIM)
+            if (live.isEmpty()) {
+                live = normalizeTech(scoped.getDataNetworkType());
+            }
+            // 3. Fallback to voice network type for non-data SIM slots
+            if (live.isEmpty()) {
+                try { live = normalizeTech(scoped.getVoiceNetworkType()); } catch (Throwable ignored) { }
+            }
+            // 4. Short-lived (8s) optimistic hint right after user switched mode from iPhone
+            Long setAt = PREFERRED_MODES_AT.get(subscription);
+            if (setAt != null && (android.os.SystemClock.elapsedRealtime() - setAt) < 8_000L) {
+                String recent = PREFERRED_MODES.getOrDefault(subscription, "");
+                if (!recent.isEmpty() && live.isEmpty()) return recent;
+            } else if (setAt != null) {
+                PREFERRED_MODES.remove(subscription);
+                PREFERRED_MODES_AT.remove(subscription);
+            }
+            if (!live.isEmpty()) return live;
+            // 5. Fallback to user's live allowed network mode if radio is idle
+            String pref = preferredModeLabel(scoped);
+            if ("NR".equals(pref)) return "5G";
+            if (!pref.isEmpty()) return pref;
+            return "";
         } catch (RuntimeException unavailable) { return ""; }
     }
 

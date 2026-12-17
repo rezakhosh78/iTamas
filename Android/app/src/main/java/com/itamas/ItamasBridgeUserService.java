@@ -53,7 +53,7 @@ public final class ItamasBridgeUserService extends Binder {
     private volatile LocalOutputMuteController outputMute;
     private volatile String outputStrategy = "vowlan";
     private volatile CallOutputPolicyMute callOutputPolicyMute;
-    static final int SERVICE_REVISION = 22;
+    static final int SERVICE_REVISION = 23;
     private static final int DEVICE_OUT_WIRED_HEADSET = 0x4;
     private static final int DEVICE_OUT_WIRED_HEADPHONE = 0x8;
     private static final String VIRTUAL_HEADPHONE_NAME = "iTamas";
@@ -1298,9 +1298,59 @@ public final class ItamasBridgeUserService extends Binder {
             builderClass.getMethod("setBand", int.class).invoke(builder, band == 2 ? 2 : 1);
         } catch (Exception ignored) { }
         Object updated = builderClass.getMethod("build").invoke(builder);
-        Object applied = wifi.getClass().getMethod("setSoftApConfiguration", softApClass).invoke(wifi, updated);
-        if (Boolean.FALSE.equals(applied)) throw new IOException("Android rejected hotspot configuration");
-        return getHotspotConfig();
+        Exception apiFailure = null;
+        boolean appliedOk = false;
+        try {
+            Object applied = wifi.getClass().getMethod("setSoftApConfiguration", softApClass).invoke(wifi, updated);
+            appliedOk = !Boolean.FALSE.equals(applied);
+        } catch (Exception err) {
+            apiFailure = err;
+        }
+        if (!appliedOk) {
+            // Android 13-15 blocks WifiManager.setSoftApConfiguration() from uid=2000 (NETWORK_SETTINGS),
+            // whereas `cmd wifi start-softap` is explicitly allowed for shell uid=2000.
+            boolean wasOn = false;
+            try { wasOn = isHotspotEnabled(); } catch (Exception ignored) { }
+            java.util.List<String> args = new java.util.ArrayList<>();
+            args.add("cmd");
+            args.add("wifi");
+            args.add("start-softap");
+            args.add(ssid);
+            if (password.isEmpty()) {
+                args.add("open");
+            } else {
+                args.add("wpa2");
+                args.add(password);
+            }
+            args.add("-b");
+            args.add(band == 2 ? "5" : "2");
+            try {
+                if (wasOn) {
+                    try { runCommand(new String[]{"cmd", "wifi", "stop-softap"}, 3_000L); } catch (Exception ignored) { }
+                    try { Thread.sleep(350L); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
+                }
+                String out = runCommand(args.toArray(new String[0]), 5_000L);
+                if (out != null && out.toLowerCase(java.util.Locale.ROOT).contains("error")) {
+                    throw new IOException("cmd wifi start-softap rejected: " + out.trim());
+                }
+                if (!wasOn) {
+                    try { Thread.sleep(450L); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
+                    try { runCommand(new String[]{"cmd", "wifi", "stop-softap"}, 3_000L); } catch (Exception ignored) { }
+                }
+                appliedOk = true;
+            } catch (Exception cmdErr) {
+                if (apiFailure != null) {
+                    throw new IOException("Android blocked hotspot edit from shell (requires root or changing directly in Android Settings): "
+                            + rootCauseSummary(cmdErr), apiFailure);
+                }
+                throw cmdErr;
+            }
+        }
+        return new JSONObject()
+                .put("ssid", ssid)
+                .put("password", password)
+                .put("band", band == 2 ? 2 : 1)
+                .toString();
     }
 
     private String hotspotPayload(boolean enabled) throws Exception {

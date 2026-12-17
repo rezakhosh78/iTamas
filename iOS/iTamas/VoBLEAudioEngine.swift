@@ -33,7 +33,8 @@ final class VoBLEAudioEngine: ObservableObject {
     private var configChangeObserver: NSObjectProtocol?
     private var interruptionObserver: NSObjectProtocol?
     private var playbackGeneration = UUID()
-    private var playbackQueue = PlaybackQueueTracker(maximumFrames: 320)
+    private var playbackQueue = PlaybackQueueTracker(maximumFrames: 240)
+    private let playbackConditioner = VoicePlaybackConditioner()
     private var pendingCapture = Data()
     private var muted = false
     private(set) var receiveOnly = false
@@ -72,7 +73,7 @@ final class VoBLEAudioEngine: ObservableObject {
             let session = AVAudioSession.sharedInstance()
             try session.setCategory(receiveOnly ? .playback : .playAndRecord, mode: receiveOnly ? .default : .voiceChat, options: receiveOnly ? [] : [.allowBluetoothHFP])
             try session.setPreferredSampleRate(48_000)
-            try session.setPreferredIOBufferDuration(0.02)
+            try session.setPreferredIOBufferDuration(0.01)
             try session.setActive(true)
             try session.overrideOutputAudioPort(.none)
             gate.appAudioSessionActive = true
@@ -204,7 +205,11 @@ final class VoBLEAudioEngine: ObservableObject {
                 engine.attach(player)
                 // VoiceProcessingIO replaces the I/O nodes. Configure it before
                 // connecting the fixed-rate player graph.
-                if !receiveOnly { try enableVoiceProcessing(engine) }
+                if !receiveOnly {
+                    try enableVoiceProcessing(engine)
+                    engine.inputNode.isVoiceProcessingBypassed = false
+                    engine.inputNode.isVoiceProcessingAGCEnabled = true
+                }
             }
             guard let format = AVAudioFormat(
                 commonFormat: .pcmFormatFloat32, sampleRate: 8_000,
@@ -311,7 +316,7 @@ final class VoBLEAudioEngine: ObservableObject {
                     // not a drifting 20 ms MainActor timer.
                     self?.fillPlaybackQueue()
                     diagnosticTicks += 1
-                    if diagnosticTicks % 200 == 0, let self {
+                    if diagnosticTicks % 400 == 0, let self {
                         let fields = ["engine_running": String(self.engine?.isRunning == true),
                             "player_playing": String(self.player?.isPlaying == true),
                             "capture_buffers": String(self.encoder?.capturedBuffers ?? 0),
@@ -335,7 +340,7 @@ final class VoBLEAudioEngine: ObservableObject {
                         print(String(describing: "[iTamas VoBLE Audio] stats engineRunning=\(self.engine?.isRunning == true) captured=\(self.capturedFrames) played=\(self.playedFrames) dropped=\(self.transport.droppedFrameCount) \(self.transport.diagnosticSummary)").replacingOccurrences(of: "[\\x{2E80}-\\x{9FFF}\\x{F900}-\\x{FAFF}\\x{20000}-\\x{323AF}]+", with: "[external text]", options: .regularExpression))
                     }
 #endif
-                    try? await Task.sleep(for: .milliseconds(10))
+                    try? await Task.sleep(for: .milliseconds(5))
                 }
             }
         } catch {
@@ -452,6 +457,7 @@ final class VoBLEAudioEngine: ObservableObject {
                 output[index] = Float(Int16(bitPattern: bits)) / 32_768
             }
         }
+        playbackConditioner.processInPlace(output, count: samples)
         guard playbackQueue.reserve(frames: samples) else { return }
         let generation = playbackGeneration
         do {
@@ -488,6 +494,7 @@ final class VoBLEAudioEngine: ObservableObject {
         }
         playbackGeneration = UUID()
         playbackQueue.reset()
+        playbackConditioner.reset()
         pendingCapture.removeAll(keepingCapacity: true)
         if let engine {
             try? ObjCExceptionBridge.run {

@@ -464,6 +464,14 @@ struct BridgeDashboardView: View {
                                 Label(SIMCustomNameStore.displayName(for: slot), systemImage: "simcard")
                                     .font(.caption.bold()).foregroundStyle(.blue)
                                 Spacer(minLength: 4)
+                                if slot.defaultData == true {
+                                    Text(dashboardText("Data", "اینترنت"))
+                                        .font(.system(size: 10, weight: .bold))
+                                        .foregroundStyle(.green)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(Color.green.opacity(0.14), in: Capsule())
+                                }
                             }
                             HStack(spacing: 8) {
                                 CellularSignalBars(level: slot.signalLevel ?? 0)
@@ -471,9 +479,21 @@ struct BridgeDashboardView: View {
                                      ? slot.carrierName!.trimmingCharacters(in: CharacterSet(charactersIn: "_ ")) : "—")
                                     .font(.caption.bold())
                             }
-                            Text(slot.networkMode?.isEmpty == false ? slot.networkMode! : "—")
-                                .font(.caption2.monospaced()).foregroundStyle(.secondary)
-                                .environment(\.layoutDirection, .leftToRight)
+                            HStack(spacing: 6) {
+                                Text(slot.networkMode?.isEmpty == false ? slot.networkMode! : "—")
+                                    .font(.caption2.weight(.bold).monospaced())
+                                    .foregroundStyle(slot.defaultData == true ? .primary : .secondary)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                    .environment(\.layoutDirection, .leftToRight)
+                                if let dbm = slot.signalDBM, dbm < 0 {
+                                    Text("\(dbm) dBm")
+                                        .font(.caption2.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                        .environment(\.layoutDirection, .leftToRight)
+                                }
+                            }
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .bridgeCard()

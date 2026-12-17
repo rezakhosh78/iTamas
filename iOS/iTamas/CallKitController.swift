@@ -876,6 +876,8 @@ extension CallKitController: CXProviderDelegate {
         _ provider: CXProvider,
         didActivate audioSession: AVAudioSession
     ) {
+        try? audioSession.setPreferredSampleRate(48_000)
+        try? audioSession.setPreferredIOBufferDuration(0.01)
         Task { @MainActor [weak self] in
             guard let self else { return }
             self.audioSessionIsActive = true

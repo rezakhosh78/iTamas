@@ -1,3 +1,4 @@
+import AudioToolbox
 import AVFoundation
 import CallKit
 import CryptoKit
@@ -82,9 +83,14 @@ enum IncomingCallNotification {
             textInputButtonTitle: L10n.t("Send"),
             textInputPlaceholder: L10n.t("Message")
         )
+        let smsCopyCodeAction = UNNotificationAction(
+            identifier: "itamas.sms.copy_code",
+            title: L10n.effectiveLanguage == .fa ? "کپی کد تأیید" : "Copy Code",
+            options: []
+        )
         let smsCategory = UNNotificationCategory(
             identifier: "itamas.incoming_sms",
-            actions: [smsReplyAction],
+            actions: [smsCopyCodeAction, smsReplyAction],
             intentIdentifiers: [],
             options: []
         )
@@ -413,6 +419,12 @@ final class iTamasNotificationDelegate: NSObject, UIApplicationDelegate, @precon
         }
         let info = response.notification.request.content.userInfo
         let event = info["event"] as? String
+        if actionIdentifier == "itamas.sms.copy_code",
+           let otp = info["otp_code"] as? String, !otp.isEmpty {
+            UIPasteboard.general.string = otp
+            completionHandler()
+            return
+        }
         if actionIdentifier == "itamas.sms.reply",
            let textResponse = response as? UNTextInputNotificationResponse {
             let replyText = textResponse.userText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1098,7 +1110,8 @@ final class SMSNotificationCoordinator {
     var visibleThreads: [UUID: String] = [:]
 
     func isViewing(_ sender: String) -> Bool {
-        visibleThreads.values.contains(SMSConversationPresentation.conversationKey(sender))
+        guard UIApplication.shared.applicationState == .active else { return false }
+        return visibleThreads.values.contains(SMSConversationPresentation.conversationKey(sender))
     }
 
     static let shared = SMSNotificationCoordinator()
@@ -1207,9 +1220,20 @@ final class IncomingSMSNotifier {
     }
 
     private func post(message: SMSMessage, displayName: String) {
-        guard !ThreadAlerts.muted(message.sender) else { return }
+        guard !ThreadAlerts.muted(message.sender) else {
+            Task {
+                await AgentVerboseTraceRecorder.shared.recordEvent(
+                    source: "ios", category: "sms", phase: "local_notification_skipped",
+                    title: "iOS local SMS notification skipped", fields: ["reason": "thread_muted"]
+                )
+            }
+            return
+        }
+        let effectiveDeliveryID = (message.deliveryID?.isEmpty == false)
+            ? message.deliveryID!
+            : "fallback:\(message.sender)|\(Int(message.timestamp.timeIntervalSince1970))|\(message.content.prefix(48))"
         guard let claim = SMSNotificationCoordinator.shared.claimLocal(
-            agentID: message.sourceAgentID, deliveryID: message.deliveryID) else { return }
+            agentID: message.sourceAgentID, deliveryID: effectiveDeliveryID) else { return }
         let content = UNMutableNotificationContent()
         let cleanedName = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
         let isSavedContact = !cleanedName.isEmpty && cleanedName != message.sender
@@ -1220,26 +1244,45 @@ final class IncomingSMSNotifier {
         var info = ["event": "incoming_sms_local", "sender": message.sender]
         info["delivery_id"] = message.deliveryID
         info["agent_id"] = message.sourceAgentID
+        if let otp = message.code.flatMap({ $0.isEmpty ? nil : $0 })
+            ?? SMSVerificationCodeExtractor.extract(from: message.content) {
+            info["otp_code"] = otp
+        }
         content.userInfo = info
-        content.sound = IPhoneSMSNotificationSound.selectedSound
-        content.interruptionLevel = .active
+        let selectedTone = IPhoneSMSNotificationSound.selectedSound
+        content.sound = selectedTone
+        content.interruptionLevel = .timeSensitive
+        if IPhoneSMSNotificationSound.selectedValue != "off" {
+            AudioServicesPlaySystemSound(kSystemSoundID_Vibrate)
+        }
         let request = UNNotificationRequest(
             identifier: claim.identifier,
             content: content,
             trigger: nil
         )
+        var bgTask: UIBackgroundTaskIdentifier = .invalid
+        bgTask = UIApplication.shared.beginBackgroundTask(withName: "iTamas.LocalSMSNotification") {
+            if bgTask != .invalid {
+                UIApplication.shared.endBackgroundTask(bgTask)
+                bgTask = .invalid
+            }
+        }
         let started = ProcessInfo.processInfo.systemUptime
         UNUserNotificationCenter.current().add(request) { error in
             let elapsedMS = Int((ProcessInfo.processInfo.systemUptime - started) * 1_000)
             let status = error.map { String(($0 as NSError).code) } ?? "accepted"
             let failed = error != nil
-            Task {
+            Task { @MainActor in
                 await AgentVerboseTraceRecorder.shared.recordEvent(
                     source: "ios", category: "sms", phase: "local_notification_submission",
                     title: "iOS local SMS notification submission",
                     fields: ["submission_ms": String(elapsedMS), "status": status],
                     isFailure: failed
                 )
+                if bgTask != .invalid {
+                    UIApplication.shared.endBackgroundTask(bgTask)
+                    bgTask = .invalid
+                }
             }
         }
     }

@@ -150,7 +150,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
     private final java.util.concurrent.atomic.AtomicInteger vobleMediaRecoverCount = new java.util.concurrent.atomic.AtomicInteger(0);
     private final java.util.concurrent.atomic.AtomicInteger remoteMediaRecoverCount = new java.util.concurrent.atomic.AtomicInteger(0);
     private final java.util.concurrent.ArrayBlockingQueue<byte[]> remoteUplinkQueue =
-            new java.util.concurrent.ArrayBlockingQueue<>(4);
+            new java.util.concurrent.ArrayBlockingQueue<>(2);
     private volatile SessionContext session;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private Runnable pendingBluetoothRestart;
@@ -1403,12 +1403,21 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                     opened = VoBLEPCMBridgeSession.open(endpoint, VoBLEPCMBridgeSession.socketConnector(), false);
                 } catch (java.net.ConnectException pcmDown) {
                     BridgeLog.info("remote_relay_media_reviving_pcm_bridge");
-                    if (com.itamas.ItamasBridgeManager.ensureAudioBridgeReady(this)) {
-                        try { Thread.sleep(350); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
-                        opened = VoBLEPCMBridgeSession.open(endpoint, VoBLEPCMBridgeSession.socketConnector(), false);
-                    } else {
-                        throw pcmDown;
+                    com.itamas.ItamasBridgeManager.ensureAudioBridgeReady(this);
+                    VoBLEPCMBridgeSession revived = null;
+                    java.net.ConnectException lastErr = pcmDown;
+                    for (int attempt = 1; attempt <= 7; attempt++) {
+                        try { Thread.sleep(350L); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); throw pcmDown; }
+                        if (attempt == 4) com.itamas.ItamasBridgeManager.ensureAudioBridgeReady(this);
+                        try {
+                            revived = VoBLEPCMBridgeSession.open(endpoint, VoBLEPCMBridgeSession.socketConnector(), false);
+                            break;
+                        } catch (java.net.ConnectException retryErr) {
+                            lastErr = retryErr;
+                        }
                     }
+                    if (revived == null) throw lastErr;
+                    opened = revived;
                 }
                 remoteRelayPcm = opened;
                 remoteRelayCallId = callId;
@@ -1622,12 +1631,21 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                     next.start(identity, mediaKey);
                 } catch (java.net.ConnectException pcmDown) {
                     BridgeLog.info("voble_media_reviving_pcm_bridge");
-                    if (com.itamas.ItamasBridgeManager.ensureAudioBridgeReady(this)) {
-                        try { Thread.sleep(350); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
-                        next.start(identity, mediaKey);
-                    } else {
-                        throw pcmDown;
+                    com.itamas.ItamasBridgeManager.ensureAudioBridgeReady(this);
+                    boolean started = false;
+                    java.net.ConnectException lastErr = pcmDown;
+                    for (int attempt = 1; attempt <= 7; attempt++) {
+                        try { Thread.sleep(350L); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); throw pcmDown; }
+                        if (attempt == 4) com.itamas.ItamasBridgeManager.ensureAudioBridgeReady(this);
+                        try {
+                            next.start(identity, mediaKey);
+                            started = true;
+                            break;
+                        } catch (java.net.ConnectException retryErr) {
+                            lastErr = retryErr;
+                        }
                     }
+                    if (!started) throw lastErr;
                 } catch (java.io.IOException handoffBusy) {
                     // Brief retry when an early-media session is still releasing the PCM gate.
                     BridgeLog.info("voble_media_handoff_retry reason=" + handoffBusy.getClass().getSimpleName());

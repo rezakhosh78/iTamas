@@ -117,8 +117,8 @@ final class StandaloneAgentGateway {
 
     void sendSMSEvent(String json) throws Exception {
         JSONObject event = new JSONObject(json);
-        com.itamas.voble.VoBLEGatewayService.publishSMS(context, event);
         if (smsStore.add(event, false)) {
+            com.itamas.voble.VoBLEGatewayService.publishSMS(context, event);
             agentEvents.advance();
         }
     }

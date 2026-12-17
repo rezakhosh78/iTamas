@@ -215,6 +215,20 @@ final class PstnAudioEndpoints implements AutoCloseable {
             record = recordBuilder.build();
             if (record == null || record.getState() != AudioRecord.STATE_INITIALIZED)
                 throw new IllegalStateException("PSTN downlink initialization failed");
+            // Attach hardware AEC & NoiseSuppressor if the OEM audio HAL exposes them on this session.
+            try {
+                int sessionId = record.getAudioSessionId();
+                if (android.media.audiofx.AcousticEchoCanceler.isAvailable()) {
+                    android.media.audiofx.AcousticEchoCanceler aec =
+                            android.media.audiofx.AcousticEchoCanceler.create(sessionId);
+                    if (aec != null) aec.setEnabled(true);
+                }
+                if (android.media.audiofx.NoiseSuppressor.isAvailable()) {
+                    android.media.audiofx.NoiseSuppressor ns =
+                            android.media.audiofx.NoiseSuppressor.create(sessionId);
+                    if (ns != null) ns.setEnabled(true);
+                }
+            } catch (Throwable ignored) { }
 
             // During receive-only early media (ringback), do not allocate or start an unused
             // CALL_REDIRECT_PSTN uplink AudioTrack; an empty playing track can stall OEM call mixers.
@@ -242,8 +256,8 @@ final class PstnAudioEndpoints implements AutoCloseable {
                     try {
                         int cap = track.getBufferCapacityInFrames();
                         if (cap > 0) {
-                            track.setStartThresholdInFrames(Math.min(cap, 160));
-                            track.setBufferSizeInFrames(Math.min(cap, 320));
+                            track.setStartThresholdInFrames(Math.min(cap, 80));
+                            track.setBufferSizeInFrames(Math.min(cap, 240));
                         }
                     } catch (RuntimeException ignored) { }
                 }
@@ -317,7 +331,7 @@ final class PstnAudioEndpoints implements AutoCloseable {
 
     /** Low-latency downlink capture buffer (~80 ms or HAL minimum) to cut peer->iPhone delay. */
     private static int recommendedRecordBuffer(int minBuffer) {
-        return Math.max(minBuffer, BridgeProtocol.FRAME_BYTES * 4);
+        return Math.max(minBuffer, BridgeProtocol.FRAME_BYTES * 2);
     }
 
     /** Low-latency uplink injection buffer (~40 ms or HAL minimum) to keep iPhone->peer voice snappy. */

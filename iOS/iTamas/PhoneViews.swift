@@ -6,6 +6,27 @@ import LinkPresentation
 import UniformTypeIdentifiers
 import UserNotifications
 
+enum iTamasTime24H {
+    private static let formatter: DateFormatter = {
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "en_GB")
+        df.dateFormat = "HH:mm"
+        return df
+    }()
+    static func timeString(_ date: Date) -> String {
+        formatter.timeZone = .current
+        return formatter.string(from: date)
+    }
+}
+
+private struct ContactShareActivitySheet: UIViewControllerRepresentable {
+    let items: [Any]
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: items, applicationActivities: nil)
+    }
+    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
+}
+
 enum DialPadPasteSanitizer {
     static func sanitize(_ value: String) -> String {
         let allowed = CharacterSet(charactersIn: "+*#0123456789")
@@ -1196,7 +1217,7 @@ struct RecentsView: View {
     private func recentTime(_ date: Date) -> String {
         let calendar = Calendar.current
         if calendar.isDateInToday(date) {
-            return date.formatted(Date.FormatStyle(date: .omitted, time: .shortened, locale: presentationLocale))
+            return iTamasTime24H.timeString(date)
         }
         if calendar.isDateInYesterday(date) { return L10n.t("Yesterday") }
         return date.formatted(Date.FormatStyle(date: .abbreviated, time: .omitted, locale: presentationLocale))
@@ -1583,7 +1604,7 @@ private struct RecentCallDetailsView: View {
 
     private func callDateText(_ date: Date) -> String {
         let cal = Calendar.current
-        let timeStr = date.formatted(Date.FormatStyle(date: .omitted, time: .shortened, locale: presentationLocale))
+        let timeStr = iTamasTime24H.timeString(date)
         if cal.isDateInToday(date) {
             return dashboardText("Today · \(timeStr)", "امروز · \(timeStr)")
         }
@@ -2320,7 +2341,7 @@ private struct SMSConversationPreviewView: View {
 
     private func previewTimestamp(_ date: Date) -> String {
         let cal = Calendar.current
-        let time = date.formatted(Date.FormatStyle(date: .omitted, time: .shortened, locale: locale))
+        let time = iTamasTime24H.timeString(date)
         if cal.isDateInToday(date) {
             return dashboardText("Today \(time)", "امروز \(time)")
         }
@@ -2712,7 +2733,7 @@ struct MessageThreadView: View {
                 Button(L10n.t("Paste"), systemImage: "doc.on.clipboard") {
                     if let text = UIPasteboard.general.string { reply += text }
                 }
-                .disabled(UIPasteboard.general.string == nil)
+                .disabled(!UIPasteboard.general.hasStrings)
                 if let agentID = AndroidAgentBindingPreference.selected() ?? model.currentAndroidAgent?.id {
                     let slots = model.smsSIMSlots(for: agentID)
                     if slots.count >= 2 {
@@ -3391,6 +3412,8 @@ struct ContactsView: View {
     @State private var search = ""
     @State private var showingNewContact = false
     @State private var openedContact: ContactStore.Contact?
+    @State private var contactPendingDelete: ContactStore.Contact?
+    @State private var contactToShare: ContactStore.Contact?
     @State private var bottomAnchorY: CGFloat = 0
     @StateObject private var keyboard = BottomBarKeyboardObserver()
     @ObservedObject private var dockMetrics = DockLayoutMetrics.shared
@@ -3483,6 +3506,70 @@ struct ContactsView: View {
                                                     .contentShape(Rectangle())
                                                 }
                                                 .buttonStyle(.plain)
+                                                .contextMenu {
+                                                    if contact.phones.count == 1, let phone = contact.phones.first {
+                                                        Button { onMessage(phone) } label: {
+                                                            Label(dashboardText("Message", "پیام"), systemImage: "message")
+                                                        }
+                                                        Button { onCall(phone) } label: {
+                                                            Label(dashboardText("Call", "تماس"), systemImage: "phone")
+                                                        }
+                                                        Button {
+                                                            let clean = DialPadPasteSanitizer.sanitize(phone)
+                                                            if let url = URL(string: "facetime://\(clean)") { openURL(url) }
+                                                        } label: {
+                                                            Label(dashboardText("Video", "تماس تصویری"), systemImage: "video")
+                                                        }
+                                                    } else if contact.phones.count > 1 {
+                                                        Menu {
+                                                            ForEach(Array(contact.phones.enumerated()), id: \.offset) { idx, phone in
+                                                                Button("\(contact.phoneLabel(at: idx)) · \(phone)") { onMessage(phone) }
+                                                            }
+                                                        } label: {
+                                                            Label(dashboardText("Message", "پیام"), systemImage: "message")
+                                                        }
+                                                        Menu {
+                                                            ForEach(Array(contact.phones.enumerated()), id: \.offset) { idx, phone in
+                                                                Button("\(contact.phoneLabel(at: idx)) · \(phone)") { onCall(phone) }
+                                                            }
+                                                        } label: {
+                                                            Label(dashboardText("Call", "تماس"), systemImage: "phone")
+                                                        }
+                                                        Menu {
+                                                            ForEach(Array(contact.phones.enumerated()), id: \.offset) { idx, phone in
+                                                                Button("\(contact.phoneLabel(at: idx)) · \(phone)") {
+                                                                    let clean = DialPadPasteSanitizer.sanitize(phone)
+                                                                    if let url = URL(string: "facetime://\(clean)") { openURL(url) }
+                                                                }
+                                                            }
+                                                        } label: {
+                                                            Label(dashboardText("Video", "تماس تصویری"), systemImage: "video")
+                                                        }
+                                                    }
+
+                                                    Divider()
+
+                                                    Button {
+                                                        let text = contact.phones.first ?? contact.name
+                                                        UIPasteboard.general.string = text
+                                                        UINotificationFeedbackGenerator().notificationOccurred(.success)
+                                                    } label: {
+                                                        Label(dashboardText("Copy", "کپی"), systemImage: "doc.on.doc")
+                                                    }
+                                                    Button {
+                                                        contactToShare = contact
+                                                    } label: {
+                                                        Label(dashboardText("Share", "اشتراک‌گذاری"), systemImage: "square.and.arrow.up")
+                                                    }
+
+                                                    Divider()
+
+                                                    Button(role: .destructive) {
+                                                        contactPendingDelete = contact
+                                                    } label: {
+                                                        Label(dashboardText("Delete Contact", "حذف مخاطب"), systemImage: "trash")
+                                                    }
+                                                }
                                                 .listRowInsets(.init(top: 2, leading: 16, bottom: 2, trailing: 28))
                                                 .listRowBackground(Color.clear)
                                             }
@@ -3554,6 +3641,26 @@ struct ContactsView: View {
             }) {
                 NewContactCard(number: "", onDone: { showingNewContact = false })
                     .ignoresSafeArea()
+            }
+            .sheet(item: $contactToShare) { contact in
+                let lines = ([contact.name] + contact.phones).filter { !$0.isEmpty }.joined(separator: "\n")
+                ContactShareActivitySheet(items: [lines])
+                    .ignoresSafeArea()
+            }
+            .confirmationDialog(
+                dashboardText("Delete Contact?", "حذف مخاطب؟"),
+                isPresented: Binding(get: { contactPendingDelete != nil }, set: { if !$0 { contactPendingDelete = nil } }),
+                titleVisibility: .visible
+            ) {
+                Button(dashboardText("Delete Contact", "حذف مخاطب"), role: .destructive) {
+                    if let target = contactPendingDelete {
+                        contactPendingDelete = nil
+                        Task { try? await model.contacts.deleteContact(id: target.id) }
+                    }
+                }
+                Button(L10n.t("Cancel"), role: .cancel) { contactPendingDelete = nil }
+            } message: {
+                Text(contactPendingDelete?.name ?? "")
             }
             .safeAreaInset(edge: .top, spacing: 0) {
                 if model.contacts.isLimitedAccess {

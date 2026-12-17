@@ -187,11 +187,21 @@ public final class iTamasInCallService extends InCallService {
                 lastSleptCallId = activeCallId;
                 MAIN.postDelayed(() -> {
                     if (instance == this && localAudio != null && activeCallId.equals(lastSleptCallId)) {
+                        try { setMuted(true); } catch (RuntimeException ignored) { }
+                        localAudio.setMicMuted(true);
                         enforceSilentCallAudioRoute();
                         localAudio.reassertIfSilencing();
                         localAudio.sleepScreen();
                     }
                 }, 350L);
+                MAIN.postDelayed(() -> {
+                    if (instance == this && localAudio != null && activeCallId.equals(lastSleptCallId)) {
+                        try { setMuted(true); } catch (RuntimeException ignored) { }
+                        localAudio.setMicMuted(true);
+                        enforceSilentCallAudioRoute();
+                        localAudio.reassertIfSilencing();
+                    }
+                }, 1_400L);
             }
             if (sole != null && sole.getState() == Call.STATE_ACTIVE
                     && !activeCallId.isEmpty() && !activeCallId.equals(lastActiveReassertCallId)) {

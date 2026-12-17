@@ -1589,10 +1589,26 @@ struct RecentCallGroup: Identifiable {
         return number.isEmpty ? nil : number
     }
     static func grouped(_ calls: [CallRecord]) -> [Self] {
-        Dictionary(grouping: calls, by: { normalizedNumber($0.number) ?? "unknown:" + $0.id })
-            .map { key, calls in Self(id: key, records: calls.sorted {
-                $0.startedAt == $1.startedAt ? $0.id < $1.id : $0.startedAt > $1.startedAt
-            }) }.sorted { $0.latest.startedAt == $1.latest.startedAt ? $0.id < $1.id : $0.latest.startedAt > $1.latest.startedAt }
+        let sorted = calls.sorted {
+            $0.startedAt == $1.startedAt ? $0.id < $1.id : $0.startedAt > $1.startedAt
+        }
+        let calendar = Calendar.current
+        var result: [Self] = []
+        for record in sorted {
+            let numKey = normalizedNumber(record.number) ?? ("unknown:" + record.id)
+            if let last = result.last,
+               let lastNum = normalizedNumber(last.latest.number),
+               lastNum == numKey,
+               last.latest.missed == record.missed,
+               last.latest.direction == record.direction,
+               calendar.isDate(last.latest.startedAt, inSameDayAs: record.startedAt) {
+                let merged = Self(id: last.id, records: last.records + [record])
+                result[result.count - 1] = merged
+            } else {
+                result.append(Self(id: record.id, records: [record]))
+            }
+        }
+        return result
     }
 }
 

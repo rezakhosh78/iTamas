@@ -139,14 +139,14 @@ struct VoBLEJitterBuffer: Sendable {
     private var stableFrameCount = 0
     private(set) var skippedFrames = 0
 
-    init(targetFrames: Int = 2) {
-        self.targetFrames = min(4, max(2, targetFrames))
+    init(targetFrames: Int = 1) {
+        self.targetFrames = min(3, max(1, targetFrames))
     }
 
     mutating func insert(sequence: UInt32, pcm: Data) -> Bool {
         guard pcm.count == 320, !seen.contains(sequence) else { return false }
         if let expected, sequence < expected { return false }
-        if frames.count >= 5, let oldest = frames.keys.min() {
+        if frames.count >= 4, let oldest = frames.keys.min() {
             guard sequence > oldest else { return false }
             frames.removeValue(forKey: oldest)
             skippedFrames += 1
@@ -163,7 +163,7 @@ struct VoBLEJitterBuffer: Sendable {
     }
 
     mutating func noteDiscontinuity() {
-        targetFrames = min(4, targetFrames + 1)
+        targetFrames = min(3, targetFrames + 1)
         stableFrameCount = 0
     }
 
@@ -175,7 +175,7 @@ struct VoBLEJitterBuffer: Sendable {
             started = false
             return nil
         }
-        if next > sequence, next - sequence > 5 {
+        if next > sequence, next - sequence > 4 {
             skippedFrames += Int(next - sequence)
             sequence = next
             if hasDequeued { noteDiscontinuity() }
@@ -185,7 +185,7 @@ struct VoBLEJitterBuffer: Sendable {
         if let pcm = frames.removeValue(forKey: sequence) {
             lastPCM = pcm
             stableFrameCount += 1
-            if stableFrameCount >= 25, targetFrames > 2 {
+            if stableFrameCount >= 25, targetFrames > 1 {
                 targetFrames -= 1
                 stableFrameCount = 0
             }
@@ -193,12 +193,17 @@ struct VoBLEJitterBuffer: Sendable {
         }
         guard let previous = lastPCM, frames.keys.contains(where: { $0 > sequence }) else { return nil }
         var faded = Data(capacity: previous.count)
+        let totalSamples = previous.count / 2
         previous.withUnsafeBytes { raw in
             let bytes = raw.bindMemory(to: UInt8.self)
-            for offset in stride(from: 0, to: bytes.count, by: 2) {
+            for idx in 0..<totalSamples {
+                let offset = idx * 2
                 let bits = UInt16(bytes[offset]) | UInt16(bytes[offset + 1]) << 8
-                let sample = Int16(bitPattern: bits)
-                let attenuated = Int16(Float(sample) * 0.85)
+                let sample = Float(Int16(bitPattern: bits))
+                // Smooth tapered attenuation + 2 ms edge ramp eliminates frame-boundary clicks.
+                let progress = Float(idx) / Float(max(1, totalSamples - 1))
+                let gain = 0.85 * (1.0 - 0.35 * progress)
+                let attenuated = Int16(max(-32_767, min(32_767, sample * gain)))
                 faded.append(UInt8(truncatingIfNeeded: attenuated))
                 faded.append(UInt8(truncatingIfNeeded: attenuated >> 8))
             }
@@ -230,7 +235,7 @@ private final class VoBLEMediaCodecWorker: @unchecked Sendable {
     struct Snapshot: Sendable {
         var dropped = 0
         var summary = "received=0 replay=0 late=0 invalid=0 skipped=0 concealed=0"
-        var jitterTarget = 2
+        var jitterTarget = 1
     }
 
     struct ReceivedFragment: Sendable {

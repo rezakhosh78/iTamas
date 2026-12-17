@@ -25,7 +25,7 @@ public final class RemoteRelayBridge {
     private static volatile long pendingRemoteDialAtMs = 0L;
     private static volatile boolean mediaRunning;
     private static volatile ExecutorService mediaPumps;
-    private static final ArrayBlockingQueue<byte[]> UPLINK_QUEUE = new ArrayBlockingQueue<>(4);
+    private static final ArrayBlockingQueue<byte[]> UPLINK_QUEUE = new ArrayBlockingQueue<>(2);
     private static final java.util.concurrent.atomic.AtomicInteger RECOVER_COUNT = new java.util.concurrent.atomic.AtomicInteger(0);
 
     private RemoteRelayBridge() {}
@@ -252,12 +252,21 @@ public final class RemoteRelayBridge {
                     opened = VoBLEPCMBridgeSession.open(endpoint, VoBLEPCMBridgeSession.socketConnector(), false);
                 } catch (java.net.ConnectException pcmDown) {
                     BridgeLog.info("remote_relay_media_reviving_pcm_bridge");
-                    if (ItamasBridgeManager.ensureAudioBridgeReady(app)) {
-                        try { Thread.sleep(350); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
-                        opened = VoBLEPCMBridgeSession.open(endpoint, VoBLEPCMBridgeSession.socketConnector(), false);
-                    } else {
-                        throw pcmDown;
+                    ItamasBridgeManager.ensureAudioBridgeReady(app);
+                    VoBLEPCMBridgeSession revived = null;
+                    java.net.ConnectException lastErr = pcmDown;
+                    for (int attempt = 1; attempt <= 7; attempt++) {
+                        try { Thread.sleep(350L); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); throw pcmDown; }
+                        if (attempt == 4) ItamasBridgeManager.ensureAudioBridgeReady(app);
+                        try {
+                            revived = VoBLEPCMBridgeSession.open(endpoint, VoBLEPCMBridgeSession.socketConnector(), false);
+                            break;
+                        } catch (java.net.ConnectException retryErr) {
+                            lastErr = retryErr;
+                        }
                     }
+                    if (revived == null) throw lastErr;
+                    opened = revived;
                 }
                 activePcm = opened;
                 activeCallId = callId;
