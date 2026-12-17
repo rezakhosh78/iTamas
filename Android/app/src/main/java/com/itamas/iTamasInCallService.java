@@ -64,8 +64,21 @@ public final class iTamasInCallService extends InCallService {
         callbacks.put(call, callback);
         call.registerCallback(callback);
         StandaloneAgentService.start(this);
+        String dir = direction(call);
+        if ("outgoing".equals(dir)) {
+            boolean localDial = CallRepository.consumeLocalDialPending()
+                    || (!CallRepository.isRemoteOwned(callId)
+                    && !RemoteAudioSessionRegistry.ownsCall(callId)
+                    && !com.itamas.voble.VoBLEGatewayService.hasPendingRemoteDial()
+                    && !RemoteRelayBridge.hasPendingRemoteDial());
+            if (localDial) {
+                CallRepository.markLocalAndroidOwned(callId);
+            }
+        }
         emit(call, call.getState());
-        if ("incoming".equals(direction(call)) && call.getState() == Call.STATE_RINGING) {
+        if ("incoming".equals(dir) && call.getState() == Call.STATE_RINGING) {
+            showFullScreenIncoming(callId);
+        } else if ("outgoing".equals(dir) && CallRepository.isLocallyOwnedOnAndroid(callId)) {
             showFullScreenIncoming(callId);
         }
     }
@@ -94,7 +107,15 @@ public final class iTamasInCallService extends InCallService {
     }
 
     private void emit(Call call, int state) {
-        CallRepository.earlyMediaCallStateChanged(CallRepository.id(call), state);
+        String cid = CallRepository.id(call);
+        if (state == Call.STATE_ACTIVE
+                && !CallRepository.isRemoteOwned(cid)
+                && !RemoteAudioSessionRegistry.ownsCall(cid)
+                && !com.itamas.voble.VoBLEGatewayService.hasPendingRemoteDial()
+                && !RemoteRelayBridge.hasPendingRemoteDial()) {
+            CallRepository.markLocalAndroidOwned(cid);
+        }
+        CallRepository.earlyMediaCallStateChanged(cid, state);
         String wireState = TelecomStateMapper.toWireState(state);
 		callStates.put(call, wireState);
 		updateLocalAudioPolicy();
@@ -143,7 +164,14 @@ public final class iTamasInCallService extends InCallService {
         // authenticated iPhone owns the media, Android must mute its local output
         // in both remote_silent and local_and_push. The mode controls presentation
         // and is persisted/forwarded separately.
-        boolean shouldSilence = relayingAudio && ownsRemoteCall;
+        boolean anyLocallyOwned = false;
+        for (String id : liveCalls) {
+            if (CallRepository.isLocallyOwnedOnAndroid(id)) {
+                anyLocallyOwned = true;
+                break;
+            }
+        }
+        boolean shouldSilence = relayingAudio && ownsRemoteCall && !anyLocallyOwned;
         String policyTransport = RemoteAudioSessionRegistry.streamPolicy();
         Call sole = callStates.size() == 1 ? callStates.keySet().iterator().next() : null;
         boolean terminal = sole != null && (sole.getState() == Call.STATE_DISCONNECTING
@@ -234,6 +262,48 @@ public final class iTamasInCallService extends InCallService {
     public static void refreshAudioPolicy() {
         iTamasInCallService active = instance;
         if (active != null) MAIN.post(active::updateLocalAudioPolicy);
+    }
+
+    public static boolean isLocalSpeakerOn() {
+        iTamasInCallService active = instance;
+        if (active == null) return false;
+        try {
+            android.telecom.CallAudioState st = active.getCallAudioState();
+            return st != null && st.getRoute() == android.telecom.CallAudioState.ROUTE_SPEAKER;
+        } catch (RuntimeException ignored) { return false; }
+    }
+
+    public static void toggleLocalSpeaker() {
+        iTamasInCallService active = instance;
+        if (active == null) return;
+        MAIN.post(() -> {
+            try {
+                boolean currentlySpeaker = isLocalSpeakerOn();
+                active.setAudioRoute(currentlySpeaker
+                        ? android.telecom.CallAudioState.ROUTE_EARPIECE
+                        : android.telecom.CallAudioState.ROUTE_SPEAKER);
+            } catch (RuntimeException ignored) { }
+        });
+    }
+
+    public static boolean isLocalMicMuted() {
+        iTamasInCallService active = instance;
+        if (active == null) return false;
+        try {
+            android.telecom.CallAudioState st = active.getCallAudioState();
+            return st != null && st.isMuted();
+        } catch (RuntimeException ignored) { return false; }
+    }
+
+    public static void toggleLocalMicMute() {
+        iTamasInCallService active = instance;
+        if (active == null) return;
+        MAIN.post(() -> {
+            try {
+                boolean next = !isLocalMicMuted();
+                active.setMuted(next);
+            } catch (RuntimeException ignored) { }
+        });
     }
 
     public static void reassertAudioSilence() {

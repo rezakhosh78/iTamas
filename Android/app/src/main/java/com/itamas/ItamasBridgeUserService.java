@@ -53,8 +53,11 @@ public final class ItamasBridgeUserService extends Binder {
     private volatile LocalOutputMuteController outputMute;
     private volatile String outputStrategy = "vowlan";
     private volatile CallOutputPolicyMute callOutputPolicyMute;
-    static final int SERVICE_REVISION = 24;
+    static final int SERVICE_REVISION = 26;
     private static final String SAVED_HOTSPOT_CFG_PATH = "/data/local/tmp/itamas_hotspot_cfg.json";
+    private static final String SAVED_WIFI_CREDS_PATH = "/data/local/tmp/itamas_wifi_creds.json";
+    private static final String SAVED_CF_CACHE_PATH = "/data/local/tmp/itamas_cf_cache.json";
+    private static final String USSD_DUMP_PATH = "/data/local/tmp/itamas_ussd_ui.xml";
     private static final int DEVICE_OUT_WIRED_HEADSET = 0x4;
     private static final int DEVICE_OUT_WIRED_HEADPHONE = 0x8;
     private static final String VIRTUAL_HEADPHONE_NAME = "iTamas";
@@ -199,6 +202,11 @@ public final class ItamasBridgeUserService extends Binder {
             case "wifi_connect" -> wifiConnect(request.getString("config"));
             case "wifi_forget" -> wifiForget(request.getInt("network_id"));
             case "ussd" -> sendUssd(request.optInt("subscription", -1), request.optString("code", ""));
+            case "ussd_reply" -> ussdReply(request.optString("input", ""));
+            case "ussd_cancel" -> ussdCancel();
+            case "cf_get" -> getCallForwarding(request.optInt("subscription", -1),
+                    request.optBoolean("query_mmi", false), request.optString("reason", ""));
+            case "cf_set" -> setCallForwarding(request.getString("config"));
             case "ensure_dialer_role" -> ensureDialerRole();
             case "mic_muted" -> setLocalMicMuted(request.optBoolean("muted", false));
             case "sleep_screen" -> sleepScreen();
@@ -1754,10 +1762,22 @@ public final class ItamasBridgeUserService extends Binder {
                         int rssi = -80;
                         try { rssi = Integer.parseInt(m.group(3)); } catch (Exception ignored) { }
                         String ssid = m.group(4).trim();
+                        if (ssid.startsWith("\"") && ssid.endsWith("\"") && ssid.length() >= 2) {
+                            ssid = ssid.substring(1, ssid.length() - 1).trim();
+                        }
                         String flags = m.group(5) == null ? "" : m.group(5).toUpperCase(java.util.Locale.ROOT);
                         if (ssid.isEmpty() || "<unknown ssid>".equalsIgnoreCase(ssid)) continue;
                         boolean secured = flags.contains("WPA") || flags.contains("WEP") || flags.contains("SAE") || flags.contains("EAP") || flags.contains("PSK");
-                        String security = !secured ? "open" : (flags.contains("SAE") || flags.contains("WPA3") ? "wpa3" : "wpa2");
+                        String security;
+                        if (!secured) {
+                            security = "open";
+                        } else if (flags.contains("WPA2") || flags.contains("WPA-") || flags.contains("PSK")) {
+                            security = "wpa2";
+                        } else if (flags.contains("SAE") || flags.contains("WPA3")) {
+                            security = "wpa3";
+                        } else {
+                            security = "wpa2";
+                        }
                         int level = rssi >= -55 ? 4 : (rssi >= -67 ? 3 : (rssi >= -78 ? 2 : 1));
                         JSONObject prev = bySsid.get(ssid);
                         if (prev != null && prev.optInt("rssi", -120) >= rssi) continue;
@@ -1802,33 +1822,89 @@ public final class ItamasBridgeUserService extends Binder {
                 .toString();
     }
 
+    private JSONObject readSavedWifiCreds() {
+        try {
+            java.io.File file = new java.io.File(SAVED_WIFI_CREDS_PATH);
+            if (file.isFile() && file.canRead() && file.length() > 1 && file.length() < 32_768) {
+                return new JSONObject(new String(java.nio.file.Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8));
+            }
+        } catch (Exception ignored) { }
+        return new JSONObject();
+    }
+
+    private void saveWifiCred(String ssid, String password, String security) {
+        if (ssid == null || ssid.isEmpty() || password == null || password.isEmpty()) return;
+        try {
+            JSONObject all = readSavedWifiCreds();
+            all.put(ssid, new JSONObject().put("password", password).put("security", security));
+            java.nio.file.Files.write(
+                    java.nio.file.Paths.get(SAVED_WIFI_CREDS_PATH),
+                    all.toString().getBytes(StandardCharsets.UTF_8));
+        } catch (Exception ignored) { }
+    }
+
     private String wifiConnect(String json) throws Exception {
         verifyIdentity();
         JSONObject req = new JSONObject(json);
         String ssid = req.optString("ssid", "").trim();
         String password = req.optString("password", "");
         String security = req.optString("security", "wpa2").trim().toLowerCase(java.util.Locale.ROOT);
+        boolean secured = req.has("secured") ? req.optBoolean("secured", !"open".equals(security)) : !"open".equals(security);
         int networkId = req.optInt("network_id", -1);
         if (ssid.isEmpty()) throw new IllegalArgumentException("Wi-Fi SSID cannot be empty");
 
         try { runCommand(new String[]{"cmd", "wifi", "set-wifi-enabled", "enabled"}, 4_000L); } catch (Exception ignored) { }
 
+        // If user tapped a saved network without typing a password, check our cached Wi-Fi store first.
+        if (password.isEmpty() && secured) {
+            JSONObject cached = readSavedWifiCreds().optJSONObject(ssid);
+            if (cached != null) {
+                String cachedPass = cached.optString("password", "");
+                if (!cachedPass.isEmpty()) {
+                    password = cachedPass;
+                    String cachedSec = cached.optString("security", "");
+                    if (!cachedSec.isEmpty()) security = cachedSec;
+                }
+            }
+        }
+
         boolean issued = false;
-        if (password.isEmpty() && networkId >= 0) {
+        boolean confirmedConnected = false;
+
+        // 1. Saved Android network with no password available: try hidden WifiManager.connect(int, ActionListener)
+        if (password.isEmpty() && secured && networkId >= 0) {
             try {
                 android.net.wifi.WifiManager wifi = shellContext().getSystemService(android.net.wifi.WifiManager.class);
                 if (wifi != null) {
-                    @SuppressWarnings("deprecation")
-                    boolean en = wifi.enableNetwork(networkId, true);
-                    @SuppressWarnings("deprecation")
-                    boolean rec = wifi.reconnect();
-                    if (en || rec) issued = true;
+                    try {
+                        Class<?> listenerCls = Class.forName("android.net.wifi.WifiManager$ActionListener");
+                        java.lang.reflect.Method connectM = wifi.getClass().getMethod("connect", int.class, listenerCls);
+                        connectM.invoke(wifi, networkId, null);
+                        issued = true;
+                    } catch (Exception ignored) { }
+                    if (!issued) {
+                        @SuppressWarnings("deprecation")
+                        boolean en = wifi.enableNetwork(networkId, true);
+                        @SuppressWarnings("deprecation")
+                        boolean rec = wifi.reconnect();
+                        if (en && rec) issued = true;
+                    }
                 }
             } catch (Exception ignored) { }
+            if (!issued) {
+                // Never try `cmd wifi connect-network <ssid> open` on a secured saved network!
+                // Signal iPhone to ask for the Wi-Fi password once (which will then be cached).
+                return "need_password";
+            }
         }
+
+        // 2. Open network or secured network with password: use `cmd wifi connect-network`
         if (!issued) {
+            if (secured && password.isEmpty()) {
+                return "need_password";
+            }
             java.util.List<String[]> cmds = new java.util.ArrayList<>();
-            if (password.isEmpty() || "open".equals(security)) {
+            if (!secured || "open".equals(security)) {
                 cmds.add(new String[]{"cmd", "wifi", "connect-network", ssid, "open"});
                 cmds.add(new String[]{"cmd", "wifi", "connect-network", ssid, "owe"});
             } else if ("wpa3".equals(security)) {
@@ -1841,9 +1917,14 @@ public final class ItamasBridgeUserService extends Binder {
             Exception lastErr = null;
             for (String[] cmd : cmds) {
                 try {
-                    String out = runCommand(cmd, 8_000L);
+                    String out = runCommand(cmd, 18_000L);
                     String low = out == null ? "" : out.toLowerCase(java.util.Locale.ROOT);
-                    if (!low.contains("failed") && !low.contains("error") && !low.contains("invalid")) {
+                    if (low.contains("connection succeeded")) {
+                        issued = true;
+                        confirmedConnected = true;
+                        break;
+                    }
+                    if (!low.contains("failed") && !low.contains("error") && !low.contains("invalid") && !low.contains("usage")) {
                         issued = true;
                         break;
                     }
@@ -1852,10 +1933,18 @@ public final class ItamasBridgeUserService extends Binder {
                     lastErr = e;
                 }
             }
-            if (!issued && lastErr != null) throw lastErr;
+            if (!issued) {
+                if (lastErr != null) throw lastErr;
+                throw new IOException("Android rejected Wi-Fi connection to " + ssid);
+            }
+            if (!password.isEmpty()) {
+                saveWifiCred(ssid, password, security);
+            }
         }
 
-        long deadline = android.os.SystemClock.elapsedRealtime() + 5_500L;
+        if (confirmedConnected) return "connected";
+
+        long deadline = android.os.SystemClock.elapsedRealtime() + 7_000L;
         while (android.os.SystemClock.elapsedRealtime() < deadline) {
             try {
                 String st = runCommand(new String[]{"cmd", "wifi", "status"}, 2_500L);
@@ -1863,7 +1952,7 @@ public final class ItamasBridgeUserService extends Binder {
                     return "connected";
                 }
             } catch (Exception ignored) { }
-            try { Thread.sleep(600L); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); break; }
+            try { Thread.sleep(650L); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); break; }
         }
         return "connecting";
     }
@@ -1875,41 +1964,553 @@ public final class ItamasBridgeUserService extends Binder {
         return "ok";
     }
 
+    private static final class UssdDialogSnapshot {
+        final String text;
+        final boolean interactive;
+        final int[] editCenter;
+        final int[] okCenter;
+        final int[] cancelCenter;
+        UssdDialogSnapshot(String text, boolean interactive, int[] editCenter, int[] okCenter, int[] cancelCenter) {
+            this.text = text;
+            this.interactive = interactive;
+            this.editCenter = editCenter;
+            this.okCenter = okCenter;
+            this.cancelCenter = cancelCenter;
+        }
+    }
+
+    private static int[] parseBoundsCenter(String bounds) {
+        if (bounds == null) return null;
+        var m = java.util.regex.Pattern.compile("\\[(\\d+),(\\d+)\\]\\[(\\d+),(\\d+)\\]").matcher(bounds);
+        if (!m.find()) return null;
+        int x1 = Integer.parseInt(m.group(1)), y1 = Integer.parseInt(m.group(2));
+        int x2 = Integer.parseInt(m.group(3)), y2 = Integer.parseInt(m.group(4));
+        return new int[]{(x1 + x2) / 2, (y1 + y2) / 2};
+    }
+
+    private static String unescapeXml(String s) {
+        if (s == null) return "";
+        return s.replace("&#10;", "\n").replace("&#13;", "\r")
+                .replace("&amp;", "&").replace("&lt;", "<")
+                .replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'");
+    }
+
+    private static String xmlAttr(String tag, String name) {
+        var m = java.util.regex.Pattern.compile("\\b" + name + "=\"([^\"]*)\"").matcher(tag);
+        return m.find() ? unescapeXml(m.group(1)) : "";
+    }
+
+    private UssdDialogSnapshot inspectUssdDialog() {
+        try {
+            runCommand(new String[]{"uiautomator", "dump", USSD_DUMP_PATH}, 4_000L);
+            java.io.File dumpFile = new java.io.File(USSD_DUMP_PATH);
+            if (!dumpFile.isFile() || dumpFile.length() == 0) return null;
+            String xml = new String(java.nio.file.Files.readAllBytes(dumpFile.toPath()), StandardCharsets.UTF_8);
+            var nodeMatcher = java.util.regex.Pattern.compile("<node\\s+[^>]+>").matcher(xml);
+            boolean hasPhoneOrTelecom = false;
+            String messageText = "";
+            String bestFallbackText = "";
+            int[] editCenter = null;
+            int[] okCenter = null;
+            int[] cancelCenter = null;
+            while (nodeMatcher.find()) {
+                String tag = nodeMatcher.group(0);
+                String pkg = xmlAttr(tag, "package");
+                String cls = xmlAttr(tag, "class");
+                String rid = xmlAttr(tag, "resource-id");
+                String txt = xmlAttr(tag, "text").trim();
+                String bounds = xmlAttr(tag, "bounds");
+                if ("com.android.phone".equals(pkg) || "com.android.server.telecom".equals(pkg)
+                        || "com.android.incallui".equals(pkg) || pkg.contains("telephony")) {
+                    hasPhoneOrTelecom = true;
+                }
+                if (cls.endsWith("EditText")) {
+                    if (hasPhoneOrTelecom || rid.contains("input") || rid.contains("ussd") || pkg.contains("phone")) {
+                        editCenter = parseBoundsCenter(bounds);
+                    }
+                }
+                if ("android:id/button1".equals(rid) || rid.endsWith(":id/button1")) {
+                    okCenter = parseBoundsCenter(bounds);
+                } else if ("android:id/button2".equals(rid) || rid.endsWith(":id/button2")) {
+                    cancelCenter = parseBoundsCenter(bounds);
+                }
+                if ("android:id/message".equals(rid) || rid.endsWith(":id/message") || rid.endsWith(":id/dialog_message")) {
+                    if (!txt.isEmpty()) messageText = txt;
+                } else if (!txt.isEmpty() && cls.endsWith("TextView")
+                        && !rid.endsWith("alertTitle") && !rid.endsWith("title")
+                        && txt.length() > bestFallbackText.length()
+                        && ("com.android.phone".equals(pkg) || "android".equals(pkg) || pkg.contains("telecom"))) {
+                    bestFallbackText = txt;
+                }
+            }
+            String finalMsg = !messageText.isEmpty() ? messageText : (hasPhoneOrTelecom ? bestFallbackText : "");
+            if (finalMsg.isEmpty()) return null;
+            String low = finalMsg.toLowerCase(java.util.Locale.ROOT);
+            if (low.contains("ussd code running") || low.contains("mmi code started")
+                    || finalMsg.contains("در حال اجرا") || finalMsg.contains("در حال بررسی")
+                    || "...".equals(finalMsg.trim())) {
+                return null;
+            }
+            return new UssdDialogSnapshot(finalMsg, editCenter != null, editCenter, okCenter, cancelCenter);
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private void dismissUssdDialog(UssdDialogSnapshot snap) {
+        try {
+            int[] btn = (snap != null && snap.cancelCenter != null) ? snap.cancelCenter
+                    : (snap != null && snap.okCenter != null ? snap.okCenter : null);
+            if (btn != null) {
+                runCommand(new String[]{"input", "tap", Integer.toString(btn[0]), Integer.toString(btn[1])}, 2_000L);
+            } else {
+                runCommand(new String[]{"input", "keyevent", "KEYCODE_BACK"}, 2_000L);
+            }
+        } catch (Exception ignored) { }
+    }
+
+    private android.telecom.PhoneAccountHandle phoneAccountForSubscription(int subscription) {
+        try {
+            Context ctx = shellContext();
+            android.telecom.TelecomManager telecom = ctx.getSystemService(android.telecom.TelecomManager.class);
+            android.telephony.SubscriptionManager sm = ctx.getSystemService(android.telephony.SubscriptionManager.class);
+            if (telecom == null) return null;
+            java.util.List<android.telecom.PhoneAccountHandle> accounts = telecom.getCallCapablePhoneAccounts();
+            if (accounts == null || accounts.isEmpty()) return null;
+            if (subscription < 0) return accounts.get(0);
+            String targetSub = Integer.toString(subscription);
+            int targetSlot = -1;
+            String targetIcc = "";
+            if (sm != null) {
+                try {
+                    android.telephony.SubscriptionInfo info = sm.getActiveSubscriptionInfo(subscription);
+                    if (info != null) {
+                        targetSlot = info.getSimSlotIndex();
+                        targetIcc = info.getIccId() == null ? "" : info.getIccId();
+                    }
+                } catch (Exception ignored) { }
+            }
+            for (android.telecom.PhoneAccountHandle h : accounts) {
+                String id = h.getId() == null ? "" : h.getId();
+                if (id.equals(targetSub) || (!targetIcc.isEmpty() && id.contains(targetIcc))) return h;
+            }
+            if (targetSlot >= 0 && targetSlot < accounts.size()) return accounts.get(targetSlot);
+            return accounts.get(0);
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private String executeNativeMmiOrUssd(int subscription, String code, boolean forceDismiss) throws Exception {
+        boolean wokeScreen = false;
+        try {
+            android.os.PowerManager pm = shellContext().getSystemService(android.os.PowerManager.class);
+            if (pm != null && !pm.isInteractive()) {
+                runCommand(new String[]{"input", "keyevent", "KEYCODE_WAKEUP"}, 2_000L);
+                wokeScreen = true;
+                Thread.sleep(200L);
+            }
+        } catch (Exception ignored) { }
+
+        boolean placed = false;
+        try {
+            Context ctx = shellContext();
+            android.telecom.TelecomManager telecom = ctx.getSystemService(android.telecom.TelecomManager.class);
+            if (telecom != null) {
+                android.os.Bundle extras = new android.os.Bundle();
+                android.telecom.PhoneAccountHandle handle = phoneAccountForSubscription(subscription);
+                if (handle != null) {
+                    extras.putParcelable(android.telecom.TelecomManager.EXTRA_PHONE_ACCOUNT_HANDLE, handle);
+                }
+                Uri uri = Uri.fromParts("tel", code, null);
+                long ident = Binder.clearCallingIdentity();
+                try {
+                    telecom.placeCall(uri, extras);
+                    placed = true;
+                } finally {
+                    Binder.restoreCallingIdentity(ident);
+                }
+            }
+        } catch (Exception ignored) { }
+
+        if (!placed) {
+            String encoded = Uri.encode(code);
+            runCommand(new String[]{"am", "start", "-a", "android.intent.action.CALL", "-d", "tel:" + encoded}, 4_000L);
+        }
+
+        long deadline = android.os.SystemClock.elapsedRealtime() + 14_000L;
+        UssdDialogSnapshot captured = null;
+        try { Thread.sleep(1_300L); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
+        while (android.os.SystemClock.elapsedRealtime() < deadline) {
+            captured = inspectUssdDialog();
+            if (captured != null) break;
+            try { Thread.sleep(650L); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); break; }
+        }
+        if (captured == null) {
+            if (wokeScreen) { try { sleepScreen(); } catch (Exception ignored) { } }
+            throw new IOException("No USSD response received from carrier");
+        }
+        boolean stayOpen = captured.interactive && !forceDismiss;
+        if (!stayOpen) {
+            dismissUssdDialog(captured);
+            if (wokeScreen) {
+                try { Thread.sleep(250L); sleepScreen(); } catch (Exception ignored) { }
+            }
+        }
+        return new JSONObject()
+                .put("text", captured.text)
+                .put("interactive", stayOpen)
+                .toString();
+    }
+
     private String sendUssd(int subscription, String rawCode) throws Exception {
         verifyIdentity();
         String code = rawCode == null ? "" : rawCode.trim();
         if (code.isEmpty()) throw new IllegalArgumentException("Empty USSD code");
-        android.telephony.TelephonyManager tm = shellTelephony(subscription);
-        if (tm == null) throw new IOException("Shell TelephonyManager unavailable");
-        final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
-        final java.util.concurrent.atomic.AtomicReference<String> replyRef = new java.util.concurrent.atomic.AtomicReference<>("");
-        final java.util.concurrent.atomic.AtomicReference<String> errRef = new java.util.concurrent.atomic.AtomicReference<>(null);
-        android.os.HandlerThread ht = new android.os.HandlerThread("itamas-ussd-shell");
-        ht.start();
+
+        boolean isMmiConfig = code.startsWith("*#") || code.startsWith("**") || code.startsWith("##");
+        if (!isMmiConfig) {
+            try {
+                android.telephony.TelephonyManager tm = shellTelephony(subscription);
+                if (tm != null) {
+                    final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+                    final java.util.concurrent.atomic.AtomicReference<String> replyRef = new java.util.concurrent.atomic.AtomicReference<>("");
+                    final java.util.concurrent.atomic.AtomicReference<Integer> errCodeRef = new java.util.concurrent.atomic.AtomicReference<>(null);
+                    android.os.HandlerThread ht = new android.os.HandlerThread("itamas-ussd-shell");
+                    ht.start();
+                    try {
+                        android.os.Handler handler = new android.os.Handler(ht.getLooper());
+                        long ident = Binder.clearCallingIdentity();
+                        try {
+                            tm.sendUssdRequest(code, new android.telephony.TelephonyManager.UssdResponseCallback() {
+                                @Override public void onReceiveUssdResponse(android.telephony.TelephonyManager telephonyManager, String request, CharSequence response) {
+                                    replyRef.set(response == null ? "" : response.toString());
+                                    latch.countDown();
+                                }
+                                @Override public void onReceiveUssdResponseFailed(android.telephony.TelephonyManager telephonyManager, String request, int failureCode) {
+                                    errCodeRef.set(failureCode);
+                                    latch.countDown();
+                                }
+                            }, handler);
+                        } finally {
+                            Binder.restoreCallingIdentity(ident);
+                        }
+                        if (latch.await(7, TimeUnit.SECONDS) && errCodeRef.get() == null) {
+                            String fastReply = replyRef.get();
+                            if (fastReply != null && !fastReply.trim().isEmpty()) {
+                                return new JSONObject().put("text", fastReply).put("interactive", false).toString();
+                            }
+                        }
+                    } finally {
+                        ht.quitSafely();
+                    }
+                }
+            } catch (Exception ignored) { }
+        }
+
+        return executeNativeMmiOrUssd(subscription, code, false);
+    }
+
+    private String ussdReply(String rawInput) throws Exception {
+        verifyIdentity();
+        String input = rawInput == null ? "" : rawInput.trim();
+        if (input.isEmpty()) throw new IllegalArgumentException("Empty USSD reply");
+        UssdDialogSnapshot before = inspectUssdDialog();
+        if (before == null) throw new IOException("USSD session is no longer open on Android");
+        String prevText = before.text;
+        if (before.editCenter != null) {
+            runCommand(new String[]{"input", "tap", Integer.toString(before.editCenter[0]), Integer.toString(before.editCenter[1])}, 2_000L);
+            Thread.sleep(150L);
+        }
+        runCommand(new String[]{"input", "text", input}, 3_000L);
+        Thread.sleep(150L);
+        if (before.okCenter != null) {
+            runCommand(new String[]{"input", "tap", Integer.toString(before.okCenter[0]), Integer.toString(before.okCenter[1])}, 2_000L);
+        } else {
+            runCommand(new String[]{"input", "keyevent", "KEYCODE_ENTER"}, 2_000L);
+        }
+
+        long deadline = android.os.SystemClock.elapsedRealtime() + 12_000L;
+        try { Thread.sleep(1_100L); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
+        UssdDialogSnapshot next = null;
+        while (android.os.SystemClock.elapsedRealtime() < deadline) {
+            UssdDialogSnapshot cur = inspectUssdDialog();
+            if (cur != null && !cur.text.equals(prevText)) {
+                next = cur;
+                break;
+            }
+            try { Thread.sleep(600L); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); break; }
+        }
+        if (next == null) {
+            UssdDialogSnapshot cur = inspectUssdDialog();
+            if (cur == null) {
+                return new JSONObject().put("text", "USSD session completed").put("interactive", false).toString();
+            }
+            next = cur;
+        }
+        if (!next.interactive) {
+            dismissUssdDialog(next);
+        }
+        return new JSONObject().put("text", next.text).put("interactive", next.interactive).toString();
+    }
+
+    private String ussdCancel() throws Exception {
+        verifyIdentity();
+        UssdDialogSnapshot snap = inspectUssdDialog();
+        dismissUssdDialog(snap);
+        return "ok";
+    }
+
+    private JSONObject readCfCache() {
         try {
-            android.os.Handler handler = new android.os.Handler(ht.getLooper());
+            java.io.File f = new java.io.File(SAVED_CF_CACHE_PATH);
+            if (f.isFile() && f.canRead() && f.length() > 1 && f.length() < 32_768) {
+                return new JSONObject(new String(java.nio.file.Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8));
+            }
+        } catch (Exception ignored) { }
+        return new JSONObject();
+    }
+
+    private void saveCfCache(JSONObject cache) {
+        try {
+            java.nio.file.Files.write(
+                    java.nio.file.Paths.get(SAVED_CF_CACHE_PATH),
+                    cache.toString().getBytes(StandardCharsets.UTF_8));
+        } catch (Exception ignored) { }
+    }
+
+    private static int cfReasonCode(String reason) {
+        return switch (reason == null ? "" : reason.toLowerCase(java.util.Locale.ROOT)) {
+            case "always" -> 0;
+            case "busy" -> 1;
+            case "unanswered" -> 2;
+            case "unreachable" -> 3;
+            default -> -1;
+        };
+    }
+
+    private static String cfMmiPrefix(String reason) {
+        return switch (reason == null ? "" : reason.toLowerCase(java.util.Locale.ROOT)) {
+            case "always" -> "21";
+            case "busy" -> "67";
+            case "unanswered" -> "61";
+            case "unreachable" -> "62";
+            default -> "";
+        };
+    }
+
+    private JSONObject querySingleCfViaApi(android.telephony.TelephonyManager tm, int reasonCode) {
+        if (tm == null || Build.VERSION.SDK_INT < 33 || reasonCode < 0) return null;
+        try {
+            Class<?> cbClass = Class.forName("android.telephony.TelephonyManager$CallForwardingInfoCallback");
+            final CountDownLatch latch = new CountDownLatch(1);
+            final java.util.concurrent.atomic.AtomicReference<Object> infoRef = new java.util.concurrent.atomic.AtomicReference<>(null);
+            Object proxy = java.lang.reflect.Proxy.newProxyInstance(
+                    cbClass.getClassLoader(), new Class<?>[]{cbClass},
+                    (p, method, args) -> {
+                        if ("onCallForwardingInfoAvailable".equals(method.getName()) && args != null && args.length > 0) {
+                            infoRef.set(args[0]);
+                        }
+                        latch.countDown();
+                        return null;
+                    });
+            java.lang.reflect.Method getMethod = tm.getClass().getMethod(
+                    "getCallForwarding", int.class, java.util.concurrent.Executor.class, cbClass);
             long ident = Binder.clearCallingIdentity();
             try {
-                tm.sendUssdRequest(code, new android.telephony.TelephonyManager.UssdResponseCallback() {
-                    @Override public void onReceiveUssdResponse(android.telephony.TelephonyManager telephonyManager, String request, CharSequence response) {
-                        replyRef.set(response == null ? "" : response.toString());
-                        latch.countDown();
-                    }
-                    @Override public void onReceiveUssdResponseFailed(android.telephony.TelephonyManager telephonyManager, String request, int failureCode) {
-                        errRef.set("USSD failed (code " + failureCode + ")");
-                        latch.countDown();
-                    }
-                }, handler);
+                getMethod.invoke(tm, reasonCode, (java.util.concurrent.Executor) Runnable::run, proxy);
             } finally {
                 Binder.restoreCallingIdentity(ident);
             }
-            boolean done = latch.await(20, TimeUnit.SECONDS);
-            if (!done) throw new IOException("USSD request timed out");
-            if (errRef.get() != null) throw new IOException(errRef.get());
-            return replyRef.get();
-        } finally {
-            ht.quitSafely();
+            if (!latch.await(6, TimeUnit.SECONDS)) return null;
+            Object info = infoRef.get();
+            if (info == null) return null;
+            boolean enabled = Boolean.TRUE.equals(info.getClass().getMethod("isEnabled").invoke(info));
+            Object numObj = info.getClass().getMethod("getNumber").invoke(info);
+            Object timeoutObj = info.getClass().getMethod("getTimeoutSeconds").invoke(info);
+            return new JSONObject()
+                    .put("enabled", enabled)
+                    .put("number", numObj == null ? "" : numObj.toString())
+                    .put("timer_sec", timeoutObj instanceof Integer ? (Integer) timeoutObj : 20);
+        } catch (Throwable ignored) {
+            return null;
         }
+    }
+
+    private boolean setSingleCfViaApi(android.telephony.TelephonyManager tm, int reasonCode, boolean enabled, String number, int timerSec) {
+        if (tm == null || Build.VERSION.SDK_INT < 33 || reasonCode < 0) return false;
+        try {
+            Class<?> infoCls = Class.forName("android.telephony.CallForwardingInfo");
+            Object cfInfo = infoCls.getConstructor(boolean.class, int.class, String.class, int.class)
+                    .newInstance(enabled, reasonCode, enabled ? number : "", Math.max(0, timerSec));
+            final CountDownLatch latch = new CountDownLatch(1);
+            final java.util.concurrent.atomic.AtomicReference<Integer> resRef = new java.util.concurrent.atomic.AtomicReference<>(-1);
+            java.util.function.Consumer<Integer> cb = code -> {
+                resRef.set(code);
+                latch.countDown();
+            };
+            java.lang.reflect.Method setMethod = tm.getClass().getMethod(
+                    "setCallForwarding", infoCls, java.util.concurrent.Executor.class, java.util.function.Consumer.class);
+            long ident = Binder.clearCallingIdentity();
+            try {
+                setMethod.invoke(tm, cfInfo, (java.util.concurrent.Executor) Runnable::run, cb);
+            } finally {
+                Binder.restoreCallingIdentity(ident);
+            }
+            return latch.await(8, TimeUnit.SECONDS) && Integer.valueOf(0).equals(resRef.get());
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static JSONObject parseCfFromMmiText(String text, String reason) throws Exception {
+        String raw = text == null ? "" : text;
+        String low = raw.toLowerCase(java.util.Locale.ROOT);
+        boolean disabled = low.contains("not forwarded") || low.contains("disabled") || low.contains("erasure")
+                || low.contains("inactive") || raw.contains("غیرفعال") || raw.contains("لغو") || raw.contains("انتقال نیافته");
+        var phoneMatcher = java.util.regex.Pattern.compile("(\\+?\\d[\\d\\s-]{5,18}\\d)").matcher(raw);
+        String foundNum = "";
+        while (phoneMatcher.find()) {
+            String candidate = phoneMatcher.group(1).replaceAll("[\\s-]+", "");
+            if (candidate.length() >= 7) { foundNum = candidate; break; }
+        }
+        boolean enabled = !disabled && (!foundNum.isEmpty() || low.contains("forwarded") || raw.contains("فعال"));
+        return new JSONObject()
+                .put("reason", reason)
+                .put("enabled", enabled)
+                .put("number", enabled ? foundNum : "")
+                .put("timer_sec", 20);
+    }
+
+    private String getCallForwarding(int subscription, boolean queryMmi, String specificReason) throws Exception {
+        verifyIdentity();
+        String[] reasons = {"always", "busy", "unanswered", "unreachable"};
+        JSONObject cache = readCfCache();
+        String subKey = "sub_" + subscription;
+        JSONObject subCache = cache.optJSONObject(subKey);
+        if (subCache == null) subCache = new JSONObject();
+
+        android.telephony.TelephonyManager tm = null;
+        try { tm = shellTelephony(subscription); } catch (Exception ignored) { }
+
+        String lastMessage = "";
+        JSONArray rules = new JSONArray();
+        for (String r : reasons) {
+            boolean shouldRunMmiForThis = queryMmi && (specificReason == null || specificReason.isEmpty() || specificReason.equals(r));
+            JSONObject live = querySingleCfViaApi(tm, cfReasonCode(r));
+            if (live != null) {
+                live.put("reason", r);
+                subCache.put(r, live);
+                rules.put(live);
+                continue;
+            }
+            if (shouldRunMmiForThis) {
+                String prefix = cfMmiPrefix(r);
+                if (!prefix.isEmpty()) {
+                    try {
+                        String rawResp = executeNativeMmiOrUssd(subscription, "*#" + prefix + "#", true);
+                        String text = new JSONObject(rawResp).optString("text", rawResp);
+                        lastMessage = text;
+                        JSONObject parsed = parseCfFromMmiText(text, r);
+                        subCache.put(r, parsed);
+                        rules.put(parsed);
+                        continue;
+                    } catch (Exception err) {
+                        lastMessage = err.getMessage() == null ? "" : err.getMessage();
+                    }
+                }
+            }
+            JSONObject cached = subCache.optJSONObject(r);
+            if (cached == null) {
+                cached = new JSONObject().put("reason", r).put("enabled", false).put("number", "").put("timer_sec", 20);
+            } else {
+                cached.put("reason", r);
+            }
+            rules.put(cached);
+        }
+        cache.put(subKey, subCache);
+        saveCfCache(cache);
+        return new JSONObject()
+                .put("subscription", subscription)
+                .put("rules", rules)
+                .put("message", lastMessage)
+                .toString();
+    }
+
+    private String setCallForwarding(String json) throws Exception {
+        verifyIdentity();
+        JSONObject req = new JSONObject(json);
+        int subscription = req.optInt("subscription", -1);
+        String reason = req.optString("reason", "always").trim().toLowerCase(java.util.Locale.ROOT);
+        boolean enabled = req.optBoolean("enabled", false);
+        String number = req.optString("number", "").trim().replaceAll("[\\s-]+", "");
+        int timerSec = req.optInt("timer_sec", 20);
+        if (enabled && !"all".equals(reason) && number.isEmpty()) {
+            throw new IllegalArgumentException("Forwarding phone number cannot be empty");
+        }
+
+        JSONObject cache = readCfCache();
+        String subKey = "sub_" + subscription;
+        JSONObject subCache = cache.optJSONObject(subKey);
+        if (subCache == null) subCache = new JSONObject();
+
+        String carrierMsg = "";
+        boolean appliedViaApi = false;
+        if (!"all".equals(reason)) {
+            android.telephony.TelephonyManager tm = null;
+            try { tm = shellTelephony(subscription); } catch (Exception ignored) { }
+            appliedViaApi = setSingleCfViaApi(tm, cfReasonCode(reason), enabled, number, timerSec);
+            if (appliedViaApi) {
+                carrierMsg = enabled ? ("Call forwarding enabled to " + number) : "Call forwarding disabled";
+            }
+        }
+
+        if (!appliedViaApi) {
+            String mmiCode;
+            if ("all".equals(reason)) {
+                mmiCode = "##002#";
+            } else {
+                String prefix = cfMmiPrefix(reason);
+                if (prefix.isEmpty()) throw new IllegalArgumentException("Unknown call forwarding reason: " + reason);
+                if (enabled) {
+                    if ("unanswered".equals(reason) && timerSec >= 5 && timerSec <= 30) {
+                        mmiCode = "**" + prefix + "*" + number + "*11*" + timerSec + "#";
+                    } else {
+                        mmiCode = "**" + prefix + "*" + number + "#";
+                    }
+                } else {
+                    mmiCode = "##" + prefix + "#";
+                }
+            }
+            String rawResp = executeNativeMmiOrUssd(subscription, mmiCode, true);
+            carrierMsg = new JSONObject(rawResp).optString("text", rawResp);
+        }
+
+        if ("all".equals(reason)) {
+            for (String r : new String[]{"always", "busy", "unanswered", "unreachable"}) {
+                subCache.put(r, new JSONObject().put("reason", r).put("enabled", false).put("number", "").put("timer_sec", 20));
+            }
+        } else {
+            subCache.put(reason, new JSONObject()
+                    .put("reason", reason)
+                    .put("enabled", enabled)
+                    .put("number", enabled ? number : "")
+                    .put("timer_sec", timerSec));
+        }
+        cache.put(subKey, subCache);
+        saveCfCache(cache);
+
+        JSONArray rules = new JSONArray();
+        for (String r : new String[]{"always", "busy", "unanswered", "unreachable"}) {
+            JSONObject item = subCache.optJSONObject(r);
+            if (item == null) item = new JSONObject().put("reason", r).put("enabled", false).put("number", "").put("timer_sec", 20);
+            rules.put(item);
+        }
+        return new JSONObject()
+                .put("subscription", subscription)
+                .put("rules", rules)
+                .put("message", carrierMsg)
+                .toString();
     }
 
     private String hotspotStatus() throws Exception {

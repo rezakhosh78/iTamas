@@ -5,6 +5,7 @@ import WidgetKit
 
 @main
 struct iTamasLiveActivityBundle: WidgetBundle {
+    @WidgetBundleBuilder
     var body: some Widget {
         iTamasLiveActivityWidget()
         iTamasDeviceWidget()

@@ -4191,6 +4191,7 @@ public final class MainActivity extends Activity {
                 startActivity(new Intent(Intent.ACTION_DIAL, address));
                 return;
             }
+            CallRepository.markLocalDialPending();
             getSystemService(TelecomManager.class).placeCall(address,
                     DefaultCallAccount.dialExtras(this));
         } catch (RuntimeException error) {

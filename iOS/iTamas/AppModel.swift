@@ -346,6 +346,7 @@ final class AppModel: ObservableObject {
     private var historyTransferTask: Task<Void, Never>?
     @Published var numberInput = ""
     @Published var ussdResponseMessage: String?
+    @Published var ussdInteractive = false
     @Published var ussdBusy = false
     @Published var isOnline = false
     @Published private(set) var isReconnecting = false
@@ -3501,12 +3502,66 @@ final class AppModel: ObservableObject {
         ussdBusy = true
         defer { ussdBusy = false }
         do {
-            let reply = try await androidNetworkCommand("ussd", slot: slot, value: code)
-            ussdResponseMessage = reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                ? dashboardText("USSD request sent", "درخواست USSD ارسال شد")
-                : reply
+            let raw = try await androidNetworkCommand("ussd", slot: slot, value: code)
+            applyUSSDRawResponse(raw)
         } catch {
+            ussdInteractive = false
             ussdResponseMessage = error.localizedDescription
+        }
+    }
+
+    private func applyUSSDRawResponse(_ raw: String) {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let data = trimmed.data(using: .utf8),
+           let parsed = try? JSONDecoder().decode(AndroidUSSDResult.self, from: data) {
+            ussdInteractive = parsed.interactive
+            ussdResponseMessage = parsed.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? dashboardText("USSD request sent", "درخواست USSD ارسال شد")
+                : parsed.text
+        } else {
+            ussdInteractive = false
+            ussdResponseMessage = trimmed.isEmpty
+                ? dashboardText("USSD request sent", "درخواست USSD ارسال شد")
+                : trimmed
+        }
+    }
+
+    func replyToUSSD(_ rawInput: String) async {
+        let input = Self.normalizeUSSDCode(rawInput)
+        guard !input.isEmpty, !ussdBusy else { return }
+        guard let agent = currentAndroidAgent else { return }
+        ussdBusy = true
+        defer { ussdBusy = false }
+        do {
+            let reply: String
+            if let central = vobleHub.session(for: agent.id),
+               central.state == .ready, central.authenticatedIdentity == agent.id {
+                reply = try await central.androidNetworkCommand("ussd_reply", fields: ["value": input])
+            } else if remoteRelay.isReadyForCommands {
+                let r = try await remoteRelay.sendCommand("ussd_reply", body: ["value": input], timeout: 35)
+                guard r.ok else { throw RemoteRelayError.serverError(r.detail) }
+                reply = r.detail
+            } else {
+                throw NSError(domain: "AndroidNetwork", code: 1,
+                              userInfo: [NSLocalizedDescriptionKey: L10n.t("Connect via Bluetooth")])
+            }
+            applyUSSDRawResponse(reply)
+        } catch {
+            ussdInteractive = false
+            ussdResponseMessage = error.localizedDescription
+        }
+    }
+
+    func cancelUSSDSession() async {
+        let wasInteractive = ussdInteractive
+        ussdInteractive = false
+        ussdResponseMessage = nil
+        guard wasInteractive, let agent = currentAndroidAgent else { return }
+        if let central = vobleHub.session(for: agent.id),
+           central.state == .ready, central.authenticatedIdentity == agent.id {
+            _ = try? await central.androidNetworkCommand("ussd_cancel", fields: [:])
+        } else if remoteRelay.isReadyForCommands {
+            _ = try? await remoteRelay.sendCommand("ussd_cancel", body: [:], timeout: 10)
         }
     }
 
@@ -6476,11 +6531,12 @@ extension AppModel {
                       userInfo: [NSLocalizedDescriptionKey: L10n.t("Connect via Bluetooth")])
     }
 
-    func connectAndroidWifi(ssid: String, password: String, security: String, networkID: Int, agentID: String) async throws -> String {
+    func connectAndroidWifi(ssid: String, password: String, security: String, secured: Bool, networkID: Int, agentID: String) async throws -> String {
         let cfgObj: [String: Any] = [
             "ssid": ssid,
             "password": password,
             "security": security,
+            "secured": secured,
             "network_id": networkID
         ]
         let cfgData = try JSONSerialization.data(withJSONObject: cfgObj)
@@ -6493,7 +6549,7 @@ extension AppModel {
             return reply
         }
         if remoteRelay.isReadyForCommands {
-            let reply = try await remoteRelay.sendCommand("wifi_connect", body: ["config": cfgStr], timeout: 25)
+            let reply = try await remoteRelay.sendCommand("wifi_connect", body: ["config": cfgStr], timeout: 32)
             guard reply.ok else { throw RemoteRelayError.serverError(reply.detail) }
             await remoteRelay.refreshDeviceInformation()
             objectWillChange.send()
@@ -6517,6 +6573,48 @@ extension AppModel {
             await remoteRelay.refreshDeviceInformation()
             objectWillChange.send()
             return
+        }
+        throw NSError(domain: "AndroidNetwork", code: 1,
+                      userInfo: [NSLocalizedDescriptionKey: L10n.t("Connect via Bluetooth")])
+    }
+
+    func fetchCallForwarding(slot: AndroidSIMSlot, queryMMI: Bool = false, reason: String = "", agentID: String) async throws -> AndroidCallForwardingSnapshot {
+        let sub = slot.subID ?? -1
+        let fields: [String: Any] = ["subscription": sub, "query_mmi": queryMMI, "reason": reason]
+        if let central = vobleHub.session(for: agentID),
+           central.state == .ready, central.authenticatedIdentity == agentID {
+            let raw = try await central.androidNetworkCommand("cf_get", fields: fields)
+            return try JSONDecoder().decode(AndroidCallForwardingSnapshot.self, from: Data(raw.utf8))
+        }
+        if remoteRelay.isReadyForCommands {
+            let reply = try await remoteRelay.sendCommand("cf_get", body: fields, timeout: 35)
+            guard reply.ok else { throw RemoteRelayError.serverError(reply.detail) }
+            return try JSONDecoder().decode(AndroidCallForwardingSnapshot.self, from: Data(reply.detail.utf8))
+        }
+        throw NSError(domain: "AndroidNetwork", code: 1,
+                      userInfo: [NSLocalizedDescriptionKey: L10n.t("Connect via Bluetooth")])
+    }
+
+    func setCallForwarding(slot: AndroidSIMSlot, reason: String, enabled: Bool, number: String, timerSec: Int = 20, agentID: String) async throws -> AndroidCallForwardingSnapshot {
+        let sub = slot.subID ?? -1
+        let cfgObj: [String: Any] = [
+            "subscription": sub,
+            "reason": reason,
+            "enabled": enabled,
+            "number": number,
+            "timer_sec": timerSec
+        ]
+        let cfgData = try JSONSerialization.data(withJSONObject: cfgObj)
+        let cfgStr = String(data: cfgData, encoding: .utf8) ?? "{}"
+        if let central = vobleHub.session(for: agentID),
+           central.state == .ready, central.authenticatedIdentity == agentID {
+            let raw = try await central.androidNetworkCommand("cf_set", fields: ["config": cfgStr])
+            return try JSONDecoder().decode(AndroidCallForwardingSnapshot.self, from: Data(raw.utf8))
+        }
+        if remoteRelay.isReadyForCommands {
+            let reply = try await remoteRelay.sendCommand("cf_set", body: ["config": cfgStr], timeout: 35)
+            guard reply.ok else { throw RemoteRelayError.serverError(reply.detail) }
+            return try JSONDecoder().decode(AndroidCallForwardingSnapshot.self, from: Data(reply.detail.utf8))
         }
         throw NSError(domain: "AndroidNetwork", code: 1,
                       userInfo: [NSLocalizedDescriptionKey: L10n.t("Connect via Bluetooth")])

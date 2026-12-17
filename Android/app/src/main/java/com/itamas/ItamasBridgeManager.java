@@ -804,6 +804,26 @@ public final class ItamasBridgeManager {
         return manager.awaitDirectControlBridge().sendUssd(subscription, code);
     }
 
+    public static String ussdReply(Context context, String input) throws Exception {
+        ItamasBridgeManager manager = requireManager(context);
+        return manager.awaitDirectControlBridge().ussdReply(input);
+    }
+
+    public static void ussdCancel(Context context) throws Exception {
+        ItamasBridgeManager manager = requireManager(context);
+        manager.awaitDirectControlBridge().ussdCancel();
+    }
+
+    public static String getCallForwarding(Context context, int subscription, boolean queryMmi, String reason) throws Exception {
+        ItamasBridgeManager manager = requireManager(context);
+        return manager.awaitDirectControlBridge().getCallForwarding(subscription, queryMmi, reason);
+    }
+
+    public static String setCallForwarding(Context context, String configJson) throws Exception {
+        ItamasBridgeManager manager = requireManager(context);
+        return manager.awaitDirectControlBridge().setCallForwarding(configJson);
+    }
+
     public static String setHotspot(boolean enabled) throws Exception {
         return setHotspot(null, enabled);
     }

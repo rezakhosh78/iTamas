@@ -47,6 +47,10 @@ public final class CallNotificationActionReceiver extends BroadcastReceiver {
         if (!"answer".equals(action) && !"reject".equals(action) && !"end".equals(action)) return;
         String callId = intent.getStringExtra(EXTRA_CALL_ID);
         if (callId == null || callId.isEmpty() || CallRepository.state(callId) == -1) return;
+        if ("answer".equals(action)) {
+            CallRepository.markLocalAndroidOwned(callId);
+            iTamasInCallService.refreshAudioPolicy();
+        }
         PendingResult pending = goAsync();
         Context application = context.getApplicationContext();
         new Thread(() -> {

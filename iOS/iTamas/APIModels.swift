@@ -313,6 +313,45 @@ struct AndroidWiFiScanResult: Codable, Equatable, Sendable {
     }
 }
 
+struct AndroidUSSDResult: Codable, Equatable, Sendable {
+    let text: String
+    let interactive: Bool
+}
+
+struct AndroidCallForwardingRule: Codable, Equatable, Identifiable, Sendable {
+    var id: String { reason }
+    let reason: String
+    var enabled: Bool
+    var number: String
+    var timerSec: Int
+
+    enum CodingKeys: String, CodingKey {
+        case reason, enabled, number
+        case timerSec = "timer_sec"
+    }
+
+    init(reason: String, enabled: Bool = false, number: String = "", timerSec: Int = 20) {
+        self.reason = reason
+        self.enabled = enabled
+        self.number = number
+        self.timerSec = timerSec
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        reason = (try? c.decode(String.self, forKey: .reason)) ?? "always"
+        enabled = (try? c.decode(Bool.self, forKey: .enabled)) ?? false
+        number = (try? c.decode(String.self, forKey: .number)) ?? ""
+        timerSec = (try? c.decode(Int.self, forKey: .timerSec)) ?? 20
+    }
+}
+
+struct AndroidCallForwardingSnapshot: Codable, Equatable, Sendable {
+    let subscription: Int
+    let rules: [AndroidCallForwardingRule]
+    let message: String
+}
+
 struct AndroidAgentMetadata: Codable, Equatable, Sendable {
     var airplaneMode: Bool? = nil
     var hotspotEnabled: Bool? = nil

@@ -67,7 +67,7 @@ struct iTamasAirplaneModeControl: ControlWidget {
     static let kind: String = iTamasAirplaneControlState.kind
 
     private static var controlTitle: String {
-        PresentationLocalizer.selectedLanguage == "fa" ? "حالت پرواز اندروید" : "Android Airplane Mode"
+        PresentationLocalizer.selectedLanguage == "fa" ? "حالت پرواز" : "Airplane Mode"
     }
 
     private static func statusLabel(_ isEnabled: Bool) -> String {
@@ -86,7 +86,7 @@ struct iTamasAirplaneModeControl: ControlWidget {
             }
             .tint(.orange)
         }
-        .displayName("iTamas Airplane Mode")
+        .displayName("Airplane Mode")
         .description("Toggle Android phone Airplane Mode from Control Center.")
     }
 }
@@ -147,7 +147,7 @@ struct iTamasMobileDataControl: ControlWidget {
     static let kind: String = iTamasMobileDataControlState.kind
 
     private static var controlTitle: String {
-        PresentationLocalizer.selectedLanguage == "fa" ? "اینترنت همراه اندروید" : "Android Mobile Data"
+        PresentationLocalizer.selectedLanguage == "fa" ? "اینترنت همراه" : "Mobile Data"
     }
 
     private static func statusLabel(for value: iTamasMobileDataControlValue, isOn: Bool) -> String {
@@ -178,7 +178,7 @@ struct iTamasMobileDataControl: ControlWidget {
             }
             .tint(.green)
         }
-        .displayName("iTamas Mobile Data")
+        .displayName("Mobile Data")
         .description("Turn Android Mobile Data on/off and select the active Data SIM.")
     }
 }
@@ -220,7 +220,7 @@ struct iTamasDataSIMControl: ControlWidget {
                 Label(Self.labelText(for: value), systemImage: "simcard.2")
             }
         }
-        .displayName("iTamas Data SIM Switch")
+        .displayName("Data SIM Switch")
         .description("Switch Android Mobile Data between SIM 1 and SIM 2.")
     }
 }
@@ -240,7 +240,7 @@ struct iTamasHotspotControl: ControlWidget {
     static let kind: String = iTamasHotspotControlState.kind
 
     private static var controlTitle: String {
-        PresentationLocalizer.selectedLanguage == "fa" ? "هات‌اسپات اندروید" : "Android Hotspot"
+        PresentationLocalizer.selectedLanguage == "fa" ? "هات‌اسپات" : "Hotspot"
     }
 
     private static func statusLabel(_ isEnabled: Bool) -> String {
@@ -259,7 +259,7 @@ struct iTamasHotspotControl: ControlWidget {
             }
             .tint(.green)
         }
-        .displayName("iTamas Hotspot")
+        .displayName("Hotspot")
         .description("Toggle Android phone Hotspot from Control Center.")
     }
 }

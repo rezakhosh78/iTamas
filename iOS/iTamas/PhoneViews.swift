@@ -408,6 +408,7 @@ struct DialPadView: View {
     @State private var deleteRepeatTask: Task<Void, Never>?
     @State private var zeroWasLongPressed = false
     @State private var pairedAgentListPresentation: PairedAgentListPresentation?
+    @State private var ussdReplyInput = ""
 
     private let rows = [
         [("1", ""), ("2", "ABC"), ("3", "DEF")],
@@ -581,22 +582,68 @@ struct DialPadView: View {
                 )
             }
             .onDisappear(perform: stopRepeatingDelete)
-            .alert(
-                dashboardText("USSD Response", "پاسخ USSD"),
-                isPresented: Binding(
-                    get: { model.ussdResponseMessage != nil },
-                    set: { if !$0 { model.ussdResponseMessage = nil } }
-                )
-            ) {
-                Button(dashboardText("Copy", "کپی")) {
-                    if let msg = model.ussdResponseMessage, !msg.isEmpty {
-                        UIPasteboard.general.string = msg
+            .sheet(isPresented: Binding(
+                get: { model.ussdResponseMessage != nil },
+                set: { shown in
+                    if !shown {
+                        ussdReplyInput = ""
+                        Task { await model.cancelUSSDSession() }
                     }
-                    model.ussdResponseMessage = nil
                 }
-                Button(L10n.t("OK"), role: .cancel) { model.ussdResponseMessage = nil }
-            } message: {
-                Text(model.ussdResponseMessage ?? "")
+            )) {
+                NavigationStack {
+                    VStack(spacing: 16) {
+                        ScrollView {
+                            Text(model.ussdResponseMessage ?? "")
+                                .font(.body)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .textSelection(.enabled)
+                                .padding()
+                        }
+                        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+
+                        if model.ussdInteractive {
+                            HStack(spacing: 10) {
+                                TextField(dashboardText("Reply (e.g. 1, 2, 0)", "پاسخ (مثلاً ۱، ۲، ۰)"), text: $ussdReplyInput)
+                                    .keyboardType(.phonePad)
+                                    .textFieldStyle(.roundedBorder)
+                                Button {
+                                    let replyText = ussdReplyInput
+                                    ussdReplyInput = ""
+                                    Task { await model.replyToUSSD(replyText) }
+                                } label: {
+                                    if model.ussdBusy {
+                                        ProgressView()
+                                    } else {
+                                        Text(dashboardText("Send", "ارسال"))
+                                            .fontWeight(.semibold)
+                                    }
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .disabled(model.ussdBusy || ussdReplyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            }
+                        }
+                    }
+                    .padding()
+                    .navigationTitle(dashboardText("USSD", "پاسخ USSD"))
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .topBarLeading) {
+                            Button(dashboardText("Copy", "کپی")) {
+                                if let msg = model.ussdResponseMessage, !msg.isEmpty {
+                                    UIPasteboard.general.string = msg
+                                }
+                            }
+                        }
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button(model.ussdInteractive ? L10n.t("Cancel") : L10n.t("OK")) {
+                                ussdReplyInput = ""
+                                Task { await model.cancelUSSDSession() }
+                            }
+                        }
+                    }
+                }
+                .presentationDetents([.medium, .large])
             }
         }
     }

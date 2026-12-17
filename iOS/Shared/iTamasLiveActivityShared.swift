@@ -502,15 +502,11 @@ struct iTamasWidgetSwitchIntent: LiveActivityIntent {
     }
 }
 
-/// Control Center circular Airplane Mode toggle (iOS 18+). Executes in the host app
-/// process in the background via LiveActivityIntent + iTamasWidgetControlBridge.
+/// Control Center circular Airplane Mode toggle (iOS 18+).
 @available(iOS 18.0, *)
-struct ToggleAndroidAirplaneModeIntent: SetValueIntent, LiveActivityIntent {
-    static var title: LocalizedStringResource = "Android Airplane Mode"
-    static var isDiscoverable: Bool = false
+struct ToggleAndroidAirplaneModeIntent: SetValueIntent {
+    static var title: LocalizedStringResource = "Airplane Mode"
     static var openAppWhenRun = false
-    @available(iOS 26.0, *)
-    static var supportedModes: IntentModes { .background }
 
     @Parameter(title: "Airplane Mode")
     var value: Bool
@@ -593,14 +589,11 @@ struct iTamasMobileDataConfigurationIntent: ControlConfigurationIntent {
     init(sim: iTamasDataSIMEntity?) { self.sim = sim }
 }
 
-/// Circular Control Center toggle for Android Mobile Data ON/OFF (with optional pinned/selected Data SIM).
+/// Circular Control Center toggle for Mobile Data ON/OFF (with optional selected Data SIM).
 @available(iOS 18.0, *)
-struct ToggleAndroidMobileDataIntent: SetValueIntent, LiveActivityIntent {
-    static var title: LocalizedStringResource = "Android Mobile Data"
-    static var isDiscoverable: Bool = false
+struct ToggleAndroidMobileDataIntent: SetValueIntent {
+    static var title: LocalizedStringResource = "Mobile Data"
     static var openAppWhenRun = false
-    @available(iOS 26.0, *)
-    static var supportedModes: IntentModes { .background }
 
     @Parameter(title: "Mobile Data")
     var value: Bool
@@ -626,14 +619,11 @@ struct ToggleAndroidMobileDataIntent: SetValueIntent, LiveActivityIntent {
     }
 }
 
-/// Companion Control Center intent to cycle or select the active Android Data SIM (SIM 1 <-> SIM 2).
+/// Companion Control Center intent to cycle or select the active Data SIM (SIM 1 <-> SIM 2).
 @available(iOS 18.0, *)
-struct SwitchAndroidDataSIMIntent: LiveActivityIntent {
-    static var title: LocalizedStringResource = "Switch Android Data SIM"
-    static var isDiscoverable: Bool = false
+struct SwitchAndroidDataSIMIntent: AppIntent {
+    static var title: LocalizedStringResource = "Switch Data SIM"
     static var openAppWhenRun = false
-    @available(iOS 26.0, *)
-    static var supportedModes: IntentModes { .background }
 
     @Parameter(title: "Target SIM Subscription ID")
     var targetSubID: String?
@@ -653,15 +643,11 @@ struct SwitchAndroidDataSIMIntent: LiveActivityIntent {
     }
 }
 
-/// Control Center circular Hotspot toggle (iOS 18+). Executes in the host app
-/// process in the background via LiveActivityIntent + iTamasWidgetControlBridge.
+/// Control Center circular Hotspot toggle (iOS 18+).
 @available(iOS 18.0, *)
-struct ToggleAndroidHotspotIntent: SetValueIntent, LiveActivityIntent {
-    static var title: LocalizedStringResource = "Android Hotspot"
-    static var isDiscoverable: Bool = false
+struct ToggleAndroidHotspotIntent: SetValueIntent {
+    static var title: LocalizedStringResource = "Hotspot"
     static var openAppWhenRun = false
-    @available(iOS 26.0, *)
-    static var supportedModes: IntentModes { .background }
 
     @Parameter(title: "Hotspot")
     var value: Bool

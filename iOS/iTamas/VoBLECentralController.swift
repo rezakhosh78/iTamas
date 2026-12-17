@@ -676,9 +676,11 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
             title: "Android network command", fields: safeFields)
         do {
             let timeoutSec: Int = switch command {
+            case "ussd", "ussd_reply", "cf_get", "cf_set": 35
+            case "wifi_connect": 32
             case "hotspot_set": 30
-            case "apn", "ussd": 28
-            case "wifi_scan", "wifi_connect": 25
+            case "apn": 28
+            case "wifi_scan": 25
             default: 15
             }
             let reply = try await send(command: command, callID: "", generation: 0, fields: fields,

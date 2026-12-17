@@ -18,6 +18,11 @@ public final class SimSlotJson {
             new java.util.concurrent.ConcurrentHashMap<>();
     private static final java.util.concurrent.ConcurrentHashMap<Integer, String> LIVE_DISPLAY_MODES =
             new java.util.concurrent.ConcurrentHashMap<>();
+    private static final java.util.concurrent.ConcurrentHashMap<Integer, Long> LAST_5G_AT =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    private static final java.util.concurrent.ConcurrentHashMap<Integer, String> LAST_5G_LABEL =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    private static final long NR_NSA_HOLD_MS = 45_000L;
     private static final java.util.Map<Integer, Object> REGISTERED_CALLBACKS = new java.util.HashMap<>();
     private static android.telephony.TelephonyManager registeredTelephonyRoot;
 
@@ -71,12 +76,25 @@ public final class SimSlotJson {
         public void onDisplayInfoChanged(android.telephony.TelephonyDisplayInfo info) {
             String label = labelForDisplayInfo(info);
             String prev = LIVE_DISPLAY_MODES.get(subscription);
+            long now = android.os.SystemClock.elapsedRealtime();
+            if ("5G".equals(label) || "5G+".equals(label)) {
+                LAST_5G_AT.put(subscription, now);
+                LAST_5G_LABEL.put(subscription, label);
+            } else if ("3G".equals(label) || "2G".equals(label)) {
+                LAST_5G_AT.remove(subscription);
+                LAST_5G_LABEL.remove(subscription);
+            }
             if (label != null && !label.isEmpty()) {
                 LIVE_DISPLAY_MODES.put(subscription, label);
             } else {
                 LIVE_DISPLAY_MODES.remove(subscription);
             }
-            if (!java.util.Objects.equals(prev, label) && onChange != null) {
+            // Suppress transient 5G -> LTE RRC_IDLE flaps while within the 5G NSA hold window.
+            boolean transientLteDip = ("LTE".equals(label) || "LTE+".equals(label))
+                    && ("5G".equals(prev) || "5G+".equals(prev))
+                    && LAST_5G_AT.containsKey(subscription)
+                    && (now - LAST_5G_AT.get(subscription)) < NR_NSA_HOLD_MS;
+            if (!transientLteDip && !java.util.Objects.equals(prev, label) && onChange != null) {
                 try { onChange.run(); } catch (Throwable ignored) { }
             }
         }
@@ -106,6 +124,11 @@ public final class SimSlotJson {
         if (!label.isEmpty()) {
             PREFERRED_MODES.put(subscription, label);
             PREFERRED_MODES_AT.put(subscription, android.os.SystemClock.elapsedRealtime());
+            if (!"5G".equals(label)) {
+                LAST_5G_AT.remove(subscription);
+                LAST_5G_LABEL.remove(subscription);
+                LIVE_DISPLAY_MODES.remove(subscription);
+            }
         }
     }
 
@@ -173,13 +196,20 @@ public final class SimSlotJson {
         try {
             android.telephony.TelephonyManager manager = context.getSystemService(android.telephony.TelephonyManager.class);
             android.telephony.TelephonyManager scoped = manager.createForSubscriptionId(subscription);
-            // 0. Exact live Android status-bar DisplayInfo (5G+, 5G, LTE+, LTE, 3G, 2G)
+            long now = android.os.SystemClock.elapsedRealtime();
+            String pref = preferredModeLabel(scoped);
+            boolean nrExplicitlyDisabled = "LTE".equals(pref) || "3G".equals(pref) || "2G".equals(pref);
+
+            // 1. Check live DisplayInfo (Android 12+ status bar signal)
             String displayLive = LIVE_DISPLAY_MODES.get(subscription);
-            if (displayLive != null && !displayLive.isEmpty()) {
+            if (!nrExplicitlyDisabled && ("5G+".equals(displayLive) || "5G".equals(displayLive))) {
+                LAST_5G_AT.put(subscription, now);
+                LAST_5G_LABEL.put(subscription, displayLive);
                 return displayLive;
             }
-            // 1. Check live 5G NSA/SA and LTE+ via ServiceState on Android 11+
-            String live = "";
+
+            // 2. Check live ServiceState for 5G SA/NSA (CONNECTED or NOT_RESTRICTED upper-layer indication)
+            String ssLive = "";
             if (android.os.Build.VERSION.SDK_INT >= 30) {
                 try {
                     android.telephony.ServiceState ss = scoped.getServiceState();
@@ -187,34 +217,56 @@ public final class SimSlotJson {
                         for (android.telephony.NetworkRegistrationInfo nri : ss.getNetworkRegistrationInfoList()) {
                             if (nri == null) continue;
                             String s = nri.toString();
-                            if (s.contains("nrState=CONNECTED") || s.contains("nrState=NOT_RESTRICTED")) {
-                                live = "5G";
+                            if (!nrExplicitlyDisabled
+                                    && (s.contains("nrState=CONNECTED") || s.contains("nrState=NOT_RESTRICTED"))) {
+                                ssLive = "5G";
                                 break;
                             }
                             if (nri.isRegistered()) {
                                 String t = normalizeTech(nri.getAccessNetworkTechnology());
-                                if ("5G".equals(t)) { live = "5G"; break; }
+                                if ("5G".equals(t) && !nrExplicitlyDisabled) { ssLive = "5G"; break; }
                                 if ("LTE".equals(t) && s.contains("isUsingCarrierAggregation=true")) {
-                                    live = "LTE+";
-                                } else if (live.isEmpty() && !t.isEmpty()) {
-                                    live = t;
+                                    ssLive = "LTE+";
+                                } else if (ssLive.isEmpty() && !t.isEmpty()) {
+                                    ssLive = t;
                                 }
                             }
                         }
                     }
                 } catch (Throwable ignored) { }
             }
-            // 2. Live data network type (authoritative for internet SIM)
+            if ("5G".equals(ssLive)) {
+                String label = "5G+".equals(LAST_5G_LABEL.get(subscription)) ? "5G+" : "5G";
+                LAST_5G_AT.put(subscription, now);
+                LAST_5G_LABEL.put(subscription, label);
+                return label;
+            }
+
+            // 3. Resolve best non-5G live tech (DisplayInfo > ServiceState > DataType > VoiceType)
+            String live = (displayLive != null && !displayLive.isEmpty()) ? displayLive : ssLive;
             if (live.isEmpty()) {
                 live = normalizeTech(scoped.getDataNetworkType());
             }
-            // 3. Fallback to voice network type for non-data SIM slots
             if (live.isEmpty()) {
                 try { live = normalizeTech(scoped.getVoiceNetworkType()); } catch (Throwable ignored) { }
             }
-            // 4. Short-lived (8s) optimistic hint right after user switched mode from iPhone
+
+            // 4. 5G NSA RRC_IDLE hysteresis: if the anchor cell is LTE/LTE+ and NR is enabled,
+            // hold the 5G icon for 45s just like Android SystemUI so SIM Manager never flaps 5G <-> LTE!
+            if (!nrExplicitlyDisabled && ("LTE".equals(live) || "LTE+".equals(live))) {
+                Long last5g = LAST_5G_AT.get(subscription);
+                if (last5g != null && (now - last5g) < NR_NSA_HOLD_MS) {
+                    String held = LAST_5G_LABEL.get(subscription);
+                    return (held != null && !held.isEmpty()) ? held : "5G";
+                }
+            } else if ("3G".equals(live) || "2G".equals(live)) {
+                LAST_5G_AT.remove(subscription);
+                LAST_5G_LABEL.remove(subscription);
+            }
+
+            // 5. Short-lived (8s) optimistic hint right after user switched mode from iPhone
             Long setAt = PREFERRED_MODES_AT.get(subscription);
-            if (setAt != null && (android.os.SystemClock.elapsedRealtime() - setAt) < 8_000L) {
+            if (setAt != null && (now - setAt) < 8_000L) {
                 String recent = PREFERRED_MODES.getOrDefault(subscription, "");
                 if (!recent.isEmpty() && live.isEmpty()) return recent;
             } else if (setAt != null) {
@@ -222,8 +274,8 @@ public final class SimSlotJson {
                 PREFERRED_MODES_AT.remove(subscription);
             }
             if (!live.isEmpty()) return live;
-            // 5. Fallback to user's live allowed network mode if radio is idle
-            String pref = preferredModeLabel(scoped);
+
+            // 6. Fallback to user's live allowed network mode if radio is idle
             if ("NR".equals(pref)) return "5G";
             if (!pref.isEmpty()) return pref;
             return "";

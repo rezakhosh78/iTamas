@@ -140,6 +140,16 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
     private final Object mediaLifecycleLock = new Object();
     private final Object outgoingControlOwner = new Object();
     private volatile String outgoingOwnedCallId = "";
+    private final java.util.Set<String> localEndedNotifiedToPhone = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    public static boolean hasPendingRemoteDial() {
+        VoBLEGatewayService active = instance;
+        if (active == null || active.destroyed) return false;
+        SessionContext s = active.session;
+        if (s != null && active.calls != null && active.calls.ownsCall(s.callId, s.generation)
+                && CallRepository.state(s.callId) == -1) return true;
+        return false;
+    }
     private volatile VoBLEMediaSession media;
     private VoBLEMediaSession.Identity mediaIdentity;
     private final Object remoteMediaLock = new Object();
@@ -551,7 +561,8 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                     || "record_seen".equals(action) || "local_mode_status".equals(action)
                     || "local_mode_set".equals(action) || "history_begin".equals(action)
                     || "history_chunk".equals(action) || "history_end".equals(action)
-                    || "ussd".equals(action);
+                    || "ussd".equals(action) || "ussd_reply".equals(action) || "ussd_cancel".equals(action)
+                    || "cf_get".equals(action) || "cf_set".equals(action);
             SessionContext previousSession = session;
             if (!nonCallAction || previousSession == null) {
                 session = new SessionContext(deviceId, envelope.sessionId(),
@@ -603,6 +614,8 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                     || "hotspot_config_get".equals(action) || "hotspot_config_set".equals(action)
                     || "wifi_set".equals(action) || "wifi_scan".equals(action)
                     || "wifi_connect".equals(action) || "wifi_forget".equals(action)
+                    || "ussd_reply".equals(action) || "ussd_cancel".equals(action)
+                    || "cf_get".equals(action) || "cf_set".equals(action)
                     || "data_sim".equals(action)) {
                 networkQueue.execute(() -> {
                     PowerManager.WakeLock wl = acquireShortWakeLock("iTamas:NetworkAction", 25_000L);
@@ -647,6 +660,8 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                                 } catch (Exception ignored) { }
                             }
                             if (finalReply.success() && !"apn".equals(action) && !"ussd".equals(action)
+                                    && !"ussd_reply".equals(action) && !"ussd_cancel".equals(action)
+                                    && !"cf_get".equals(action) && !"cf_set".equals(action)
                                     && !"hotspot_config_get".equals(action) && !"hotspot_config_set".equals(action)
                                     && !"wifi_scan".equals(action)) {
                                 triggerInstantMetricsPush();
@@ -755,6 +770,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                 boolean claimingIncomingAnswer = "answer".equals(action)
                         && calls.ownsCall(envelope.callId(), envelope.generation());
                 if (claimingIncomingAnswer) {
+                    CallRepository.markRemoteOwned(envelope.callId());
                     synchronized (mediaLifecycleLock) {
                         if (!destroyed) {
                             outgoingOwnedCallId = envelope.callId();
@@ -854,11 +870,12 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
             boolean ownsPendingOutgoing = "outgoing".equals(direction)
                     && activeSession != null
                     && calls.ownsCall(activeSession.callId, activeSession.generation);
-            if (ownsPendingOutgoing) {
+            if (ownsPendingOutgoing && !CallRepository.isLocallyOwnedOnAndroid(callId)) {
                 // `dial` starts with an iOS provisional ID. Android's first
                 // Telecom event authoritatively replaces the ID, not the
                 // generation; advancing both strands iOS on the old call.
                 generation = activeSession.generation;
+                CallRepository.markRemoteOwned(callId);
                 synchronized (mediaLifecycleLock) {
                     if (!destroyed) {
                         outgoingOwnedCallId = callId;
@@ -894,6 +911,23 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
             }
         }
         if ("ended".equals(state) && !terminal) return;
+        if (CallRepository.isLocallyOwnedOnAndroid(callId)) {
+            if ("outgoing".equals(direction)) {
+                if (terminal) {
+                    callGenerations.remove(callId);
+                    localEndedNotifiedToPhone.remove(callId);
+                }
+                return;
+            }
+            if ("active".equals(state) || "held".equals(state)) {
+                if (!localEndedNotifiedToPhone.add(callId)) return;
+                state = "ended";
+            } else if ("ended".equals(state)) {
+                boolean alreadySent = !localEndedNotifiedToPhone.remove(callId);
+                callGenerations.remove(callId);
+                if (alreadySent) return;
+            }
+        }
         JSONObject callBody = null;
         try {
             callBody = new JSONObject().put("direction", direction).put("state", state)
@@ -1212,6 +1246,43 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                 return VoBLECallController.Result.failure("wifi_forget_failed",
                         unavailable.getMessage() == null ? "Android Wi-Fi forget failed" : unavailable.getMessage());
             }
+        } else if ("ussd_reply".equals(action)) {
+            try {
+                String input = body.optString("value", "").trim();
+                String reply = com.itamas.ItamasBridgeManager.ussdReply(this, input);
+                return VoBLECallController.Result.success(reply == null ? "" : reply);
+            } catch (Exception unavailable) {
+                return VoBLECallController.Result.failure("ussd_failed",
+                        unavailable.getMessage() == null ? "USSD reply failed" : unavailable.getMessage());
+            }
+        } else if ("ussd_cancel".equals(action)) {
+            try {
+                com.itamas.ItamasBridgeManager.ussdCancel(this);
+                return VoBLECallController.Result.success("ok");
+            } catch (Exception unavailable) {
+                return VoBLECallController.Result.failure("ussd_failed",
+                        unavailable.getMessage() == null ? "USSD cancel failed" : unavailable.getMessage());
+            }
+        } else if ("cf_get".equals(action)) {
+            try {
+                int sub = body.optInt("subscription", -1);
+                boolean queryMmi = body.optBoolean("query_mmi", false);
+                String reason = body.optString("reason", "");
+                return VoBLECallController.Result.success(
+                        com.itamas.ItamasBridgeManager.getCallForwarding(this, sub, queryMmi, reason));
+            } catch (Exception unavailable) {
+                return VoBLECallController.Result.failure("cf_failed",
+                        unavailable.getMessage() == null ? "Call forwarding status unavailable" : unavailable.getMessage());
+            }
+        } else if ("cf_set".equals(action)) {
+            try {
+                String cfg = body.getString("config");
+                return VoBLECallController.Result.success(
+                        com.itamas.ItamasBridgeManager.setCallForwarding(this, cfg));
+            } catch (Exception unavailable) {
+                return VoBLECallController.Result.failure("cf_failed",
+                        unavailable.getMessage() == null ? "Call forwarding update failed" : unavailable.getMessage());
+            }
         } else if ("data_sim".equals(action)) {
             try {
                 int sub = body.getInt("subscription");
@@ -1378,9 +1449,13 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                     || "hotspot_config_get".equals(action) || "hotspot_config_set".equals(action)
                     || "wifi_set".equals(action) || "wifi_scan".equals(action)
                     || "wifi_connect".equals(action) || "wifi_forget".equals(action)
+                    || "ussd_reply".equals(action) || "ussd_cancel".equals(action)
+                    || "cf_get".equals(action) || "cf_set".equals(action)
                     || "data_sim".equals(action)) {
                 VoBLECallController.Result res = executeAsyncNetworkAction(action, body);
-                if (res.success() && !"apn".equals(action) && !"wifi_scan".equals(action)) triggerInstantMetricsPush();
+                if (res.success() && !"apn".equals(action) && !"wifi_scan".equals(action)
+                        && !"ussd".equals(action) && !"ussd_reply".equals(action) && !"ussd_cancel".equals(action)
+                        && !"cf_get".equals(action) && !"cf_set".equals(action)) triggerInstantMetricsPush();
                 return new JSONObject().put("ok", res.success()).put("code", res.code()).put("detail", res.detail());
             }
             if ("start_media".equals(action)) {
@@ -1411,6 +1486,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                     String liveId = (effectiveCallId != null && !effectiveCallId.isEmpty() && !"pending-remote".equals(effectiveCallId))
                             ? effectiveCallId : CallRepository.firstId();
                     if (liveId != null && !liveId.isEmpty()) {
+                        CallRepository.markRemoteOwned(liveId);
                         synchronized (remoteMediaLock) {
                             remoteRelayCallId = liveId;
                             RemoteAudioSessionRegistry.setCloud(remoteMediaLock, true, liveId);
@@ -1443,6 +1519,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
     }
 
     private String startRemoteRelayMedia(String callId) {
+        if (CallRepository.isLocallyOwnedOnAndroid(callId)) return "answered_on_android";
         synchronized (remoteMediaLock) {
             if (destroyed) return "service_destroyed";
             if (remoteRelayMediaRunning && remoteRelayPcm != null && remoteRelayPcm.ready()) {
@@ -1593,6 +1670,9 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
 
     private VoBLECallController.Result startMedia(
             String deviceId, String peerIdentity, VoBLEProtocol.ControlEnvelope envelope, JSONObject body) {
+        if (CallRepository.isLocallyOwnedOnAndroid(envelope.callId())) {
+            return VoBLECallController.Result.failure("answered_on_android");
+        }
         if (!calls.ownsCall(envelope.callId(), envelope.generation())) {
             return VoBLECallController.Result.failure("call_mismatch");
         }

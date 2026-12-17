@@ -18,6 +18,48 @@ import java.util.concurrent.atomic.AtomicReference;
 public final class CallRepository {
     private static final Map<String, Call> CALLS = new ConcurrentHashMap<>();
     private static final Map<Call, String> IDS = new ConcurrentHashMap<>();
+    private static final java.util.Set<String> LOCAL_ANDROID_CALLS = ConcurrentHashMap.newKeySet();
+    private static final java.util.Set<String> REMOTE_OWNED_CALLS = ConcurrentHashMap.newKeySet();
+    private static volatile long pendingLocalDialAtMs = 0L;
+
+    public static void markLocalDialPending() {
+        pendingLocalDialAtMs = android.os.SystemClock.elapsedRealtime();
+    }
+
+    public static boolean consumeLocalDialPending() {
+        long at = pendingLocalDialAtMs;
+        if (at > 0L && (android.os.SystemClock.elapsedRealtime() - at) < 8_000L) {
+            pendingLocalDialAtMs = 0L;
+            return true;
+        }
+        return false;
+    }
+
+    public static void markLocalAndroidOwned(String callId) {
+        if (callId == null || callId.isEmpty()) return;
+        REMOTE_OWNED_CALLS.remove(callId);
+        LOCAL_ANDROID_CALLS.add(callId);
+    }
+
+    public static void markRemoteOwned(String callId) {
+        if (callId == null || callId.isEmpty()) return;
+        LOCAL_ANDROID_CALLS.remove(callId);
+        REMOTE_OWNED_CALLS.add(callId);
+    }
+
+    public static boolean isLocallyOwnedOnAndroid(String callId) {
+        return callId != null && !callId.isEmpty() && LOCAL_ANDROID_CALLS.contains(callId);
+    }
+
+    public static boolean isRemoteOwned(String callId) {
+        return callId != null && !callId.isEmpty() && REMOTE_OWNED_CALLS.contains(callId);
+    }
+
+    public static long connectTimeMillis(String callId) {
+        Call call = callId == null ? null : CALLS.get(callId);
+        if (call == null || call.getDetails() == null) return 0L;
+        return call.getDetails().getConnectTimeMillis();
+    }
     private static final Object OUTGOING_LOCK = new Object();
     private static final java.util.Set<OutgoingCallObservation> OUTGOING =
             java.util.Collections.newSetFromMap(new java.util.WeakHashMap<>());
@@ -102,7 +144,11 @@ public final class CallRepository {
 
     public static void remove(Call call) {
         String id = IDS.remove(call);
-        if (id != null) CALLS.remove(id);
+        if (id != null) {
+            CALLS.remove(id);
+            LOCAL_ANDROID_CALLS.remove(id);
+            REMOTE_OWNED_CALLS.remove(id);
+        }
     }
 
     public static String firstId() {

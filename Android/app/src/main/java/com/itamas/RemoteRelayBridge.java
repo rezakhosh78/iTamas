@@ -30,6 +30,11 @@ public final class RemoteRelayBridge {
 
     private RemoteRelayBridge() {}
 
+    public static boolean hasPendingRemoteDial() {
+        return pendingRemoteDialAtMs > 0L
+                && (android.os.SystemClock.elapsedRealtime() - pendingRemoteDialAtMs) < 10_000L;
+    }
+
     public static JSONObject buildDeviceSnapshot(Context context) throws Exception {
         Context app = context.getApplicationContext();
         JSONObject battery = AndroidBatteryStatus.snapshot(app);
@@ -98,6 +103,7 @@ public final class RemoteRelayBridge {
                     String liveId = (effectiveCallId != null && !effectiveCallId.isEmpty() && !"pending-remote".equals(effectiveCallId))
                             ? effectiveCallId : CallRepository.firstId();
                     if (liveId != null && !liveId.isEmpty()) {
+                        CallRepository.markRemoteOwned(liveId);
                         synchronized (MEDIA_LOCK) {
                             activeCallId = liveId;
                             RemoteAudioSessionRegistry.setCloud(MEDIA_LOCK, true, liveId);
@@ -162,6 +168,27 @@ public final class RemoteRelayBridge {
                 return new JSONObject().put("ok", true).put("code", "ok")
                         .put("detail", reply == null ? "" : reply);
             }
+            if ("ussd_reply".equals(action)) {
+                String input = body.optString("value", "").trim();
+                String reply = ItamasBridgeManager.ussdReply(app, input);
+                return new JSONObject().put("ok", true).put("code", "ok")
+                        .put("detail", reply == null ? "" : reply);
+            }
+            if ("ussd_cancel".equals(action)) {
+                ItamasBridgeManager.ussdCancel(app);
+                return new JSONObject().put("ok", true).put("code", "ok").put("detail", "ok");
+            }
+            if ("cf_get".equals(action)) {
+                int sub = body.optInt("subscription", -1);
+                boolean queryMmi = body.optBoolean("query_mmi", false);
+                String reason = body.optString("reason", "");
+                return new JSONObject().put("ok", true).put("code", "ok")
+                        .put("detail", ItamasBridgeManager.getCallForwarding(app, sub, queryMmi, reason));
+            }
+            if ("cf_set".equals(action)) {
+                return new JSONObject().put("ok", true).put("code", "ok")
+                        .put("detail", ItamasBridgeManager.setCallForwarding(app, body.getString("config")));
+            }
             if ("data_sim".equals(action)) {
                 ItamasBridgeManager.changeDataSIM(app, body.getInt("subscription"));
                 pushMetricsAsync(app);
@@ -209,11 +236,15 @@ public final class RemoteRelayBridge {
             onCallEnded(context, callId);
             return;
         }
+        if (CallRepository.isLocallyOwnedOnAndroid(callId)) return;
         boolean recentRemoteDial = "outgoing".equals(direction)
                 && pendingRemoteDialAtMs > 0L
                 && (android.os.SystemClock.elapsedRealtime() - pendingRemoteDialAtMs) < 10_000L;
-        if (recentRemoteDial || mediaRunning) {
-            if (recentRemoteDial) pendingRemoteDialAtMs = 0L;
+        if (recentRemoteDial || (mediaRunning && callId.equals(activeCallId))) {
+            if (recentRemoteDial) {
+                pendingRemoteDialAtMs = 0L;
+                CallRepository.markRemoteOwned(callId);
+            }
             synchronized (MEDIA_LOCK) {
                 activeCallId = callId;
                 RemoteAudioSessionRegistry.setCloud(MEDIA_LOCK, true, callId);
@@ -262,6 +293,7 @@ public final class RemoteRelayBridge {
     }
 
     private static String startMedia(Context app, String callId) {
+        if (CallRepository.isLocallyOwnedOnAndroid(callId)) return "answered_on_android";
         synchronized (MEDIA_LOCK) {
             if (mediaRunning && activePcm != null && activePcm.ready()) {
                 activeCallId = callId;

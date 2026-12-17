@@ -27,6 +27,27 @@ enum IPhoneSMSNotificationSound {
             case .silent: return "سایلنت"
             }
         }
+        var systemImage: String {
+            switch self {
+            case .ringAndVibrate: return "bell.and.waves.left.and.right.fill"
+            case .vibrateOnly: return "iphone.radiowaves.left.and.right"
+            case .silent: return "bell.slash.fill"
+            }
+        }
+        var englishSubtitle: String {
+            switch self {
+            case .ringAndVibrate: return "Plays tone and vibrates; automatically vibrates when iPhone is on Silent."
+            case .vibrateOnly: return "Vibrates without playing notification sound."
+            case .silent: return "No sound and no vibration."
+            }
+        }
+        var persianSubtitle: String {
+            switch self {
+            case .ringAndVibrate: return "زنگ و ویبره فعال؛ در حالت سایلنت آیفون خودکار روی ویبره می‌رود."
+            case .vibrateOnly: return "فقط ویبره بدون پخش صدای اعلان."
+            case .silent: return "بدون صدا و بدون ویبره."
+            }
+        }
     }
 
     struct Option: Identifiable, Equatable {

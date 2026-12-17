@@ -206,7 +206,7 @@ enum iTamasWidgetDestination: String, CaseIterable {
 
 /// Shared Control Center state for Android Airplane Mode toggle (iOS 18+).
 struct iTamasAirplaneControlState: Codable, Equatable, Sendable {
-    static let kind = "iTamasAirplaneModeControl"
+    static let kind = "com.itamas.control.airplane"
     var enabled: Bool
     var updatedAt: Date
 
@@ -242,8 +242,8 @@ struct iTamasAirplaneControlStore: Sendable {
 
 /// Shared Control Center state for Android Mobile Data toggle & Data SIM switcher (iOS 18+).
 struct iTamasMobileDataControlState: Codable, Equatable, Sendable {
-    static let kind = "iTamasMobileDataControl"
-    static let simSwitchKind = "iTamasDataSIMControl"
+    static let kind = "com.itamas.control.mobiledata"
+    static let simSwitchKind = "com.itamas.control.datasim"
 
     struct SIMOption: Codable, Equatable, Sendable, Identifiable {
         let id: String
@@ -312,7 +312,7 @@ struct iTamasMobileDataControlStore: Sendable {
 
 /// Shared Control Center state for Android Hotspot toggle (iOS 18+).
 struct iTamasHotspotControlState: Codable, Equatable, Sendable {
-    static let kind = "iTamasHotspotControl"
+    static let kind = "com.itamas.control.hotspot"
     var enabled: Bool
     var updatedAt: Date
 
