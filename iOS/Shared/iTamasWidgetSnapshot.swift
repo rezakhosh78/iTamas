@@ -213,7 +213,7 @@ struct iTamasAirplaneControlState: Codable, Equatable, Sendable {
     static var defaultState: Self { .init(enabled: false, updatedAt: .distantPast) }
 }
 
-struct iTamasAirplaneControlStore {
+struct iTamasAirplaneControlStore: Sendable {
     let fileURL: URL?
     init(fileURL: URL? = nil) {
         if let fileURL { self.fileURL = fileURL; return }

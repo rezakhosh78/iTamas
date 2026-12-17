@@ -2,6 +2,7 @@ import ActivityKit
 import AppIntents
 import Foundation
 import SwiftUI
+import WidgetKit
 
 /// The active data that the main app shares with the Spirit Island extension, fields must remain streamlined and codeable.
 struct iTamasCallActivityAttributes: ActivityAttributes {
@@ -505,9 +506,9 @@ struct iTamasWidgetSwitchIntent: LiveActivityIntent {
 /// process in the background via LiveActivityIntent + iTamasWidgetControlBridge.
 @available(iOS 18.0, *)
 struct ToggleAndroidAirplaneModeIntent: SetValueIntent, LiveActivityIntent {
-    static var title: LocalizedStringResource = "Android Airplane Mode"
-    static var isDiscoverable: Bool = false
-    static var openAppWhenRun = false
+    static let title: LocalizedStringResource = "Android Airplane Mode"
+    static let isDiscoverable: Bool = false
+    static let openAppWhenRun = false
     @available(iOS 26.0, *)
     static var supportedModes: IntentModes { .background }
 
@@ -532,15 +533,15 @@ struct ToggleAndroidAirplaneModeIntent: SetValueIntent, LiveActivityIntent {
 /// Synced Android SIM entity exposed to the Control Center Mobile Data configuration picker (iOS 18+).
 @available(iOS 18.0, *)
 struct iTamasDataSIMEntity: AppEntity, Hashable, Sendable {
-    static var typeDisplayRepresentation: TypeDisplayRepresentation = "Data SIM"
-    static var defaultQuery = iTamasDataSIMQuery()
+    static let typeDisplayRepresentation: TypeDisplayRepresentation = "Data SIM"
+    static let defaultQuery = iTamasDataSIMQuery()
 
     let id: String
     let label: String
     let subID: Int?
 
     var displayRepresentation: DisplayRepresentation {
-        DisplayRepresentation(title: "\(label)")
+        DisplayRepresentation(title: LocalizedStringResource(stringLiteral: label))
     }
 
     static var activeDefault: iTamasDataSIMEntity {
@@ -581,8 +582,8 @@ struct iTamasDataSIMQuery: EntityQuery {
 /// Control Center configuration intent allowing the user to pick/switch Data SIM on the widget (iOS 18+).
 @available(iOS 18.0, *)
 struct iTamasMobileDataConfigurationIntent: ControlConfigurationIntent {
-    static var title: LocalizedStringResource = "Mobile Data SIM"
-    static var isDiscoverable: Bool = false
+    static let title: LocalizedStringResource = "Mobile Data SIM"
+    static let isDiscoverable: Bool = false
 
     @Parameter(title: "Data SIM")
     var sim: iTamasDataSIMEntity?
@@ -594,9 +595,9 @@ struct iTamasMobileDataConfigurationIntent: ControlConfigurationIntent {
 /// Circular Control Center toggle for Android Mobile Data ON/OFF (with optional pinned/selected Data SIM).
 @available(iOS 18.0, *)
 struct ToggleAndroidMobileDataIntent: SetValueIntent, LiveActivityIntent {
-    static var title: LocalizedStringResource = "Android Mobile Data"
-    static var isDiscoverable: Bool = false
-    static var openAppWhenRun = false
+    static let title: LocalizedStringResource = "Android Mobile Data"
+    static let isDiscoverable: Bool = false
+    static let openAppWhenRun = false
     @available(iOS 26.0, *)
     static var supportedModes: IntentModes { .background }
 
@@ -630,10 +631,10 @@ struct ToggleAndroidMobileDataIntent: SetValueIntent, LiveActivityIntent {
 
 /// Companion Control Center intent to cycle or select the active Android Data SIM (SIM 1 <-> SIM 2).
 @available(iOS 18.0, *)
-struct SwitchAndroidDataSIMIntent: AppIntent, LiveActivityIntent {
-    static var title: LocalizedStringResource = "Switch Android Data SIM"
-    static var isDiscoverable: Bool = false
-    static var openAppWhenRun = false
+struct SwitchAndroidDataSIMIntent: LiveActivityIntent {
+    static let title: LocalizedStringResource = "Switch Android Data SIM"
+    static let isDiscoverable: Bool = false
+    static let openAppWhenRun = false
     @available(iOS 26.0, *)
     static var supportedModes: IntentModes { .background }
 

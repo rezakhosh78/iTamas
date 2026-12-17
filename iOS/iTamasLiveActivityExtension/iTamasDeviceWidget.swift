@@ -78,7 +78,7 @@ struct iTamasAirplaneModeControl: ControlWidget {
     var body: some ControlWidgetConfiguration {
         StaticControlConfiguration(kind: Self.kind, provider: iTamasAirplaneModeControlProvider()) { isEnabled in
             ControlWidgetToggle(
-                Self.controlTitle,
+                LocalizedStringKey(Self.controlTitle),
                 isOn: isEnabled,
                 action: ToggleAndroidAirplaneModeIntent()
             ) { isOn in
@@ -86,8 +86,8 @@ struct iTamasAirplaneModeControl: ControlWidget {
             }
             .tint(.orange)
         }
-        .displayName(LocalizedStringResource("iTamas Airplane Mode"))
-        .description(LocalizedStringResource("Toggle Android phone Airplane Mode from Control Center."))
+        .displayName("iTamas Airplane Mode")
+        .description("Toggle Android phone Airplane Mode from Control Center.")
     }
 }
 
@@ -170,7 +170,7 @@ struct iTamasMobileDataControl: ControlWidget {
             provider: iTamasMobileDataControlProvider()
         ) { value in
             ControlWidgetToggle(
-                Self.controlTitle,
+                LocalizedStringKey(Self.controlTitle),
                 isOn: value.isOn,
                 action: ToggleAndroidMobileDataIntent(simSubID: value.configuredSIMSubID)
             ) { isOn in
@@ -178,8 +178,8 @@ struct iTamasMobileDataControl: ControlWidget {
             }
             .tint(.green)
         }
-        .displayName(LocalizedStringResource("iTamas Mobile Data"))
-        .description(LocalizedStringResource("Turn Android Mobile Data on/off and select the active Data SIM."))
+        .displayName("iTamas Mobile Data")
+        .description("Turn Android Mobile Data on/off and select the active Data SIM.")
     }
 }
 
@@ -223,10 +223,10 @@ struct iTamasDataSIMControl: ControlWidget {
             ControlWidgetButton(action: SwitchAndroidDataSIMIntent()) {
                 Label(Self.labelText(for: value), systemImage: "simcard.2")
             }
+            .controlWidgetActionHint(LocalizedStringKey(Self.actionHintText))
             .tint(.blue)
-            .controlWidgetActionHint(Self.actionHintText)
         }
-        .displayName(LocalizedStringResource("iTamas Data SIM Switch"))
-        .description(LocalizedStringResource("Switch Android Mobile Data between SIM 1 and SIM 2."))
+        .displayName("iTamas Data SIM Switch")
+        .description("Switch Android Mobile Data between SIM 1 and SIM 2.")
     }
 }

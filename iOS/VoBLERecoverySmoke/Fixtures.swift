@@ -2,7 +2,7 @@ import Foundation
 
 enum CallTransport { case bluetooth, vowlan, cloud }
 enum VoBLEConnectionState { case ready }
-enum VoBLECentralError: Error { case bluetooth(String), invalidResponse, disconnected, notReady }
+enum VoBLECentralError: Error { case bluetooth(String), invalidResponse, disconnected, notReady, commandTimedOut }
 struct IncomingVoIPCall {
     let callID: String, uuid: UUID, generation: UInt64, number: String?, agentID: String?
     init(bluetoothCallID: String, uuid: UUID, generation: UInt64, number: String?, agentID: String? = nil) {

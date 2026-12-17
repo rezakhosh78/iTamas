@@ -508,7 +508,7 @@ final class VoBLECallCoordinator {
             // start_media could double-start the Android media session.
             let retryable: Bool
             switch error {
-            case VoBLECentralError.disconnected, VoBLECentralError.notReady, VoBLECentralError.timedOut:
+            case VoBLECentralError.disconnected, VoBLECentralError.notReady, VoBLECentralError.commandTimedOut:
                 retryable = true
             case VoBLECentralError.bluetooth(let detail):
                 let low = detail.lowercased()

@@ -1260,12 +1260,18 @@ final class IncomingSMSNotifier {
             content: content,
             trigger: nil
         )
-        var bgTask: UIBackgroundTaskIdentifier = .invalid
-        bgTask = UIApplication.shared.beginBackgroundTask(withName: "iTamas.LocalSMSNotification") {
-            if bgTask != .invalid {
-                UIApplication.shared.endBackgroundTask(bgTask)
-                bgTask = .invalid
+        final class BackgroundTaskToken: @unchecked Sendable {
+            var id: UIBackgroundTaskIdentifier = .invalid
+            @MainActor func endIfNeeded() {
+                if id != .invalid {
+                    UIApplication.shared.endBackgroundTask(id)
+                    id = .invalid
+                }
             }
+        }
+        let bgToken = BackgroundTaskToken()
+        bgToken.id = UIApplication.shared.beginBackgroundTask(withName: "iTamas.LocalSMSNotification") {
+            Task { @MainActor in bgToken.endIfNeeded() }
         }
         let started = ProcessInfo.processInfo.systemUptime
         UNUserNotificationCenter.current().add(request) { error in
@@ -1279,10 +1285,7 @@ final class IncomingSMSNotifier {
                     fields: ["submission_ms": String(elapsedMS), "status": status],
                     isFailure: failed
                 )
-                if bgTask != .invalid {
-                    UIApplication.shared.endBackgroundTask(bgTask)
-                    bgTask = .invalid
-                }
+                bgToken.endIfNeeded()
             }
         }
     }

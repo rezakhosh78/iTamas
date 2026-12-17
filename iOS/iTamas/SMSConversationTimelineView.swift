@@ -994,7 +994,7 @@ private final class SMSConversationCell: UICollectionViewCell, UIEditMenuInterac
                     UINotificationFeedbackGenerator().notificationOccurred(.success)
                 }
             ])
-            return UITextItem.MenuConfiguration(preview: nil, menu: menu)
+            return UITextItem.MenuConfiguration(menu: menu)
         }
         return nil
     }
