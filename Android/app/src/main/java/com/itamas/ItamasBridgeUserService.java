@@ -1310,7 +1310,7 @@ public final class ItamasBridgeUserService extends Binder {
             // Android 13-15 blocks WifiManager.setSoftApConfiguration() from uid=2000 (NETWORK_SETTINGS),
             // whereas `cmd wifi start-softap` is explicitly allowed for shell uid=2000.
             boolean wasOn = false;
-            try { wasOn = isHotspotEnabled(); } catch (Exception ignored) { }
+            try { wasOn = "true".equals(hotspotStatus()); } catch (Exception ignored) { }
             java.util.List<String> args = new java.util.ArrayList<>();
             args.add("cmd");
             args.add("wifi");

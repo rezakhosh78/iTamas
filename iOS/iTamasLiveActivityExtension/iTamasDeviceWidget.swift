@@ -66,17 +66,23 @@ struct iTamasAirplaneModeControlProvider: ControlValueProvider {
 struct iTamasAirplaneModeControl: ControlWidget {
     static let kind: String = iTamasAirplaneControlState.kind
 
+    private static var controlTitle: String {
+        PresentationLocalizer.selectedLanguage == "fa" ? "حالت پرواز اندروید" : "Android Airplane Mode"
+    }
+
+    private static func statusLabel(_ isEnabled: Bool) -> String {
+        let isFa = PresentationLocalizer.selectedLanguage == "fa"
+        return isEnabled ? (isFa ? "روشن" : "On") : (isFa ? "خاموش" : "Off")
+    }
+
     var body: some ControlWidgetConfiguration {
         StaticControlConfiguration(kind: Self.kind, provider: iTamasAirplaneModeControlProvider()) { isEnabled in
-            let isFa = PresentationLocalizer.selectedLanguage == "fa"
-            let title = isFa ? "حالت پرواز اندروید" : "Android Airplane Mode"
-            let statusText = isEnabled ? (isFa ? "روشن" : "On") : (isFa ? "خاموش" : "Off")
             ControlWidgetToggle(
-                title,
+                Self.controlTitle,
                 isOn: isEnabled,
                 action: ToggleAndroidAirplaneModeIntent()
-            ) { _ in
-                Label(statusText, systemImage: "airplane")
+            ) { isOn in
+                Label(Self.statusLabel(isOn), systemImage: "airplane")
             }
             .tint(.orange)
         }
@@ -140,32 +146,35 @@ struct iTamasMobileDataControlProvider: AppIntentControlValueProvider {
 struct iTamasMobileDataControl: ControlWidget {
     static let kind: String = iTamasMobileDataControlState.kind
 
+    private static var controlTitle: String {
+        PresentationLocalizer.selectedLanguage == "fa" ? "اینترنت همراه اندروید" : "Android Mobile Data"
+    }
+
+    private static func statusLabel(for value: iTamasMobileDataControlValue, isOn: Bool) -> String {
+        let isFa = PresentationLocalizer.selectedLanguage == "fa"
+        if isOn {
+            if !value.networkMode.isEmpty && !value.simLabel.isEmpty {
+                return "\(value.simLabel) · \(value.networkMode)"
+            }
+            return !value.simLabel.isEmpty ? value.simLabel : (isFa ? "روشن" : "On")
+        }
+        if value.configuredSIMSubID != nil && !value.simLabel.isEmpty {
+            return value.simLabel
+        }
+        return isFa ? "خاموش" : "Off"
+    }
+
     var body: some ControlWidgetConfiguration {
         AppIntentControlConfiguration(
             kind: Self.kind,
             provider: iTamasMobileDataControlProvider()
         ) { value in
-            let isFa = PresentationLocalizer.selectedLanguage == "fa"
-            let title = isFa ? "اینترنت همراه اندروید" : "Android Mobile Data"
-            let statusLabel: String = {
-                if value.isOn {
-                    if !value.networkMode.isEmpty && !value.simLabel.isEmpty {
-                        return "\(value.simLabel) · \(value.networkMode)"
-                    }
-                    return !value.simLabel.isEmpty ? value.simLabel : (isFa ? "روشن" : "On")
-                } else {
-                    if value.configuredSIMSubID != nil && !value.simLabel.isEmpty {
-                        return value.simLabel
-                    }
-                    return isFa ? "خاموش" : "Off"
-                }
-            }()
             ControlWidgetToggle(
-                title,
+                Self.controlTitle,
                 isOn: value.isOn,
                 action: ToggleAndroidMobileDataIntent(simSubID: value.configuredSIMSubID)
-            ) { _ in
-                Label(statusLabel, systemImage: "antenna.radiowaves.left.and.right")
+            ) { isOn in
+                Label(Self.statusLabel(for: value, isOn: isOn), systemImage: "antenna.radiowaves.left.and.right")
             }
             .tint(.green)
         }
@@ -199,17 +208,23 @@ struct iTamasDataSIMControlProvider: ControlValueProvider {
 struct iTamasDataSIMControl: ControlWidget {
     static let kind: String = iTamasMobileDataControlState.simSwitchKind
 
+    private static var actionHintText: String {
+        PresentationLocalizer.selectedLanguage == "fa" ? "تغییر سیم‌کارت اینترنت" : "Switch Data SIM"
+    }
+
+    private static func labelText(for value: iTamasDataSIMControlValue) -> String {
+        value.networkMode.isEmpty
+            ? value.activeSIMLabel
+            : "\(value.activeSIMLabel) · \(value.networkMode)"
+    }
+
     var body: some ControlWidgetConfiguration {
         StaticControlConfiguration(kind: Self.kind, provider: iTamasDataSIMControlProvider()) { value in
-            let isFa = PresentationLocalizer.selectedLanguage == "fa"
-            let labelText = value.networkMode.isEmpty
-                ? value.activeSIMLabel
-                : "\(value.activeSIMLabel) · \(value.networkMode)"
             ControlWidgetButton(action: SwitchAndroidDataSIMIntent()) {
-                Label(labelText, systemImage: "simcard.2")
+                Label(Self.labelText(for: value), systemImage: "simcard.2")
             }
             .tint(.blue)
-            .controlWidgetActionHint(isFa ? "تغییر سیم‌کارت اینترنت" : "Switch Data SIM")
+            .controlWidgetActionHint(Self.actionHintText)
         }
         .displayName(LocalizedStringResource("iTamas Data SIM Switch"))
         .description(LocalizedStringResource("Switch Android Mobile Data between SIM 1 and SIM 2."))
