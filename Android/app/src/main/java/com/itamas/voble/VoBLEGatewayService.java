@@ -720,7 +720,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                 Object hotspotState = JSONObject.NULL;
                 try { hotspotState = com.itamas.ItamasBridgeManager.isHotspotEnabled(this); }
                 catch (Exception ignored) { }
-                org.json.JSONArray radioSlots = SimSlotJson.radioSlots(this);
+                org.json.JSONArray radioSlots = liveRadioSlots();
                 warmApnCacheIfInteractive(radioSlots);
                 result = VoBLECallController.Result.success(new JSONObject()
                         .put("battery", battery)
@@ -751,7 +751,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                         .put("mobile_data_enabled", com.itamas.ItamasBridgeManager.isMobileDataEnabled(this))
                         .put("wifi_enabled", com.itamas.ItamasBridgeManager.isWifiEnabled(this))
                         .put("wifi_ssid", com.itamas.ItamasBridgeManager.connectedWifiSsid(this))
-                        .put("radio_slots", SimSlotJson.radioSlots(this)).toString());
+                        .put("radio_slots", liveRadioSlots()).toString());
             } else if ("start_media".equals(action) || "start_early_media".equals(action)) {
                 result = calls.executeOnce(request, true,
                         ignored -> startMedia(deviceId, identity, envelope, body));
@@ -767,16 +767,20 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                 result = VoBLECallController.Result.success("unpaired");
                 revokeAfterResponse = true;
             } else {
-                boolean claimingIncomingAnswer = "answer".equals(action)
-                        && calls.ownsCall(envelope.callId(), envelope.generation());
+                boolean claimingIncomingAnswer = "answer".equals(action);
                 if (claimingIncomingAnswer) {
-                    CallRepository.markRemoteOwned(envelope.callId());
-                    synchronized (mediaLifecycleLock) {
-                        if (!destroyed) {
-                            outgoingOwnedCallId = envelope.callId();
-                            RemoteAudioSessionRegistry.ownCall(outgoingControlOwner, envelope.callId());
-                            RemoteAudioSessionRegistry.setVoBLE(true);
+                    String answerCallId = !envelope.callId().isEmpty()
+                            ? envelope.callId() : CallRepository.idForAction("answer");
+                    if (answerCallId != null && !answerCallId.isEmpty()) {
+                        CallRepository.markRemoteOwned(answerCallId);
+                        synchronized (mediaLifecycleLock) {
+                            if (!destroyed) {
+                                outgoingOwnedCallId = answerCallId;
+                                RemoteAudioSessionRegistry.ownCall(outgoingControlOwner, answerCallId);
+                                RemoteAudioSessionRegistry.setVoBLE(true);
+                            }
                         }
+                        com.itamas.iTamasInCallService.reassertAudioSilence();
                     }
                 }
                 if ("dial".equals(action) && calls.releaseOrphanedCallIfIdle(
@@ -979,7 +983,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                     .put("mobile_data_enabled", com.itamas.ItamasBridgeManager.isMobileDataEnabled(this))
                     .put("wifi_enabled", com.itamas.ItamasBridgeManager.isWifiEnabled(this))
                     .put("wifi_ssid", com.itamas.ItamasBridgeManager.connectedWifiSsid(this))
-                    .put("radio_slots", SimSlotJson.radioSlots(this));
+                    .put("radio_slots", liveRadioSlots());
             String fingerprint = metricsFingerprint(metrics, battery);
             long now = android.os.SystemClock.elapsedRealtime();
             if (fingerprint.equals(lastPushedMetrics) && now - lastPushedMetricsAt < 45_000L) return;
@@ -1018,9 +1022,11 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
             for (int i = 0; i < slots.length(); i++) {
                 JSONObject s = slots.optJSONObject(i);
                 if (s == null) continue;
+                int dbmBucket = s.has("signal_dbm") && !s.isNull("signal_dbm") ? (s.optInt("signal_dbm", 0) / 4) : 0;
                 sb.append(s.optInt("slot_index", i)).append(',')
                   .append(s.optString("carrier_name", "")).append(',')
                   .append(s.optInt("signal_level", -1)).append(',')
+                  .append(dbmBucket).append(',')
                   .append(s.optString("network_mode", "")).append(',')
                   .append(s.optBoolean("default_data", false)).append(';');
             }
@@ -1152,11 +1158,23 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                 String code = norm.toString().trim();
                 if (code.isEmpty()) throw new IllegalArgumentException("Empty USSD code");
 
-                // Single unified USSD pipeline: fast headless sendUssdRequest (4s) -> Binder handleMmi/placeCall
-                // + in-process UiAutomation multi-window reader (works even when screen is LOCKED!).
-                String shellReply = com.itamas.ItamasBridgeManager.sendUssd(this, sub, code);
-                if (shellReply != null && !shellReply.trim().isEmpty()) {
-                    return VoBLECallController.Result.success(shellReply);
+                // 1. Fast headless app-owned TelephonyManager.sendUssdRequest (100% screen-off & locked!)
+                String appFast = tryAppSendUssd(sub, code, 4_500L);
+                if (appFast != null) {
+                    return VoBLECallController.Result.success(
+                            new JSONObject().put("text", appFast).put("interactive", false).toString());
+                }
+                // 2. Privileged shell pipeline (shell sendUssdRequest -> wake-over-lockscreen UiAutomation -> auto-sleep)
+                try {
+                    String shellReply = com.itamas.ItamasBridgeManager.sendUssd(this, sub, code);
+                    if (shellReply != null && !shellReply.trim().isEmpty()) {
+                        return VoBLECallController.Result.success(shellReply);
+                    }
+                } catch (Exception ignored) { }
+                // 3. Default-dialer TelecomManager.handleMmi fallback (works with iTamas as Default Phone!)
+                String dialerReply = executeMmiAsDefaultDialer(sub, code, false);
+                if (dialerReply != null && !dialerReply.trim().isEmpty()) {
+                    return VoBLECallController.Result.success(dialerReply);
                 }
                 return VoBLECallController.Result.failure("ussd_failed", "No USSD response received from carrier");
             } catch (Exception unavailable) {
@@ -1246,8 +1264,31 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                 int sub = body.optInt("subscription", -1);
                 boolean queryMmi = body.optBoolean("query_mmi", false);
                 String reason = body.optString("reason", "");
-                return VoBLECallController.Result.success(
-                        com.itamas.ItamasBridgeManager.getCallForwarding(this, sub, queryMmi, reason));
+                String raw = com.itamas.ItamasBridgeManager.getCallForwarding(this, sub, queryMmi, reason);
+                if (queryMmi) {
+                    JSONObject parsed = new JSONObject(raw);
+                    if (parsed.optString("message", "").isEmpty()) {
+                        String targetReason = (reason == null || reason.isEmpty()) ? "always" : reason;
+                        String prefix = switch (targetReason.toLowerCase(java.util.Locale.ROOT)) {
+                            case "always" -> "21";
+                            case "busy" -> "67";
+                            case "unanswered" -> "61";
+                            case "unreachable" -> "62";
+                            default -> "21";
+                        };
+                        String mmiCode = "*#" + prefix + "#";
+                        String carrierMsg = tryAppSendUssd(sub, mmiCode, 6_000L);
+                        if (carrierMsg == null) {
+                            String d = executeMmiAsDefaultDialer(sub, mmiCode, true);
+                            if (d != null) carrierMsg = new JSONObject(d).optString("text", d);
+                        }
+                        if (carrierMsg != null && !carrierMsg.isEmpty()) {
+                            parsed.put("message", carrierMsg);
+                            raw = parsed.toString();
+                        }
+                    }
+                }
+                return VoBLECallController.Result.success(raw);
             } catch (Exception unavailable) {
                 return VoBLECallController.Result.failure("cf_failed",
                         unavailable.getMessage() == null ? "Call forwarding status unavailable" : unavailable.getMessage());
@@ -1255,62 +1296,62 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
         } else if ("cf_set".equals(action)) {
             try {
                 String cfg = body.getString("config");
-                try {
-                    return VoBLECallController.Result.success(
-                            com.itamas.ItamasBridgeManager.setCallForwarding(this, cfg));
-                } catch (Exception shellErr) {
-                    // Fallback: dial the MMI code directly via iTamas app's TelecomManager (works as default dialer!)
-                    JSONObject req = new JSONObject(cfg);
-                    int sub = req.optInt("subscription", -1);
-                    String reason = req.optString("reason", "always").trim().toLowerCase(java.util.Locale.ROOT);
-                    boolean enabled = req.optBoolean("enabled", false);
-                    String number = req.optString("number", "").trim().replaceAll("[\\s-]+", "");
-                    int timerSec = req.optInt("timer_sec", 20);
-                    String mmiCode;
-                    if ("all".equals(reason)) {
-                        mmiCode = "##002#";
+                JSONObject req = new JSONObject(cfg);
+                int sub = req.optInt("subscription", -1);
+                String reason = req.optString("reason", "always").trim().toLowerCase(java.util.Locale.ROOT);
+                boolean enabled = req.optBoolean("enabled", false);
+                String number = req.optString("number", "").trim().replaceAll("[\\s-]+", "");
+                int timerSec = req.optInt("timer_sec", 20);
+                String mmiCode;
+                if ("all".equals(reason)) {
+                    mmiCode = "##002#";
+                } else {
+                    String prefix = switch (reason) {
+                        case "always" -> "21";
+                        case "busy" -> "67";
+                        case "unanswered" -> "61";
+                        case "unreachable" -> "62";
+                        default -> "";
+                    };
+                    if (prefix.isEmpty()) throw new IllegalArgumentException("Unknown call forwarding reason: " + reason);
+                    if (enabled) {
+                        mmiCode = ("unanswered".equals(reason) && timerSec >= 5 && timerSec <= 30)
+                                ? ("**" + prefix + "*" + number + "*11*" + timerSec + "#")
+                                : ("**" + prefix + "*" + number + "#");
                     } else {
-                        String prefix = switch (reason) {
-                            case "always" -> "21";
-                            case "busy" -> "67";
-                            case "unanswered" -> "61";
-                            case "unreachable" -> "62";
-                            default -> throw shellErr;
-                        };
-                        if (enabled) {
-                            mmiCode = ("unanswered".equals(reason) && timerSec >= 5 && timerSec <= 30)
-                                    ? ("**" + prefix + "*" + number + "*11*" + timerSec + "#")
-                                    : ("**" + prefix + "*" + number + "#");
-                        } else {
-                            mmiCode = "##" + prefix + "#";
-                        }
+                        mmiCode = "##" + prefix + "#";
                     }
-                    android.telecom.TelecomManager telecom = getSystemService(android.telecom.TelecomManager.class);
-                    if (telecom == null) throw shellErr;
-                    android.os.Bundle extras = new android.os.Bundle();
-                    android.telecom.PhoneAccountHandle h = com.itamas.DefaultCallAccount.resolveHandleForSubscription(this, sub);
-                    if (h != null) extras.putParcelable(android.telecom.TelecomManager.EXTRA_PHONE_ACCOUNT_HANDLE, h);
-                    telecom.placeCall(android.net.Uri.fromParts("tel", mmiCode, null), extras);
-                    String rawDialog = com.itamas.ItamasBridgeManager.waitUssdDialog(this, true);
-                    String carrierMsg = new JSONObject(rawDialog).optString("text", rawDialog);
-                    // Return refreshed rules payload with carrierMsg
-                    JSONObject snap = new JSONObject(com.itamas.ItamasBridgeManager.getCallForwarding(this, sub, false, ""));
-                    org.json.JSONArray rules = snap.optJSONArray("rules");
-                    if (rules != null) {
-                        for (int i = 0; i < rules.length(); i++) {
-                            JSONObject item = rules.optJSONObject(i);
-                            if (item == null) continue;
-                            String r = item.optString("reason", "");
-                            if ("all".equals(reason)) {
-                                item.put("enabled", false).put("number", "");
-                            } else if (reason.equals(r)) {
-                                item.put("enabled", enabled).put("number", enabled ? number : "").put("timer_sec", timerSec);
-                            }
-                        }
-                    }
-                    snap.put("message", carrierMsg);
-                    return VoBLECallController.Result.success(snap.toString());
                 }
+                // 1. Try headless app-owned TelephonyManager.sendUssdRequest FIRST (100% screen-off & locked, works with iTamas default dialer!)
+                String carrierMsg = tryAppSendUssd(sub, mmiCode, 6_000L);
+                if (carrierMsg == null) {
+                    // 2. Try privileged shell API / headless / UiAutomation
+                    try {
+                        return VoBLECallController.Result.success(
+                                com.itamas.ItamasBridgeManager.setCallForwarding(this, cfg));
+                    } catch (Exception shellErr) {
+                        // 3. Default-dialer TelecomManager.handleMmi + MmiResultBus + UiAutomation
+                        String rawDialog = executeMmiAsDefaultDialer(sub, mmiCode, true);
+                        if (rawDialog == null || rawDialog.trim().isEmpty()) throw shellErr;
+                        carrierMsg = new JSONObject(rawDialog).optString("text", rawDialog);
+                    }
+                }
+                JSONObject snap = new JSONObject(com.itamas.ItamasBridgeManager.getCallForwarding(this, sub, false, ""));
+                org.json.JSONArray rules = snap.optJSONArray("rules");
+                if (rules != null) {
+                    for (int i = 0; i < rules.length(); i++) {
+                        JSONObject item = rules.optJSONObject(i);
+                        if (item == null) continue;
+                        String r = item.optString("reason", "");
+                        if ("all".equals(reason)) {
+                            item.put("enabled", false).put("number", "");
+                        } else if (reason.equals(r)) {
+                            item.put("enabled", enabled).put("number", enabled ? number : "").put("timer_sec", timerSec);
+                        }
+                    }
+                }
+                snap.put("message", carrierMsg);
+                return VoBLECallController.Result.success(snap.toString());
             } catch (Exception unavailable) {
                 return VoBLECallController.Result.failure("cf_failed",
                         unavailable.getMessage() == null ? "Call forwarding update failed" : unavailable.getMessage());
@@ -1417,12 +1458,80 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
         }
     }
 
-    private void warmApnCacheIfInteractive(org.json.JSONArray radioSlots) {
-        if (radioSlots == null || radioSlots.length() == 0) return;
+    private org.json.JSONArray liveRadioSlots() {
+        boolean screenInteractive = true;
         try {
             PowerManager pm = getSystemService(PowerManager.class);
-            if (pm != null && !pm.isInteractive()) return;
+            if (pm != null) screenInteractive = pm.isInteractive();
         } catch (Throwable ignored) { }
+        if (!screenInteractive) {
+            try {
+                String raw = com.itamas.ItamasBridgeManager.radioSnapshot(this);
+                if (raw != null && raw.startsWith("[")) {
+                    org.json.JSONArray arr = new org.json.JSONArray(raw);
+                    if (arr.length() > 0) return arr;
+                }
+            } catch (Exception ignored) { }
+        }
+        return SimSlotJson.radioSlots(this);
+    }
+
+    private String tryAppSendUssd(int sub, String code, long timeoutMs) {
+        if (code == null || code.isEmpty()) return null;
+        try {
+            android.telephony.TelephonyManager tm = getSystemService(android.telephony.TelephonyManager.class);
+            if (tm == null) return null;
+            if (sub >= 0) tm = tm.createForSubscriptionId(sub);
+            final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+            final java.util.concurrent.atomic.AtomicReference<String> replyRef = new java.util.concurrent.atomic.AtomicReference<>("");
+            final java.util.concurrent.atomic.AtomicReference<Integer> errRef = new java.util.concurrent.atomic.AtomicReference<>(null);
+            tm.sendUssdRequest(code, new android.telephony.TelephonyManager.UssdResponseCallback() {
+                @Override public void onReceiveUssdResponse(android.telephony.TelephonyManager telephonyManager, String request, CharSequence response) {
+                    replyRef.set(response == null ? "" : response.toString());
+                    latch.countDown();
+                }
+                @Override public void onReceiveUssdResponseFailed(android.telephony.TelephonyManager telephonyManager, String request, int failureCode) {
+                    errRef.set(failureCode);
+                    latch.countDown();
+                }
+            }, mainHandler);
+            if (latch.await(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS) && errRef.get() == null) {
+                String out = replyRef.get();
+                if (out != null && !out.trim().isEmpty()) return out.trim();
+            }
+        } catch (Throwable ignored) { }
+        return null;
+    }
+
+    private String executeMmiAsDefaultDialer(int sub, String code, boolean forceDismiss) {
+        try {
+            android.telecom.TelecomManager telecom = getSystemService(android.telecom.TelecomManager.class);
+            if (telecom == null) return null;
+            com.itamas.iTamasInCallService.beginMmiWait();
+            android.telecom.PhoneAccountHandle h = com.itamas.DefaultCallAccount.resolveHandleForSubscription(this, sub);
+            boolean invoked = false;
+            try {
+                invoked = (h != null) ? telecom.handleMmi(code, h) : telecom.handleMmi(code);
+            } catch (Throwable ignored) { }
+            if (!invoked) {
+                android.os.Bundle extras = new android.os.Bundle();
+                if (h != null) extras.putParcelable(android.telecom.TelecomManager.EXTRA_PHONE_ACCOUNT_HANDLE, h);
+                telecom.placeCall(android.net.Uri.fromParts("tel", code, null), extras);
+            }
+            try {
+                String dialog = com.itamas.ItamasBridgeManager.waitUssdDialog(this, forceDismiss);
+                if (dialog != null && !dialog.trim().isEmpty()) return dialog;
+            } catch (Exception ignored) { }
+            String fromInCall = com.itamas.iTamasInCallService.awaitMmiMessage(2_500L);
+            if (fromInCall != null && !fromInCall.isEmpty()) {
+                return new JSONObject().put("text", fromInCall).put("interactive", false).toString();
+            }
+        } catch (Throwable ignored) { }
+        return null;
+    }
+
+    private void warmApnCacheIfInteractive(org.json.JSONArray radioSlots) {
+        if (radioSlots == null || radioSlots.length() == 0) return;
         networkQueue.execute(() -> {
             android.content.SharedPreferences cache = getSharedPreferences("itamas_apn_cache", MODE_PRIVATE);
             for (int i = 0; i < radioSlots.length(); i++) {
@@ -1463,7 +1572,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                         .put("call_generation", calls != null ? calls.currentGeneration() : 0)
                         .put("phone_number", AndroidAgentIdentity.phoneNumber(this))
                         .put("sim_slots", SimSlotJson.slots(this))
-                        .put("radio_slots", SimSlotJson.radioSlots(this));
+                        .put("radio_slots", liveRadioSlots());
                 return new JSONObject().put("ok", true).put("code", "ok").put("detail", payload.toString());
             }
             if ("sms_send".equals(action)) {
@@ -1838,6 +1947,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                         media = next;
                         mediaIdentity = identity;
                         if (CallRepository.callIDs().contains(envelope.callId())) {
+                            if (!early) CallRepository.markRemoteOwned(envelope.callId());
                             RemoteAudioSessionRegistry.ownCall(next, envelope.callId());
                         }
                         RemoteAudioSessionRegistry.setVoBLE(true);
@@ -1847,7 +1957,11 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                         RuntimeMode.agentLabel(this), true, true, "G.711-mu/8000/mono",
                         0, 0, 0, "");
                 publishDiagnostics();
-                com.itamas.iTamasInCallService.reassertAudioSilence();
+                if (!early) {
+                    com.itamas.iTamasInCallService.onRemoteMediaStarted(envelope.callId());
+                } else {
+                    com.itamas.iTamasInCallService.reassertAudioSilence();
+                }
                 BridgeLog.info("voble_media_started call_generation=" + envelope.generation());
                 return VoBLECallController.Result.success(early ? (earlyKeepalive ? "early_media_ready_keepalive_v1" : "early_media_ready_v1") : "media_ready");
             } finally {

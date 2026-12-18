@@ -99,6 +99,9 @@ struct RootView: View {
     @State private var conversationSender: String?
     @State private var showingConversation = false
     @AppStorage("airsim.first-connection-complete") private var firstConnectionComplete = false
+    @State private var controlCenterBanner: String?
+    @State private var controlCenterBannerIsError = false
+    @State private var controlCenterBannerTask: Task<Void, Never>?
 
     private var presentedCall: CallRecord? {
 #if DEBUG && targetEnvironment(simulator)
@@ -238,6 +241,23 @@ struct RootView: View {
             if appUpdates.needsNotes { appUpdates.acknowledgeNotes() }
         }
         .onOpenURL(perform: handleSystemCommunicationURL)
+        .overlay(alignment: .top) {
+            if let banner = controlCenterBanner {
+                HStack(spacing: 8) {
+                    Image(systemName: controlCenterBannerIsError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                        .foregroundStyle(controlCenterBannerIsError ? .orange : .green)
+                    Text(banner)
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(2)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                .background(.ultraThinMaterial, in: Capsule())
+                .shadow(color: .black.opacity(0.18), radius: 10, y: 4)
+                .padding(.top, 12)
+                .transition(.move(edge: .top).combined(with: .opacity))
+            }
+        }
         .fullScreenCover(item: $appUpdatePresentation, onDismiss: presentAppUpdateIfIdle) { presentation in
             AppUpdateSheet(presentation: presentation, updates: appUpdates)
         }
@@ -430,7 +450,58 @@ struct RootView: View {
         showingConversation = true
     }
 
+    private func showControlCenterBanner(_ text: String, isError: Bool = false) {
+        controlCenterBannerTask?.cancel()
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.82)) {
+            controlCenterBannerIsError = isError
+            controlCenterBanner = text
+        }
+        controlCenterBannerTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(2.8))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.25)) {
+                controlCenterBanner = nil
+            }
+        }
+    }
+
+    private func handleControlCenterURL(_ url: URL) -> Bool {
+        guard url.scheme?.lowercased() == "airsim",
+              url.host?.lowercased() == "control",
+              let comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              let action = comps.queryItems?.first(where: { $0.name == "action" })?.value,
+              !action.isEmpty else {
+            return false
+        }
+        let target = comps.queryItems?.first(where: { $0.name == "target" })?.value ?? "toggle"
+        let expected = comps.queryItems?.first(where: { $0.name == "expected" })?.value ?? ""
+        let actionTitle: String
+        switch action {
+        case "airplane": actionTitle = dashboardText("Airplane Mode", "حالت پرواز")
+        case "mobile_data": actionTitle = dashboardText("Mobile Data", "اینترنت همراه")
+        case "data_sim": actionTitle = dashboardText("Data SIM", "سیم‌کارت دیتا")
+        case "hotspot": actionTitle = dashboardText("Hotspot", "هات‌اسپات")
+        default: actionTitle = "iTamas"
+        }
+        showControlCenterBanner(dashboardText("Updating \(actionTitle)…", "در حال تغییر \(actionTitle)…"))
+        Task { @MainActor in
+            model.start(sceneIsActive: true)
+            let ok = await model.performWidgetControl(action: action, expected: expected, target: target)
+            if ok {
+                showControlCenterBanner(dashboardText("\(actionTitle) updated", "\(actionTitle) اعمال شد"))
+            } else {
+                showControlCenterBanner(
+                    dashboardText("Could not update \(actionTitle) — check Android connection",
+                                  "خطا در تغییر \(actionTitle) — اتصال اندروید را بررسی کنید"),
+                    isError: true
+                )
+            }
+        }
+        return true
+    }
+
     private func handleSystemCommunicationURL(_ url: URL) {
+        if handleControlCenterURL(url) { return }
         if let target = iTamasWidgetDestination.parse(url) {
             // Widget links only navigate. Never treat a widget tap as a dial or
             // SMS-send command, and never retarget an established call.

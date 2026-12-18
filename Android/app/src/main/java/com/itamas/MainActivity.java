@@ -4187,13 +4187,24 @@ public final class MainActivity extends Activity {
             Uri address = Uri.fromParts("tel", value, null);
             // The system dialer confirms MMI/USSD codes when iTamas is not the
             // default dialer. Do not claim to execute them directly.
+            boolean isMmiOrUssd = value.endsWith("#") || value.startsWith("*#")
+                    || value.startsWith("**") || value.startsWith("##");
             if ((value.contains("*") || value.contains("#")) && !dialerRoleHeld()) {
                 startActivity(new Intent(Intent.ACTION_DIAL, address));
                 return;
             }
-            CallRepository.markLocalDialPending();
-            getSystemService(TelecomManager.class).placeCall(address,
-                    DefaultCallAccount.dialExtras(this));
+            TelecomManager telecom = getSystemService(TelecomManager.class);
+            if (telecom == null) { toast(AppLocalization.t("System Dialing Fails")); return; }
+            if (isMmiOrUssd && dialerRoleHeld()) {
+                android.telecom.PhoneAccountHandle handle = DefaultCallAccount.resolveDefaultDialHandle(this);
+                boolean handled = false;
+                try {
+                    handled = handle != null ? telecom.handleMmi(value, handle) : telecom.handleMmi(value);
+                } catch (RuntimeException ignored) { }
+                if (handled) return;
+            }
+            if (!isMmiOrUssd) CallRepository.markLocalDialPending();
+            telecom.placeCall(address, DefaultCallAccount.dialExtras(this));
         } catch (RuntimeException error) {
             toast(error.getMessage() == null ? AppLocalization.t("System Dialing Fails") : error.getMessage());
         }
@@ -5270,6 +5281,10 @@ public final class MainActivity extends Activity {
         super.onNewIntent(intent);
         setIntent(intent);
         handleDonateDeepLink(intent);
+        if (intent != null && Intent.ACTION_DIAL.equals(intent.getAction()) && intent.getData() != null) {
+            showPage(Page.CALLS);
+            if (number != null) number.setText(intent.getData().getSchemeSpecificPart());
+        }
     }
 
     @Override protected void onResume() {

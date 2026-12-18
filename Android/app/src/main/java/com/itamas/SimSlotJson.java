@@ -18,6 +18,8 @@ public final class SimSlotJson {
             new java.util.concurrent.ConcurrentHashMap<>();
     private static final java.util.concurrent.ConcurrentHashMap<Integer, String> LIVE_DISPLAY_MODES =
             new java.util.concurrent.ConcurrentHashMap<>();
+    private static final java.util.concurrent.ConcurrentHashMap<Integer, Long> LIVE_DISPLAY_MODES_AT =
+            new java.util.concurrent.ConcurrentHashMap<>();
     private static final java.util.concurrent.ConcurrentHashMap<Integer, Long> LAST_5G_AT =
             new java.util.concurrent.ConcurrentHashMap<>();
     private static final java.util.concurrent.ConcurrentHashMap<Integer, String> LAST_5G_LABEL =
@@ -66,12 +68,19 @@ public final class SimSlotJson {
     @androidx.annotation.RequiresApi(31)
     private static final class DisplayInfoCallback extends android.telephony.TelephonyCallback
             implements android.telephony.TelephonyCallback.DisplayInfoListener,
-                       android.telephony.TelephonyCallback.ServiceStateListener {
+                       android.telephony.TelephonyCallback.ServiceStateListener,
+                       android.telephony.TelephonyCallback.SignalStrengthsListener {
         private final int subscription;
         private final Runnable onChange;
         DisplayInfoCallback(int subscription, Runnable onChange) {
             this.subscription = subscription;
             this.onChange = onChange;
+        }
+        @Override
+        public void onSignalStrengthsChanged(android.telephony.SignalStrength signalStrength) {
+            if (onChange != null) {
+                try { onChange.run(); } catch (Throwable ignored) { }
+            }
         }
         @Override
         public void onServiceStateChanged(android.telephony.ServiceState serviceState) {
@@ -93,8 +102,10 @@ public final class SimSlotJson {
             }
             if (label != null && !label.isEmpty()) {
                 LIVE_DISPLAY_MODES.put(subscription, label);
+                LIVE_DISPLAY_MODES_AT.put(subscription, now);
             } else {
                 LIVE_DISPLAY_MODES.remove(subscription);
+                LIVE_DISPLAY_MODES_AT.remove(subscription);
             }
             // Suppress transient 5G -> LTE RRC_IDLE flaps while within the 5G NSA hold window.
             boolean transientLteDip = ("LTE".equals(label) || "LTE+".equals(label))
@@ -207,8 +218,21 @@ public final class SimSlotJson {
             String pref = preferredModeLabel(scoped);
             boolean nrExplicitlyDisabled = "LTE".equals(pref) || "3G".equals(pref) || "2G".equals(pref);
 
-            // 1. Check live DisplayInfo (Android 12+ status bar signal)
+            // 1. Check live DisplayInfo (Android 12+ status bar signal).
+            // When screen is OFF, Android pauses DisplayInfo callbacks; ignore stale entries (>5s old)
+            // so live ServiceState / DataNetworkType updates SIM Manager immediately without waking the screen!
+            boolean screenInteractive = true;
+            try {
+                android.os.PowerManager pm = context.getSystemService(android.os.PowerManager.class);
+                if (pm != null) screenInteractive = pm.isInteractive();
+            } catch (Throwable ignored) { }
             String displayLive = LIVE_DISPLAY_MODES.get(subscription);
+            if (!screenInteractive && displayLive != null) {
+                Long dispAt = LIVE_DISPLAY_MODES_AT.get(subscription);
+                if (dispAt == null || (now - dispAt) > 5_000L) {
+                    displayLive = null;
+                }
+            }
             if (!nrExplicitlyDisabled && ("5G+".equals(displayLive) || "5G".equals(displayLive))) {
                 LAST_5G_AT.put(subscription, now);
                 LAST_5G_LABEL.put(subscription, displayLive);

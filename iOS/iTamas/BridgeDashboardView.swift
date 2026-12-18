@@ -87,6 +87,15 @@ struct BridgeDashboardView: View {
                 .onChange(of: agent.map { model.radioSlots(for: $0.id) } ?? []) { updated in
                     if !updated.isEmpty { cachedSIMSlots = updated }
                 }
+                .task(id: online) {
+                    guard online else { return }
+                    await model.refreshLiveSIMManagerNow()
+                    while !Task.isCancelled {
+                        try? await Task.sleep(for: .seconds(4))
+                        guard !Task.isCancelled else { break }
+                        await model.refreshLiveSIMManagerNow()
+                    }
+                }
             Grid(horizontalSpacing: 8) {
                 GridRow { smsCard; missedCard }
             }

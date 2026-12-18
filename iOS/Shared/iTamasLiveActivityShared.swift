@@ -570,23 +570,16 @@ struct iTamasWidgetSwitchIntent: LiveActivityIntent {
     }
 }
 
-/// Control Center circular Airplane Mode toggle (iOS 18+).
+/// Shortcuts/Control Center Airplane Mode toggle (iOS 18+).
 @available(iOS 18.0, *)
 struct ToggleAndroidAirplaneModeIntent: AppIntent {
     static var title: LocalizedStringResource = "Airplane Mode"
-    static var openAppWhenRun: Bool = true
-    @available(iOS 26.0, *)
-    static var supportedModes: IntentModes { .foreground }
+    static var openAppWhenRun: Bool = false
 
     init() {}
 
-    func perform() async throws -> some IntentResult {
-        _ = await iTamasWidgetControlBridge.perform(
-            action: "airplane",
-            expected: "",
-            target: "toggle"
-        )
-        return .result()
+    func perform() async throws -> some IntentResult & OpensIntent {
+        return .result(opensIntent: OpenURLIntent(URL(string: "airsim://control?action=airplane&target=toggle")!))
     }
 }
 
@@ -653,63 +646,42 @@ struct iTamasMobileDataConfigurationIntent: ControlConfigurationIntent {
     init(sim: iTamasDataSIMEntity?) { self.sim = sim }
 }
 
-/// Circular Control Center toggle for Mobile Data ON/OFF (iOS 18+).
+/// Shortcuts/Control Center Mobile Data toggle (iOS 18+).
 @available(iOS 18.0, *)
 struct ToggleAndroidMobileDataIntent: AppIntent {
     static var title: LocalizedStringResource = "Mobile Data"
-    static var openAppWhenRun: Bool = true
-    @available(iOS 26.0, *)
-    static var supportedModes: IntentModes { .foreground }
+    static var openAppWhenRun: Bool = false
 
     init() {}
 
-    func perform() async throws -> some IntentResult {
-        _ = await iTamasWidgetControlBridge.perform(
-            action: "mobile_data",
-            expected: "",
-            target: "toggle"
-        )
-        return .result()
+    func perform() async throws -> some IntentResult & OpensIntent {
+        return .result(opensIntent: OpenURLIntent(URL(string: "airsim://control?action=mobile_data&target=toggle")!))
     }
 }
 
-/// Companion Control Center intent to cycle active Data SIM (SIM 1 <-> SIM 2) (iOS 18+).
+/// Shortcuts/Control Center Data SIM switch (iOS 18+).
 @available(iOS 18.0, *)
 struct SwitchAndroidDataSIMIntent: AppIntent {
     static var title: LocalizedStringResource = "Switch Data SIM"
-    static var openAppWhenRun: Bool = true
-    @available(iOS 26.0, *)
-    static var supportedModes: IntentModes { .foreground }
+    static var openAppWhenRun: Bool = false
 
     init() {}
 
-    func perform() async throws -> some IntentResult {
-        _ = await iTamasWidgetControlBridge.perform(
-            action: "data_sim",
-            expected: "",
-            target: "next"
-        )
-        return .result()
+    func perform() async throws -> some IntentResult & OpensIntent {
+        return .result(opensIntent: OpenURLIntent(URL(string: "airsim://control?action=data_sim&target=next")!))
     }
 }
 
-/// Control Center circular Hotspot toggle (iOS 18+).
+/// Shortcuts/Control Center Hotspot toggle (iOS 18+).
 @available(iOS 18.0, *)
 struct ToggleAndroidHotspotIntent: AppIntent {
     static var title: LocalizedStringResource = "Hotspot"
-    static var openAppWhenRun: Bool = true
-    @available(iOS 26.0, *)
-    static var supportedModes: IntentModes { .foreground }
+    static var openAppWhenRun: Bool = false
 
     init() {}
 
-    func perform() async throws -> some IntentResult {
-        _ = await iTamasWidgetControlBridge.perform(
-            action: "hotspot",
-            expected: "",
-            target: "toggle"
-        )
-        return .result()
+    func perform() async throws -> some IntentResult & OpensIntent {
+        return .result(opensIntent: OpenURLIntent(URL(string: "airsim://control?action=hotspot&target=toggle")!))
     }
 }
 

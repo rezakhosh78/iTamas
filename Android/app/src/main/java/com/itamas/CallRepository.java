@@ -384,6 +384,13 @@ public final class CallRepository {
     public static ActionResult executeRemote(
             Context context, String requestId, String action, String callId, String number,
             String simAccount) {
+        if ("answer".equals(action)) {
+            String targetId = (callId != null && !callId.isEmpty()) ? callId : idForAction("answer");
+            if (targetId != null && !targetId.isEmpty()) {
+                markRemoteOwned(targetId);
+            }
+            iTamasInCallService.reassertAudioSilence();
+        }
         return execute(context, new AgentCommand(requestId, action, callId, number, "", simAccount));
     }
 

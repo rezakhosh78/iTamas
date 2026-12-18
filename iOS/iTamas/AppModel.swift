@@ -347,6 +347,7 @@ final class AppModel: ObservableObject {
     @Published var numberInput = ""
     @Published var ussdResponseMessage: String?
     @Published var ussdInteractive = false
+    private var ussdSessionActive = false
     @Published var ussdBusy = false
     @Published var isOnline = false
     @Published private(set) var isReconnecting = false
@@ -3568,6 +3569,7 @@ final class AppModel: ObservableObject {
             return
         }
         ussdBusy = true
+        ussdSessionActive = true
         defer { ussdBusy = false }
         do {
             let raw = try await androidNetworkCommand("ussd", slot: slot, value: code)
@@ -3621,16 +3623,28 @@ final class AppModel: ObservableObject {
     }
 
     func cancelUSSDSession() async {
-        let wasInteractive = ussdInteractive
+        let shouldNotifyAndroid = ussdInteractive || ussdSessionActive
         ussdInteractive = false
+        ussdSessionActive = false
         ussdResponseMessage = nil
-        guard wasInteractive, let agent = currentAndroidAgent else { return }
+        guard shouldNotifyAndroid, let agent = currentAndroidAgent else { return }
         if let central = vobleHub.session(for: agent.id),
            central.state == .ready, central.authenticatedIdentity == agent.id {
             _ = try? await central.androidNetworkCommand("ussd_cancel", fields: [:])
         } else if remoteRelay.isReadyForCommands {
             _ = try? await remoteRelay.sendCommand("ussd_cancel", body: [:], timeout: 10)
         }
+    }
+
+    func refreshLiveSIMManagerNow() async {
+        if voble.state == .ready {
+            let useLight = voble.deviceInformation != nil
+            await voble.refreshDeviceInformation(preserveCachedUntilResponse: true, lightweight: useLight)
+        }
+        if remoteRelay.isReadyForCommands {
+            await remoteRelay.refreshDeviceInformation()
+        }
+        objectWillChange.send()
     }
 
     func dial(explicitNumber: String? = nil) async {

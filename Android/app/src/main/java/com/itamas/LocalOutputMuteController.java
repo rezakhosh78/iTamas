@@ -126,7 +126,9 @@ final class LocalOutputMuteController {
             String virtualHp = "unused";
             try { virtualHp = backend.enableVirtualHeadphone(); } catch (Exception ignored) { virtualHp = "err"; }
             boolean virtualOk = virtualHp != null && virtualHp.startsWith("ok");
-            if (virtualOk) {
+            boolean usesPstnRedirection = android.os.Build.VERSION.SDK_INT >= 33;
+            if (virtualOk && !usesPstnRedirection) {
+                // Legacy Android 10-12 capture-coupled HAL path only.
                 try {
                     int minVol = 1;
                     int maxVol = 7;
@@ -138,6 +140,9 @@ final class LocalOutputMuteController {
                 } catch (Exception ignored) { }
                 try { backend.applyOutputMute(); } catch (Exception ignored) { }
             } else {
+                // On Android 13+ (MODE_CALL_REDIRECT), downlink extraction is completely decoupled
+                // from STREAM_VOICE_CALL volume/mute. Keep STREAM_VOICE_CALL muted + minimum volume
+                // AND zero Earpiece/Speaker/SpeakerSafe AND virtual headphone so Android NEVER leaks sound!
                 try {
                     boolean alreadyMuted = false;
                     try { alreadyMuted = backend.isMuted(); } catch (Exception ignored) { }

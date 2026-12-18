@@ -29,7 +29,87 @@ public final class iTamasInCallService extends InCallService {
     private boolean remoteMicMutedByService;
     private String lastSleptCallId = "";
     private String lastActiveReassertCallId = "";
+    private volatile String pstnMediaActiveCallId = "";
     private int lastAudioRoute = -1;
+    private static final Object MMI_LOCK = new Object();
+    private static volatile String lastMmiMessage = "";
+    private static volatile long lastMmiMessageAtMs = 0L;
+    private static java.util.concurrent.CountDownLatch mmiWaitLatch;
+    private final java.util.Set<Call> mmiCalls = java.util.Collections.newSetFromMap(new ConcurrentHashMap<>());
+
+    public static void beginMmiWait() {
+        synchronized (MMI_LOCK) {
+            lastMmiMessage = "";
+            lastMmiMessageAtMs = 0L;
+            mmiWaitLatch = new java.util.concurrent.CountDownLatch(1);
+        }
+    }
+
+    public static String consumeRecentMmiMessage() {
+        synchronized (MMI_LOCK) {
+            if (lastMmiMessage != null && !lastMmiMessage.isEmpty()
+                    && (android.os.SystemClock.elapsedRealtime() - lastMmiMessageAtMs) < 15_000L) {
+                String msg = lastMmiMessage;
+                lastMmiMessage = "";
+                return msg;
+            }
+            return "";
+        }
+    }
+
+    public static String awaitMmiMessage(long timeoutMs) {
+        java.util.concurrent.CountDownLatch latch;
+        synchronized (MMI_LOCK) {
+            String already = consumeRecentMmiMessage();
+            if (!already.isEmpty()) return already;
+            latch = mmiWaitLatch;
+        }
+        if (latch == null) return "";
+        try {
+            latch.await(Math.max(100L, timeoutMs), java.util.concurrent.TimeUnit.MILLISECONDS);
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+        }
+        return consumeRecentMmiMessage();
+    }
+
+    private static void publishMmiFromDisconnect(Call call) {
+        if (call == null) return;
+        try {
+            Call.Details details = call.getDetails();
+            DisconnectCause dc = details == null ? null : details.getDisconnectCause();
+            if (dc == null) return;
+            String desc = dc.getDescription() == null ? "" : dc.getDescription().toString().trim();
+            String label = dc.getLabel() == null ? "" : dc.getLabel().toString().trim();
+            String reason = dc.getReason() == null ? "" : dc.getReason().trim();
+            String best = !desc.isEmpty() ? desc : (!label.isEmpty() ? label : "");
+            if (best.isEmpty() && !reason.isEmpty()
+                    && !reason.equalsIgnoreCase("NORMAL") && !reason.equalsIgnoreCase("LOCAL")) {
+                best = reason;
+            }
+            if (best.isEmpty()) return;
+            synchronized (MMI_LOCK) {
+                lastMmiMessage = best;
+                lastMmiMessageAtMs = android.os.SystemClock.elapsedRealtime();
+                if (mmiWaitLatch != null) mmiWaitLatch.countDown();
+            }
+        } catch (Throwable ignored) { }
+    }
+
+    private static boolean isMmiOrUssdCall(Call call) {
+        if (call == null) return false;
+        try {
+            Call.Details details = call.getDetails();
+            Uri handle = details == null ? null : details.getHandle();
+            String raw = handle == null ? "" : handle.getSchemeSpecificPart();
+            if (raw == null) return false;
+            String trimmed = raw.trim();
+            return !trimmed.isEmpty() && (trimmed.endsWith("#") || trimmed.startsWith("*#")
+                    || trimmed.startsWith("**") || trimmed.startsWith("##"));
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
 
     @Override public void onCallAudioStateChanged(android.telecom.CallAudioState state) {
         super.onCallAudioStateChanged(state);
@@ -54,6 +134,40 @@ public final class iTamasInCallService extends InCallService {
         super.onCallAdded(call);
 		instance = this;
 		if (localAudio == null) localAudio = new LocalCallAudioController(this);
+        // Never treat MMI/USSD/Call-Forwarding codes (*141#, **21*...#, *#21#, ##002#) as voice calls!
+        // Launching CallScreenActivity over them hides system USSD dialogs and breaks Call Forwarding.
+        if (isMmiOrUssdCall(call)) {
+            mmiCalls.add(call);
+            Call.Callback mmiCb = new Call.Callback() {
+                @Override public void onStateChanged(Call changed, int state) {
+                    if (state == Call.STATE_SELECT_PHONE_ACCOUNT) {
+                        android.telecom.PhoneAccountHandle chosen = DefaultCallAccount.resolveDefaultDialHandle(iTamasInCallService.this);
+                        if (chosen != null) {
+                            try { changed.phoneAccountSelected(chosen, false); } catch (RuntimeException ignored) { }
+                        }
+                    } else if (state == Call.STATE_DISCONNECTED) {
+                        publishMmiFromDisconnect(changed);
+                    }
+                }
+                @Override public void onDetailsChanged(Call changed, Call.Details details) {
+                    if (changed.getState() == Call.STATE_DISCONNECTED) {
+                        publishMmiFromDisconnect(changed);
+                    }
+                }
+            };
+            callbacks.put(call, mmiCb);
+            call.registerCallback(mmiCb);
+            if (call.getState() == Call.STATE_SELECT_PHONE_ACCOUNT) {
+                android.telecom.PhoneAccountHandle chosen = DefaultCallAccount.resolveDefaultDialHandle(this);
+                if (chosen != null) {
+                    try { call.phoneAccountSelected(chosen, false); } catch (RuntimeException ignored) { }
+                }
+            }
+            if (call.getState() == Call.STATE_DISCONNECTED) {
+                publishMmiFromDisconnect(call);
+            }
+            return;
+        }
         String callId = CallRepository.add(call);
         BridgeLog.info("telecom_call_added call_id=" + DebugRedactor.safeIdentifier(callId)
                 + " direction=" + direction(call) + " state=" + TelecomStateMapper.toWireState(call.getState()));
@@ -93,6 +207,15 @@ public final class iTamasInCallService extends InCallService {
 
     @Override
     public void onCallRemoved(Call call) {
+        if (mmiCalls.remove(call) || isMmiOrUssdCall(call)) {
+            publishMmiFromDisconnect(call);
+            Call.Callback mmiCb = callbacks.remove(call);
+            if (mmiCb != null) {
+                try { call.unregisterCallback(mmiCb); } catch (RuntimeException ignored) { }
+            }
+            super.onCallRemoved(call);
+            return;
+        }
         String callId = CallRepository.id(call);
         CallRepository.revokeEarlyMedia(callId);
         Call.Details details = call.getDetails();
@@ -122,13 +245,10 @@ public final class iTamasInCallService extends InCallService {
             }
         }
         String cid = CallRepository.id(call);
-        if (state == Call.STATE_ACTIVE
-                && !CallRepository.isRemoteOwned(cid)
-                && !RemoteAudioSessionRegistry.ownsCall(cid)
-                && !com.itamas.voble.VoBLEGatewayService.hasPendingRemoteDial()
-                && !RemoteRelayBridge.hasPendingRemoteDial()) {
-            CallRepository.markLocalAndroidOwned(cid);
-        }
+        // Never auto-stamp local Android ownership on STATE_ACTIVE: Android-side answers/dials
+        // already call markLocalAndroidOwned() explicitly in CallScreenActivity,
+        // CallNotificationActionReceiver, and MainActivity. Auto-marking here raced with iPhone
+        // incoming answers and permanently disabled Android output/mic silencing!
         CallRepository.earlyMediaCallStateChanged(cid, state);
         String wireState = TelecomStateMapper.toWireState(state);
 		callStates.put(call, wireState);
@@ -179,13 +299,16 @@ public final class iTamasInCallService extends InCallService {
         // in both remote_silent and local_and_push. The mode controls presentation
         // and is persisted/forwarded separately.
         boolean anyLocallyOwned = false;
+        boolean anyRemoteOwned = false;
         for (String id : liveCalls) {
             if (CallRepository.isLocallyOwnedOnAndroid(id)) {
                 anyLocallyOwned = true;
-                break;
+            }
+            if (CallRepository.isRemoteOwned(id)) {
+                anyRemoteOwned = true;
             }
         }
-        boolean shouldSilence = relayingAudio && ownsRemoteCall && !anyLocallyOwned;
+        boolean shouldSilence = relayingAudio && (ownsRemoteCall || anyRemoteOwned) && !anyLocallyOwned;
         String policyTransport = RemoteAudioSessionRegistry.streamPolicy();
         Call sole = callStates.size() == 1 ? callStates.keySet().iterator().next() : null;
         boolean terminal = sole != null && (sole.getState() == Call.STATE_DISCONNECTING
@@ -206,16 +329,20 @@ public final class iTamasInCallService extends InCallService {
             enforceSilentCallAudioRoute();
         }
         localAudio.update(shouldSilence, policyTransport);
-        // On Android 13+ (API 33+), MODE_CALL_REDIRECT already decouples the local hardware mic
-        // and injects iPhone's uplink directly into the PSTN TX stream. Calling Telecom setMuted(true)
-        // or AudioManager.setMicrophoneMute(true) on Android 13-15 mutes the modem TX mixer itself,
-        // causing the remote caller to hear silence from iPhone!
+        // On Android 13+ (API 33+), mute Android's hardware mic IMMEDIATELY when iPhone answers
+        // (so ZERO room noise leaks during call setup), then once PhoneAudioBridge enters
+        // MODE_CALL_REDIRECT (onRemoteMediaStarted), MODE_CALL_REDIRECT hardware-decouples Android's
+        // physical mic and routes ONLY iPhone's injected voice — at that exact moment release
+        // Telecom TX mute so iPhone's voice goes through cleanly while Android's mic stays isolated!
         boolean usesPstnRedirection = android.os.Build.VERSION.SDK_INT >= 33;
-        boolean muteMicPref = !usesPstnRedirection && getSharedPreferences("call_audio_prefs", MODE_PRIVATE)
-                .getBoolean("mute_android_mic_on_remote_call", true);
-        boolean wantMicMute = shouldSilence && muteMicPref && !terminal;
-        if (usesPstnRedirection && shouldSilence && !terminal) {
-            // Guarantee cellular TX is NOT muted when redirecting PSTN audio from iPhone.
+        String currentCallForMic = sole != null ? CallRepository.id(sole) : (liveCalls.isEmpty() ? "" : liveCalls.get(0));
+        boolean pstnRedirectActiveNow = usesPstnRedirection
+                && !currentCallForMic.isEmpty()
+                && currentCallForMic.equals(pstnMediaActiveCallId);
+        boolean wantMicMute = shouldSilence && !terminal && !pstnRedirectActiveNow;
+        if (pstnRedirectActiveNow && shouldSilence && !terminal) {
+            // MODE_CALL_REDIRECT is actively decoupling Android's physical mic; ensure cellular TX
+            // is unmuted so iPhone's injected voice is heard cleanly by the remote party.
             try {
                 android.telecom.CallAudioState curAudio = getCallAudioState();
                 if (curAudio != null && curAudio.isMuted()) setMuted(false);
@@ -223,6 +350,7 @@ public final class iTamasInCallService extends InCallService {
             if (remoteMicMutedByService) {
                 localAudio.setMicMuted(false);
                 remoteMicMutedByService = false;
+                BridgeLog.info("local_mic_unmuted_for_pstn_redirect");
             }
         } else if (wantMicMute && !remoteMicMutedByService) {
             try { setMuted(true); } catch (RuntimeException ignored) { }
@@ -272,6 +400,7 @@ public final class iTamasInCallService extends InCallService {
         } else if (!shouldSilence || terminal) {
             lastSleptCallId = "";
             lastActiveReassertCallId = "";
+            pstnMediaActiveCallId = "";
         }
         // Multiple native calls cannot safely share a global mute-repair decision.
         localAudio.updateWatchdog(shouldSilence,
@@ -339,6 +468,15 @@ public final class iTamasInCallService extends InCallService {
         });
     }
 
+    public static void onRemoteMediaStarted(String callId) {
+        iTamasInCallService active = instance;
+        if (active == null) return;
+        if (callId != null && !callId.isEmpty()) {
+            active.pstnMediaActiveCallId = callId;
+        }
+        reassertAudioSilence();
+    }
+
     public static void reassertAudioSilence() {
         iTamasInCallService active = instance;
         if (active == null) return;
@@ -349,7 +487,9 @@ public final class iTamasInCallService extends InCallService {
             active.localAudio.reassertIfSilencing();
         };
         MAIN.post(reapply);
-        MAIN.postDelayed(reapply, 300L);
+        MAIN.postDelayed(reapply, 250L);
+        MAIN.postDelayed(reapply, 800L);
+        MAIN.postDelayed(reapply, 1_600L);
     }
 
     private void enforceSilentCallAudioRoute() {

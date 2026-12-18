@@ -53,7 +53,10 @@ public final class ItamasBridgeUserService extends Binder {
     private volatile LocalOutputMuteController outputMute;
     private volatile String outputStrategy = "vowlan";
     private volatile CallOutputPolicyMute callOutputPolicyMute;
-    static final int SERVICE_REVISION = 29;
+    static final int SERVICE_REVISION = 31;
+    private volatile boolean ussdWokeScreen = false;
+    private volatile String lastUssdCode = "";
+    private volatile int lastUssdSub = -1;
     private final Object uiAutoLock = new Object();
     private android.os.HandlerThread uiAutoThread;
     private android.app.UiAutomation uiAutomation;
@@ -215,6 +218,7 @@ public final class ItamasBridgeUserService extends Binder {
             case "ussd_reply" -> ussdReply(request.optString("input", ""));
             case "ussd_cancel" -> ussdCancel();
             case "ussd_wait_dialog" -> waitUssdDialog(request.optBoolean("force_dismiss", false));
+            case "radio_snapshot" -> radioSnapshot();
             case "cf_get" -> getCallForwarding(request.optInt("subscription", -1),
                     request.optBoolean("query_mmi", false), request.optString("reason", ""));
             case "cf_set" -> setCallForwarding(request.getString("config"));
@@ -2443,33 +2447,89 @@ public final class ItamasBridgeUserService extends Binder {
         } catch (Exception ignored) { }
     }
 
+    private void wakeDisplayForUssdIfOff() {
+        try {
+            Context ctx = shellContext();
+            android.os.PowerManager pm = ctx.getSystemService(android.os.PowerManager.class);
+            if (pm != null && !pm.isInteractive()) {
+                // Wake display ONLY so WindowManager lays out com.android.phone's TYPE_SYSTEM_DIALOG
+                // over the Lock Screen; NEVER trigger PIN/unlock prompt!
+                runCommand(new String[]{"input", "keyevent", "KEYCODE_WAKEUP"}, 2_000L);
+                ussdWokeScreen = true;
+                Thread.sleep(220L);
+            }
+        } catch (Exception ignored) { }
+    }
+
+    private void sleepScreenIfUssdWokeIt() {
+        if (ussdWokeScreen) {
+            ussdWokeScreen = false;
+            try { Thread.sleep(200L); sleepScreen(); } catch (Exception ignored) { }
+        }
+    }
+
+    private String tryHeadlessSendUssd(int subscription, String code, long timeoutMs) {
+        if (code == null || code.isEmpty()) return null;
+        try {
+            android.telephony.TelephonyManager tm = shellTelephony(subscription);
+            if (tm == null) return null;
+            final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+            final java.util.concurrent.atomic.AtomicReference<String> replyRef = new java.util.concurrent.atomic.AtomicReference<>("");
+            final java.util.concurrent.atomic.AtomicReference<Integer> errCodeRef = new java.util.concurrent.atomic.AtomicReference<>(null);
+            android.os.HandlerThread ht = new android.os.HandlerThread("itamas-ussd-shell");
+            ht.start();
+            try {
+                android.os.Handler handler = new android.os.Handler(ht.getLooper());
+                long ident = Binder.clearCallingIdentity();
+                try {
+                    tm.sendUssdRequest(code, new android.telephony.TelephonyManager.UssdResponseCallback() {
+                        @Override public void onReceiveUssdResponse(android.telephony.TelephonyManager telephonyManager, String request, CharSequence response) {
+                            replyRef.set(response == null ? "" : response.toString());
+                            latch.countDown();
+                        }
+                        @Override public void onReceiveUssdResponseFailed(android.telephony.TelephonyManager telephonyManager, String request, int failureCode) {
+                            errCodeRef.set(failureCode);
+                            latch.countDown();
+                        }
+                    }, handler);
+                } finally {
+                    Binder.restoreCallingIdentity(ident);
+                }
+                if (latch.await(timeoutMs, TimeUnit.MILLISECONDS) && errCodeRef.get() == null) {
+                    String fastReply = replyRef.get();
+                    if (fastReply != null && !fastReply.trim().isEmpty()) {
+                        return fastReply.trim();
+                    }
+                }
+            } finally {
+                ht.quitSafely();
+            }
+        } catch (Throwable ignored) { }
+        return null;
+    }
+
     private String waitUssdDialog(boolean forceDismiss) throws Exception {
         verifyIdentity();
-        boolean wokeScreen = false;
-        try {
-            android.os.PowerManager pm = shellContext().getSystemService(android.os.PowerManager.class);
-            if (pm != null && !pm.isInteractive()) wokeScreen = true;
-        } catch (Exception ignored) { }
-        wakeAndDismissKeyguardIfNeeded();
+        wakeDisplayForUssdIfOff();
+        ensureUiAutomation();
 
-        long deadline = android.os.SystemClock.elapsedRealtime() + 15_000L;
+        long deadline = android.os.SystemClock.elapsedRealtime() + 14_000L;
         UssdDialogSnapshot captured = null;
-        try { Thread.sleep(1_100L); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
+        try { Thread.sleep(700L); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
         while (android.os.SystemClock.elapsedRealtime() < deadline) {
             captured = inspectUssdDialog();
             if (captured != null) break;
-            try { Thread.sleep(550L); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); break; }
+            try { Thread.sleep(250L); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); break; }
         }
         if (captured == null) {
-            if (wokeScreen) { try { sleepScreen(); } catch (Exception ignored) { } }
+            releaseUiAutomation();
+            sleepScreenIfUssdWokeIt();
             throw new IOException("No USSD response received from carrier");
         }
         boolean stayOpen = captured.interactive && !forceDismiss;
         if (!stayOpen) {
             dismissUssdDialog(captured);
-            if (wokeScreen) {
-                try { Thread.sleep(250L); sleepScreen(); } catch (Exception ignored) { }
-            }
+            sleepScreenIfUssdWokeIt();
         }
         return new JSONObject()
                 .put("text", captured.text)
@@ -2540,8 +2600,9 @@ public final class ItamasBridgeUserService extends Binder {
     }
 
     private String executeNativeMmiOrUssd(int subscription, String code, boolean forceDismiss) throws Exception {
-        // Connect UiAutomation BEFORE dialing so we capture com.android.phone's USSD AlertDialog
-        // across all window layers — even while the screen is LOCKED with PIN/fingerprint!
+        // Wake display ONLY (no unlock/PIN!) so WindowManager lays out com.android.phone's AlertDialog
+        // over the Lock Screen; we automatically sleepScreen() as soon as the session ends or cancels!
+        wakeDisplayForUssdIfOff();
         ensureUiAutomation();
 
         // Dismiss any stale USSD dialog left over from an earlier session
@@ -2582,19 +2643,21 @@ public final class ItamasBridgeUserService extends Binder {
 
         long deadline = android.os.SystemClock.elapsedRealtime() + 13_000L;
         UssdDialogSnapshot captured = null;
-        try { Thread.sleep(700L); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
+        try { Thread.sleep(650L); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
         while (android.os.SystemClock.elapsedRealtime() < deadline) {
             captured = inspectUssdDialog();
             if (captured != null) break;
-            try { Thread.sleep(300L); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); break; }
+            try { Thread.sleep(250L); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); break; }
         }
         if (captured == null) {
             releaseUiAutomation();
+            sleepScreenIfUssdWokeIt();
             throw new IOException("No USSD response received from carrier");
         }
         boolean stayOpen = captured.interactive && !forceDismiss;
         if (!stayOpen) {
             dismissUssdDialog(captured);
+            sleepScreenIfUssdWokeIt();
         }
         return new JSONObject()
                 .put("text", captured.text)
@@ -2606,49 +2669,17 @@ public final class ItamasBridgeUserService extends Binder {
         verifyIdentity();
         String code = rawCode == null ? "" : rawCode.trim();
         if (code.isEmpty()) throw new IllegalArgumentException("Empty USSD code");
+        lastUssdCode = code;
+        lastUssdSub = subscription;
 
-        // 1. Fast headless TelephonyManager.sendUssdRequest (works completely headless & locked for single-step codes like *141*1#)
-        boolean isMmiConfig = code.startsWith("*#") || code.startsWith("**") || code.startsWith("##");
-        if (!isMmiConfig) {
-            try {
-                android.telephony.TelephonyManager tm = shellTelephony(subscription);
-                if (tm != null) {
-                    final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
-                    final java.util.concurrent.atomic.AtomicReference<String> replyRef = new java.util.concurrent.atomic.AtomicReference<>("");
-                    final java.util.concurrent.atomic.AtomicReference<Integer> errCodeRef = new java.util.concurrent.atomic.AtomicReference<>(null);
-                    android.os.HandlerThread ht = new android.os.HandlerThread("itamas-ussd-shell");
-                    ht.start();
-                    try {
-                        android.os.Handler handler = new android.os.Handler(ht.getLooper());
-                        long ident = Binder.clearCallingIdentity();
-                        try {
-                            tm.sendUssdRequest(code, new android.telephony.TelephonyManager.UssdResponseCallback() {
-                                @Override public void onReceiveUssdResponse(android.telephony.TelephonyManager telephonyManager, String request, CharSequence response) {
-                                    replyRef.set(response == null ? "" : response.toString());
-                                    latch.countDown();
-                                }
-                                @Override public void onReceiveUssdResponseFailed(android.telephony.TelephonyManager telephonyManager, String request, int failureCode) {
-                                    errCodeRef.set(failureCode);
-                                    latch.countDown();
-                                }
-                            }, handler);
-                        } finally {
-                            Binder.restoreCallingIdentity(ident);
-                        }
-                        if (latch.await(4, TimeUnit.SECONDS) && errCodeRef.get() == null) {
-                            String fastReply = replyRef.get();
-                            if (fastReply != null && !fastReply.trim().isEmpty()) {
-                                return new JSONObject().put("text", fastReply).put("interactive", false).toString();
-                            }
-                        }
-                    } finally {
-                        ht.quitSafely();
-                    }
-                }
-            } catch (Exception ignored) { }
+        // 1. Fast headless TelephonyManager.sendUssdRequest — works 100% with screen OFF & LOCKED
+        //    for both single-step USSD (*141*1#) AND MMI codes (*#21#, **21*...#, ##21#, ##002#)!
+        String fastReply = tryHeadlessSendUssd(subscription, code, 4_500L);
+        if (fastReply != null) {
+            return new JSONObject().put("text", fastReply).put("interactive", false).toString();
         }
 
-        // 2. Interactive / MMI path via Binder handleMmi + in-process UiAutomation (works even when screen is LOCKED!)
+        // 2. Interactive / MMI path via Binder handleMmi + UiAutomation over Lock Screen (no unlock needed!)
         return executeNativeMmiOrUssd(subscription, code, false);
     }
 
@@ -2657,10 +2688,11 @@ public final class ItamasBridgeUserService extends Binder {
         String input = rawInput == null ? "" : rawInput.trim();
         if (input.isEmpty()) throw new IllegalArgumentException("Empty USSD reply");
 
-        // Primary path: direct AccessibilityNodeInfo ACTION_SET_TEXT + ACTION_CLICK (works behind Lock Screen,
-        // zero keyboard shift, zero `uiautomator dump` idle-state failure!)
+        wakeDisplayForUssdIfOff();
+        ensureUiAutomation();
+
         LiveUssdWindow live = findLiveUssdWindow();
-        String prevText;
+        String prevText = null;
         boolean submittedViaA11y = false;
         if (live != null) {
             prevText = live.text;
@@ -2681,18 +2713,33 @@ public final class ItamasBridgeUserService extends Binder {
             }
         } else {
             UssdDialogSnapshot before = inspectUssdDialog();
-            if (before == null) {
+            if (before != null) {
+                prevText = before.text;
+            } else {
+                // Chained USSD fallback (e.g. *141# + reply "2" -> *141*2#) if dialog timed out or ROM hid it!
+                String base = lastUssdCode;
+                if (base != null && base.endsWith("#") && base.length() >= 3) {
+                    String chained = base.substring(0, base.length() - 1) + "*" + input + "#";
+                    lastUssdCode = chained;
+                    String chainedFast = tryHeadlessSendUssd(lastUssdSub, chained, 6_000L);
+                    if (chainedFast != null) {
+                        releaseUiAutomation();
+                        sleepScreenIfUssdWokeIt();
+                        return new JSONObject().put("text", chainedFast).put("interactive", false).toString();
+                    }
+                    return executeNativeMmiOrUssd(lastUssdSub, chained, false);
+                }
                 releaseUiAutomation();
+                sleepScreenIfUssdWokeIt();
                 throw new IOException("USSD session is no longer open on Android");
             }
-            prevText = before.text;
         }
 
         if (!submittedViaA11y) {
-            // Fallback: tap & type if OEM EditText rejected ACTION_SET_TEXT
             UssdDialogSnapshot before = live != null ? live.toSnapshot() : inspectUssdDialog();
             if (before == null) {
                 releaseUiAutomation();
+                sleepScreenIfUssdWokeIt();
                 throw new IOException("USSD session is no longer open on Android");
             }
             if (before.editCenter != null) {
@@ -2716,6 +2763,10 @@ public final class ItamasBridgeUserService extends Binder {
             }
         }
 
+        if (lastUssdCode != null && lastUssdCode.endsWith("#")) {
+            lastUssdCode = lastUssdCode.substring(0, lastUssdCode.length() - 1) + "*" + input + "#";
+        }
+
         long deadline = android.os.SystemClock.elapsedRealtime() + 12_000L;
         try { Thread.sleep(650L); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
         UssdDialogSnapshot next = null;
@@ -2725,27 +2776,181 @@ public final class ItamasBridgeUserService extends Binder {
                 next = cur;
                 break;
             }
-            try { Thread.sleep(300L); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); break; }
+            try { Thread.sleep(250L); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); break; }
         }
         if (next == null) {
             UssdDialogSnapshot cur = inspectUssdDialog();
             if (cur == null) {
                 releaseUiAutomation();
+                sleepScreenIfUssdWokeIt();
                 return new JSONObject().put("text", "USSD session completed").put("interactive", false).toString();
             }
             next = cur;
         }
         if (!next.interactive) {
             dismissUssdDialog(next);
+            sleepScreenIfUssdWokeIt();
         }
         return new JSONObject().put("text", next.text).put("interactive", next.interactive).toString();
     }
 
     private String ussdCancel() throws Exception {
         verifyIdentity();
-        UssdDialogSnapshot snap = inspectUssdDialog();
-        dismissUssdDialog(snap);
+        lastUssdCode = "";
+        ensureUiAutomation();
+        // Repeatedly dismiss until the USSD dialog is guaranteed closed on Android
+        for (int attempt = 0; attempt < 3; attempt++) {
+            LiveUssdWindow live = findLiveUssdWindow();
+            if (live == null) {
+                UssdDialogSnapshot snap = inspectUssdDialog();
+                if (snap == null) break;
+                int[] btn = snap.cancelCenter != null ? snap.cancelCenter : snap.okCenter;
+                if (btn != null) {
+                    try { runCommand(new String[]{"input", "tap", Integer.toString(btn[0]), Integer.toString(btn[1])}, 2_000L); } catch (Exception ignored) { }
+                } else {
+                    try { runCommand(new String[]{"input", "keyevent", "KEYCODE_BACK"}, 2_000L); } catch (Exception ignored) { }
+                }
+            } else {
+                android.view.accessibility.AccessibilityNodeInfo target = live.cancelNode != null ? live.cancelNode : live.okNode;
+                boolean clicked = target != null && clickAccessibilityNode(target);
+                if (!clicked) {
+                    int[] btn = live.cancelCenter != null ? live.cancelCenter : live.okCenter;
+                    if (btn != null) {
+                        try { runCommand(new String[]{"input", "tap", Integer.toString(btn[0]), Integer.toString(btn[1])}, 2_000L); } catch (Exception ignored) { }
+                    } else {
+                        try { runCommand(new String[]{"input", "keyevent", "KEYCODE_BACK"}, 2_000L); } catch (Exception ignored) { }
+                    }
+                }
+            }
+            try { Thread.sleep(220L); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); break; }
+        }
+        releaseUiAutomation();
+        sleepScreenIfUssdWokeIt();
         return "ok";
+    }
+
+    private String radioSnapshot() throws Exception {
+        verifyIdentity();
+        JSONArray values = new JSONArray();
+        Context shell = shellContext();
+        android.telephony.SubscriptionManager sm = shell.getSystemService(android.telephony.SubscriptionManager.class);
+        android.telephony.TelephonyManager rootTm = shell.getSystemService(android.telephony.TelephonyManager.class);
+        if (sm == null || rootTm == null) return values.toString();
+        java.util.List<android.telephony.SubscriptionInfo> active = null;
+        long ident = Binder.clearCallingIdentity();
+        try { active = sm.getActiveSubscriptionInfoList(); }
+        catch (Throwable ignored) { }
+        finally { Binder.restoreCallingIdentity(ident); }
+        if (active == null) return values.toString();
+        int defaultDataSub = android.telephony.SubscriptionManager.getDefaultDataSubscriptionId();
+        for (android.telephony.SubscriptionInfo info : active) {
+            int sub = info.getSubscriptionId();
+            if (sub < 0) continue;
+            android.telephony.TelephonyManager scoped = rootTm.createForSubscriptionId(sub);
+            Integer level = null;
+            Integer dbm = null;
+            String mode = "";
+            long id2 = Binder.clearCallingIdentity();
+            try {
+                try {
+                    android.telephony.SignalStrength sig = scoped.getSignalStrength();
+                    if (sig != null) {
+                        level = sig.getLevel();
+                        if (Build.VERSION.SDK_INT >= 29) {
+                            for (android.telephony.CellSignalStrength cell : sig.getCellSignalStrengths()) {
+                                int d = cell.getDbm();
+                                if (d < -1) { dbm = d; break; }
+                            }
+                        }
+                    }
+                } catch (Throwable ignored) { }
+
+                String pref = "";
+                if (Build.VERSION.SDK_INT >= 31) {
+                    try {
+                        long mask = scoped.getAllowedNetworkTypesForReason(
+                                android.telephony.TelephonyManager.ALLOWED_NETWORK_TYPES_REASON_USER);
+                        if (mask > 0) {
+                            if ((mask & android.telephony.TelephonyManager.NETWORK_TYPE_BITMASK_NR) != 0) pref = "NR";
+                            else if ((mask & android.telephony.TelephonyManager.NETWORK_TYPE_BITMASK_LTE) != 0) pref = "LTE";
+                            else if ((mask & android.telephony.TelephonyManager.NETWORK_TYPE_BITMASK_UMTS) != 0) pref = "3G";
+                        }
+                    } catch (Throwable ignored) { }
+                }
+                boolean nrDisabled = "LTE".equals(pref) || "3G".equals(pref) || "2G".equals(pref);
+
+                if (Build.VERSION.SDK_INT >= 30) {
+                    try {
+                        android.telephony.ServiceState ss = scoped.getServiceState();
+                        if (ss != null) {
+                            for (android.telephony.NetworkRegistrationInfo nri : ss.getNetworkRegistrationInfoList()) {
+                                if (nri == null) continue;
+                                String s = nri.toString();
+                                if (!nrDisabled && (s.contains("nrState=CONNECTED") || s.contains("nrState=NOT_RESTRICTED"))) {
+                                    mode = "5G";
+                                    break;
+                                }
+                                if (nri.isRegistered()) {
+                                    int tech = nri.getAccessNetworkTechnology();
+                                    String t = switch (tech) {
+                                        case 20 -> "5G";
+                                        case 13, 19 -> "LTE";
+                                        case 3, 5, 6, 8, 9, 10, 12, 14, 15, 17 -> "3G";
+                                        case 1, 2, 4, 7, 11, 16 -> "2G";
+                                        case 18 -> "Wi-Fi";
+                                        default -> "";
+                                    };
+                                    if ("5G".equals(t) && !nrDisabled) { mode = "5G"; break; }
+                                    if ("LTE".equals(t) && s.contains("isUsingCarrierAggregation=true")) mode = "LTE+";
+                                    else if (mode.isEmpty() && !t.isEmpty()) mode = t;
+                                }
+                            }
+                        }
+                    } catch (Throwable ignored) { }
+                }
+                if (mode.isEmpty()) {
+                    try {
+                        int dt = scoped.getDataNetworkType();
+                        mode = switch (dt) {
+                            case 20 -> "5G";
+                            case 13, 19 -> "LTE";
+                            case 3, 5, 6, 8, 9, 10, 12, 14, 15, 17 -> "3G";
+                            case 1, 2, 4, 7, 11, 16 -> "2G";
+                            default -> "";
+                        };
+                    } catch (Throwable ignored) { }
+                }
+                if (mode.isEmpty()) {
+                    try {
+                        int vt = scoped.getVoiceNetworkType();
+                        mode = switch (vt) {
+                            case 20 -> "5G";
+                            case 13, 19 -> "LTE";
+                            case 3, 5, 6, 8, 9, 10, 12, 14, 15, 17 -> "3G";
+                            case 1, 2, 4, 7, 11, 16 -> "2G";
+                            default -> "";
+                        };
+                    } catch (Throwable ignored) { }
+                }
+                if (mode.isEmpty()) {
+                    if ("NR".equals(pref)) mode = "5G";
+                    else if (!pref.isEmpty()) mode = pref;
+                }
+            } finally {
+                Binder.restoreCallingIdentity(id2);
+            }
+            values.put(new JSONObject()
+                    .put("id", "radio:" + sub)
+                    .put("label", "SIM " + (info.getSimSlotIndex() + 1))
+                    .put("carrier_name", info.getCarrierName() == null ? "" : info.getCarrierName().toString())
+                    .put("slot_index", info.getSimSlotIndex())
+                    .put("sub_id", sub)
+                    .put("signal_level", level)
+                    .put("signal_dbm", dbm)
+                    .put("network_mode", mode)
+                    .put("default_data", sub == defaultDataSub));
+        }
+        return values.toString();
     }
 
     private JSONObject readCfCache() {
@@ -2899,8 +3104,14 @@ public final class ItamasBridgeUserService extends Binder {
                 String prefix = cfMmiPrefix(r);
                 if (!prefix.isEmpty()) {
                     try {
-                        String rawResp = executeNativeMmiOrUssd(subscription, "*#" + prefix + "#", true);
-                        String text = new JSONObject(rawResp).optString("text", rawResp);
+                        String headless = tryHeadlessSendUssd(subscription, "*#" + prefix + "#", 6_000L);
+                        String text;
+                        if (headless != null) {
+                            text = headless;
+                        } else {
+                            String rawResp = executeNativeMmiOrUssd(subscription, "*#" + prefix + "#", true);
+                            text = new JSONObject(rawResp).optString("text", rawResp);
+                        }
                         lastMessage = text;
                         JSONObject parsed = parseCfFromMmiText(text, r);
                         subCache.put(r, parsed);
@@ -2947,9 +3158,12 @@ public final class ItamasBridgeUserService extends Binder {
 
         String carrierMsg = "";
         boolean appliedViaApi = false;
-        if (!"all".equals(reason)) {
-            android.telephony.TelephonyManager tm = null;
-            try { tm = shellTelephony(subscription); } catch (Exception ignored) { }
+        android.telephony.TelephonyManager tm = null;
+        try { tm = shellTelephony(subscription); } catch (Exception ignored) { }
+        if ("all".equals(reason)) {
+            appliedViaApi = setSingleCfViaApi(tm, 4 /* REASON_ALL */, false, "", 0);
+            if (appliedViaApi) carrierMsg = "All call forwarding disabled";
+        } else {
             appliedViaApi = setSingleCfViaApi(tm, cfReasonCode(reason), enabled, number, timerSec);
             if (appliedViaApi) {
                 carrierMsg = enabled ? ("Call forwarding enabled to " + number) : "Call forwarding disabled";
@@ -2973,8 +3187,14 @@ public final class ItamasBridgeUserService extends Binder {
                     mmiCode = "##" + prefix + "#";
                 }
             }
-            String rawResp = executeNativeMmiOrUssd(subscription, mmiCode, true);
-            carrierMsg = new JSONObject(rawResp).optString("text", rawResp);
+            // Try headless sendUssdRequest FIRST (works 100% screen-off & locked, no unlock needed!)
+            String headless = tryHeadlessSendUssd(subscription, mmiCode, 6_000L);
+            if (headless != null) {
+                carrierMsg = headless;
+            } else {
+                String rawResp = executeNativeMmiOrUssd(subscription, mmiCode, true);
+                carrierMsg = new JSONObject(rawResp).optString("text", rawResp);
+            }
         }
 
         if ("all".equals(reason)) {

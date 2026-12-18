@@ -252,6 +252,10 @@ final class RootBridgeTransport implements PrivilegedBridgeCoordinator.Transport
         return request("ussd_wait_dialog", new JSONObject().put("force_dismiss", forceDismiss));
     }
 
+    String radioSnapshot() throws Exception {
+        return request("radio_snapshot", new JSONObject());
+    }
+
     String getCallForwarding(int subscription, boolean queryMmi, String reason) throws Exception {
         return request("cf_get", new JSONObject()
                 .put("subscription", subscription)
@@ -308,7 +312,7 @@ final class RootBridgeTransport implements PrivilegedBridgeCoordinator.Transport
                     : ("ussd".equals(op) || "ussd_reply".equals(op) || "ussd_wait_dialog".equals(op) || "cf_get".equals(op) || "cf_set".equals(op)) ? 38_000
                     : "wifi_connect".equals(op) ? 36_000
                     : "wifi_scan".equals(op) ? 20_000
-                    : "status".equals(op) ? 4_000
+                    : ("status".equals(op) || "radio_snapshot".equals(op)) ? 4_000
                     : 10_000;
             socket.setSoTimeout(soTimeout);
             BufferedWriter writer = new BufferedWriter(new OutputStreamWriter(

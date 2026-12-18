@@ -2540,6 +2540,14 @@ struct AndroidSIMNetworkSettings: View {
         }
         .navigationTitle(SIMCustomNameStore.displayName(for: liveSlot))
         .navigationBarTitleDisplayMode(.inline)
+        .task {
+            await model.refreshLiveSIMManagerNow()
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(3))
+                guard !Task.isCancelled else { break }
+                await model.refreshLiveSIMManagerNow()
+            }
+        }
     }
 }
 
