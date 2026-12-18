@@ -45,10 +45,10 @@ final class VoBLEAudioEngine: ObservableObject {
     private var earlyMediaAudibleObserved = false
     private var pendingEarlyFrames: [VoBLEPlaybackFrame] = []
     var onEarlyPlayback: (() -> Void)?
+    private var recentDownlinkPeak: Int = 0
 #if DEBUG
     private var capturedFrames = 0
     private var playedFrames = 0
-    private var recentDownlinkPeak: Int = 0
 #endif
 
     func prepareForCall(managedByCallKit: Bool, callKitAudioActive: Bool, receiveOnly: Bool = false) async throws {
