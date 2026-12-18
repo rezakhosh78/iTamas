@@ -692,7 +692,7 @@ public final class VoBLEGattServer implements AutoCloseable {
                         if (value.length == 2 && !channel.isReady(id)) {
                             com.itamas.BridgeLog.info("voble_stale_gatt_cache_detected bytes=2 channel=pairing");
                             status = GATT_DATABASE_OUT_OF_SYNC;
-                            triggerServiceChangedLocked();
+                            scheduleStalePeerDropLocked(device, id, token);
                         } else {
                             lastValidHandshakeAt.put(id, android.os.SystemClock.elapsedRealtime());
                             acceptMessage(id, value, VoBLEProtocol.MESSAGE_PAIRING);
@@ -702,7 +702,7 @@ public final class VoBLEGattServer implements AutoCloseable {
                         if (value.length == 2 && !channel.isReady(id)) {
                             com.itamas.BridgeLog.info("voble_stale_gatt_cache_detected bytes=2 channel=control");
                             status = GATT_DATABASE_OUT_OF_SYNC;
-                            triggerServiceChangedLocked();
+                            scheduleStalePeerDropLocked(device, id, token);
                         } else {
                             if (channel.owns(id) && !channel.isControlSubscribed(id)) {
                                 // CoreBluetooth kept controlTX subscribed across background restore/reconnect.
@@ -730,7 +730,7 @@ public final class VoBLEGattServer implements AutoCloseable {
                         if (value.length == 2 && !channel.isReady(id)) {
                             com.itamas.BridgeLog.info("voble_stale_gatt_cache_detected bytes=2 channel=audio");
                             status = GATT_DATABASE_OUT_OF_SYNC;
-                            triggerServiceChangedLocked();
+                            scheduleStalePeerDropLocked(device, id, token);
                         } else {
                             listener.onAudioWrite(id, value.clone());
                         }
@@ -848,33 +848,21 @@ public final class VoBLEGattServer implements AutoCloseable {
         lastPeerActivityAt.put(id, connectedAt);
         lastValidHandshakeAt.put(id, connectedAt);
         android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
-        // 1. At 500ms: if zero valid pairing handshake arrived (e.g. an already-bonded iOS
-        //    peer hitting CBATTError.invalidHandle=1 in native stack), emit a REAL Service Changed
-        //    (0x2A05) covering SERVICE_UUID via clearServices() + addService(fresh) ONCE!
+        // Never mutate/clear SERVICE_UUID on a live GATT server (shifts ATT handles and breaks iOS).
+        // If a peer stays connected for 3.5s with zero valid pairing handshake, cleanly terminate
+        // the ACL link and rotate our AdvertisingSet RPA so iOS performs a fresh GATT discovery.
         main.postDelayed(() -> {
             synchronized (VoBLEGattServer.this) {
                 if (!isCurrent(watchToken) || server == null) return;
                 if (!devices.containsKey(id) || channel.isReady(id)) return;
                 Long hs = lastValidHandshakeAt.get(id);
                 if (hs == null || hs <= connectedAt) {
-                    com.itamas.BridgeLog.info("voble_gatt_stale_cache_service_changed_500ms");
-                    triggerServiceChangedLocked();
-                }
-            }
-        }, 500L);
-        // 2. At 2,600ms: if STILL zero valid handshake arrived, drop the wedged link and rotate RPA.
-        main.postDelayed(() -> {
-            synchronized (VoBLEGattServer.this) {
-                if (!isCurrent(watchToken) || server == null) return;
-                if (!devices.containsKey(id) || channel.isReady(id)) return;
-                Long hs = lastValidHandshakeAt.get(id);
-                if (hs == null || hs <= connectedAt) {
-                    com.itamas.BridgeLog.info("voble_gatt_stale_cache_kick_and_rotate_rpa");
+                    com.itamas.BridgeLog.info("voble_gatt_idle_unauthenticated_kick_and_rotate_rpa");
                     try { server.cancelConnection(device); } catch (RuntimeException ignored) { }
                     restartAdvertisingLocked(watchToken);
                 }
             }
-        }, 2_600L);
+        }, 3_500L);
     }
 
     @SuppressLint("MissingPermission")
@@ -1057,34 +1045,19 @@ public final class VoBLEGattServer implements AutoCloseable {
     }
 
     @SuppressLint("MissingPermission")
-    private void triggerServiceChangedLocked() {
-        if (server == null || activeService == null) return;
+    private void scheduleStalePeerDropLocked(BluetoothDevice device, String id, long expectedToken) {
+        if (server == null || device == null) return;
         long now = android.os.SystemClock.elapsedRealtime();
-        if (now - lastServiceChangedAt < 3_000L) return;
+        if (now - lastServiceChangedAt < 1_500L) return;
         lastServiceChangedAt = now;
-        final BluetoothGattServer targetServer = server;
-        final long currentGen = generation;
-        try {
-            com.itamas.BridgeLog.info("voble_gatt_clear_and_readd_service_for_service_changed");
-            // Clear and re-add SERVICE_UUID itself so AOSP's GATT DB emits a genuine
-            // BLE Service Changed (0x2A05) indication covering SERVICE_UUID's handle range!
-            targetServer.clearServices();
-            activeService = null;
-            new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
-                synchronized (VoBLEGattServer.this) {
-                    if (generation != currentGen || server != targetServer) return;
-                    try {
-                        BluetoothGattService fresh = createService();
-                        activeService = fresh;
-                        targetServer.addService(fresh);
-                    } catch (RuntimeException err) {
-                        com.itamas.BridgeLog.info("voble_gatt_readd_service_failed type=" + err.getClass().getSimpleName());
-                    }
-                }
-            }, 120L);
-        } catch (RuntimeException error) {
-            com.itamas.BridgeLog.info("voble_gatt_service_refresh_failed type=" + error.getClass().getSimpleName());
-        }
+        new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
+            synchronized (VoBLEGattServer.this) {
+                if (!isCurrent(expectedToken) || server == null || channel.isReady(id)) return;
+                com.itamas.BridgeLog.info("voble_gatt_stale_peer_drop_and_rotate_rpa");
+                try { server.cancelConnection(device); } catch (RuntimeException ignored) { }
+                restartAdvertisingLocked(expectedToken);
+            }
+        }, 160L);
     }
 
     @Override @SuppressLint("MissingPermission") public synchronized void close() {

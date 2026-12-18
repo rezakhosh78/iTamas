@@ -539,6 +539,10 @@ final class VoBLEDeviceHub: ObservableObject, VoBLECentralControlling {
         case .stopped, .bluetoothUnavailable, .scanning, .failed:
             break
         }
+        if !force && value.central.isInConnectCooldown {
+            scheduleReconnect(id)
+            return
+        }
         value.central.start()
         radio.start()
         guard radio.poweredOn else { return }

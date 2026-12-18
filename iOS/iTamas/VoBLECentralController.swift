@@ -1363,9 +1363,11 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
         }
         // Keep the live BLE link open across 3 retries (~3.0s) so Android's non-destructive
         // Service Changed (0x2A05) at +450ms/+1650ms arrives and fires didModifyServices!
-        guard retry <= 3, let peripheral else {
+        guard retry <= 2, let peripheral else {
             writeBatches.removeAll()
-            connectCooldownUntil = Date().addingTimeInterval(1.1)
+            // Hold a real 2.5s cooldown after disconnecting so the physical BLE ACL link
+            // terminates cleanly instead of re-attaching in 5ms to the same stale GATT cache!
+            connectCooldownUntil = Date().addingTimeInterval(2.5)
             let failingID = peripheral?.identifier
             cancelCurrentConnection()
             resetConnection()
@@ -1874,26 +1876,40 @@ extension VoBLECentralController: @preconcurrency CBPeripheralDelegate {
         }
         guard missing.isEmpty else {
             let attempt = discoveryRetries + 1
+            let foundCount = values.count
             Task { await AgentVerboseTraceRecorder.shared.recordEvent(
                 source: "APP", category: "bluetooth", phase: "service_discovery",
-                title: "VoBLE Service Discovery", fields: ["attempt": String(attempt), "missing": missing.joined(separator: ",")],
+                title: "VoBLE Service Discovery",
+                fields: ["attempt": String(attempt), "found_count": String(foundCount), "missing": missing.joined(separator: ",")],
                 isFailure: true
             ) }
             if discoveryRetries < 2 {
                 let retries = discoveryRetries + 1
                 invalidateServices()
                 discoveryRetries = retries
-                // A bounded rediscovery; never weaken required authentication or
-                // silently accept an incomplete/old GATT database.
+                // Wildcard nil service discovery bypasses CoreBluetooth's single-UUID cached empty service.
                 Task { [weak self, weak peripheral] in
-                    try? await Task.sleep(nanoseconds: UInt64(retries) * 200_000_000)
+                    try? await Task.sleep(nanoseconds: UInt64(retries) * 300_000_000)
                     guard let self, let peripheral, self.acceptsCallback(from: peripheral),
                           self.discoveryRetries == retries, self.currentService == nil,
                           peripheral.state == .connected else { return }
-                    peripheral.discoverServices([Self.serviceUUID])
+                    peripheral.discoverServices(nil)
                 }
             } else {
-                apply(.authenticationFailed("iTamas Bluetooth Feature Incomplete: Missing \(missing.joined(separator: ", ")); Please confirm Android  App Version and reconnect"))
+                // Cleanly drop the link with a real 2.5s cooldown so the physical ACL connection
+                // closes and CoreBluetooth flushes its stale empty service cache instead of 5ms looping!
+                writeBatches.removeAll()
+                connectCooldownUntil = Date().addingTimeInterval(2.5)
+                let failingID = peripheral.identifier
+                cancelCurrentConnection()
+                resetConnection()
+                staleNotifiableCharacteristics.removeAll { $0.0 == failingID }
+                apply(.disconnected("Refreshing Bluetooth services…"))
+                onHandshakeSettled?()
+                if enabled {
+                    radio.rearmScan()
+                    restoreOrScan()
+                }
             }
             return
         }
