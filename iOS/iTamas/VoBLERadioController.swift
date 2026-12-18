@@ -461,9 +461,7 @@ private final class VoBLEAccessorySetupManager {
     private func presentPickerNow(completion: ((Error?) -> Void)?) {
         let descriptor = ASDiscoveryDescriptor()
         descriptor.bluetoothServiceUUID = VoBLECentralController.serviceUUID
-        // Do NOT set `.bluetoothPairingLE`: VoBLE authenticates & encrypts at the app layer
-        // (Curve25519 ECDH + AES-256-GCM + 6-digit SAS). Avoiding OS-level BLE SMP bonding
-        // prevents iOS bluetoothd from caching stale ATT handles across Bluetooth off/on toggles!
+        descriptor.supportedOptions = .bluetoothPairingLE
         let image = Self.renderedPickerImage()
         let item = ASPickerDisplayItem(name: "iTamas", productImage: image, descriptor: descriptor)
         session.showPicker(for: [item]) { error in
