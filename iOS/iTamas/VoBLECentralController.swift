@@ -353,6 +353,7 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
     private var deviceInformationRevision: UInt64 = 0
     private var deviceInformationRequestInFlight = false
     private var consecutiveMetadataFailures = 0
+    private var consecutiveCommandTimeouts = 0
     private var consecutiveEncryptionFailures = 0
     private var connectCooldownUntil: Date = .distantPast
     private var lastConnectAttemptAt: Date = .distantPast
@@ -529,7 +530,7 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
             return syncedCallGenerationFloor
         }
         let response = try await send(command: "device_info", callID: "", generation: 0,
-                                      fields: ["number": ""], timeout: .seconds(5))
+                                      fields: ["number": ""], timeout: .seconds(7))
         guard state == .ready, authenticatedIdentity == identity, sessionID == session else {
             throw VoBLECentralError.disconnected
         }
@@ -649,8 +650,10 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
               number: String, simAccount: String?) async throws -> VoBLEControlResponse {
         var fields: [String: Any] = ["number": number]
         if let simAccount, !simAccount.isEmpty { fields["sim_account"] = simAccount }
+        let cmdTimeout: Duration = (command == "dial" || command == "answer" || command == "end" || command == "reject")
+            ? .seconds(12) : .seconds(8)
         return try await send(command: command, callID: callID,
-                              generation: generation, fields: fields)
+                              generation: generation, fields: fields, timeout: cmdTimeout)
     }
 
     /// SMS over the authenticated BLE control channel. Used by local-only
@@ -753,10 +756,22 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
             sessionID: sessionID, nonce: nonce, ciphertext: wireCiphertext,
             authenticationTag: sealed.tag).encoded()
 
-        return try await commandMailbox.perform(
-            requestID: requestID, generation: generation, timeout: timeout
-        ) {
-            try enqueueMessage(encoded, type: .control, characteristic: controlRX)
+        do {
+            let reply = try await commandMailbox.perform(
+                requestID: requestID, generation: generation, timeout: timeout
+            ) {
+                try enqueueMessage(encoded, type: .control, characteristic: controlRX)
+            }
+            consecutiveCommandTimeouts = 0
+            return reply
+        } catch VoBLECentralError.commandTimedOut {
+            consecutiveCommandTimeouts += 1
+            traceConnectionEvent(phase: "command_timeout", title: "VoBLE command timed out",
+                fields: ["command": command, "count": String(consecutiveCommandTimeouts)], isFailure: true)
+            if state == .ready, (peripheral?.state != .connected || command == "dial" || consecutiveCommandTimeouts >= 2) {
+                recoverFromStaleReadyConnection(reason: "Bluetooth command timed out. Reconnecting…")
+            }
+            throw VoBLECentralError.commandTimedOut
         }
     }
 
@@ -985,6 +1000,7 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
 
     private func resetConnection(keepingPeripheral: Bool = false) {
         consecutiveMetadataFailures = 0
+        consecutiveCommandTimeouts = 0
         bondSubscribeRetries = 0
         audioSubscribeRetries = 0
         rssiSamplingTask?.cancel(); rssiSamplingTask = nil
@@ -1341,14 +1357,18 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
         // stale-bond cleaner removes the desynced OS bond and CoreBluetooth discovers fresh handles!
         guard retry <= 2, let peripheral else {
             writeBatches.removeAll()
-            connectCooldownUntil = Date().addingTimeInterval(1.0)
+            connectCooldownUntil = Date().addingTimeInterval(0.9)
             if let peripheral {
                 staleNotifiableCharacteristics.removeAll { $0.0 == peripheral.identifier }
             }
             cancelCurrentConnection()
             resetConnection()
             apply(.disconnected("Refreshing Bluetooth connection…"))
-            if enabled { restoreOrScan() }
+            onHandshakeSettled?()
+            if enabled {
+                radio.rearmScan()
+                restoreOrScan()
+            }
             return
         }
         invalidateServices()
@@ -1455,11 +1475,12 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
             } else if envelope.command == "peer_disconnecting" {
                 radio.extendBackgroundWake(seconds: 5.0)
                 traceConnectionEvent(phase: "peer_disconnecting", title: "Android Bluetooth turning off")
-                // Give Android's Bluetooth stack 1.8s to close cleanly before reconnecting,
-                // preventing immediate writes to stale ATT handles (WRITE_NOT_PERMITTED / CBATTError 1).
+                // Clear cached characteristic references so reconnect never wastes 250ms resetting dead handles.
+                staleNotifiableCharacteristics.removeAll()
                 connectCooldownUntil = Date().addingTimeInterval(1.8)
                 onPeerDisconnecting?()
                 recoverFromStaleReadyConnection(reason: "Android Bluetooth turned off. Waiting to reconnect…")
+                radio.rearmScan()
             } else if envelope.command == "metrics_update" {
                 radio.extendBackgroundWake(seconds: 4.5)
                 lastMetricsUpdateAt = Date()

@@ -164,6 +164,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
     private volatile SessionContext session;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private Runnable pendingBluetoothRestart;
+    private Runnable pendingBluetoothClose;
     private final AtomicLong advertisingRetries = new AtomicLong();
     private final AtomicBoolean advertisingRetryPending = new AtomicBoolean();
     private final VoBLERecoveryRequest recoveryRequest = new VoBLERecoveryRequest();
@@ -198,6 +199,10 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                 BridgeLog.info("voble_bluetooth_on_restart_advertising");
                 advertisingRetries.set(0);
                 clearAdvertisingRetry();
+                if (pendingBluetoothClose != null) {
+                    mainHandler.removeCallbacks(pendingBluetoothClose);
+                    pendingBluetoothClose = null;
+                }
                 if (pendingBluetoothRestart != null) mainHandler.removeCallbacks(pendingBluetoothRestart);
                 pendingBluetoothRestart = () -> {
                     pendingBluetoothRestart = null;
@@ -209,7 +214,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                         startAdvertisingWithRetry();
                     }
                 };
-                mainHandler.postDelayed(pendingBluetoothRestart, 350L);
+                mainHandler.postDelayed(pendingBluetoothRestart, 450L);
             } else if (state == BluetoothAdapter.STATE_TURNING_OFF || state == BluetoothAdapter.STATE_OFF) {
                 if (state == BluetoothAdapter.STATE_TURNING_OFF) {
                     notifyPeerDisconnectingBeforeClose();
@@ -220,13 +225,19 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                     mainHandler.removeCallbacks(pendingBluetoothRestart);
                     pendingBluetoothRestart = null;
                 }
+                if (pendingBluetoothClose != null) {
+                    mainHandler.removeCallbacks(pendingBluetoothClose);
+                    pendingBluetoothClose = null;
+                }
                 clearAdvertisingRetry();
                 lastPushedMetrics = "";
                 lastPushedMetricsAt = 0L;
                 if (state == BluetoothAdapter.STATE_TURNING_OFF) {
-                    mainHandler.postDelayed(() -> {
+                    pendingBluetoothClose = () -> {
+                        pendingBluetoothClose = null;
                         if (!destroyed && gatt != null) gatt.close();
-                    }, 90L);
+                    };
+                    mainHandler.postDelayed(pendingBluetoothClose, 90L);
                 } else if (gatt != null) {
                     gatt.close();
                 }
