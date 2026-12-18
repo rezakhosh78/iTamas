@@ -180,19 +180,21 @@ public final class VoBLEGattServer implements AutoCloseable {
         applyAdvertisingName();
         android.bluetooth.le.BluetoothLeAdvertiser advertiser = adapter == null ? null : adapter.getBluetoothLeAdvertiser();
         if (advertiser == null) { failStart(-5); return; }
-        AdvertiseData.Builder dataBuilder = new AdvertiseData.Builder()
+        // Keep primary ADV_IND minimal (21 bytes: Flags + 128-bit SERVICE_UUID only) so
+        // iOS AccessorySetupKit ("Finding Accessory") and all BLE 4.2 controllers match reliably.
+        AdvertiseData data = new AdvertiseData.Builder()
                 .setIncludeDeviceName(false)
-                .addServiceUuid(new ParcelUuid(SERVICE_UUID));
+                .addServiceUuid(new ParcelUuid(SERVICE_UUID)).build();
+        AdvertiseData.Builder scanRespBuilder = new AdvertiseData.Builder()
+                .setIncludeDeviceName(includeAdvertisedName);
         if (includeEpochManufacturerData && currentEpoch > 0) {
-            dataBuilder.addManufacturerData(EPOCH_MANUFACTURER_ID, new byte[]{
+            scanRespBuilder.addManufacturerData(EPOCH_MANUFACTURER_ID, new byte[]{
                     0x02,
                     (byte) ((currentEpoch >> 8) & 0xFF),
                     (byte) (currentEpoch & 0xFF)
             });
         }
-        AdvertiseData data = dataBuilder.build();
-        AdvertiseData scanResponse = new AdvertiseData.Builder()
-                .setIncludeDeviceName(includeAdvertisedName).build();
+        AdvertiseData scanResponse = scanRespBuilder.build();
 
         // Primary path (Android 8+, API 26+): startAdvertisingSet allocates a fresh independent
         // random BLE address (RPA) on every start/toggle so iOS never hits stale pre-toggle ATT handles!
@@ -221,15 +223,15 @@ public final class VoBLEGattServer implements AutoCloseable {
                     }
                     advertisingSetCallback = null;
                     if (status == AdvertisingSetCallback.ADVERTISE_FAILED_DATA_TOO_LARGE) {
-                        if (includeAdvertisedName) {
-                            includeAdvertisedName = false;
-                            com.itamas.BridgeLog.info("voble_gatt_advertising_name_too_large");
-                            advertise(token);
-                            return;
-                        }
                         if (includeEpochManufacturerData) {
                             includeEpochManufacturerData = false;
                             com.itamas.BridgeLog.info("voble_gatt_advertising_epoch_data_too_large");
+                            advertise(token);
+                            return;
+                        }
+                        if (includeAdvertisedName) {
+                            includeAdvertisedName = false;
+                            com.itamas.BridgeLog.info("voble_gatt_advertising_name_too_large");
                             advertise(token);
                             return;
                         }
@@ -274,17 +276,17 @@ public final class VoBLEGattServer implements AutoCloseable {
                 synchronized (VoBLEGattServer.this) {
                     if (!isCurrent(token)) return;
                     if (code == AdvertiseCallback.ADVERTISE_FAILED_DATA_TOO_LARGE) {
-                        if (includeAdvertisedName) {
-                            includeAdvertisedName = false;
-                            advertiseCallback = null;
-                            com.itamas.BridgeLog.info("voble_gatt_advertising_name_too_large");
-                            advertise(token);
-                            return;
-                        }
                         if (includeEpochManufacturerData) {
                             includeEpochManufacturerData = false;
                             advertiseCallback = null;
                             com.itamas.BridgeLog.info("voble_gatt_advertising_epoch_data_too_large");
+                            advertise(token);
+                            return;
+                        }
+                        if (includeAdvertisedName) {
+                            includeAdvertisedName = false;
+                            advertiseCallback = null;
+                            com.itamas.BridgeLog.info("voble_gatt_advertising_name_too_large");
                             advertise(token);
                             return;
                         }
@@ -610,6 +612,34 @@ public final class VoBLEGattServer implements AutoCloseable {
         return value;
     }
 
+    @SuppressLint("MissingPermission")
+    private void scheduleAddEpochTransportService(long token, int attempt) {
+        long delayMs = attempt == 0 ? 40L : 140L;
+        new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
+            synchronized (VoBLEGattServer.this) {
+                if (!isCurrent(token) || server == null || activeEpochServiceUuid == null) return;
+                BluetoothGattService transport = createService(activeEpochServiceUuid);
+                activeService = transport;
+                try {
+                    if (server.addService(transport)) {
+                        return;
+                    }
+                } catch (RuntimeException err) {
+                    com.itamas.BridgeLog.info("voble_gatt_transport_add_exception type="
+                            + err.getClass().getSimpleName());
+                }
+                activeService = null;
+                if (attempt < 3) {
+                    com.itamas.BridgeLog.info("voble_gatt_transport_add_retry attempt=" + (attempt + 1));
+                    scheduleAddEpochTransportService(token, attempt + 1);
+                } else {
+                    com.itamas.BridgeLog.info("voble_gatt_transport_add_failed_abort");
+                    failStart(-2);
+                }
+            }
+        }, delayMs);
+    }
+
     private BluetoothGattServerCallback callback(long token) { return new BluetoothGattServerCallback() {
         @Override public void onServiceAdded(int status, BluetoothGattService service) {
             synchronized (VoBLEGattServer.this) {
@@ -621,14 +651,11 @@ public final class VoBLEGattServer implements AutoCloseable {
                         failStart(status);
                         return;
                     }
-                    UUID epochUuid = activeEpochServiceUuid;
-                    if (server == null || epochUuid == null) return;
-                    BluetoothGattService transport = createService(epochUuid);
-                    activeService = transport;
-                    if (!server.addService(transport)) {
-                        activeService = null;
-                        failStart(-2);
-                    }
+                    com.itamas.BridgeLog.info("voble_gatt_anchor_added epoch=" + currentEpoch);
+                    // CRITICAL: Never call server.addService() synchronously inside onServiceAdded()!
+                    // AOSP's BluetoothGattServer holds mPendingService until this callback returns,
+                    // causing re-entrant addService() to return false and abort BLE advertising!
+                    scheduleAddEpochTransportService(token, 0);
                     return;
                 }
                 if (activeEpochServiceUuid == null || !activeEpochServiceUuid.equals(addedUuid)) return;
