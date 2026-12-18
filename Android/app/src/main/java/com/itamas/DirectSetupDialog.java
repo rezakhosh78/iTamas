@@ -18,7 +18,65 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 final class DirectSetupDialog {
+    static final int REQ_PAIRING_NOTIFICATIONS = 7414;
     private static String t(String s) { return AppLocalization.t(s); }
+
+    /**
+     * Starts Wireless Debugging pairing immediately (used by Setup Wizard & startup prompt):
+     * ensures notification permission, launches DirectPairingService so the 6-digit code
+     * notification appears in the shade, then opens Developer Options / Wireless Debugging.
+     */
+    static boolean startWirelessPairingNow(Activity activity) {
+        if (activity == null || activity.isFinishing() || activity.isDestroyed()) return false;
+        if (Build.VERSION.SDK_INT < 30) {
+            show(activity, null);
+            return false;
+        }
+        if (Build.VERSION.SDK_INT >= 33
+                && activity.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED) {
+            activity.requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS},
+                    REQ_PAIRING_NOTIFICATIONS);
+            return false;
+        }
+        NotificationManager nm = activity.getSystemService(NotificationManager.class);
+        if (nm != null && !nm.areNotificationsEnabled()) {
+            try {
+                activity.startActivity(new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                        .putExtra(Settings.EXTRA_APP_PACKAGE, activity.getPackageName()));
+            } catch (Exception ignored) { }
+            return false;
+        }
+        try {
+            ItamasBridgeManager manager = ItamasBridgeManager.get(activity);
+            manager.pauseDirectChannelForWirelessSettings();
+            activity.getSharedPreferences("direct_adb", 0).edit()
+                    .putBoolean("pairing_in_progress", true).apply();
+            manager.setPrivilegeChannel(PrivilegeChannelPreference.Channel.ADB);
+            Intent svc = new Intent(activity, DirectPairingService.class)
+                    .setAction(DirectPairingService.BEGIN);
+            if (Build.VERSION.SDK_INT >= 26) activity.startForegroundService(svc);
+            else activity.startService(svc);
+            // Give DirectPairingService 220ms to post the pairing-code notification cleanly
+            // before transitioning to Developer Options / Wireless Debugging.
+            new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
+                if (!activity.isFinishing() && !activity.isDestroyed()) {
+                    try { openWirelessDebuggingSettings(activity); }
+                    catch (Exception fallback) {
+                        try { activity.startActivity(new Intent(Settings.ACTION_SETTINGS)); }
+                        catch (Exception ignored) { }
+                    }
+                }
+            }, 220L);
+            return true;
+        } catch (Exception error) {
+            activity.getSharedPreferences("direct_adb", 0).edit()
+                    .putBoolean("pairing_in_progress", false).apply();
+            ItamasBridgeManager.get(activity).resumeDirectChannelAfterWirelessSettings();
+            show(activity, null);
+            return false;
+        }
+    }
     static void show(Activity activity) { show(activity, null); }
     static void show(Activity activity, Runnable dismissed) {
         if (Build.VERSION.SDK_INT < 30) {

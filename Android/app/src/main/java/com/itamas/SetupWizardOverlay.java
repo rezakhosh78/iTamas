@@ -68,19 +68,24 @@ final class SetupWizardOverlay extends FrameLayout {
         super(context);
         this.host = host;
         this.dark = host.isDarkMode();
-        this.bgTop = dark ? Color.rgb(11, 15, 25) : Color.rgb(241, 248, 247);
-        this.bgBottom = dark ? Color.rgb(17, 23, 38) : Color.rgb(233, 240, 252);
-        this.surface = dark ? Color.rgb(24, 32, 47) : Color.WHITE;
-        this.textPrimary = dark ? Color.rgb(241, 245, 249) : Color.rgb(15, 23, 42);
-        this.textMuted = dark ? Color.rgb(148, 163, 184) : Color.rgb(71, 85, 105);
+        // Pure AMOLED Black (#000000) in dark mode, clean bright Light theme in day mode.
+        this.bgTop = dark ? Color.BLACK : Color.rgb(250, 251, 255);
+        this.bgBottom = dark ? Color.BLACK : Color.rgb(241, 245, 249);
+        this.surface = dark ? Color.rgb(16, 16, 18) : Color.WHITE;
+        this.textPrimary = dark ? Color.WHITE : Color.rgb(15, 23, 42);
+        this.textMuted = dark ? Color.rgb(161, 161, 170) : Color.rgb(71, 85, 105);
         this.mode = startInSteps ? 1 : 0;
         this.index = 0;
 
         setClickable(true);
         setFocusable(true);
-        GradientDrawable bg = new GradientDrawable(
-                GradientDrawable.Orientation.TOP_BOTTOM, new int[]{bgTop, bgBottom});
-        setBackground(bg);
+        if (dark) {
+            setBackgroundColor(Color.BLACK);
+        } else {
+            GradientDrawable bg = new GradientDrawable(
+                    GradientDrawable.Orientation.TOP_BOTTOM, new int[]{bgTop, bgBottom});
+            setBackground(bg);
+        }
         buildLayout();
         renderCurrent(false, 1);
     }
@@ -110,7 +115,8 @@ final class SetupWizardOverlay extends FrameLayout {
         backBtn.setTypeface(host.boldFont());
         backBtn.setPadding(dp(14), dp(7), dp(14), dp(7));
         GradientDrawable backBg = new GradientDrawable();
-        backBg.setColor(dark ? Color.argb(40, 255, 255, 255) : Color.argb(24, 15, 23, 42));
+        backBg.setColor(dark ? Color.rgb(22, 22, 24) : Color.WHITE);
+        backBg.setStroke(dp(1), dark ? Color.argb(38, 255, 255, 255) : Color.argb(26, 15, 23, 42));
         backBg.setCornerRadius(dp(18));
         backBtn.setBackground(backBg);
         backBtn.setOnClickListener(v -> goBack());
@@ -445,9 +451,9 @@ final class SetupWizardOverlay extends FrameLayout {
         card.setGravity(Gravity.CENTER);
         card.setPadding(dp(14), dp(16), dp(14), dp(16));
         GradientDrawable bg = new GradientDrawable();
-        bg.setColor(selected ? Color.argb(dark ? 55 : 28, 13, 148, 136) : surface);
+        bg.setColor(selected ? Color.argb(dark ? 46 : 24, 13, 148, 136) : surface);
         bg.setCornerRadius(dp(18));
-        bg.setStroke(dp(selected ? 2 : 1), selected ? accent : (dark ? Color.argb(45, 255, 255, 255) : Color.argb(30, 15, 23, 42)));
+        bg.setStroke(dp(selected ? 2 : 1), selected ? accent : (dark ? Color.argb(42, 255, 255, 255) : Color.argb(28, 15, 23, 42)));
         card.setBackground(bg);
         TextView t = new TextView(getContext());
         t.setText(title);
@@ -656,7 +662,7 @@ final class SetupWizardOverlay extends FrameLayout {
             } else if (kind == 2) {
                 // Intro 2: Animated Checklist Card
                 paint.setStyle(Paint.Style.FILL);
-                paint.setColor(dark ? Color.rgb(30, 41, 59) : Color.WHITE);
+                paint.setColor(dark ? Color.rgb(18, 18, 20) : Color.WHITE);
                 canvas.drawRoundRect(new RectF(cx - unit * 0.95f, cy - unit * 0.85f, cx + unit * 0.95f, cy + unit * 0.85f),
                         unit * 0.24f, unit * 0.24f, paint);
                 for (int row = 0; row < 3; row++) {
@@ -670,7 +676,7 @@ final class SetupWizardOverlay extends FrameLayout {
             } else if (kind == 3) {
                 // Step 1 (Allow Restricted Settings): App Info card + pulsing 3-dot (⋮) menu
                 paint.setStyle(Paint.Style.FILL);
-                paint.setColor(dark ? Color.rgb(30, 41, 59) : Color.WHITE);
+                paint.setColor(dark ? Color.rgb(18, 18, 20) : Color.WHITE);
                 canvas.drawRoundRect(new RectF(cx - unit * 1.05f, cy - unit * 0.82f, cx + unit * 1.05f, cy + unit * 0.82f),
                         unit * 0.24f, unit * 0.24f, paint);
                 float dotX = cx + unit * 0.68f;
@@ -838,7 +844,7 @@ final class SetupWizardOverlay extends FrameLayout {
             paint.setColor(color);
             RectF body = new RectF(cx - pw / 2f, cy - ph / 2f, cx + pw / 2f, cy + ph / 2f);
             canvas.drawRoundRect(body, pw * 0.22f, pw * 0.22f, paint);
-            paint.setColor(dark ? Color.rgb(18, 25, 38) : Color.rgb(248, 250, 252));
+            paint.setColor(dark ? Color.rgb(10, 10, 12) : Color.rgb(248, 250, 252));
             RectF screen = new RectF(body.left + pw * 0.10f, body.top + pw * 0.12f,
                     body.right - pw * 0.10f, body.bottom - pw * 0.12f);
             canvas.drawRoundRect(screen, pw * 0.14f, pw * 0.14f, paint);

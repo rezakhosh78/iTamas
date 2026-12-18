@@ -1185,16 +1185,22 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
             if object["ok"] as? Bool == false {
                 let raw = object["error"] as? String ?? "Bluetooth pairing fails"
                 let lowered = raw.lowercased()
-                if (lowered.contains("peer is not paired") || lowered.contains("reconnect authentication failed")),
-                   let attempt = pairingAttempt,
-                   (try? await pairingWorker.hasCredential(identity: attempt.androidIdentity)) == true {
-                    // Revoke the stale saved key and immediately fall back to interactive SAS pairing
-                    // on the same live connection so the user never has to tap twice.
-                    try? await pairingWorker.revoke(identity: attempt.androidIdentity)
+                if (lowered.contains("peer is not paired")
+                    || lowered.contains("reconnect authentication failed")
+                    || lowered.contains("unknown pairing challenge")),
+                   let attempt = pairingAttempt {
+                    // Android removes challengeId when confirmReconnect() rejects a stale key.
+                    // Revoke any orphaned Keychain key and immediately send a FRESH `op=begin`
+                    // on this live connection so the 6-digit security code opens automatically!
+                    if (try? await pairingWorker.hasCredential(identity: attempt.androidIdentity)) == true {
+                        try? await pairingWorker.revoke(identity: attempt.androidIdentity)
+                    }
                     guard !Task.isCancelled, connectionRevision == revision, enabled else { return }
                     if let peripheral, peripheral.state == .connected, pairing != nil {
                         explicitPairingPeripheral = peripheral.identifier
-                        try sendPairingPreparation(attempt)
+                        pairingAttempt = nil
+                        pairingStarted = false
+                        beginPairingIfPossible()
                         return
                     }
                     clearCredentialAndRetry(identity: attempt.androidIdentity)
@@ -1255,6 +1261,16 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
                 resetConnection()
                 apply(.disconnected(nil))
                 return
+            }
+            // iOS Keychain persists across app uninstall/reinstall while UserDefaults resets.
+            // On a fresh interactive first-time pairing (identity not yet in PairedAndroidDeviceStore),
+            // clear any orphaned Keychain key so we go straight to the 6-digit security code!
+            if explicitPairingPeripheral == peripheral?.identifier,
+               addressRecoveryIdentity == nil,
+               !PairedAndroidDeviceStore.records().contains(where: { $0.id == identity }),
+               (try? await pairingWorker.hasCredential(identity: identity)) == true {
+                try? await pairingWorker.revoke(identity: identity)
+                guard !Task.isCancelled, connectionRevision == revision, enabled else { return }
             }
             let prepared = try await pairingWorker.prepare(
                 identity: identity, androidPublic: androidPublic, androidNonce: androidNonce,
@@ -1361,9 +1377,9 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
         if let peripheral {
             staleNotifiableCharacteristics.removeAll { $0.0 == peripheral.identifier }
         }
-        // Keep the live BLE link open across 3 retries (~3.0s) so Android's non-destructive
-        // Service Changed (0x2A05) at +450ms/+1650ms arrives and fires didModifyServices!
-        guard retry <= 2, let peripheral else {
+        // Keep the live BLE link open across 3 retries (~3.4s total) so Android's 1,200ms
+        // synchronous Service Changed (0x2A05) ALWAYS arrives and triggers didModifyServices!
+        guard retry <= 3, let peripheral else {
             writeBatches.removeAll()
             // Hold a real 2.5s cooldown after disconnecting so the physical BLE ACL link
             // terminates cleanly instead of re-attaching in 5ms to the same stale GATT cache!
@@ -1389,7 +1405,7 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
         }
         discoveryRetries = retry
         let retryRev = connectionRevision
-        let delayMs = retry == 1 ? 550 : (retry == 2 ? 950 : 1_350)
+        let delayMs = retry == 1 ? 650 : (retry == 2 ? 1_250 : 1_500)
         DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(delayMs)) { [weak self, weak peripheral] in
             guard let self, let peripheral,
                   self.connectionRevision == retryRev,
@@ -1487,7 +1503,7 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
             } else if envelope.command == "peer_disconnecting" {
                 radio.extendBackgroundWake(seconds: 5.0)
                 traceConnectionEvent(phase: "peer_disconnecting", title: "Android Bluetooth turning off")
-                connectCooldownUntil = Date().addingTimeInterval(1.6)
+                connectCooldownUntil = Date().addingTimeInterval(2.4)
                 onPeerDisconnecting?()
                 recoverFromStaleReadyConnection(reason: "Android Bluetooth turned off. Waiting to reconnect…")
                 // Clear AFTER recoverFromStaleReadyConnection() -> resetConnection() so dead pre-toggle
@@ -1792,7 +1808,16 @@ extension VoBLECentralController: @preconcurrency CBPeripheralDelegate {
         audioSubscribeRetries = 0
         bondSubscribeRetries = 0
         invalidateServices()
-        peripheral.discoverServices([Self.serviceUUID])
+        let refreshRev = connectionRevision
+        // Give Android's synchronous removeService + addService 200ms to finish committing
+        // on the native GATT thread before rediscovering so characteristics are 100% present.
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(200)) { [weak self, weak peripheral] in
+            guard let self, let peripheral,
+                  self.connectionRevision == refreshRev,
+                  self.acceptsCallback(from: peripheral),
+                  peripheral.state == .connected else { return }
+            peripheral.discoverServices([Self.serviceUUID])
+        }
     }
 
     func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {

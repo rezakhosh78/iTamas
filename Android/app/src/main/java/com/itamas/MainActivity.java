@@ -277,7 +277,11 @@ public final class MainActivity extends Activity {
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
-        applyAppearance(getSharedPreferences(THEME_PREFS, MODE_PRIVATE).getBoolean("dark", true));
+        android.content.SharedPreferences themePrefs = getSharedPreferences(THEME_PREFS, MODE_PRIVATE);
+        boolean systemDark = (getResources().getConfiguration().uiMode
+                & android.content.res.Configuration.UI_MODE_NIGHT_MASK)
+                == android.content.res.Configuration.UI_MODE_NIGHT_YES;
+        applyAppearance(themePrefs.contains("dark") ? themePrefs.getBoolean("dark", systemDark) : systemDark);
         AppLocalization.initialize(this);
         try {
             vazirRegular = Typeface.createFromAsset(getAssets(), "fonts/Vazirmatn-Regular.ttf");
@@ -354,6 +358,11 @@ public final class MainActivity extends Activity {
 	@Override public void onRequestPermissionsResult(
 			int requestCode, String[] permissions, int[] grantResults) {
 		super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+		if (requestCode == DirectSetupDialog.REQ_PAIRING_NOTIFICATIONS
+				&& (Build.VERSION.SDK_INT < 33
+					|| checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED)) {
+			DirectSetupDialog.startWirelessPairingNow(this);
+		}
 		if (wizardOverlay != null) {
 			if (requestCode == 101) {
 				startSMSInboxBaselineIfAuthorized();
@@ -4020,25 +4029,9 @@ public final class MainActivity extends Activity {
                         break;
                     }
                     case 2: {
-                        // Launch Wireless Debugging pairing directly WITHOUT leaving the wizard.
-                        // DirectBridgeMain auto-grants ACCESS_RESTRICTED_SETTINGS and DirectPairingService returns here.
-                        try {
-                            ItamasBridgeManager mgr = ItamasBridgeManager.get(MainActivity.this);
-                            mgr.pauseDirectChannelForWirelessSettings();
-                            mgr.setPrivilegeChannel(PrivilegeChannelPreference.Channel.ADB);
-                            android.content.Intent svc = new android.content.Intent(MainActivity.this, DirectPairingService.class)
-                                    .setAction(DirectPairingService.BEGIN);
-                            if (Build.VERSION.SDK_INT >= 26) startForegroundService(svc);
-                            else startService(svc);
-                        } catch (Exception ignored) { }
-                        try {
-                            startActivity(new android.content.Intent(
-                                    android.provider.Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS));
-                        } catch (Exception fallback) {
-                            try {
-                                startActivity(new android.content.Intent(android.provider.Settings.ACTION_SETTINGS));
-                            } catch (Exception ignored) { }
-                        }
+                        // Start Wireless Debugging pairing + pairing-code notification immediately
+                        // and open Developer Options / Wireless Debugging cleanly.
+                        DirectSetupDialog.startWirelessPairingNow(MainActivity.this);
                         break;
                     }
                     case 3:
@@ -4082,6 +4075,10 @@ public final class MainActivity extends Activity {
         wizardOverlay.setElevation(dp(24));
         shellRoot.addView(wizardOverlay, new ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        getWindow().setStatusBarColor(darkMode ? Color.BLACK : Color.rgb(250, 251, 255));
+        getWindow().setNavigationBarColor(darkMode ? Color.BLACK : Color.rgb(241, 245, 249));
+        getWindow().getDecorView().setSystemUiVisibility(darkMode ? 0
+                : View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
     }
 
     private void dismissSetupWizard() {
@@ -4090,6 +4087,7 @@ public final class MainActivity extends Activity {
             wizardOverlay = null;
         }
         if (bottomBar != null) bottomBar.setVisibility(View.VISIBLE);
+        configureWindow();
     }
 
     private void setupGuide(LinearLayout root, boolean standalone) {
@@ -4847,7 +4845,7 @@ public final class MainActivity extends Activity {
                     .setMessage(AppLocalization.t("The audio bridge is not connected. Set it up now to forward call audio."))
                     .setPositiveButton(AppLocalization.t("Set up"), (dialog, which) -> {
                         completeStartupSetup();
-                        DirectSetupDialog.show(this);
+                        DirectSetupDialog.startWirelessPairingNow(this);
                     })
                     .setNegativeButton(AppLocalization.t("Later"), (dialog, which) -> {
                         startupSetupInFlight = false;

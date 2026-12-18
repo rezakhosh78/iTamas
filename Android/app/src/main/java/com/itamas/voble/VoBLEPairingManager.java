@@ -172,13 +172,14 @@ public final class VoBLEPairingManager {
                     value.challenge.androidIdentity, value.challenge.androidPublicKey,
                     iphonePublicKey, value.challenge.androidNonce, iphoneNonce);
             PairingMaterial material = derivePairing(value.privateKey, iphonePublicKey, transcript);
+            if (!constantTimeEquals(material.sas, confirmedSas)) {
+                throw new GeneralSecurityException("pairing confirmation failed");
+            }
+            // User physically confirmed the 6-digit SAS code shown on Android; cleanly replace
+            // any orphaned prior credential so fresh iPhone installs never fail with "already paired".
             byte[] existing = credentials.load(value.challenge.androidIdentity);
             if (existing != null) {
                 Arrays.fill(existing, (byte) 0);
-                throw new GeneralSecurityException("peer is already paired; authenticated reconnect required");
-            }
-            if (!constantTimeEquals(material.sas, confirmedSas)) {
-                throw new GeneralSecurityException("pairing confirmation failed");
             }
             credentials.save(value.challenge.androidIdentity, material.pairingKey);
             credentials.clearPrevious(value.challenge.androidIdentity);

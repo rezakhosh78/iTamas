@@ -180,7 +180,7 @@ public final class DirectPairingService extends Service {
                 .setSmallIcon(getResources().getIdentifier("itamas_notification", "drawable", getPackageName()))
                 .setContentTitle("iTamas · " + t("Wireless debugging pairing"))
                 .setContentText(t(message)).setStyle(new Notification.BigTextStyle().bigText(t(message)))
-                .setOngoing(ongoing).setOnlyAlertOnce(!message.equals("Pairing service found")).setVisibility(Notification.VISIBILITY_PRIVATE)
+                .setOngoing(ongoing).setOnlyAlertOnce(!message.equals("Pairing service found") && !message.equals("Searching for pairing service")).setVisibility(Notification.VISIBILITY_PUBLIC)
                 .setCategory(Notification.CATEGORY_SERVICE);
         if (Build.VERSION.SDK_INT >= 31) {
             builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE);

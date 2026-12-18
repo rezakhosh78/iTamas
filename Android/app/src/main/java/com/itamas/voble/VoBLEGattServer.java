@@ -848,9 +848,23 @@ public final class VoBLEGattServer implements AutoCloseable {
         lastPeerActivityAt.put(id, connectedAt);
         lastValidHandshakeAt.put(id, connectedAt);
         android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
-        // Never mutate/clear SERVICE_UUID on a live GATT server (shifts ATT handles and breaks iOS).
-        // If a peer stays connected for 3.5s with zero valid pairing handshake, cleanly terminate
-        // the ACL link and rotate our AdvertisingSet RPA so iOS performs a fresh GATT discovery.
+        // 1. At 1,200ms: healthy connections (including background willRestoreState) send
+        //    pairing writes in <350ms. Reaching 1,200ms with ZERO valid pairing writes means
+        //    iOS hit CBATTError.invalidHandle (1) in native C++ stack. Synchronously replace
+        //    SERVICE_UUID (0ms gap!) so AOSP emits a real BLE Service Changed (0x2A05) indication!
+        main.postDelayed(() -> {
+            synchronized (VoBLEGattServer.this) {
+                if (!isCurrent(watchToken) || server == null) return;
+                if (!devices.containsKey(id) || channel.isReady(id)) return;
+                Long hs = lastValidHandshakeAt.get(id);
+                if (hs == null || hs <= connectedAt) {
+                    com.itamas.BridgeLog.info("voble_gatt_sync_service_changed_1200ms");
+                    refreshServiceSynchronouslyLocked();
+                }
+            }
+        }, 1_200L);
+        // 2. At 3,800ms: if STILL zero valid pairing handshake arrived, cleanly drop the link
+        //    and restart AdvertisingSet so iOS reconnects fresh.
         main.postDelayed(() -> {
             synchronized (VoBLEGattServer.this) {
                 if (!isCurrent(watchToken) || server == null) return;
@@ -862,7 +876,7 @@ public final class VoBLEGattServer implements AutoCloseable {
                     restartAdvertisingLocked(watchToken);
                 }
             }
-        }, 3_500L);
+        }, 3_800L);
     }
 
     @SuppressLint("MissingPermission")
@@ -1045,19 +1059,28 @@ public final class VoBLEGattServer implements AutoCloseable {
     }
 
     @SuppressLint("MissingPermission")
+    private void refreshServiceSynchronouslyLocked() {
+        if (server == null || activeService == null) return;
+        long now = android.os.SystemClock.elapsedRealtime();
+        if (now - lastServiceChangedAt < 3_500L) return;
+        lastServiceChangedAt = now;
+        try {
+            // Remove and re-add SERVICE_UUID back-to-back with ZERO empty delay so AOSP emits
+            // a real Service Changed (0x2A05) indication while SERVICE_UUID stays immediately live.
+            BluetoothGattService previous = activeService;
+            BluetoothGattService fresh = createService();
+            activeService = fresh;
+            server.removeService(previous);
+            server.addService(fresh);
+        } catch (RuntimeException error) {
+            com.itamas.BridgeLog.info("voble_gatt_sync_refresh_failed type=" + error.getClass().getSimpleName());
+        }
+    }
+
+    @SuppressLint("MissingPermission")
     private void scheduleStalePeerDropLocked(BluetoothDevice device, String id, long expectedToken) {
         if (server == null || device == null) return;
-        long now = android.os.SystemClock.elapsedRealtime();
-        if (now - lastServiceChangedAt < 1_500L) return;
-        lastServiceChangedAt = now;
-        new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
-            synchronized (VoBLEGattServer.this) {
-                if (!isCurrent(expectedToken) || server == null || channel.isReady(id)) return;
-                com.itamas.BridgeLog.info("voble_gatt_stale_peer_drop_and_rotate_rpa");
-                try { server.cancelConnection(device); } catch (RuntimeException ignored) { }
-                restartAdvertisingLocked(expectedToken);
-            }
-        }, 160L);
+        refreshServiceSynchronouslyLocked();
     }
 
     @Override @SuppressLint("MissingPermission") public synchronized void close() {
