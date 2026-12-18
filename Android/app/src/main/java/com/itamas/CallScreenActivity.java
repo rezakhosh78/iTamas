@@ -360,20 +360,22 @@ public final class CallScreenActivity extends Activity {
             TextView digitTv = new TextView(this);
             digitTv.setText(key);
             digitTv.setTextColor(Color.WHITE);
-            digitTv.setTextSize(26);
-            digitTv.setTypeface(fontRegular);
+            digitTv.setTextSize(26f);
+            digitTv.setTypeface(Typeface.create("sans-serif-light", Typeface.NORMAL));
+            digitTv.setIncludeFontPadding(false);
             digitTv.setGravity(Gravity.CENTER);
-            keyCircle.addView(digitTv);
+            keyCircle.addView(digitTv, new LinearLayout.LayoutParams(-2, -2));
 
             if (!letters[idx].isEmpty()) {
                 TextView sub = new TextView(this);
                 sub.setText(letters[idx]);
                 sub.setTextColor(Color.argb(175, 255, 255, 255));
-                sub.setTextSize(9f);
+                sub.setTextSize(8.5f);
                 sub.setLetterSpacing(0.16f);
                 sub.setTypeface(Typeface.DEFAULT_BOLD);
+                sub.setIncludeFontPadding(false);
                 sub.setGravity(Gravity.CENTER);
-                keyCircle.addView(sub);
+                keyCircle.addView(sub, new LinearLayout.LayoutParams(-2, -2));
             }
 
             attachSpringPress(keyCircle);
@@ -709,12 +711,9 @@ public final class CallScreenActivity extends Activity {
             int w = getWidth(), h = getHeight();
             if (w <= 0 || h <= 0) return;
 
-            // Deep obsidian-slate vertical base
-            paint.setShader(new LinearGradient(
-                    0, 0, 0, h,
-                    new int[]{Color.rgb(10, 18, 36), Color.rgb(7, 12, 24), Color.rgb(4, 7, 15)},
-                    new float[]{0f, 0.55f, 1f},
-                    Shader.TileMode.CLAMP));
+            // Pure AMOLED black base with subtle atmospheric glass glow
+            paint.setShader(null);
+            paint.setColor(Color.BLACK);
             canvas.drawRect(0, 0, w, h, paint);
 
             // Ambient top-left glowing orb

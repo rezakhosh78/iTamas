@@ -578,10 +578,15 @@ final class VoBLEDeviceHub: ObservableObject, VoBLECentralControlling {
                 session.central.connect(peer, forceReconnect: false)
                 return
             }
-            // Names/RSSI are discovery hints, never identities. Probe at most 3
-            // rotated addresses, without granting media or permitting new pairing.
+            // Names/RSSI are discovery hints, never identities. Probe rotated addresses
+            // (e.g. after Android Bluetooth toggle + stale bond cleanup) using saved VoBLE keys.
+            if recoveryAgentID == nil {
+                let paired = PairedAndroidDeviceStore.records()
+                recoveryAgentID = AndroidAgentBindingPreference.selected() ?? paired.first?.id
+            }
+            if recoveryCandidates.count >= 8 { recoveryCandidates.removeAll() }
             guard !callActive, !sessions.values.contains(where: { $0.audio.running }),
-                  recoveryCandidates[peer.id] == nil, recoveryCandidates.count < 3,
+                  recoveryCandidates[peer.id] == nil,
                   let agent = recoveryAgentID, bundle(for: agent) == nil,
                   knownRecoveryAgent(agent) else { return }
             recoveryCandidates[peer.id] = agent

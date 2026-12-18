@@ -1336,15 +1336,19 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
         if let peripheral {
             staleNotifiableCharacteristics.removeAll { $0.0 == peripheral.identifier }
         }
-        // Keep the link alive across 4 progressive retries (~3.6s) while Android's GATT server
-        // emits BLE Service Changed (0x2A05) with stable SERVICE_UUID handles!
-        guard retry <= 4, let peripheral else {
+        // Retry twice (~1.3s) to catch Android's 650ms Service Changed (0x2A05).
+        // If ATT handles are still rejected, cleanly recycle the BLE connection so Android's
+        // stale-bond cleaner removes the desynced OS bond and CoreBluetooth discovers fresh handles!
+        guard retry <= 2, let peripheral else {
             writeBatches.removeAll()
-            connectCooldownUntil = Date().addingTimeInterval(1.6)
+            connectCooldownUntil = Date().addingTimeInterval(1.0)
             if let peripheral {
                 staleNotifiableCharacteristics.removeAll { $0.0 == peripheral.identifier }
             }
-            failAuthentication("Bluetooth write was denied. Turn Bluetooth off and on on both phones, then reconnect.")
+            cancelCurrentConnection()
+            resetConnection()
+            apply(.disconnected("Refreshing Bluetooth connection…"))
+            if enabled { restoreOrScan() }
             return
         }
         invalidateServices()
@@ -1354,7 +1358,7 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
         }
         discoveryRetries = retry
         let retryRev = connectionRevision
-        let delayMs = min(1_200, 350 + retry * 220)
+        let delayMs = retry == 1 ? 500 : 800
         DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(delayMs)) { [weak self, weak peripheral] in
             guard let self, let peripheral,
                   self.connectionRevision == retryRev,
@@ -1834,10 +1838,31 @@ extension VoBLECentralController: @preconcurrency CBPeripheralDelegate {
         guard let pairingChar = pairing, controlRX != nil, controlTX != nil, audioUplink != nil, audioDownlink != nil else {
             apply(.authenticationFailed("iTamas Bluetooth feature is incomplete")); return
         }
-        // Subscribe to pairing FIRST (before reading capability or subscribing to control/audio)
-        // so stale handles fail cleanly once and never poison Android's stale-cache Service Changed timer!
+        // Subscribe to pairing FIRST so stale handles fail cleanly once, AND handle restored
+        // background peripherals where CoreBluetooth preserved `isNotifying == true` across relaunch!
         peripheral.setNotifyValue(true, for: pairingChar)
         apply(.characteristicsReady)
+        if pairingChar.isNotifying {
+            let rev = connectionRevision
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(150)) { [weak self, weak peripheral, weak pairingChar] in
+                guard let self, let peripheral, let pairingChar,
+                      self.connectionRevision == rev,
+                      self.acceptsCallback(from: peripheral),
+                      peripheral.state == .connected,
+                      !self.pairingSubscribed,
+                      pairingChar.isNotifying else { return }
+                self.pairingSubscribed = true
+                if let controlTX = self.controlTX {
+                    if controlTX.isNotifying { self.apply(.controlSubscription(true)) }
+                    peripheral.setNotifyValue(true, for: controlTX)
+                }
+                if let audioDownlink = self.audioDownlink {
+                    peripheral.setNotifyValue(true, for: audioDownlink)
+                }
+                if let capability = self.capability { peripheral.readValue(for: capability) }
+                self.beginPairingIfPossible()
+            }
+        }
         beginPairingIfPossible()
     }
     func peripheral(_ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic, error: Error?) {
@@ -1917,8 +1942,16 @@ extension VoBLECentralController: @preconcurrency CBPeripheralDelegate {
             bondSubscribeRetries = 0
             pairingSubscribed = characteristic.isNotifying
             if pairingSubscribed {
-                if let controlTX, !controlTX.isNotifying { peripheral.setNotifyValue(true, for: controlTX) }
-                if let audioDownlink, !audioDownlink.isNotifying { peripheral.setNotifyValue(true, for: audioDownlink) }
+                // ALWAYS subscribe controlTX & audioDownlink unconditionally — on a restored
+                // background peripheral (`willRestoreState`), `controlTX.isNotifying` is already true;
+                // skipping setNotifyValue prevented `apply(.controlSubscription(true))` and caused HANDSHAKE_TIMEOUT!
+                if let controlTX {
+                    if controlTX.isNotifying { apply(.controlSubscription(true)) }
+                    peripheral.setNotifyValue(true, for: controlTX)
+                }
+                if let audioDownlink {
+                    peripheral.setNotifyValue(true, for: audioDownlink)
+                }
                 if let capability { peripheral.readValue(for: capability) }
             }
             beginPairingIfPossible()

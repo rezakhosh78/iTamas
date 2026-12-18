@@ -2129,26 +2129,30 @@ public final class MainActivity extends Activity {
 
     private View callsPage() {
         FrameLayout root = new FrameLayout(this);
-        android.graphics.drawable.GradientDrawable dialBg = new android.graphics.drawable.GradientDrawable(
-                android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM,
-                darkMode ? new int[]{Color.rgb(11, 17, 30), Color.rgb(7, 10, 18)}
-                         : new int[]{Color.rgb(246, 249, 255), Color.rgb(236, 242, 252)});
-        root.setBackground(dialBg);
+        if (darkMode) {
+            // Pure AMOLED black (#000000) in dark mode
+            root.setBackgroundColor(Color.BLACK);
+        } else {
+            android.graphics.drawable.GradientDrawable dialBg = new android.graphics.drawable.GradientDrawable(
+                    android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM,
+                    new int[]{Color.rgb(246, 249, 255), Color.rgb(236, 242, 252)});
+            root.setBackground(dialBg);
+        }
         root.setPadding(0, 0, 0, dp(88));
 
         // Top Bar: Frosted iOS 27 Liquid Glass SIM Selector Pill + Menu
         FrameLayout topBar = new FrameLayout(this);
         topBar.setPadding(dp(16), dp(14), dp(10), dp(6));
 
-        dialSimPill = label("", 12.5f, darkMode ? Color.argb(235, 241, 245, 249) : Color.rgb(30, 41, 59), Gravity.CENTER);
+        dialSimPill = label("", 13, darkMode ? Color.argb(235, 241, 245, 249) : Color.rgb(30, 41, 59), Gravity.CENTER);
         dialSimPill.setTypeface(uiTypeface(true));
         dialSimPill.setPadding(dp(14), dp(7), dp(14), dp(7));
         android.graphics.drawable.GradientDrawable simPillBg = new android.graphics.drawable.GradientDrawable(
                 android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM,
-                darkMode ? new int[]{Color.argb(46, 255, 255, 255), Color.argb(22, 255, 255, 255)}
+                darkMode ? new int[]{Color.rgb(26, 26, 28), Color.rgb(18, 18, 20)}
                          : new int[]{Color.argb(230, 255, 255, 255), Color.argb(195, 241, 245, 252)});
         simPillBg.setCornerRadius(dp(999));
-        simPillBg.setStroke(dp(1), darkMode ? Color.argb(72, 255, 255, 255) : Color.argb(220, 255, 255, 255));
+        simPillBg.setStroke(dp(1), darkMode ? Color.argb(48, 255, 255, 255) : Color.argb(220, 255, 255, 255));
         dialSimPill.setBackground(simPillBg);
         dialSimPill.setElevation(dp(3));
         dialSimPill.setOnClickListener(v -> {
@@ -2165,26 +2169,30 @@ public final class MainActivity extends Activity {
         LinearLayout dialCard = column(0);
         dialCard.setGravity(Gravity.CENTER_HORIZONTAL);
 
+        Typeface numericFont = Typeface.create("sans-serif-light", Typeface.NORMAL);
         number = new EditText(this);
         number.setInputType(InputType.TYPE_CLASS_PHONE);
         number.setShowSoftInputOnFocus(false);
         number.setBackgroundColor(Color.TRANSPARENT);
         number.setSingleLine(true);
+        number.setIncludeFontPadding(false);
+        number.setPadding(dp(8), dp(4), dp(8), dp(4));
         number.setGravity(Gravity.CENTER);
         number.setTextDirection(View.TEXT_DIRECTION_LTR);
-        number.setTextSize(35);
-        number.setTypeface(uiTypeface(false));
+        number.setTextSize(34);
+        number.setTypeface(numericFont);
         number.setTextColor(darkMode ? Color.WHITE : Color.rgb(15, 23, 42));
         number.setContentDescription(AppLocalization.t("Phone Number"));
-        dialCard.addView(number, new LinearLayout.LayoutParams(-1, dp(54)));
+        dialCard.addView(number, new LinearLayout.LayoutParams(-1, dp(64)));
 
-        dialMatchedContact = label("", 13.5f, BLUE, Gravity.CENTER);
+        dialMatchedContact = label("", 14, BLUE, Gravity.CENTER);
         dialMatchedContact.setTypeface(uiTypeface(true));
+        dialMatchedContact.setIncludeFontPadding(false);
         dialMatchedContact.setMaxLines(1);
         dialMatchedContact.setEllipsize(TextUtils.TruncateAt.END);
         dialMatchedContact.setVisibility(View.INVISIBLE);
-        LinearLayout.LayoutParams matchLp = new LinearLayout.LayoutParams(-1, dp(22));
-        matchLp.bottomMargin = dp(10);
+        LinearLayout.LayoutParams matchLp = new LinearLayout.LayoutParams(-1, dp(24));
+        matchLp.bottomMargin = dp(8);
         dialCard.addView(dialMatchedContact, matchLp);
 
         String[] digits = {"1", "2", "3", "4", "5", "6", "7", "8", "9", "*", "0", "#"};
@@ -2198,33 +2206,45 @@ public final class MainActivity extends Activity {
                 FrameLayout cell = new FrameLayout(this);
                 LinearLayout key = column(0);
                 key.setGravity(Gravity.CENTER);
+                key.setPadding(0, 0, 0, 0);
 
-                TextView digitLabel = label(digit, 33, darkMode ? Color.WHITE : Color.rgb(15, 23, 42), Gravity.CENTER);
-                digitLabel.setTypeface(uiTypeface(false));
-                key.addView(digitLabel);
+                TextView digitLabel = new TextView(this);
+                digitLabel.setText(digit);
+                digitLabel.setTextSize(31f);
+                digitLabel.setTextColor(darkMode ? Color.WHITE : Color.rgb(15, 23, 42));
+                digitLabel.setGravity(Gravity.CENTER);
+                digitLabel.setTypeface(numericFont);
+                digitLabel.setIncludeFontPadding(false);
+                digitLabel.setLineSpacing(0f, 1.0f);
+                key.addView(digitLabel, new LinearLayout.LayoutParams(-2, -2));
                 if (!letters[index].isEmpty()) {
-                    TextView caption = label(letters[index], 9.5f,
-                            darkMode ? Color.argb(175, 226, 232, 240) : Color.argb(170, 71, 85, 105),
-                            Gravity.CENTER);
-                    caption.setLetterSpacing(.18f);
+                    TextView caption = new TextView(this);
+                    caption.setText(letters[index]);
+                    caption.setTextSize(9.5f);
+                    caption.setTextColor(darkMode ? Color.argb(165, 255, 255, 255) : Color.argb(170, 71, 85, 105));
+                    caption.setGravity(Gravity.CENTER);
+                    caption.setLetterSpacing(.16f);
                     caption.setTypeface(Typeface.DEFAULT_BOLD);
-                    key.addView(caption);
+                    caption.setIncludeFontPadding(false);
+                    LinearLayout.LayoutParams capLp = new LinearLayout.LayoutParams(-2, -2);
+                    capLp.topMargin = dp(1);
+                    key.addView(caption, capLp);
                 }
                 android.graphics.drawable.GradientDrawable keyGlass = new android.graphics.drawable.GradientDrawable(
                         android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM,
-                        darkMode ? new int[]{Color.argb(56, 255, 255, 255), Color.argb(26, 255, 255, 255)}
+                        darkMode ? new int[]{Color.rgb(30, 30, 33), Color.rgb(20, 20, 22)}
                                  : new int[]{Color.argb(245, 255, 255, 255), Color.argb(215, 235, 242, 252)});
                 keyGlass.setShape(android.graphics.drawable.GradientDrawable.OVAL);
-                keyGlass.setStroke(dp(1), darkMode ? Color.argb(88, 255, 255, 255) : Color.argb(235, 255, 255, 255));
+                keyGlass.setStroke(dp(1), darkMode ? Color.argb(46, 255, 255, 255) : Color.argb(235, 255, 255, 255));
                 key.setBackground(keyGlass);
-                key.setElevation(darkMode ? dp(2) : dp(5));
+                key.setElevation(darkMode ? 0f : dp(5));
                 key.setContentDescription(digit);
                 key.setOnClickListener(v -> insertDialDigit(digit));
                 if ("0".equals(digit)) key.setOnLongClickListener(v -> { insertDialDigit("+"); return true; });
                 animateButton(key);
-                FrameLayout.LayoutParams keyParams = new FrameLayout.LayoutParams(dp(78), dp(78), Gravity.CENTER);
+                FrameLayout.LayoutParams keyParams = new FrameLayout.LayoutParams(dp(76), dp(76), Gravity.CENTER);
                 cell.addView(key, keyParams);
-                keys.addView(cell, new LinearLayout.LayoutParams(0, dp(90), 1));
+                keys.addView(cell, new LinearLayout.LayoutParams(0, dp(88), 1));
             }
             dialCard.addView(keys);
         }
@@ -2258,10 +2278,10 @@ public final class MainActivity extends Activity {
         TextView erase = label("⌫", 22, darkMode ? Color.argb(230, 255, 255, 255) : Color.rgb(51, 65, 85), Gravity.CENTER);
         android.graphics.drawable.GradientDrawable eraseBg = new android.graphics.drawable.GradientDrawable(
                 android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM,
-                darkMode ? new int[]{Color.argb(42, 255, 255, 255), Color.argb(18, 255, 255, 255)}
+                darkMode ? new int[]{Color.rgb(28, 28, 30), Color.rgb(18, 18, 20)}
                          : new int[]{Color.argb(225, 255, 255, 255), Color.argb(190, 232, 239, 249)});
         eraseBg.setShape(android.graphics.drawable.GradientDrawable.OVAL);
-        eraseBg.setStroke(dp(1), darkMode ? Color.argb(65, 255, 255, 255) : Color.argb(220, 255, 255, 255));
+        eraseBg.setStroke(dp(1), darkMode ? Color.argb(45, 255, 255, 255) : Color.argb(220, 255, 255, 255));
         erase.setBackground(eraseBg);
         erase.setContentDescription(AppLocalization.t("Delete digit"));
         erase.setVisibility(View.INVISIBLE);
