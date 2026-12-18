@@ -489,7 +489,7 @@ struct BridgeDashboardView: View {
                                     .font(.caption.bold())
                             }
                             HStack(spacing: 6) {
-                                Text(slot.networkMode?.isEmpty == false ? slot.networkMode! : "—")
+                                Text(SIMPreferredNetworkStore.displayedNetwork(for: slot))
                                     .font(.caption2.weight(.bold).monospaced())
                                     .foregroundStyle(slot.defaultData == true ? .primary : .secondary)
                                     .padding(.horizontal, 6)

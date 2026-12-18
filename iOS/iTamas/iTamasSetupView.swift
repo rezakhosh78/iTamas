@@ -2485,7 +2485,8 @@ struct AndroidSIMNetworkSettings: View {
                 if let dbm = liveSlot.signalDBM {
                     LabeledContent(dashboardText("Strength", "قدرت سیگنال"), value: "\(dbm) dBm")
                 }
-                LabeledContent(dashboardText("Current network", "شبکهٔ فعلی"), value: liveSlot.networkMode ?? "—")
+                let displayedNet = SIMPreferredNetworkStore.displayedNetwork(for: liveSlot)
+                LabeledContent(dashboardText("Current network", "شبکهٔ فعلی"), value: displayedNet)
             }
 
             Section(dashboardText("Network Settings", "تنظیمات شبکه")) {
@@ -2497,7 +2498,7 @@ struct AndroidSIMNetworkSettings: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(dashboardText("Preferred Network", "نوع شبکهٔ ترجیحی"))
                                 .font(.body)
-                            let shownMode = AndroidSIMPreferredNetworkView.savedPreferredNetwork(for: liveSlot)
+                            let shownMode = SIMPreferredNetworkStore.savedPreferredNetwork(for: liveSlot)
                                 ?? liveSlot.networkMode
                             if let mode = shownMode, !mode.isEmpty {
                                 Text(mode)
@@ -2537,6 +2538,47 @@ struct AndroidSIMNetworkSettings: View {
     }
 }
 
+enum SIMPreferredNetworkStore {
+    static func preferredNetworkKey(subID: Int?) -> String {
+        "itamas.preferred_network.\(subID ?? -1)"
+    }
+
+    private static func slotFallbackKey(slotIndex: Int?) -> String? {
+        guard let idx = slotIndex, idx >= 0 else { return nil }
+        return "itamas.preferred_network.slot.\(idx)"
+    }
+
+    static func savedPreferredNetwork(for slot: AndroidSIMSlot) -> String? {
+        if let saved = UserDefaults.standard.string(forKey: preferredNetworkKey(subID: slot.subID)),
+           !saved.isEmpty {
+            return saved
+        }
+        if let slotKey = slotFallbackKey(slotIndex: slot.slotIndex),
+           let saved = UserDefaults.standard.string(forKey: slotKey),
+           !saved.isEmpty {
+            return saved
+        }
+        return nil
+    }
+
+    static func save(_ mode: String, for slot: AndroidSIMSlot) {
+        UserDefaults.standard.set(mode, forKey: preferredNetworkKey(subID: slot.subID))
+        if let slotKey = slotFallbackKey(slotIndex: slot.slotIndex) {
+            UserDefaults.standard.set(mode, forKey: slotKey)
+        }
+    }
+
+    static func displayedNetwork(for slot: AndroidSIMSlot) -> String {
+        if let saved = savedPreferredNetwork(for: slot), !saved.isEmpty {
+            return saved
+        }
+        if let live = slot.networkMode, !live.isEmpty {
+            return live
+        }
+        return "—"
+    }
+}
+
 private struct AndroidSIMPreferredNetworkView: View {
     @EnvironmentObject private var model: AppModel
     let slot: AndroidSIMSlot
@@ -2544,18 +2586,9 @@ private struct AndroidSIMPreferredNetworkView: View {
     @State private var working = false
     @State private var status: String?
 
-    static func preferredNetworkKey(subID: Int?) -> String {
-        "itamas.preferred_network.\(subID ?? -1)"
-    }
-
-    static func savedPreferredNetwork(for slot: AndroidSIMSlot) -> String? {
-        let saved = UserDefaults.standard.string(forKey: preferredNetworkKey(subID: slot.subID))
-        return (saved?.isEmpty == false) ? saved : nil
-    }
-
     init(slot: AndroidSIMSlot) {
         self.slot = slot
-        let saved = Self.savedPreferredNetwork(for: slot)
+        let saved = SIMPreferredNetworkStore.savedPreferredNetwork(for: slot)
         _selectedNetwork = State(initialValue: saved ?? (slot.networkMode ?? ""))
     }
 
@@ -2590,7 +2623,7 @@ private struct AndroidSIMPreferredNetworkView: View {
         .navigationTitle(dashboardText("Preferred Network", "نوع شبکهٔ ترجیحی"))
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
-            if let saved = Self.savedPreferredNetwork(for: slot) {
+            if let saved = SIMPreferredNetworkStore.savedPreferredNetwork(for: slot) {
                 selectedNetwork = saved
             }
         }
@@ -2608,14 +2641,16 @@ private struct AndroidSIMPreferredNetworkView: View {
         let previous = selectedNetwork
         // Optimistically update the checkmark and persisted preference immediately on iPhone.
         selectedNetwork = target
-        UserDefaults.standard.set(target, forKey: Self.preferredNetworkKey(subID: slot.subID))
+        SIMPreferredNetworkStore.save(target, for: slot)
+        model.objectWillChange.send()
         working = true
         status = nil
         Task { @MainActor in
             do {
                 _ = try await model.androidNetworkCommand("network_set", slot: slot, value: mode)
                 selectedNetwork = target
-                UserDefaults.standard.set(target, forKey: Self.preferredNetworkKey(subID: slot.subID))
+                SIMPreferredNetworkStore.save(target, for: slot)
+                model.objectWillChange.send()
                 for delayMs in [1_200, 2_200] {
                     try? await Task.sleep(for: .milliseconds(delayMs))
                     if let agentID = model.currentAndroidAgent?.id,
@@ -2633,7 +2668,8 @@ private struct AndroidSIMPreferredNetworkView: View {
                 let msg = error.localizedDescription
                 if msg.localizedCaseInsensitiveContains("connect") {
                     selectedNetwork = previous
-                    UserDefaults.standard.set(previous, forKey: Self.preferredNetworkKey(subID: slot.subID))
+                    SIMPreferredNetworkStore.save(previous, for: slot)
+                    model.objectWillChange.send()
                 }
                 status = msg
             }

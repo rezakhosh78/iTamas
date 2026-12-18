@@ -308,7 +308,7 @@ public final class iTamasInCallService extends InCallService {
                 anyRemoteOwned = true;
             }
         }
-        boolean shouldSilence = relayingAudio && (ownsRemoteCall || anyRemoteOwned) && !anyLocallyOwned;
+        boolean shouldSilence = (relayingAudio || anyRemoteOwned) && (ownsRemoteCall || anyRemoteOwned) && !anyLocallyOwned;
         String policyTransport = RemoteAudioSessionRegistry.streamPolicy();
         Call sole = callStates.size() == 1 ? callStates.keySet().iterator().next() : null;
         boolean terminal = sole != null && (sole.getState() == Call.STATE_DISCONNECTING
@@ -327,6 +327,7 @@ public final class iTamasInCallService extends InCallService {
                 + " silence=" + shouldSilence);
         if (shouldSilence && !terminal) {
             enforceSilentCallAudioRoute();
+            applyInstantLocalOutputSilence();
         }
         localAudio.update(shouldSilence, policyTransport);
         // On Android 13+ (API 33+), mute Android's hardware mic IMMEDIATELY when iPhone answers
@@ -484,12 +485,35 @@ public final class iTamasInCallService extends InCallService {
             if (instance != active || active.localAudio == null) return;
             active.updateLocalAudioPolicy();
             active.enforceSilentCallAudioRoute();
+            active.applyInstantLocalOutputSilence();
             active.localAudio.reassertIfSilencing();
         };
         MAIN.post(reapply);
         MAIN.postDelayed(reapply, 250L);
         MAIN.postDelayed(reapply, 800L);
         MAIN.postDelayed(reapply, 1_600L);
+    }
+
+    private void applyInstantLocalOutputSilence() {
+        try {
+            android.media.AudioManager am = getSystemService(android.media.AudioManager.class);
+            if (am == null) return;
+            if (am.isSpeakerphoneOn()) am.setSpeakerphoneOn(false);
+            if (android.os.Build.VERSION.SDK_INT >= 33) {
+                try {
+                    am.setStreamVolume(android.media.AudioManager.STREAM_VOICE_CALL, 0, 0);
+                } catch (RuntimeException clamped) {
+                    try {
+                        int minV = am.getStreamMinVolume(android.media.AudioManager.STREAM_VOICE_CALL);
+                        am.setStreamVolume(android.media.AudioManager.STREAM_VOICE_CALL, Math.max(0, minV), 0);
+                    } catch (RuntimeException ignored) { }
+                }
+                try {
+                    am.adjustStreamVolume(android.media.AudioManager.STREAM_VOICE_CALL,
+                            android.media.AudioManager.ADJUST_MUTE, 0);
+                } catch (RuntimeException ignored) { }
+            }
+        } catch (Throwable ignored) { }
     }
 
     private void enforceSilentCallAudioRoute() {

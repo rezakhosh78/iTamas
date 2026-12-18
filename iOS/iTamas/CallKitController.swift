@@ -226,10 +226,10 @@ final class CallKitController: NSObject {
         currentState = "active"
         provider.reportOutgoingCall(with: uuid, connectedAt: Date())
     }
-    func synchronizeOwnedCall(_ call: CallRecord, uuid: UUID, agentID: String) {
+    func synchronizeOwnedCall(_ call: CallRecord, uuid: UUID, agentID: String, callerName: String? = nil) {
         guard currentUUID == uuid else { return }
         currentAgentID = agentID
-        synchronize(call: call, previous: nil, callerName: nil)
+        synchronize(call: call, previous: nil, callerName: callerName)
     }
 
     /// PushKit cold start must immediately deliver the same real call to the system. Subsequent local state synchronization will be reused
@@ -479,6 +479,12 @@ final class CallKitController: NSObject {
 
         if ["incoming", "waiting"].contains(call.state) {
             reportIncomingIfNeeded(number: call.number, callerName: callerName, source: "Module status")
+        }
+        if systemCallReported, let uuid = currentUUID,
+           let resolved = callerName?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !resolved.isEmpty, resolved != call.number {
+            let patch = update(number: call.number, callerName: resolved, genericHandle: false)
+            provider.reportCall(with: uuid, updated: patch)
         }
         currentState = call.state
     }

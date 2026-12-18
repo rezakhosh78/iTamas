@@ -53,7 +53,7 @@ public final class ItamasBridgeUserService extends Binder {
     private volatile LocalOutputMuteController outputMute;
     private volatile String outputStrategy = "vowlan";
     private volatile CallOutputPolicyMute callOutputPolicyMute;
-    static final int SERVICE_REVISION = 33;
+    static final int SERVICE_REVISION = 35;
     private static final java.util.concurrent.ExecutorService RADIO_POLL_EXEC =
             java.util.concurrent.Executors.newFixedThreadPool(2, r -> {
                 Thread t = new Thread(r, "itamas-radio-poll");
@@ -222,6 +222,7 @@ public final class ItamasBridgeUserService extends Binder {
             case "ussd_cancel" -> ussdCancel();
             case "ussd_wait_dialog" -> waitUssdDialog(request.optBoolean("force_dismiss", false));
             case "radio_snapshot" -> radioSnapshot();
+            case "preferred_networks" -> preferredNetworksSnapshot();
             case "ensure_dialer_role" -> ensureDialerRole();
             case "mic_muted" -> setLocalMicMuted(request.optBoolean("muted", false));
             case "sleep_screen" -> sleepScreen();
@@ -574,12 +575,29 @@ public final class ItamasBridgeUserService extends Binder {
                 return audioOperations.run(() -> audio.getStreamMaxVolume(AudioManager.STREAM_VOICE_CALL));
             }
             public void setVolume(int volume) throws Exception {
-                audioOperations.run(() -> { audio.setStreamVolume(AudioManager.STREAM_VOICE_CALL, volume, 0); return null; });
+                audioOperations.run(() -> {
+                    try {
+                        audio.setStreamVolume(AudioManager.STREAM_VOICE_CALL, volume, 0);
+                    } catch (IllegalArgumentException clamped) {
+                        if (volume == 0) {
+                            int minV = audio.getStreamMinVolume(AudioManager.STREAM_VOICE_CALL);
+                            audio.setStreamVolume(AudioManager.STREAM_VOICE_CALL, Math.max(0, minV), 0);
+                        } else {
+                            throw clamped;
+                        }
+                    }
+                    return null;
+                });
             }
             public void setMuted(boolean muted) throws Exception {
                 audioOperations.run(() -> {
-                    audio.adjustStreamVolume(AudioManager.STREAM_VOICE_CALL,
-                            muted ? AudioManager.ADJUST_MUTE : AudioManager.ADJUST_UNMUTE, 0);
+                    try {
+                        audio.adjustStreamVolume(AudioManager.STREAM_VOICE_CALL,
+                                muted ? AudioManager.ADJUST_MUTE : AudioManager.ADJUST_UNMUTE, 0);
+                    } catch (Throwable ignored) { }
+                    if (muted) {
+                        zeroVoiceOutputsViaAudioService(audio);
+                    }
                     return null;
                 });
             }
@@ -634,11 +652,16 @@ public final class ItamasBridgeUserService extends Binder {
                 }
             }
             public void applyOutputMute() throws Exception {
-                if (callOutputPolicyMute == null) return;
                 audioOperations.run(() -> {
-                    try {
-                        callOutputPolicyMute.apply();
-                    } catch (Throwable ignored) { }
+                    if (callOutputPolicyMute != null) {
+                        try {
+                            callOutputPolicyMute.apply();
+                        } catch (Throwable ignored) { }
+                    }
+                    zeroVoiceOutputsViaAudioService(audio);
+                    if (virtualHeadphoneActive) {
+                        routeToVirtualHeadphone(audio);
+                    }
                     return null;
                 });
             }
@@ -686,6 +709,67 @@ public final class ItamasBridgeUserService extends Binder {
         if (infoType == android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET) return DEVICE_OUT_WIRED_HEADSET;
         if (infoType == android.media.AudioDeviceInfo.TYPE_USB_HEADSET) return DEVICE_OUT_USB_HEADSET;
         return DEVICE_OUT_WIRED_HEADPHONE;
+    }
+
+    private static void zeroVoiceOutputsViaAudioService(AudioManager audio) {
+        int[] devices = {1 /* OUT_EARPIECE */, 2 /* OUT_SPEAKER */, 0x400000 /* OUT_SPEAKER_SAFE */};
+        // 1. Direct AudioSystem per-device index zero (best-effort)
+        try {
+            Class<?> audioSystem = Class.forName("android.media.AudioSystem");
+            android.media.AudioAttributes voiceAttrs = new android.media.AudioAttributes.Builder()
+                    .setUsage(android.media.AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                    .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build();
+            for (int dev : devices) {
+                try {
+                    audioSystem.getMethod("setStreamVolumeIndexAS", int.class, int.class, boolean.class, int.class)
+                            .invoke(null, AudioManager.STREAM_VOICE_CALL, 0, true, dev);
+                } catch (Throwable ignored) {
+                    try {
+                        audioSystem.getMethod("setStreamVolumeIndexAS", int.class, int.class, int.class)
+                                .invoke(null, AudioManager.STREAM_VOICE_CALL, 0, dev);
+                    } catch (Throwable ignored2) { }
+                }
+                try {
+                    audioSystem.getMethod("setVolumeIndexForAttributes",
+                                    android.media.AudioAttributes.class, int.class, int.class)
+                            .invoke(null, voiceAttrs, 0, dev);
+                } catch (Throwable ignored) { }
+            }
+        } catch (Throwable ignored) { }
+
+        // 2. IAudioService Binder call with explicit shell caller (honored by system_server on Android 13-15!)
+        try {
+            Class<?> sm = Class.forName("android.os.ServiceManager");
+            IBinder binder = (IBinder) sm.getMethod("getService", String.class).invoke(null, "audio");
+            if (binder != null) {
+                Class<?> stub = Class.forName("android.media.IAudioService$Stub");
+                Object svc = stub.getMethod("asInterface", IBinder.class).invoke(null, binder);
+                android.media.AudioAttributes voiceAttrs = new android.media.AudioAttributes.Builder()
+                        .setUsage(android.media.AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                        .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build();
+                String caller = Process.myUid() == 0 ? "android" : "com.android.shell";
+                for (java.lang.reflect.Method m : svc.getClass().getMethods()) {
+                    if ("setVolumeIndexForAttributes".equals(m.getName())) {
+                        Class<?>[] pts = m.getParameterTypes();
+                        if (pts.length == 4 && pts[0] == android.media.AudioAttributes.class
+                                && pts[1] == int.class && pts[2] == int.class && pts[3] == String.class) {
+                            try { m.invoke(svc, voiceAttrs, 0, 0, caller); } catch (Throwable ignored) { }
+                        }
+                    } else if ("setStreamVolume".equals(m.getName())) {
+                        Class<?>[] pts = m.getParameterTypes();
+                        if (pts.length == 4 && pts[0] == int.class && pts[1] == int.class
+                                && pts[2] == int.class && pts[3] == String.class) {
+                            try { m.invoke(svc, AudioManager.STREAM_VOICE_CALL, 0, 0, caller); } catch (Throwable ignored) { }
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) { }
+        try {
+            if (audio != null && audio.isSpeakerphoneOn()) audio.setSpeakerphoneOn(false);
+        } catch (Throwable ignored) { }
     }
 
     private static void setAudioForceUse(int usage, int config) {
@@ -3057,6 +3141,102 @@ public final class ItamasBridgeUserService extends Binder {
         return values.toString();
     }
 
+
+    private static String mapPreferredNetworkModeInt(int mode) {
+        if (mode < 0) return "";
+        if (mode >= 23 && mode <= 33) return "5G";
+        return switch (mode) {
+            case 8, 9, 10, 11, 12, 15, 17, 19, 20, 22 -> "LTE";
+            case 0, 2, 3, 4, 5, 6, 7, 13, 14, 16, 18, 21 -> "3G";
+            case 1 -> "2G";
+            default -> "";
+        };
+    }
+
+    private String preferredNetworksSnapshot() throws Exception {
+        verifyIdentity();
+        JSONObject result = new JSONObject();
+        Context shell = shellContext();
+        android.telephony.SubscriptionManager sm = shell.getSystemService(android.telephony.SubscriptionManager.class);
+        android.telephony.TelephonyManager rootTm = shell.getSystemService(android.telephony.TelephonyManager.class);
+        if (sm == null || rootTm == null) return result.toString();
+        java.util.List<android.telephony.SubscriptionInfo> active = null;
+        long ident = Binder.clearCallingIdentity();
+        try { active = sm.getActiveSubscriptionInfoList(); }
+        catch (Throwable ignored) { }
+        finally { Binder.restoreCallingIdentity(ident); }
+        if (active == null) return result.toString();
+
+        for (android.telephony.SubscriptionInfo info : active) {
+            int sub = info.getSubscriptionId();
+            int slot = info.getSimSlotIndex();
+            if (sub < 0) continue;
+            String label = "";
+
+            // 1. Android 13+ cmd phone get-allowed-network-types-for-users (reads exact user setting)
+            if (Build.VERSION.SDK_INT >= 33 && slot >= 0) {
+                try {
+                    String out = runCommand(new String[]{
+                            "cmd", "phone", "get-allowed-network-types-for-users", "-s", Integer.toString(slot)
+                    }, 1_800L);
+                    String norm = out == null ? "" : out.toUpperCase(java.util.Locale.ROOT);
+                    if (norm.contains("NR")) label = "5G";
+                    else if (norm.contains("LTE")) label = "LTE";
+                    else if (norm.contains("UMTS") || norm.contains("HSPA") || norm.contains("TDSCDMA") || norm.contains("EVDO")) label = "3G";
+                    else if (norm.contains("GSM")) label = "2G";
+                } catch (Throwable ignored) { }
+            }
+
+            // 2. Android 12+ TelephonyManager.getAllowedNetworkTypesForReason(USER)
+            if (label.isEmpty() && Build.VERSION.SDK_INT >= 31) {
+                long id2 = Binder.clearCallingIdentity();
+                try {
+                    long mask = rootTm.createForSubscriptionId(sub).getAllowedNetworkTypesForReason(
+                            android.telephony.TelephonyManager.ALLOWED_NETWORK_TYPES_REASON_USER);
+                    if (mask > 0) {
+                        if ((mask & android.telephony.TelephonyManager.NETWORK_TYPE_BITMASK_NR) != 0) label = "5G";
+                        else if ((mask & (android.telephony.TelephonyManager.NETWORK_TYPE_BITMASK_LTE
+                                | android.telephony.TelephonyManager.NETWORK_TYPE_BITMASK_LTE_CA)) != 0) label = "LTE";
+                        else if ((mask & (android.telephony.TelephonyManager.NETWORK_TYPE_BITMASK_UMTS
+                                | android.telephony.TelephonyManager.NETWORK_TYPE_BITMASK_HSDPA
+                                | android.telephony.TelephonyManager.NETWORK_TYPE_BITMASK_HSUPA
+                                | android.telephony.TelephonyManager.NETWORK_TYPE_BITMASK_HSPA
+                                | android.telephony.TelephonyManager.NETWORK_TYPE_BITMASK_HSPAP)) != 0) label = "3G";
+                        else if ((mask & (android.telephony.TelephonyManager.NETWORK_TYPE_BITMASK_GSM
+                                | android.telephony.TelephonyManager.NETWORK_TYPE_BITMASK_GPRS
+                                | android.telephony.TelephonyManager.NETWORK_TYPE_BITMASK_EDGE)) != 0) label = "2G";
+                    }
+                } catch (Throwable ignored) {
+                } finally {
+                    Binder.restoreCallingIdentity(id2);
+                }
+            }
+
+            // 3. Settings.Global preferred_network_mode<subId> / preferred_network_mode
+            if (label.isEmpty()) {
+                try {
+                    int m = android.provider.Settings.Global.getInt(
+                            shell.getContentResolver(), "preferred_network_mode" + sub, -1);
+                    label = mapPreferredNetworkModeInt(m);
+                } catch (Throwable ignored) { }
+            }
+            if (label.isEmpty()) {
+                try {
+                    String raw = android.provider.Settings.Global.getString(
+                            shell.getContentResolver(), "preferred_network_mode");
+                    if (raw != null && !raw.isEmpty()) {
+                        String[] parts = raw.split(",");
+                        String token = (slot >= 0 && slot < parts.length) ? parts[slot].trim() : parts[0].trim();
+                        label = mapPreferredNetworkModeInt(Integer.parseInt(token));
+                    }
+                } catch (Throwable ignored) { }
+            }
+            if (!label.isEmpty()) {
+                result.put(Integer.toString(sub), label);
+            }
+        }
+        return result.toString();
+    }
 
     private String hotspotStatus() throws Exception {
         try {

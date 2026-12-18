@@ -256,6 +256,10 @@ final class RootBridgeTransport implements PrivilegedBridgeCoordinator.Transport
         return request("radio_snapshot", new JSONObject());
     }
 
+    String preferredNetworks() throws Exception {
+        return request("preferred_networks", new JSONObject());
+    }
+
     String hotspotStatus() throws Exception {
         return request("hotspot_status", new JSONObject());
     }
@@ -301,7 +305,7 @@ final class RootBridgeTransport implements PrivilegedBridgeCoordinator.Transport
                     : ("ussd".equals(op) || "ussd_reply".equals(op) || "ussd_wait_dialog".equals(op)) ? 38_000
                     : "wifi_connect".equals(op) ? 36_000
                     : "wifi_scan".equals(op) ? 20_000
-                    : ("status".equals(op) || "radio_snapshot".equals(op)) ? 4_000
+                    : ("status".equals(op) || "radio_snapshot".equals(op) || "preferred_networks".equals(op)) ? 4_000
                     : 10_000;
             socket.setSoTimeout(soTimeout);
             BufferedWriter writer = new BufferedWriter(new OutputStreamWriter(

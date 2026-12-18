@@ -130,6 +130,12 @@ public final class SimSlotJson {
         return normalizeTech(info.getNetworkType());
     }
 
+    public static String preferredMode(int subscription) {
+        if (subscription < 0) return "";
+        String v = PREFERRED_MODES.get(subscription);
+        return v == null ? "" : v;
+    }
+
     public static void recordPreferredMode(int subscription, String mode) {
         if (subscription < 0 || mode == null) return;
         String label = switch (mode.toLowerCase(java.util.Locale.ROOT)) {

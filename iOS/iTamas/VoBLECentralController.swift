@@ -1322,31 +1322,44 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
         peripheral.writeValue(batch.fragments[batch.index], for: batch.characteristic, type: .withResponse)
     }
 
-    private func recoverFromWritePermissionError(characteristic: CBCharacteristic) {
+    private func recoverFromWritePermissionError(characteristic: CBCharacteristic, error: Error? = nil) {
         let retry = discoveryRetries + 1
+        var fields: [String: String] = [
+            "channel": characteristic.uuid == Self.pairingUUID ? "pairing" : "control",
+            "attempt": String(retry)
+        ]
+        if let error {
+            for (k, v) in errorFields(error) { fields[k] = v }
+        }
         traceConnectionEvent(phase: "write_not_permitted", title: "VoBLE GATT write rejected",
-            fields: ["channel": characteristic.uuid == Self.pairingUUID ? "pairing" : "control",
-                     "attempt": String(retry)], isFailure: true)
+            fields: fields, isFailure: true)
         if let peripheral {
             staleNotifiableCharacteristics.removeAll { $0.0 == peripheral.identifier }
         }
-        // Keep the link alive long enough (~4.1s across 5 retries) for Android's GATT server
-        // to emit BLE Service Changed (0x2A05) after an Android Bluetooth OFF->ON toggle!
-        guard retry <= 5, let peripheral else {
+        // Keep the link alive across 4 progressive retries (~3.6s) while Android's GATT server
+        // emits BLE Service Changed (0x2A05) with stable SERVICE_UUID handles!
+        guard retry <= 4, let peripheral else {
             writeBatches.removeAll()
+            connectCooldownUntil = Date().addingTimeInterval(1.6)
+            if let peripheral {
+                staleNotifiableCharacteristics.removeAll { $0.0 == peripheral.identifier }
+            }
             failAuthentication("Bluetooth write was denied. Turn Bluetooth off and on on both phones, then reconnect.")
             return
         }
         invalidateServices()
+        if let peripheral = self.peripheral {
+            // Never queue already-invalid handles back into RECONNECT_CCCD_RESET!
+            staleNotifiableCharacteristics.removeAll { $0.0 == peripheral.identifier }
+        }
         discoveryRetries = retry
         let retryRev = connectionRevision
-        let delayMs = min(1_200, 300 + retry * 180)
+        let delayMs = min(1_200, 350 + retry * 220)
         DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(delayMs)) { [weak self, weak peripheral] in
             guard let self, let peripheral,
                   self.connectionRevision == retryRev,
                   self.acceptsCallback(from: peripheral),
                   peripheral.state == .connected else { return }
-            // On retry >= 2, use wildcard nil discovery to nudge CoreBluetooth's GATT cache refresh.
             peripheral.discoverServices(retry >= 2 ? nil : [Self.serviceUUID])
         }
     }
@@ -1808,19 +1821,22 @@ extension VoBLECentralController: @preconcurrency CBPeripheralDelegate {
         discoveredRequiredCharacteristics = true
         for value in service.characteristics ?? [] {
             switch value.uuid {
-            case Self.capabilityUUID: capability = value; peripheral.readValue(for: value)
-            case Self.pairingUUID: pairing = value; peripheral.setNotifyValue(true, for: value)
+            case Self.capabilityUUID: capability = value
+            case Self.pairingUUID: pairing = value
             case Self.controlRXUUID: controlRX = value
-            case Self.controlTXUUID: controlTX = value; peripheral.setNotifyValue(true, for: value)
+            case Self.controlTXUUID: controlTX = value
             case Self.audioUplinkUUID: audioUplink = value
-            case Self.audioDownlinkUUID: audioDownlink = value; peripheral.setNotifyValue(true, for: value)
+            case Self.audioDownlinkUUID: audioDownlink = value
             case Self.diagnosticsUUID: diagnostics = value
             default: break
             }
         }
-        guard pairing != nil, controlRX != nil, controlTX != nil, audioUplink != nil, audioDownlink != nil else {
+        guard let pairingChar = pairing, controlRX != nil, controlTX != nil, audioUplink != nil, audioDownlink != nil else {
             apply(.authenticationFailed("iTamas Bluetooth feature is incomplete")); return
         }
+        // Subscribe to pairing FIRST (before reading capability or subscribing to control/audio)
+        // so stale handles fail cleanly once and never poison Android's stale-cache Service Changed timer!
+        peripheral.setNotifyValue(true, for: pairingChar)
         apply(.characteristicsReady)
         beginPairingIfPossible()
     }
@@ -1877,7 +1893,7 @@ extension VoBLECentralController: @preconcurrency CBPeripheralDelegate {
                 || value.code == CBATTError.Code.attributeNotFound.rawValue
                 || value.code == CBATTError.Code.unlikelyError.rawValue
             ) {
-                recoverFromWritePermissionError(characteristic: characteristic)
+                recoverFromWritePermissionError(characteristic: characteristic, error: error)
             } else if value.domain == CBATTErrorDomain
                         && (value.code == CBATTError.Code.insufficientAuthentication.rawValue
                             || value.code == CBATTError.Code.insufficientEncryption.rawValue),
@@ -1900,6 +1916,11 @@ extension VoBLECentralController: @preconcurrency CBPeripheralDelegate {
         if characteristic === pairing {
             bondSubscribeRetries = 0
             pairingSubscribed = characteristic.isNotifying
+            if pairingSubscribed {
+                if let controlTX, !controlTX.isNotifying { peripheral.setNotifyValue(true, for: controlTX) }
+                if let audioDownlink, !audioDownlink.isNotifying { peripheral.setNotifyValue(true, for: audioDownlink) }
+                if let capability { peripheral.readValue(for: capability) }
+            }
             beginPairingIfPossible()
         }
         else if characteristic === controlTX { apply(.controlSubscription(characteristic.isNotifying)) }
@@ -1928,8 +1949,12 @@ extension VoBLECentralController: @preconcurrency CBPeripheralDelegate {
                     fields: errorFields(error), isFailure: true)
                 writeBatches.removeAll()
                 recoverFromStaleReadyConnection(reason: "Bluetooth session expired. Reconnecting…")
-            } else if nsError.domain == CBATTErrorDomain && nsError.code == CBATTError.Code.writeNotPermitted.rawValue {
-                recoverFromWritePermissionError(characteristic: characteristic)
+            } else if nsError.domain == CBATTErrorDomain && (
+                nsError.code == CBATTError.Code.writeNotPermitted.rawValue
+                || nsError.code == CBATTError.Code.invalidHandle.rawValue
+                || nsError.code == CBATTError.Code.attributeNotFound.rawValue
+            ) {
+                recoverFromWritePermissionError(characteristic: characteristic, error: error)
             } else {
                 traceConnectionEvent(phase: "write_failed", title: "VoBLE GATT write failed",
                     fields: errorFields(error), isFailure: true)

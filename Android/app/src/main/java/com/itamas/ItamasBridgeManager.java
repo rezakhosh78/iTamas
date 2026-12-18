@@ -824,6 +824,11 @@ public final class ItamasBridgeManager {
         return manager.awaitDirectControlBridge().radioSnapshot();
     }
 
+    public static String preferredNetworks(Context context) throws Exception {
+        ItamasBridgeManager manager = requireManager(context);
+        return manager.awaitDirectControlBridge().preferredNetworks();
+    }
+
     public static String setHotspot(boolean enabled) throws Exception {
         return setHotspot(null, enabled);
     }

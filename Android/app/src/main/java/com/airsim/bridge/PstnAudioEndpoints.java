@@ -192,6 +192,28 @@ final class PstnAudioEndpoints implements AutoCloseable {
         int effectiveMode = initialMode;
         try { effectiveMode = manager.getMode(); }
         catch (Exception | LinkageError ignored) { }
+        if (modeRedirectApplied) {
+            // Re-zero built-in earpiece & speaker immediately after MODE_CALL_REDIRECT takes effect
+            // so AudioPolicyManager::setPhoneState() never restores audible call output on Android.
+            try {
+                if (manager.isSpeakerphoneOn()) manager.setSpeakerphoneOn(false);
+            } catch (Throwable ignored) { }
+            try {
+                Class<?> audioSystem = Class.forName("android.media.AudioSystem");
+                int[] devs = {1, 2, 0x400000};
+                for (int dev : devs) {
+                    try {
+                        audioSystem.getMethod("setStreamVolumeIndexAS", int.class, int.class, boolean.class, int.class)
+                                .invoke(null, AudioManager.STREAM_VOICE_CALL, 0, true, dev);
+                    } catch (Throwable ignored) {
+                        try {
+                            audioSystem.getMethod("setStreamVolumeIndexAS", int.class, int.class, int.class)
+                                    .invoke(null, AudioManager.STREAM_VOICE_CALL, 0, dev);
+                        } catch (Throwable ignored2) { }
+                    }
+                }
+            } catch (Throwable ignored) { }
+        }
 
         AudioRecord record = null;
         AudioTrack track = null;

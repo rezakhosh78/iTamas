@@ -144,12 +144,17 @@ final class LocalOutputMuteController {
                 // from STREAM_VOICE_CALL volume/mute. Keep STREAM_VOICE_CALL muted + minimum volume
                 // AND zero Earpiece/Speaker/SpeakerSafe AND virtual headphone so Android NEVER leaks sound!
                 try {
-                    boolean alreadyMuted = false;
-                    try { alreadyMuted = backend.isMuted(); } catch (Exception ignored) { }
-                    int minVol = 1;
-                    try { minVol = Math.max(1, backend.minimumVolume()); } catch (Exception ignored) { }
-                    if (!alreadyMuted) {
-                        backend.setVolume(minVol);
+                    if (usesPstnRedirection) {
+                        // Try true zero first on Android 13+; backend falls back to stream minimum if ROM clamps.
+                        backend.setVolume(0);
+                    } else {
+                        boolean alreadyMuted = false;
+                        try { alreadyMuted = backend.isMuted(); } catch (Exception ignored) { }
+                        int minVol = 1;
+                        try { minVol = Math.max(1, backend.minimumVolume()); } catch (Exception ignored) { }
+                        if (!alreadyMuted) {
+                            backend.setVolume(minVol);
+                        }
                     }
                 } catch (Exception ignored) { }
                 try { backend.setMuted(true); } catch (Exception ignored) { }

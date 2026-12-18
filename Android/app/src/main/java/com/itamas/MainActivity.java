@@ -120,12 +120,54 @@ public final class MainActivity extends Activity {
     private final List<TextView> navigationItems = new ArrayList<>();
     private LinearLayout contactsRows;
     private EditText contactsSearch;
+    private final java.util.concurrent.ExecutorService dataLoader =
+            java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+                Thread t = new Thread(r, "itamas-ui-loader");
+                t.setDaemon(true);
+                return t;
+            });
     private final List<ContactPhone> contactPhones = new ArrayList<>();
+    private final List<ContactPhone> uniqueContacts = new ArrayList<>();
+    private volatile long contactsLoadedAtMs = 0L;
+    private volatile boolean contactsLoading = false;
+    private final List<RecentCallRow> cachedRecents = new ArrayList<>();
+    private volatile long recentsLoadedAtMs = 0L;
+    private volatile boolean recentsLoading = false;
+    private ContactsListAdapter contactsAdapter;
+    private RecentsListAdapter recentsAdapter;
+    private TextView contactsEmptyView;
+    private TextView recentsEmptyView;
+    private TextView dialMatchedContact;
+    private TextView dialSimPill;
+    private View dialEraseBtn;
+    private final java.util.concurrent.ConcurrentHashMap<Integer, String> settingsPreferredModes =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    private volatile long lastPreferredModeFetchMs = 0L;
     private long selectedContactId = -1;
     private static final class ContactPhone {
         final long id;
-        final String name, number;
-        ContactPhone(long id, String name, String number) { this.id = id; this.name = name; this.number = number; }
+        final String name, number, searchName, searchDigits;
+        ContactPhone(long id, String name, String number) {
+            this.id = id;
+            this.name = name;
+            this.number = number;
+            this.searchName = name == null ? "" : name.toLowerCase(java.util.Locale.ROOT);
+            this.searchDigits = AppLocalization.asciiDigits(number == null ? "" : number).replaceAll("[^0-9+*#]", "");
+        }
+    }
+    private static final class RecentCallRow {
+        final String display, dial, subText, timeText, initial;
+        final boolean missed;
+        final int accent;
+        RecentCallRow(String display, String dial, String subText, String timeText, String initial, boolean missed, int accent) {
+            this.display = display;
+            this.dial = dial;
+            this.subText = subText;
+            this.timeText = timeText;
+            this.initial = initial;
+            this.missed = missed;
+            this.accent = accent;
+        }
     }
     private View dockIndicator;
     private Page currentPage = Page.STATUS;
@@ -284,6 +326,8 @@ public final class MainActivity extends Activity {
         if (wizardOverlay == null) {
             requestCoreRuntimePermissions();
         }
+        // Pre-warm Contacts & Recent Calls caches on background thread so tabs open instantaneously!
+        handler.postDelayed(this::prewarmPhoneDataAsync, 350L);
     }
 
     private void requestCoreRuntimePermissions() {
@@ -584,6 +628,9 @@ public final class MainActivity extends Activity {
         audioCompatibilityDetails = null;
 
         contactsRows = null; contactsSearch = null;
+        contactsAdapter = null; recentsAdapter = null;
+        contactsEmptyView = null; recentsEmptyView = null;
+        dialMatchedContact = null; dialSimPill = null; dialEraseBtn = null;
         java.util.Arrays.fill(guideChecks, null);
         java.util.Arrays.fill(guideActions, null);
         if (page != Page.CONTACTS) selectedContactId = -1;
@@ -617,8 +664,8 @@ public final class MainActivity extends Activity {
         contentHost.addView(content, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         content.setAlpha(0f);
-        content.setTranslationY(dp(10));
-        content.animate().alpha(1f).translationY(0f).setDuration(220).start();
+        content.setTranslationY(dp(6));
+        content.animate().alpha(1f).translationY(0f).setDuration(140).start();
         updateNavigation();
         if (page == Page.DEBUG && realtimeLogging) handler.post(debugRefresh);
         if ((page == Page.STATUS || page == Page.SETTINGS) && resumed) pcmStatusPoller.start();
@@ -645,6 +692,29 @@ public final class MainActivity extends Activity {
         }
         root.addView(headerRow);
 
+        if (checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
+            TextView grant = primaryButton(AppLocalization.t("Allow contacts permission"), BLUE);
+            grant.setOnClickListener(v -> requestPermissions(
+                    new String[]{Manifest.permission.READ_CONTACTS}, CONTACTS_PERMISSION_REQUEST));
+            animateButton(grant);
+            root.addView(grant, matchWithTop(18));
+            return root;
+        }
+
+        if (selectedContactId >= 0) {
+            contactsRows = column(0);
+            contactsRows.setPadding(0, dp(6), 0, dp(104));
+            contactsRows.setClipToPadding(false);
+            ScrollView detailScroll = new ScrollView(this);
+            detailScroll.setFillViewport(true);
+            detailScroll.setClipToPadding(false);
+            detailScroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
+            detailScroll.addView(contactsRows);
+            root.addView(detailScroll, new LinearLayout.LayoutParams(-1, 0, 1));
+            renderContactDetails();
+            return root;
+        }
+
         LinearLayout searchBox = row();
         searchBox.setGravity(Gravity.CENTER_VERTICAL);
         searchBox.setPadding(dp(14), dp(4), dp(14), dp(4));
@@ -662,33 +732,42 @@ public final class MainActivity extends Activity {
         contactsSearch.setPadding(dp(10), dp(10), dp(10), dp(10));
         contactsSearch.setHint(AppLocalization.t("Search contacts"));
         searchBox.addView(contactsSearch, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        searchBox.setVisibility(selectedContactId >= 0 ? View.GONE : View.VISIBLE);
         root.addView(searchBox, matchWithTop(12));
 
-        contactsRows = column(0);
-        contactsRows.setPadding(0, dp(6), 0, dp(104));
-        contactsRows.setClipToPadding(false);
-        ScrollView list = new ScrollView(this);
-        list.setFillViewport(true);
-        list.setClipToPadding(false);
-        list.setOverScrollMode(View.OVER_SCROLL_NEVER);
-        list.addView(contactsRows);
-        root.addView(list, new LinearLayout.LayoutParams(-1, 0, 1));
+        FrameLayout listHost = new FrameLayout(this);
+        android.widget.ListView listView = new android.widget.ListView(this);
+        listView.setDivider(null);
+        listView.setDividerHeight(0);
+        listView.setSelector(android.R.color.transparent);
+        listView.setPadding(0, dp(6), 0, dp(104));
+        listView.setClipToPadding(false);
+        listView.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        listView.setFastScrollEnabled(true);
+        contactsAdapter = new ContactsListAdapter();
+        listView.setAdapter(contactsAdapter);
+        listHost.addView(listView, new FrameLayout.LayoutParams(-1, -1));
+
+        contactsEmptyView = description(AppLocalization.isPersian() ? "در حال بارگذاری مخاطبان…" : "Loading contacts…");
+        contactsEmptyView.setGravity(Gravity.CENTER);
+        contactsEmptyView.setPadding(dp(16), dp(36), dp(16), dp(16));
+        listHost.addView(contactsEmptyView, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP | Gravity.CENTER_HORIZONTAL));
+        root.addView(listHost, new LinearLayout.LayoutParams(-1, 0, 1));
 
         contactsSearch.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
-            @Override public void onTextChanged(CharSequence s, int start, int before, int count) { renderContacts(s.toString()); }
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
+                renderContacts(s.toString());
+            }
             @Override public void afterTextChanged(Editable s) {}
         });
-        if (checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
-            TextView grant = primaryButton(AppLocalization.t("Allow contacts permission"), BLUE);
-            grant.setOnClickListener(v -> requestPermissions(
-                    new String[]{Manifest.permission.READ_CONTACTS}, CONTACTS_PERMISSION_REQUEST));
-            animateButton(grant);
-            contactsRows.addView(grant, matchWithTop(18));
-        } else {
-            loadContacts();
-            renderContacts(contactsSearch.getText().toString());
+
+        // Show cached contacts IMMEDIATELY (0ms UI block) and refresh asynchronously if stale!
+        if (!uniqueContacts.isEmpty()) {
+            renderContacts("");
+        }
+        long age = android.os.SystemClock.elapsedRealtime() - contactsLoadedAtMs;
+        if (uniqueContacts.isEmpty() || age > 20_000L) {
+            loadContactsAsync(false);
         }
         return root;
     }
@@ -747,77 +826,41 @@ public final class MainActivity extends Activity {
                 new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         headerRow.addView(phonePageMenu(), new LinearLayout.LayoutParams(dp(46), dp(46)));
         root.addView(headerRow);
-        LinearLayout list = column(0);
-        list.setPadding(0, dp(4), 0, dp(104));
-        list.setClipToPadding(false);
-        root.addView(scroll(list), new LinearLayout.LayoutParams(-1, 0, 1));
+
         if (checkSelfPermission(Manifest.permission.READ_CALL_LOG) != PackageManager.PERMISSION_GRANTED) {
             TextView grant = secondaryButton(AppLocalization.isPersian() ? "اجازهٔ نمایش تاریخچهٔ تماس" : "Allow call history");
             grant.setOnClickListener(v -> requestPermissions(new String[]{Manifest.permission.READ_CALL_LOG, Manifest.permission.WRITE_CALL_LOG}, CALL_LOG_PERMISSION_REQUEST));
-            list.addView(grant); return root;
+            root.addView(grant, matchWithTop(18));
+            return root;
         }
-        String[] fields = {CallLog.Calls.CACHED_NAME, CallLog.Calls.NUMBER, CallLog.Calls.TYPE, CallLog.Calls.DATE};
-        boolean fa = AppLocalization.isPersian();
-        try (Cursor cursor = getContentResolver().query(CallLog.Calls.CONTENT_URI, fields, null, null,
-                CallLog.Calls.DATE + " DESC")) {
-            int count = 0;
-            if (cursor != null) while (cursor.moveToNext() && count < 60) {
-                String name = cursor.getString(0), dial = cursor.getString(1);
-                int type = cursor.getInt(2);
-                long ts = cursor.getLong(3);
-                String display = (name == null || name.trim().isEmpty()) ? (dial == null ? "—" : dial) : name.trim();
-                String when = android.text.format.DateFormat.format("HH:mm", ts).toString();
-                boolean missed = type == CallLog.Calls.MISSED_TYPE || type == CallLog.Calls.REJECTED_TYPE;
-                boolean outgoing = type == CallLog.Calls.OUTGOING_TYPE;
-                int accent = missed ? DANGER : (outgoing ? BLUE : PRIMARY);
-                String typeLabel = missed ? (fa ? "تماس بی‌پاسخ" : "Missed")
-                        : (outgoing ? (fa ? "تماس خروجی" : "Outgoing") : (fa ? "تماس ورودی" : "Incoming"));
-                String arrow = missed ? "↙" : (outgoing ? "↗" : "↘");
 
-                LinearLayout cardRow = card(SURFACE, 18);
-                cardRow.setOrientation(LinearLayout.HORIZONTAL);
-                cardRow.setGravity(Gravity.CENTER_VERTICAL);
-                cardRow.setPadding(dp(12), dp(10), dp(12), dp(10));
+        FrameLayout listHost = new FrameLayout(this);
+        android.widget.ListView listView = new android.widget.ListView(this);
+        listView.setDivider(null);
+        listView.setDividerHeight(0);
+        listView.setSelector(android.R.color.transparent);
+        listView.setPadding(0, dp(6), 0, dp(104));
+        listView.setClipToPadding(false);
+        listView.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        recentsAdapter = new RecentsListAdapter();
+        listView.setAdapter(recentsAdapter);
+        listHost.addView(listView, new FrameLayout.LayoutParams(-1, -1));
 
-                TextView avatar = label(display.substring(0, 1).toUpperCase(java.util.Locale.ROOT), 17, accent, Gravity.CENTER);
-                avatar.setTypeface(uiTypeface(true));
-                avatar.setBackground(rounded(Color.argb(darkMode ? 45 : 28, Color.red(accent), Color.green(accent), Color.blue(accent)), 22, 0, 0));
-                cardRow.addView(avatar, new LinearLayout.LayoutParams(dp(44), dp(44)));
+        recentsEmptyView = description(AppLocalization.isPersian() ? "در حال بارگذاری تماس‌ها…" : "Loading recent calls…");
+        recentsEmptyView.setGravity(Gravity.CENTER);
+        recentsEmptyView.setPadding(dp(16), dp(36), dp(16), dp(16));
+        listHost.addView(recentsEmptyView, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP | Gravity.CENTER_HORIZONTAL));
+        root.addView(listHost, new LinearLayout.LayoutParams(-1, 0, 1));
 
-                LinearLayout info = column(0);
-                LinearLayout.LayoutParams ip = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
-                ip.setMarginStart(dp(12));
-                TextView titleView = label(display, 15, missed ? DANGER : TEXT, Gravity.START);
-                titleView.setTypeface(uiTypeface(true));
-                titleView.setMaxLines(1);
-                titleView.setEllipsize(TextUtils.TruncateAt.END);
-                info.addView(titleView);
-                TextView subView = label(arrow + " " + typeLabel + (name != null && !name.isEmpty() && dial != null ? " · " + dial : ""), 12, MUTED, Gravity.START);
-                subView.setMaxLines(1);
-                subView.setEllipsize(TextUtils.TruncateAt.END);
-                info.addView(subView, matchWithTop(2));
-                cardRow.addView(info, ip);
-
-                TextView timeView = label(when, 12, MUTED, Gravity.END | Gravity.CENTER_VERTICAL);
-                timeView.setPadding(dp(6), 0, dp(8), 0);
-                cardRow.addView(timeView);
-
-                ImageView callBtn = icon(getResources().getIdentifier("line_sym_action_call", "drawable", getPackageName()), PRIMARY, 34);
-                callBtn.setPadding(dp(7), dp(7), dp(7), dp(7));
-                callBtn.setBackground(rounded(Color.argb(darkMode ? 45 : 26, Color.red(PRIMARY), Color.green(PRIMARY), Color.blue(PRIMARY)), 17, 0, 0));
-                cardRow.addView(callBtn, new LinearLayout.LayoutParams(dp(34), dp(34)));
-
-                cardRow.setOnClickListener(v -> { showPage(Page.CALLS); number.setText(dial); });
-                animateButton(cardRow);
-                if (count < 12 && android.animation.ValueAnimator.areAnimatorsEnabled()) {
-                    cardRow.setAlpha(0f);
-                    cardRow.setTranslationY(dp(10));
-                    cardRow.animate().alpha(1f).translationY(0f).setStartDelay(count * 22L).setDuration(220).start();
-                }
-                list.addView(cardRow, matchWithTop(8));
-                count++;
-            }
-        } catch (RuntimeException error) { BridgeLog.error("recents_query_failed", error); }
+        // Display cached recent calls IMMEDIATELY (0ms UI freeze), then refresh in background!
+        if (!cachedRecents.isEmpty()) {
+            recentsAdapter.setItems(cachedRecents);
+            recentsEmptyView.setVisibility(View.GONE);
+        }
+        long age = android.os.SystemClock.elapsedRealtime() - recentsLoadedAtMs;
+        if (cachedRecents.isEmpty() || age > 8_000L) {
+            loadRecentsAsync(false);
+        }
         return root;
     }
 
@@ -839,25 +882,126 @@ public final class MainActivity extends Activity {
         return root;
     }
 
-    private void loadContacts() {
-        contactPhones.clear();
-        String[] projection = {ContactsContract.CommonDataKinds.Phone.CONTACT_ID,
-                ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
-                ContactsContract.CommonDataKinds.Phone.NUMBER};
-        try (Cursor cursor = getContentResolver().query(ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
-                projection, null, null, ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME + " COLLATE LOCALIZED ASC")) {
-            if (cursor == null) return;
-            int idColumn = cursor.getColumnIndexOrThrow(ContactsContract.CommonDataKinds.Phone.CONTACT_ID);
-            int nameColumn = cursor.getColumnIndexOrThrow(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME);
-            int numberColumn = cursor.getColumnIndexOrThrow(ContactsContract.CommonDataKinds.Phone.NUMBER);
-            while (cursor.moveToNext()) {
-                String name = cursor.getString(nameColumn);
-                String numberValue = cursor.getString(numberColumn);
-                if (numberValue != null && !numberValue.trim().isEmpty())
-                    contactPhones.add(new ContactPhone(cursor.getLong(idColumn), name == null || name.trim().isEmpty()
-                            ? AppLocalization.t("Unknown contact") : name.trim(), numberValue.trim()));
+    private void prewarmPhoneDataAsync() {
+        if (isFinishing() || isDestroyed()) return;
+        if (checkSelfPermission(Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED) {
+            loadContactsAsync(true);
+        }
+        if (checkSelfPermission(Manifest.permission.READ_CALL_LOG) == PackageManager.PERMISSION_GRANTED) {
+            loadRecentsAsync(true);
+        }
+    }
+
+    private void loadContactsAsync(boolean silent) {
+        if (contactsLoading) return;
+        if (checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) return;
+        contactsLoading = true;
+        final String unknownName = AppLocalization.t("Unknown contact");
+        dataLoader.execute(() -> {
+            List<ContactPhone> all = new ArrayList<>(256);
+            List<ContactPhone> unique = new ArrayList<>(256);
+            java.util.HashSet<Long> seenIds = new java.util.HashSet<>(256);
+            String[] projection = {
+                    ContactsContract.CommonDataKinds.Phone.CONTACT_ID,
+                    ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
+                    ContactsContract.CommonDataKinds.Phone.NUMBER
+            };
+            try (Cursor cursor = getContentResolver().query(
+                    ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                    projection, null, null,
+                    ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME + " COLLATE LOCALIZED ASC")) {
+                if (cursor != null) {
+                    int idCol = cursor.getColumnIndexOrThrow(ContactsContract.CommonDataKinds.Phone.CONTACT_ID);
+                    int nameCol = cursor.getColumnIndexOrThrow(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME);
+                    int numCol = cursor.getColumnIndexOrThrow(ContactsContract.CommonDataKinds.Phone.NUMBER);
+                    while (cursor.moveToNext()) {
+                        String num = cursor.getString(numCol);
+                        if (num == null) continue;
+                        String trimmedNum = num.trim();
+                        if (trimmedNum.isEmpty()) continue;
+                        String rawName = cursor.getString(nameCol);
+                        String cleanName = (rawName == null || rawName.trim().isEmpty()) ? unknownName : rawName.trim();
+                        ContactPhone cp = new ContactPhone(cursor.getLong(idCol), cleanName, trimmedNum);
+                        all.add(cp);
+                        if (seenIds.add(cp.id)) unique.add(cp);
+                    }
+                }
+            } catch (RuntimeException error) {
+                BridgeLog.error("contacts_query_failed", error);
             }
-        } catch (RuntimeException error) { BridgeLog.error("contacts_query_failed", error); }
+            handler.post(() -> {
+                contactsLoading = false;
+                if (isFinishing() || isDestroyed()) return;
+                contactPhones.clear();
+                contactPhones.addAll(all);
+                uniqueContacts.clear();
+                uniqueContacts.addAll(unique);
+                contactsLoadedAtMs = android.os.SystemClock.elapsedRealtime();
+                if (!silent && currentPage == Page.CONTACTS && contactsAdapter != null) {
+                    renderContacts(contactsSearch == null ? "" : contactsSearch.getText().toString());
+                } else if (currentPage == Page.CALLS && number != null) {
+                    updateDialContactMatch(number.getText().toString());
+                }
+            });
+        });
+    }
+
+    private void loadRecentsAsync(boolean silent) {
+        if (recentsLoading) return;
+        if (checkSelfPermission(Manifest.permission.READ_CALL_LOG) != PackageManager.PERMISSION_GRANTED) return;
+        recentsLoading = true;
+        final boolean fa = AppLocalization.isPersian();
+        final int cDanger = DANGER, cBlue = BLUE, cPrimary = PRIMARY;
+        dataLoader.execute(() -> {
+            List<RecentCallRow> loaded = new ArrayList<>(80);
+            String[] fields = {CallLog.Calls.CACHED_NAME, CallLog.Calls.NUMBER, CallLog.Calls.TYPE, CallLog.Calls.DATE};
+            try (Cursor cursor = getContentResolver().query(
+                    CallLog.Calls.CONTENT_URI, fields, null, null, CallLog.Calls.DATE + " DESC")) {
+                int count = 0;
+                if (cursor != null) {
+                    while (cursor.moveToNext() && count < 80) {
+                        String name = cursor.getString(0);
+                        String dial = cursor.getString(1);
+                        int type = cursor.getInt(2);
+                        long ts = cursor.getLong(3);
+                        String cleanName = name == null ? "" : name.trim();
+                        String cleanDial = dial == null ? "" : dial.trim();
+                        String display = cleanName.isEmpty() ? (cleanDial.isEmpty() ? "—" : cleanDial) : cleanName;
+                        String when = android.text.format.DateFormat.format("HH:mm", ts).toString();
+                        boolean missed = type == CallLog.Calls.MISSED_TYPE || type == CallLog.Calls.REJECTED_TYPE;
+                        boolean outgoing = type == CallLog.Calls.OUTGOING_TYPE;
+                        int accent = missed ? cDanger : (outgoing ? cBlue : cPrimary);
+                        String typeLabel = missed ? (fa ? "تماس بی‌پاسخ" : "Missed")
+                                : (outgoing ? (fa ? "تماس خروجی" : "Outgoing") : (fa ? "تماس ورودی" : "Incoming"));
+                        String arrow = missed ? "↙" : (outgoing ? "↗" : "↘");
+                        String sub = arrow + " " + typeLabel + (!cleanName.isEmpty() && !cleanDial.isEmpty() ? " · " + cleanDial : "");
+                        String initial = display.isEmpty() ? "#" : display.substring(0, 1).toUpperCase(java.util.Locale.ROOT);
+                        loaded.add(new RecentCallRow(display, cleanDial, sub, when, initial, missed, accent));
+                        count++;
+                    }
+                }
+            } catch (RuntimeException error) {
+                BridgeLog.error("recents_query_failed", error);
+            }
+            handler.post(() -> {
+                recentsLoading = false;
+                if (isFinishing() || isDestroyed()) return;
+                cachedRecents.clear();
+                cachedRecents.addAll(loaded);
+                recentsLoadedAtMs = android.os.SystemClock.elapsedRealtime();
+                if (!silent && currentPage == Page.RECENTS && recentsAdapter != null) {
+                    recentsAdapter.setItems(cachedRecents);
+                    if (recentsEmptyView != null) {
+                        if (cachedRecents.isEmpty()) {
+                            recentsEmptyView.setText(fa ? "تماس اخیری ثبت نشده است" : "No recent calls");
+                            recentsEmptyView.setVisibility(View.VISIBLE);
+                        } else {
+                            recentsEmptyView.setVisibility(View.GONE);
+                        }
+                    }
+                }
+            });
+        });
     }
 
     private int contactAvatarColor(String name) {
@@ -870,74 +1014,230 @@ public final class MainActivity extends Activity {
     }
 
     private void renderContacts(String query) {
-        if (contactsRows == null) return;
-        contactsRows.removeAllViews();
         if (selectedContactId >= 0) {
             renderContactDetails();
             return;
         }
+        if (contactsAdapter == null) return;
         String filter = AppLocalization.asciiDigits(query == null ? "" : query.trim())
                 .toLowerCase(java.util.Locale.ROOT);
-        java.util.HashSet<Long> displayed = new java.util.HashSet<>();
-        int rendered = 0;
-        for (ContactPhone entry : contactPhones) {
-            if (!filter.isEmpty() && !entry.name.toLowerCase(java.util.Locale.ROOT).contains(filter)
-                    && !AppLocalization.asciiDigits(entry.number).contains(filter)) continue;
-            if (!displayed.add(entry.id)) continue;
+        List<ContactPhone> filtered;
+        if (filter.isEmpty()) {
+            filtered = uniqueContacts;
+        } else {
+            filtered = new ArrayList<>();
+            java.util.HashSet<Long> matchedIds = new java.util.HashSet<>();
+            for (ContactPhone entry : contactPhones) {
+                if ((entry.searchName.contains(filter) || entry.searchDigits.contains(filter))
+                        && matchedIds.add(entry.id)) {
+                    filtered.add(entry);
+                }
+            }
+        }
+        contactsAdapter.setItems(filtered);
+        if (contactsEmptyView != null) {
+            if (filtered.isEmpty()) {
+                contactsEmptyView.setText(AppLocalization.t(
+                        contactPhones.isEmpty() ? "No contacts with phone numbers" : "No contacts found"));
+                contactsEmptyView.setVisibility(View.VISIBLE);
+            } else {
+                contactsEmptyView.setVisibility(View.GONE);
+            }
+        }
+    }
 
+    private final class ContactsListAdapter extends android.widget.BaseAdapter {
+        private List<ContactPhone> items = new ArrayList<>();
+        private final int callIconRes = getResources().getIdentifier("line_sym_action_call", "drawable", getPackageName());
+
+        void setItems(List<ContactPhone> next) {
+            items = new ArrayList<>(next);
+            notifyDataSetChanged();
+        }
+
+        @Override public int getCount() { return items.size(); }
+        @Override public ContactPhone getItem(int position) { return items.get(position); }
+        @Override public long getItemId(int position) { return items.get(position).id; }
+
+        private final class Holder {
+            LinearLayout cardRow;
+            TextView avatar, nameView, numView;
+            ImageView callBtn;
+            ContactPhone bound;
+        }
+
+        @Override public View getView(int position, View convertView, ViewGroup parent) {
+            Holder h;
+            View rowContainer;
+            if (convertView == null) {
+                FrameLayout wrapper = new FrameLayout(MainActivity.this);
+                wrapper.setPadding(0, dp(4), 0, dp(4));
+                LinearLayout cardRow = card(SURFACE, 18);
+                cardRow.setOrientation(LinearLayout.HORIZONTAL);
+                cardRow.setGravity(Gravity.CENTER_VERTICAL);
+                cardRow.setPadding(dp(12), dp(10), dp(12), dp(10));
+
+                TextView avatar = label("", 17, PRIMARY, Gravity.CENTER);
+                avatar.setTypeface(uiTypeface(true));
+                cardRow.addView(avatar, new LinearLayout.LayoutParams(dp(44), dp(44)));
+
+                LinearLayout info = column(0);
+                LinearLayout.LayoutParams ip = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
+                ip.setMarginStart(dp(12));
+                ip.setMarginEnd(dp(10));
+                TextView nameView = label("", 15, TEXT, Gravity.START);
+                nameView.setTypeface(uiTypeface(true));
+                nameView.setMaxLines(1);
+                nameView.setEllipsize(TextUtils.TruncateAt.END);
+                info.addView(nameView);
+
+                TextView numView = label("", 12, MUTED, Gravity.START);
+                numView.setTypeface(uiTypeface(false));
+                numView.setTextDirection(View.TEXT_DIRECTION_LTR);
+                numView.setMaxLines(1);
+                numView.setEllipsize(TextUtils.TruncateAt.END);
+                info.addView(numView, matchWithTop(2));
+                cardRow.addView(info, ip);
+
+                ImageView callBtn = icon(callIconRes, PRIMARY, 36);
+                callBtn.setPadding(dp(8), dp(8), dp(8), dp(8));
+                callBtn.setBackground(rounded(Color.argb(darkMode ? 45 : 26, Color.red(PRIMARY), Color.green(PRIMARY), Color.blue(PRIMARY)), 18, 0, 0));
+                cardRow.addView(callBtn, new LinearLayout.LayoutParams(dp(36), dp(36)));
+
+                wrapper.addView(cardRow, new FrameLayout.LayoutParams(-1, -2));
+                h = new Holder();
+                h.cardRow = cardRow;
+                h.avatar = avatar;
+                h.nameView = nameView;
+                h.numView = numView;
+                h.callBtn = callBtn;
+                callBtn.setOnClickListener(v -> {
+                    if (h.bound == null) return;
+                    showPage(Page.CALLS);
+                    if (number != null) number.setText(h.bound.number);
+                    placeSystemCall();
+                });
+                cardRow.setOnClickListener(v -> {
+                    if (h.bound == null) return;
+                    selectedContactId = h.bound.id;
+                    showPage(Page.CONTACTS);
+                });
+                wrapper.setTag(h);
+                rowContainer = wrapper;
+            } else {
+                rowContainer = convertView;
+                h = (Holder) convertView.getTag();
+            }
+            ContactPhone entry = items.get(position);
+            h.bound = entry;
             int accent = contactAvatarColor(entry.name);
             String initial = entry.name.isEmpty() ? "#" : entry.name.substring(0, 1).toUpperCase(java.util.Locale.ROOT);
-
-            LinearLayout cardRow = card(SURFACE, 18);
-            cardRow.setOrientation(LinearLayout.HORIZONTAL);
-            cardRow.setGravity(Gravity.CENTER_VERTICAL);
-            cardRow.setPadding(dp(12), dp(10), dp(12), dp(10));
-
-            TextView avatar = label(initial, 17, accent, Gravity.CENTER);
-            avatar.setTypeface(uiTypeface(true));
-            avatar.setBackground(rounded(Color.argb(darkMode ? 48 : 28, Color.red(accent), Color.green(accent), Color.blue(accent)), 22, 0, 0));
-            cardRow.addView(avatar, new LinearLayout.LayoutParams(dp(44), dp(44)));
-
-            LinearLayout info = column(0);
-            LinearLayout.LayoutParams ip = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
-            ip.setMarginStart(dp(12));
-            ip.setMarginEnd(dp(10));
-            TextView nameView = label(entry.name, 15, TEXT, Gravity.START);
-            nameView.setTypeface(uiTypeface(true));
-            nameView.setMaxLines(1);
-            nameView.setEllipsize(TextUtils.TruncateAt.END);
-            info.addView(nameView);
-
-            TextView numView = label(entry.number, 12, MUTED, Gravity.START);
-            numView.setTextDirection(View.TEXT_DIRECTION_LTR);
-            numView.setMaxLines(1);
-            numView.setEllipsize(TextUtils.TruncateAt.END);
-            info.addView(numView, matchWithTop(2));
-            cardRow.addView(info, ip);
-
-            ImageView callBtn = icon(getResources().getIdentifier("line_sym_action_call", "drawable", getPackageName()), PRIMARY, 36);
-            callBtn.setPadding(dp(8), dp(8), dp(8), dp(8));
-            callBtn.setBackground(rounded(Color.argb(darkMode ? 45 : 26, Color.red(PRIMARY), Color.green(PRIMARY), Color.blue(PRIMARY)), 18, 0, 0));
-            callBtn.setOnClickListener(v -> {
-                showPage(Page.CALLS);
-                if (number != null) number.setText(entry.number);
-                placeSystemCall();
-            });
-            animateButton(callBtn);
-            cardRow.addView(callBtn, new LinearLayout.LayoutParams(dp(36), dp(36)));
-
-            cardRow.setOnClickListener(v -> { selectedContactId = entry.id; showPage(Page.CONTACTS); });
-            animateButton(cardRow);
-            if (rendered < 12 && android.animation.ValueAnimator.areAnimatorsEnabled()) {
-                cardRow.setAlpha(0f);
-                cardRow.setTranslationY(dp(10));
-                cardRow.animate().alpha(1f).translationY(0f).setStartDelay(rendered * 20L).setDuration(220).start();
-            }
-            contactsRows.addView(cardRow, matchWithTop(8));
-            rendered++;
+            h.avatar.setText(initial);
+            h.avatar.setTextColor(accent);
+            h.avatar.setBackground(rounded(Color.argb(darkMode ? 48 : 28, Color.red(accent), Color.green(accent), Color.blue(accent)), 22, 0, 0));
+            h.nameView.setText(entry.name);
+            h.numView.setText(entry.number);
+            return rowContainer;
         }
-        if (displayed.isEmpty()) contactsRows.addView(description(AppLocalization.t(
-                contactPhones.isEmpty() ? "No contacts with phone numbers" : "No contacts found")), matchWithTop(24));
+    }
+
+    private final class RecentsListAdapter extends android.widget.BaseAdapter {
+        private List<RecentCallRow> items = new ArrayList<>();
+        private final int callIconRes = getResources().getIdentifier("line_sym_action_call", "drawable", getPackageName());
+
+        void setItems(List<RecentCallRow> next) {
+            items = new ArrayList<>(next);
+            notifyDataSetChanged();
+        }
+
+        @Override public int getCount() { return items.size(); }
+        @Override public RecentCallRow getItem(int position) { return items.get(position); }
+        @Override public long getItemId(int position) { return position; }
+
+        private final class Holder {
+            LinearLayout cardRow;
+            TextView avatar, titleView, subView, timeView;
+            ImageView callBtn;
+            RecentCallRow bound;
+        }
+
+        @Override public View getView(int position, View convertView, ViewGroup parent) {
+            Holder h;
+            View rowContainer;
+            if (convertView == null) {
+                FrameLayout wrapper = new FrameLayout(MainActivity.this);
+                wrapper.setPadding(0, dp(4), 0, dp(4));
+                LinearLayout cardRow = card(SURFACE, 18);
+                cardRow.setOrientation(LinearLayout.HORIZONTAL);
+                cardRow.setGravity(Gravity.CENTER_VERTICAL);
+                cardRow.setPadding(dp(12), dp(10), dp(12), dp(10));
+
+                TextView avatar = label("", 17, PRIMARY, Gravity.CENTER);
+                avatar.setTypeface(uiTypeface(true));
+                cardRow.addView(avatar, new LinearLayout.LayoutParams(dp(44), dp(44)));
+
+                LinearLayout info = column(0);
+                LinearLayout.LayoutParams ip = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
+                ip.setMarginStart(dp(12));
+                TextView titleView = label("", 15, TEXT, Gravity.START);
+                titleView.setTypeface(uiTypeface(true));
+                titleView.setMaxLines(1);
+                titleView.setEllipsize(TextUtils.TruncateAt.END);
+                info.addView(titleView);
+
+                TextView subView = label("", 12, MUTED, Gravity.START);
+                subView.setTypeface(uiTypeface(false));
+                subView.setMaxLines(1);
+                subView.setEllipsize(TextUtils.TruncateAt.END);
+                info.addView(subView, matchWithTop(2));
+                cardRow.addView(info, ip);
+
+                TextView timeView = label("", 12, MUTED, Gravity.END | Gravity.CENTER_VERTICAL);
+                timeView.setTypeface(uiTypeface(false));
+                timeView.setPadding(dp(6), 0, dp(8), 0);
+                cardRow.addView(timeView);
+
+                ImageView callBtn = icon(callIconRes, PRIMARY, 34);
+                callBtn.setPadding(dp(7), dp(7), dp(7), dp(7));
+                callBtn.setBackground(rounded(Color.argb(darkMode ? 45 : 26, Color.red(PRIMARY), Color.green(PRIMARY), Color.blue(PRIMARY)), 17, 0, 0));
+                cardRow.addView(callBtn, new LinearLayout.LayoutParams(dp(34), dp(34)));
+
+                wrapper.addView(cardRow, new FrameLayout.LayoutParams(-1, -2));
+                h = new Holder();
+                h.cardRow = cardRow;
+                h.avatar = avatar;
+                h.titleView = titleView;
+                h.subView = subView;
+                h.timeView = timeView;
+                h.callBtn = callBtn;
+                cardRow.setOnClickListener(v -> {
+                    if (h.bound == null || h.bound.dial.isEmpty()) return;
+                    showPage(Page.CALLS);
+                    if (number != null) number.setText(h.bound.dial);
+                });
+                callBtn.setOnClickListener(v -> {
+                    if (h.bound == null || h.bound.dial.isEmpty()) return;
+                    showPage(Page.CALLS);
+                    if (number != null) number.setText(h.bound.dial);
+                    placeSystemCall();
+                });
+                wrapper.setTag(h);
+                rowContainer = wrapper;
+            } else {
+                rowContainer = convertView;
+                h = (Holder) convertView.getTag();
+            }
+            RecentCallRow entry = items.get(position);
+            h.bound = entry;
+            h.avatar.setText(entry.initial);
+            h.avatar.setTextColor(entry.accent);
+            h.avatar.setBackground(rounded(Color.argb(darkMode ? 45 : 28, Color.red(entry.accent), Color.green(entry.accent), Color.blue(entry.accent)), 22, 0, 0));
+            h.titleView.setText(entry.display);
+            h.titleView.setTextColor(entry.missed ? DANGER : TEXT);
+            h.subView.setText(entry.subText);
+            h.timeView.setText(entry.timeText);
+            return rowContainer;
+        }
     }
 
     private void renderContactDetails() {
@@ -1265,26 +1565,33 @@ public final class MainActivity extends Activity {
                 String technology = "—";
                 try {
                     if (phones != null && lastSimSubscription[slot] >= 0) {
-                        android.telephony.TelephonyManager scopedPhones = phones.createForSubscriptionId(lastSimSubscription[slot]);
-                        int type = scopedPhones.getDataNetworkType();
-                        technology = switch (type) {
-                            case android.telephony.TelephonyManager.NETWORK_TYPE_NR -> "5G";
-                            case android.telephony.TelephonyManager.NETWORK_TYPE_LTE -> "LTE";
-                            case android.telephony.TelephonyManager.NETWORK_TYPE_UMTS,
-                                    android.telephony.TelephonyManager.NETWORK_TYPE_HSPA,
-                                    android.telephony.TelephonyManager.NETWORK_TYPE_HSPAP,
-                                    android.telephony.TelephonyManager.NETWORK_TYPE_HSDPA,
-                                    android.telephony.TelephonyManager.NETWORK_TYPE_HSUPA,
-                                    android.telephony.TelephonyManager.NETWORK_TYPE_EVDO_0,
-                                    android.telephony.TelephonyManager.NETWORK_TYPE_EVDO_A,
-                                    android.telephony.TelephonyManager.NETWORK_TYPE_EVDO_B -> "3G";
-                            default -> "—";
-                        };
-                        boolean nrDisplayOverride = networkOverrides[slot] == android.telephony.TelephonyDisplayInfo.OVERRIDE_NETWORK_TYPE_NR_NSA
-                                || networkOverrides[slot] == android.telephony.TelephonyDisplayInfo.OVERRIDE_NETWORK_TYPE_NR_ADVANCED;
-                        if (networkDisplayTypes[slot] == android.telephony.TelephonyManager.NETWORK_TYPE_NR
-                                || nrDisplayOverride)
-                            technology = "5G";
+                        int subId = lastSimSubscription[slot];
+                        android.telephony.TelephonyManager scopedPhones = phones.createForSubscriptionId(subId);
+                        // Prefer the user's Preferred Network Mode setting from Android Settings (5G / LTE / 3G / 2G)
+                        String fromSettings = readLocalPreferredNetworkMode(subId, slot, scopedPhones);
+                        if (!fromSettings.isEmpty()) {
+                            technology = fromSettings;
+                        } else {
+                            int type = scopedPhones.getDataNetworkType();
+                            technology = switch (type) {
+                                case android.telephony.TelephonyManager.NETWORK_TYPE_NR -> "5G";
+                                case android.telephony.TelephonyManager.NETWORK_TYPE_LTE -> "LTE";
+                                case android.telephony.TelephonyManager.NETWORK_TYPE_UMTS,
+                                        android.telephony.TelephonyManager.NETWORK_TYPE_HSPA,
+                                        android.telephony.TelephonyManager.NETWORK_TYPE_HSPAP,
+                                        android.telephony.TelephonyManager.NETWORK_TYPE_HSDPA,
+                                        android.telephony.TelephonyManager.NETWORK_TYPE_HSUPA,
+                                        android.telephony.TelephonyManager.NETWORK_TYPE_EVDO_0,
+                                        android.telephony.TelephonyManager.NETWORK_TYPE_EVDO_A,
+                                        android.telephony.TelephonyManager.NETWORK_TYPE_EVDO_B -> "3G";
+                                default -> "—";
+                            };
+                            boolean nrDisplayOverride = networkOverrides[slot] == android.telephony.TelephonyDisplayInfo.OVERRIDE_NETWORK_TYPE_NR_NSA
+                                    || networkOverrides[slot] == android.telephony.TelephonyDisplayInfo.OVERRIDE_NETWORK_TYPE_NR_ADVANCED;
+                            if (networkDisplayTypes[slot] == android.telephony.TelephonyManager.NETWORK_TYPE_NR
+                                    || nrDisplayOverride)
+                                technology = "5G";
+                        }
                     }
                 } catch (RuntimeException unavailable) { /* Network type may be restricted by the device. */ }
                 networkLabels[slot].setText(technology);
@@ -1292,6 +1599,104 @@ public final class MainActivity extends Activity {
             for (int i = 0; i < 4; i++)
                 simBars[slot][i].setBackground(rounded(i < level ? PRIMARY : BORDER, 2, 0, 0));
         }
+        refreshPreferredNetworkModesAsync(false);
+    }
+
+    private static String mapPreferredNetworkModeInt(int mode) {
+        if (mode < 0) return "";
+        if (mode >= 23 && mode <= 33) return "5G";
+        return switch (mode) {
+            case 8, 9, 10, 11, 12, 15, 17, 19, 20, 22 -> "LTE";
+            case 0, 2, 3, 4, 5, 6, 7, 13, 14, 16, 18, 21 -> "3G";
+            case 1 -> "2G";
+            default -> "";
+        };
+    }
+
+    private String readLocalPreferredNetworkMode(int subId, int slot, android.telephony.TelephonyManager scopedPhones) {
+        // 1. Live mode from privileged bridge (exact Android Settings preferred network)
+        String fromBridge = settingsPreferredModes.get(subId);
+        if (fromBridge != null && !fromBridge.isEmpty()) return fromBridge;
+
+        // 2. Recent mode changed from iPhone
+        String fromSimJson = SimSlotJson.preferredMode(subId);
+        if (fromSimJson != null && !fromSimJson.isEmpty()) return fromSimJson;
+
+        // 3. Direct Android 12+ TelephonyManager allowed network types (if permitted)
+        if (Build.VERSION.SDK_INT >= 31 && scopedPhones != null) {
+            try {
+                long mask = scopedPhones.getAllowedNetworkTypesForReason(
+                        android.telephony.TelephonyManager.ALLOWED_NETWORK_TYPES_REASON_USER);
+                if (mask > 0) {
+                    if ((mask & android.telephony.TelephonyManager.NETWORK_TYPE_BITMASK_NR) != 0) return "5G";
+                    if ((mask & (android.telephony.TelephonyManager.NETWORK_TYPE_BITMASK_LTE
+                            | android.telephony.TelephonyManager.NETWORK_TYPE_BITMASK_LTE_CA)) != 0) return "LTE";
+                    if ((mask & (android.telephony.TelephonyManager.NETWORK_TYPE_BITMASK_UMTS
+                            | android.telephony.TelephonyManager.NETWORK_TYPE_BITMASK_HSDPA
+                            | android.telephony.TelephonyManager.NETWORK_TYPE_BITMASK_HSUPA
+                            | android.telephony.TelephonyManager.NETWORK_TYPE_BITMASK_HSPA
+                            | android.telephony.TelephonyManager.NETWORK_TYPE_BITMASK_HSPAP)) != 0) return "3G";
+                    if ((mask & (android.telephony.TelephonyManager.NETWORK_TYPE_BITMASK_GSM
+                            | android.telephony.TelephonyManager.NETWORK_TYPE_BITMASK_GPRS
+                            | android.telephony.TelephonyManager.NETWORK_TYPE_BITMASK_EDGE)) != 0) return "2G";
+                }
+            } catch (Throwable ignored) { }
+        }
+
+        // 4. Settings.Global preferred_network_mode<subId> or comma-separated preferred_network_mode
+        try {
+            int val = Settings.Global.getInt(getContentResolver(), "preferred_network_mode" + subId, -1);
+            String mapped = mapPreferredNetworkModeInt(val);
+            if (!mapped.isEmpty()) return mapped;
+        } catch (Throwable ignored) { }
+        try {
+            String raw = Settings.Global.getString(getContentResolver(), "preferred_network_mode");
+            if (raw != null && !raw.isEmpty()) {
+                String[] parts = raw.split(",");
+                String token = (slot >= 0 && slot < parts.length) ? parts[slot].trim() : parts[0].trim();
+                String mapped = mapPreferredNetworkModeInt(Integer.parseInt(token));
+                if (!mapped.isEmpty()) return mapped;
+            }
+        } catch (Throwable ignored) { }
+        return "";
+    }
+
+    private void refreshPreferredNetworkModesAsync(boolean force) {
+        long now = android.os.SystemClock.elapsedRealtime();
+        if (!force && (now - lastPreferredModeFetchMs) < 3_500L) return;
+        lastPreferredModeFetchMs = now;
+        dataLoader.execute(() -> {
+            try {
+                String raw = ItamasBridgeManager.preferredNetworks(this);
+                if (raw == null || !raw.startsWith("{")) return;
+                JSONObject obj = new JSONObject(raw);
+                boolean changed = false;
+                java.util.Iterator<String> keys = obj.keys();
+                while (keys.hasNext()) {
+                    String k = keys.next();
+                    try {
+                        int sub = Integer.parseInt(k);
+                        String val = obj.optString(k, "").trim();
+                        if (!val.isEmpty() && !val.equals(settingsPreferredModes.get(sub))) {
+                            settingsPreferredModes.put(sub, val);
+                            changed = true;
+                        }
+                    } catch (NumberFormatException ignored) { }
+                }
+                if (changed) {
+                    handler.post(() -> {
+                        if (!isFinishing() && currentPage == Page.STATUS) {
+                            for (int slot = 0; slot < 2; slot++) {
+                                if (networkLabels[slot] != null && lastSimSubscription[slot] >= 0) {
+                                    String v = settingsPreferredModes.get(lastSimSubscription[slot]);
+                                    if (v != null && !v.isEmpty()) networkLabels[slot].setText(v);
+                                }
+                            }
+                        }
+                    });
+                }
+            } catch (Throwable ignored) { }
+        });
     }
 
     private final class NetworkDisplayCallback extends android.telephony.TelephonyCallback
@@ -1681,31 +2086,107 @@ public final class MainActivity extends Activity {
         handler.post(voBLEAuthenticationRefresh);
     }
 
+    private void updateDialSimPill() {
+        if (dialSimPill == null) return;
+        boolean fa = AppLocalization.isPersian();
+        String labelText = fa ? "سیم‌کارت پیش‌فرض" : "Default SIM";
+        try {
+            DefaultCallAccount.Snapshot snap = DefaultCallAccount.snapshot(this);
+            if (snap != null && !snap.accounts().isEmpty()) {
+                String selKey = DefaultCallAccount.selectedKey(this);
+                DefaultCallAccount.Account chosen = snap.accounts().get(0);
+                for (DefaultCallAccount.Account acc : snap.accounts()) {
+                    if (acc.key().equals(selKey)) { chosen = acc; break; }
+                }
+                String carrier = chosen.carrierName() == null ? "" : chosen.carrierName().trim();
+                labelText = carrier.isEmpty() ? chosen.label() : (chosen.label() + " · " + carrier);
+            }
+        } catch (Throwable ignored) { }
+        dialSimPill.setText(labelText + " ▾");
+    }
+
+    private void updateDialContactMatch(String raw) {
+        if (dialMatchedContact == null) return;
+        String digits = AppLocalization.asciiDigits(raw == null ? "" : raw).replaceAll("[^0-9+*#]", "");
+        if (digits.length() < 3) {
+            dialMatchedContact.setVisibility(View.INVISIBLE);
+            return;
+        }
+        String matchedName = null;
+        for (ContactPhone cp : contactPhones) {
+            if (cp.searchDigits.endsWith(digits) || cp.searchDigits.contains(digits)) {
+                matchedName = cp.name;
+                break;
+            }
+        }
+        if (matchedName != null && !matchedName.isEmpty()) {
+            dialMatchedContact.setText(matchedName);
+            dialMatchedContact.setVisibility(View.VISIBLE);
+        } else {
+            dialMatchedContact.setVisibility(View.INVISIBLE);
+        }
+    }
+
     private View callsPage() {
         FrameLayout root = new FrameLayout(this);
-        root.setBackgroundColor(BG);
-        root.setPadding(0, 0, 0, dp(86));
-        root.addView(phonePageMenu(), new FrameLayout.LayoutParams(dp(46), dp(46), Gravity.TOP | Gravity.END));
+        android.graphics.drawable.GradientDrawable dialBg = new android.graphics.drawable.GradientDrawable(
+                android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM,
+                darkMode ? new int[]{Color.rgb(11, 17, 30), Color.rgb(7, 10, 18)}
+                         : new int[]{Color.rgb(246, 249, 255), Color.rgb(236, 242, 252)});
+        root.setBackground(dialBg);
+        root.setPadding(0, 0, 0, dp(88));
+
+        // Top Bar: Frosted iOS 27 Liquid Glass SIM Selector Pill + Menu
+        FrameLayout topBar = new FrameLayout(this);
+        topBar.setPadding(dp(16), dp(14), dp(10), dp(6));
+
+        dialSimPill = label("", 12.5f, darkMode ? Color.argb(235, 241, 245, 249) : Color.rgb(30, 41, 59), Gravity.CENTER);
+        dialSimPill.setTypeface(uiTypeface(true));
+        dialSimPill.setPadding(dp(14), dp(7), dp(14), dp(7));
+        android.graphics.drawable.GradientDrawable simPillBg = new android.graphics.drawable.GradientDrawable(
+                android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM,
+                darkMode ? new int[]{Color.argb(46, 255, 255, 255), Color.argb(22, 255, 255, 255)}
+                         : new int[]{Color.argb(230, 255, 255, 255), Color.argb(195, 241, 245, 252)});
+        simPillBg.setCornerRadius(dp(999));
+        simPillBg.setStroke(dp(1), darkMode ? Color.argb(72, 255, 255, 255) : Color.argb(220, 255, 255, 255));
+        dialSimPill.setBackground(simPillBg);
+        dialSimPill.setElevation(dp(3));
+        dialSimPill.setOnClickListener(v -> {
+            chooseDefaultCallAccount();
+            handler.postDelayed(this::updateDialSimPill, 350L);
+        });
+        animateButton(dialSimPill);
+        updateDialSimPill();
+        topBar.addView(dialSimPill, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
+        topBar.addView(phonePageMenu(), new FrameLayout.LayoutParams(dp(44), dp(44), Gravity.CENTER_VERTICAL | Gravity.END));
+        root.addView(topBar, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
+
+        // Main Liquid Glass Keypad Stack
         LinearLayout dialCard = column(0);
         dialCard.setGravity(Gravity.CENTER_HORIZONTAL);
+
         number = new EditText(this);
         number.setInputType(InputType.TYPE_CLASS_PHONE);
         number.setShowSoftInputOnFocus(false);
         number.setBackgroundColor(Color.TRANSPARENT);
         number.setSingleLine(true);
         number.setGravity(Gravity.CENTER);
-        number.setTextSize(34);
-        number.setTextColor(darkMode ? Color.WHITE : Color.BLACK);
+        number.setTextDirection(View.TEXT_DIRECTION_LTR);
+        number.setTextSize(35);
+        number.setTypeface(uiTypeface(false));
+        number.setTextColor(darkMode ? Color.WHITE : Color.rgb(15, 23, 42));
         number.setContentDescription(AppLocalization.t("Phone Number"));
-        dialCard.addView(number, new LinearLayout.LayoutParams(-1, dp(62)));
-        number.setVisibility(View.INVISIBLE);
-        number.addTextChangedListener(new TextWatcher() {
-            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
-            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
-                number.setVisibility(s.length() == 0 ? View.INVISIBLE : View.VISIBLE);
-            }
-            @Override public void afterTextChanged(Editable s) {}
-        });
+        dialCard.addView(number, new LinearLayout.LayoutParams(-1, dp(54)));
+
+        dialMatchedContact = label("", 13.5f, BLUE, Gravity.CENTER);
+        dialMatchedContact.setTypeface(uiTypeface(true));
+        dialMatchedContact.setMaxLines(1);
+        dialMatchedContact.setEllipsize(TextUtils.TruncateAt.END);
+        dialMatchedContact.setVisibility(View.INVISIBLE);
+        LinearLayout.LayoutParams matchLp = new LinearLayout.LayoutParams(-1, dp(22));
+        matchLp.bottomMargin = dp(10);
+        dialCard.addView(dialMatchedContact, matchLp);
+
         String[] digits = {"1", "2", "3", "4", "5", "6", "7", "8", "9", "*", "0", "#"};
         String[] letters = {"", "ABC", "DEF", "GHI", "JKL", "MNO", "PQRS", "TUV", "WXYZ", "", "+", ""};
         for (int rowIndex = 0; rowIndex < 4; rowIndex++) {
@@ -1717,47 +2198,42 @@ public final class MainActivity extends Activity {
                 FrameLayout cell = new FrameLayout(this);
                 LinearLayout key = column(0);
                 key.setGravity(Gravity.CENTER);
-                TextView digitLabel = label(digit, 37, darkMode ? Color.WHITE : Color.BLACK, Gravity.CENTER);
+
+                TextView digitLabel = label(digit, 33, darkMode ? Color.WHITE : Color.rgb(15, 23, 42), Gravity.CENTER);
+                digitLabel.setTypeface(uiTypeface(false));
                 key.addView(digitLabel);
                 if (!letters[index].isEmpty()) {
-                    TextView caption = label(letters[index], 10, darkMode ? Color.WHITE : Color.BLACK, Gravity.CENTER);
+                    TextView caption = label(letters[index], 9.5f,
+                            darkMode ? Color.argb(175, 226, 232, 240) : Color.argb(170, 71, 85, 105),
+                            Gravity.CENTER);
                     caption.setLetterSpacing(.18f);
                     caption.setTypeface(Typeface.DEFAULT_BOLD);
                     key.addView(caption);
                 }
                 android.graphics.drawable.GradientDrawable keyGlass = new android.graphics.drawable.GradientDrawable(
                         android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM,
-                        darkMode ? new int[]{Color.argb(215, 48, 52, 62), Color.argb(195, 30, 33, 41)}
-                                 : new int[]{Color.argb(235, 255, 255, 255), Color.argb(220, 236, 240, 247)});
+                        darkMode ? new int[]{Color.argb(56, 255, 255, 255), Color.argb(26, 255, 255, 255)}
+                                 : new int[]{Color.argb(245, 255, 255, 255), Color.argb(215, 235, 242, 252)});
                 keyGlass.setShape(android.graphics.drawable.GradientDrawable.OVAL);
-                keyGlass.setStroke(dp(1), darkMode ? Color.argb(70, 255, 255, 255) : Color.argb(190, 255, 255, 255));
+                keyGlass.setStroke(dp(1), darkMode ? Color.argb(88, 255, 255, 255) : Color.argb(235, 255, 255, 255));
                 key.setBackground(keyGlass);
-                key.setElevation(dp(4));
+                key.setElevation(darkMode ? dp(2) : dp(5));
                 key.setContentDescription(digit);
                 key.setOnClickListener(v -> insertDialDigit(digit));
                 if ("0".equals(digit)) key.setOnLongClickListener(v -> { insertDialDigit("+"); return true; });
                 animateButton(key);
-                FrameLayout.LayoutParams keyParams = new FrameLayout.LayoutParams(dp(80), dp(80), Gravity.CENTER);
+                FrameLayout.LayoutParams keyParams = new FrameLayout.LayoutParams(dp(78), dp(78), Gravity.CENTER);
                 cell.addView(key, keyParams);
-                keys.addView(cell, new LinearLayout.LayoutParams(0, dp(96), 1));
+                keys.addView(cell, new LinearLayout.LayoutParams(0, dp(90), 1));
             }
             dialCard.addView(keys);
         }
+
         LinearLayout dialActions = row();
         dialActions.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
         dialActions.setGravity(Gravity.CENTER_VERTICAL);
-        TextView erase = label("⌫", 26, darkMode ? Color.argb(220, 255, 255, 255) : Color.argb(210, 30, 41, 59), Gravity.CENTER);
-        erase.setBackground(null);
-        erase.setContentDescription(AppLocalization.t("Delete digit"));
-        erase.setOnClickListener(v -> {
-            int end = Math.max(0, number.getSelectionEnd());
-            int start = Math.max(0, number.getSelectionStart());
-            if (start != end) number.getText().delete(Math.min(start, end), Math.max(start, end));
-            else if (end > 0) number.getText().delete(end - 1, end);
-        });
-        erase.setOnLongClickListener(v -> { number.setText(""); return true; });
-        animateButton(erase);
         dialActions.addView(new View(this), new LinearLayout.LayoutParams(0, dp(56), 1));
+
         ImageView call = new ImageView(this);
         call.setScaleType(ImageView.ScaleType.CENTER);
         call.setPadding(0, 0, 0, 0);
@@ -1767,8 +2243,9 @@ public final class MainActivity extends Activity {
                 android.graphics.drawable.GradientDrawable.Orientation.TL_BR,
                 new int[]{Color.rgb(52, 211, 102), Color.rgb(22, 163, 74)});
         callCircle.setShape(android.graphics.drawable.GradientDrawable.OVAL);
+        callCircle.setStroke(dp(1), Color.argb(95, 255, 255, 255));
         call.setBackground(callCircle);
-        call.setElevation(dp(6));
+        call.setElevation(dp(8));
         call.setClickable(true);
         call.setFocusable(true);
         animateButton(call);
@@ -1776,14 +2253,51 @@ public final class MainActivity extends Activity {
             if (systemCallActive()) endSystemCall();
             else placeSystemCall();
         });
-        dialActions.addView(call, new LinearLayout.LayoutParams(dp(80), dp(80)));
+        dialActions.addView(call, new LinearLayout.LayoutParams(dp(78), dp(78)));
+
+        TextView erase = label("⌫", 22, darkMode ? Color.argb(230, 255, 255, 255) : Color.rgb(51, 65, 85), Gravity.CENTER);
+        android.graphics.drawable.GradientDrawable eraseBg = new android.graphics.drawable.GradientDrawable(
+                android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM,
+                darkMode ? new int[]{Color.argb(42, 255, 255, 255), Color.argb(18, 255, 255, 255)}
+                         : new int[]{Color.argb(225, 255, 255, 255), Color.argb(190, 232, 239, 249)});
+        eraseBg.setShape(android.graphics.drawable.GradientDrawable.OVAL);
+        eraseBg.setStroke(dp(1), darkMode ? Color.argb(65, 255, 255, 255) : Color.argb(220, 255, 255, 255));
+        erase.setBackground(eraseBg);
+        erase.setContentDescription(AppLocalization.t("Delete digit"));
+        erase.setVisibility(View.INVISIBLE);
+        dialEraseBtn = erase;
+        erase.setOnClickListener(v -> {
+            v.performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP);
+            int end = Math.max(0, number.getSelectionEnd());
+            int start = Math.max(0, number.getSelectionStart());
+            if (start != end) number.getText().delete(Math.min(start, end), Math.max(start, end));
+            else if (end > 0) number.getText().delete(end - 1, end);
+        });
+        erase.setOnLongClickListener(v -> { number.setText(""); return true; });
+        animateButton(erase);
+
         FrameLayout eraseSlot = new FrameLayout(this);
-        eraseSlot.addView(erase, new FrameLayout.LayoutParams(dp(58), dp(58), Gravity.CENTER));
-        dialActions.addView(eraseSlot, new LinearLayout.LayoutParams(0, dp(80), 1));
-        dialCard.addView(dialActions, matchWithTop(12));
-        FrameLayout.LayoutParams padParams = new FrameLayout.LayoutParams(-1, dp(62 + 4 * 96 + 100), Gravity.BOTTOM);
-        padParams.leftMargin = dp(37); padParams.rightMargin = dp(37);
-        padParams.bottomMargin = dp(8);
+        eraseSlot.addView(erase, new FrameLayout.LayoutParams(dp(54), dp(54), Gravity.CENTER));
+        dialActions.addView(eraseSlot, new LinearLayout.LayoutParams(0, dp(78), 1));
+        dialCard.addView(dialActions, matchWithTop(14));
+
+        number.setVisibility(View.INVISIBLE);
+        number.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
+                int len = s.length();
+                number.setVisibility(len == 0 ? View.INVISIBLE : View.VISIBLE);
+                if (dialEraseBtn != null) dialEraseBtn.setVisibility(len == 0 ? View.INVISIBLE : View.VISIBLE);
+                number.setTextSize(len > 16 ? 23f : (len > 12 ? 29f : 35f));
+                updateDialContactMatch(s.toString());
+            }
+            @Override public void afterTextChanged(Editable s) {}
+        });
+
+        FrameLayout.LayoutParams padParams = new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM);
+        padParams.leftMargin = dp(28);
+        padParams.rightMargin = dp(28);
+        padParams.bottomMargin = dp(10);
         root.addView(dialCard, padParams);
         renderDialAction();
         return root;
@@ -5308,6 +5822,10 @@ public final class MainActivity extends Activity {
         if ((currentPage == Page.STATUS || currentPage == Page.SETTINGS) && pcmStatusPoller != null) pcmStatusPoller.start();
         if (voBLEAuthenticationVisible) handler.post(voBLEAuthenticationRefresh);
         refreshItamasStatus();
+        refreshPreferredNetworkModesAsync(true);
+        if (currentPage == Page.STATUS) refreshSimCards();
+        if (currentPage == Page.RECENTS) loadRecentsAsync(false);
+        else if (currentPage == Page.CONTACTS && selectedContactId < 0) loadContactsAsync(false);
 		startSMSInboxBaselineIfAuthorized();
         if (startupSetupCompleted && !startupSetupPending && !startupSetupInFlight) {
             handler.post(this::maybeShowCrashReportPrompt);
@@ -5355,6 +5873,7 @@ public final class MainActivity extends Activity {
         if (pcmStatusPoller != null) pcmStatusPoller.stop();
         handler.removeCallbacks(debugRefresh);
         handler.removeCallbacks(voBLEAuthenticationRefresh);
+        dataLoader.shutdownNow();
         super.onDestroy();
     }
 

@@ -121,6 +121,7 @@ struct IncomingVoIPCall: Equatable, Sendable {
         uuid: UUID,
         generation: UInt64,
         number: String?,
+        callerName: String? = nil,
         agentID: String? = nil
     ) {
         callID = bluetoothCallID
@@ -128,7 +129,7 @@ struct IncomingVoIPCall: Equatable, Sendable {
         self.uuid = uuid
         self.generation = max(1, generation)
         self.number = number
-        callerName = nil
+        self.callerName = Self.nonEmpty(callerName)
         expiresAt = Date().addingTimeInterval(5 * 60 * 60)
         isVirtual = false
         isOutgoing = false

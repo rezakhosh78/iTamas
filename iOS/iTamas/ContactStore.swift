@@ -169,7 +169,18 @@ final class ContactStore: ObservableObject {
     }
 
     nonisolated static func normalized(_ phone: String) -> String {
-        var value = phone.filter { $0.isNumber || $0 == "+" }
+        var ascii = ""
+        ascii.reserveCapacity(phone.count)
+        for scalar in phone.unicodeScalars {
+            if scalar.value >= 0x06F0 && scalar.value <= 0x06F9 {
+                ascii.append(Character(UnicodeScalar(0x30 + (scalar.value - 0x06F0))!))
+            } else if scalar.value >= 0x0660 && scalar.value <= 0x0669 {
+                ascii.append(Character(UnicodeScalar(0x30 + (scalar.value - 0x0660))!))
+            } else {
+                ascii.append(Character(scalar))
+            }
+        }
+        var value = ascii.filter { $0.isNumber || $0 == "+" }
         if value.hasPrefix("+86") {
             value.removeFirst(3)
         } else if value.hasPrefix("86"), value.count > 11 {
@@ -273,9 +284,29 @@ final class ContactStore: ObservableObject {
         await loadIfAuthorized(force: true)
     }
 
+    /// Returns the matched contact's display name (or nil if unknown).
+    /// Safe to call synchronously during incoming CallKit presentation, even on cold background launch.
+    func resolvedCallerName(for number: String?) -> String? {
+        guard let number, !number.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        if let cached = contact(for: number)?.name, !cached.isEmpty {
+            return cached
+        }
+        if contacts.isEmpty {
+            let reloaded = cache.load()
+            if !reloaded.isEmpty {
+                contacts = reloaded
+                if let hit = contact(for: number)?.name, !hit.isEmpty { return hit }
+            }
+        }
+        if let live = try? ContactFetcher().displayName(for: number), !live.isEmpty {
+            return live
+        }
+        return nil
+    }
+
     func displayName(for number: String?) -> String {
         guard let number, !number.isEmpty else { return "Unknown number" }
-        return contact(for: number)?.name ?? number
+        return resolvedCallerName(for: number) ?? number
     }
 }
 

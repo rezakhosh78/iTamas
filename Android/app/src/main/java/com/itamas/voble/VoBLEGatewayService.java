@@ -202,11 +202,14 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                 pendingBluetoothRestart = () -> {
                     pendingBluetoothRestart = null;
                     if (!destroyed) {
-                        if (gatt != null) gatt.close();
+                        if (gatt != null) {
+                            gatt.close();
+                            gatt.markBluetoothToggled();
+                        }
                         startAdvertisingWithRetry();
                     }
                 };
-                mainHandler.postDelayed(pendingBluetoothRestart, 450L);
+                mainHandler.postDelayed(pendingBluetoothRestart, 350L);
             } else if (state == BluetoothAdapter.STATE_TURNING_OFF || state == BluetoothAdapter.STATE_OFF) {
                 if (state == BluetoothAdapter.STATE_TURNING_OFF) {
                     notifyPeerDisconnectingBeforeClose();

@@ -1033,11 +1033,13 @@ final class AppModel: ObservableObject {
         } else {
             remoteCall = record
             ownedRecords[key] = record
-            callKit.synchronizeOwnedCall(record, uuid: route.systemUUID, agentID: key.agentID)
+            let resolvedCallerName = contacts.resolvedCallerName(for: event.number)
+            callKit.synchronizeOwnedCall(record, uuid: route.systemUUID, agentID: key.agentID, callerName: resolvedCallerName)
             if state == .ringing, callKit.currentSystemCallUUID == nil,
                ConnectionModeRuntimePolicy(mode: ConnectionModePreference.selected()).usesCallKit {
                 let incoming = IncomingVoIPCall(bluetoothCallID: id, uuid: route.systemUUID,
-                    generation: key.generation, number: event.number, agentID: key.agentID)
+                    generation: key.generation, number: event.number,
+                    callerName: resolvedCallerName, agentID: key.agentID)
                 callKit.reportIncomingPush(incoming) { [weak self] error in
                     guard let self, self.presentedDeviceCall == key, let error else { return }
                     self.errorMessage = error.localizedDescription
