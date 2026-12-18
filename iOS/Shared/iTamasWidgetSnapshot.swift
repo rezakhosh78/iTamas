@@ -213,6 +213,122 @@ struct iTamasAirplaneControlState: Codable, Equatable, Sendable {
     static var defaultState: Self { .init(enabled: false, updatedAt: .distantPast) }
 }
 
+@_silgen_name("notify_register_check")
+private func itamas_notify_register_check(_ name: UnsafePointer<CChar>, _ outToken: UnsafeMutablePointer<Int32>) -> UInt32
+@_silgen_name("notify_set_state")
+private func itamas_notify_set_state(_ token: Int32, _ state64: UInt64) -> UInt32
+@_silgen_name("notify_get_state")
+private func itamas_notify_get_state(_ token: Int32, _ state64: UnsafeMutablePointer<UInt64>) -> UInt32
+@_silgen_name("notify_cancel")
+private func itamas_notify_cancel(_ token: Int32) -> UInt32
+@_silgen_name("notify_post")
+private func itamas_notify_post(_ name: UnsafePointer<CChar>) -> UInt32
+
+/// App-Group-free cross-process state & command bridge (Extension <-> Host App) using Darwin notifyd.
+/// Works identically on App Store builds AND sideloaded IPAs with stripped/rewritten App Groups!
+enum iTamasDarwinStateBridge {
+    static let stateChannel = "com.itamas.cc.state.v1"
+
+    struct Snapshot: Equatable, Sendable {
+        var valid: Bool = false
+        var airplane: Bool = false
+        var mobileData: Bool = false
+        var hotspot: Bool = false
+        var dataSimSlot: Int = 0        // 0=unknown, 1=SIM 1, 2=SIM 2
+        var networkCode: Int = 0        // 0=none, 1=2G, 2=3G, 3=LTE, 4=LTE+, 5=5G, 6=5G+
+        var ackSeq: UInt8 = 0
+        var ackOK: Bool = false
+
+        var networkModeLabel: String {
+            switch networkCode {
+            case 1: return "2G"
+            case 2: return "3G"
+            case 3: return "LTE"
+            case 4: return "LTE+"
+            case 5: return "5G"
+            case 6: return "5G+"
+            default: return ""
+            }
+        }
+
+        static func encodeNetworkMode(_ raw: String) -> Int {
+            switch raw.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() {
+            case "2G", "G", "E", "EDGE": return 1
+            case "3G", "H", "H+", "UMTS", "HSPA": return 2
+            case "LTE", "4G": return 3
+            case "LTE+", "4G+": return 4
+            case "5G", "NR": return 5
+            case "5G+": return 6
+            default: return 0
+            }
+        }
+
+        var packed: UInt64 {
+            var v: UInt64 = 0
+            if valid { v |= (1 << 0) }
+            if airplane { v |= (1 << 1) }
+            if mobileData { v |= (1 << 2) }
+            if hotspot { v |= (1 << 3) }
+            if ackOK { v |= (1 << 4) }
+            v |= (UInt64(max(0, min(15, dataSimSlot))) << 8)
+            v |= (UInt64(max(0, min(15, networkCode))) << 12)
+            v |= (UInt64(ackSeq) << 16)
+            return v
+        }
+
+        static func unpack(_ v: UInt64) -> Snapshot {
+            Snapshot(
+                valid: (v & (1 << 0)) != 0,
+                airplane: (v & (1 << 1)) != 0,
+                mobileData: (v & (1 << 2)) != 0,
+                hotspot: (v & (1 << 3)) != 0,
+                dataSimSlot: Int((v >> 8) & 0xF),
+                networkCode: Int((v >> 12) & 0xF),
+                ackSeq: UInt8((v >> 16) & 0xFF),
+                ackOK: (v & (1 << 4)) != 0
+            )
+        }
+    }
+
+    static func read() -> Snapshot {
+        var token: Int32 = 0
+        guard stateChannel.withCString({ itamas_notify_register_check($0, &token) }) == 0 else {
+            return Snapshot()
+        }
+        defer { _ = itamas_notify_cancel(token) }
+        var raw: UInt64 = 0
+        guard itamas_notify_get_state(token, &raw) == 0 else { return Snapshot() }
+        return Snapshot.unpack(raw)
+    }
+
+    static func update(_ mutate: (inout Snapshot) -> Void) {
+        var token: Int32 = 0
+        guard stateChannel.withCString({ itamas_notify_register_check($0, &token) }) == 0 else { return }
+        defer { _ = itamas_notify_cancel(token) }
+        var raw: UInt64 = 0
+        _ = itamas_notify_get_state(token, &raw)
+        var snap = Snapshot.unpack(raw)
+        snap.valid = true
+        mutate(&snap)
+        _ = itamas_notify_set_state(token, snap.packed)
+        _ = stateChannel.withCString { itamas_notify_post($0) }
+    }
+
+    static func writeAck(ok: Bool) {
+        update { snap in
+            snap.ackSeq = snap.ackSeq &+ 1
+            if snap.ackSeq == 0 { snap.ackSeq = 1 }
+            snap.ackOK = ok
+        }
+    }
+
+    static func postNotification(_ name: String) {
+        _ = name.withCString { itamas_notify_post($0) }
+        let center = CFNotificationCenterGetDarwinNotifyCenter()
+        CFNotificationCenterPostNotification(center, CFNotificationName(name as CFString), nil, nil, true)
+    }
+}
+
 enum iTamasSharedGroupContainer {
     static func containerURL() -> URL? {
         var candidates: [String] = []
@@ -249,10 +365,15 @@ struct iTamasAirplaneControlStore: Sendable {
         self.fileURL = iTamasSharedGroupContainer.containerURL()?.appendingPathComponent("airplane-control-v1.json")
     }
     func load() -> iTamasAirplaneControlState {
-        guard let fileURL, let data = try? Data(contentsOf: fileURL), data.count < 8_192,
-              let state = try? JSONDecoder().decode(iTamasAirplaneControlState.self, from: data)
-        else { return .defaultState }
-        return state
+        if let fileURL, let data = try? Data(contentsOf: fileURL), data.count < 8_192,
+           let state = try? JSONDecoder().decode(iTamasAirplaneControlState.self, from: data) {
+            return state
+        }
+        let darwin = iTamasDarwinStateBridge.read()
+        if darwin.valid {
+            return iTamasAirplaneControlState(enabled: darwin.airplane, updatedAt: Date())
+        }
+        return .defaultState
     }
     @discardableResult
     func save(_ state: iTamasAirplaneControlState) -> Bool {
@@ -315,10 +436,23 @@ struct iTamasMobileDataControlStore: Sendable {
         self.fileURL = iTamasSharedGroupContainer.containerURL()?.appendingPathComponent("mobile-data-control-v1.json")
     }
     func load() -> iTamasMobileDataControlState {
-        guard let fileURL, let data = try? Data(contentsOf: fileURL), data.count < 32_768,
-              let state = try? JSONDecoder().decode(iTamasMobileDataControlState.self, from: data)
-        else { return .defaultState }
-        return state
+        if let fileURL, let data = try? Data(contentsOf: fileURL), data.count < 32_768,
+           let state = try? JSONDecoder().decode(iTamasMobileDataControlState.self, from: data) {
+            return state
+        }
+        let darwin = iTamasDarwinStateBridge.read()
+        if darwin.valid {
+            let simLabel = darwin.dataSimSlot > 0 ? "SIM \(darwin.dataSimSlot)" : ""
+            return iTamasMobileDataControlState(
+                enabled: darwin.mobileData,
+                activeSubID: nil,
+                activeSIMLabel: simLabel,
+                activeNetworkMode: darwin.networkModeLabel,
+                sims: [],
+                updatedAt: Date()
+            )
+        }
+        return .defaultState
     }
     @discardableResult
     func save(_ state: iTamasMobileDataControlState) -> Bool {
@@ -347,10 +481,15 @@ struct iTamasHotspotControlStore: Sendable {
         self.fileURL = iTamasSharedGroupContainer.containerURL()?.appendingPathComponent("hotspot-control-v1.json")
     }
     func load() -> iTamasHotspotControlState {
-        guard let fileURL, let data = try? Data(contentsOf: fileURL), data.count < 8_192,
-              let state = try? JSONDecoder().decode(iTamasHotspotControlState.self, from: data)
-        else { return .defaultState }
-        return state
+        if let fileURL, let data = try? Data(contentsOf: fileURL), data.count < 8_192,
+           let state = try? JSONDecoder().decode(iTamasHotspotControlState.self, from: data) {
+            return state
+        }
+        let darwin = iTamasDarwinStateBridge.read()
+        if darwin.valid {
+            return iTamasHotspotControlState(enabled: darwin.hotspot, updatedAt: Date())
+        }
+        return .defaultState
     }
     @discardableResult
     func save(_ state: iTamasHotspotControlState) -> Bool {

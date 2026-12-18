@@ -53,7 +53,17 @@ public final class ItamasBridgeUserService extends Binder {
     private volatile LocalOutputMuteController outputMute;
     private volatile String outputStrategy = "vowlan";
     private volatile CallOutputPolicyMute callOutputPolicyMute;
-    static final int SERVICE_REVISION = 31;
+    static final int SERVICE_REVISION = 33;
+    private static final java.util.concurrent.ExecutorService RADIO_POLL_EXEC =
+            java.util.concurrent.Executors.newFixedThreadPool(2, r -> {
+                Thread t = new Thread(r, "itamas-radio-poll");
+                t.setDaemon(true);
+                return t;
+            });
+    private final java.util.concurrent.ConcurrentHashMap<Integer, Long> lastCellPollAtMs =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    private final java.util.concurrent.ConcurrentHashMap<Integer, java.util.List<android.telephony.CellInfo>> lastCellPollResult =
+            new java.util.concurrent.ConcurrentHashMap<>();
     private volatile boolean ussdWokeScreen = false;
     private volatile String lastUssdCode = "";
     private volatile int lastUssdSub = -1;
@@ -61,15 +71,8 @@ public final class ItamasBridgeUserService extends Binder {
     private android.os.HandlerThread uiAutoThread;
     private android.app.UiAutomation uiAutomation;
     private volatile long uiAutoLastUsedMs = 0L;
-    private static final java.util.concurrent.ExecutorService CF_CALLBACK_EXEC =
-            java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
-                Thread t = new Thread(r, "itamas-cf-cb");
-                t.setDaemon(true);
-                return t;
-            });
     private static final String SAVED_HOTSPOT_CFG_PATH = "/data/local/tmp/itamas_hotspot_cfg.json";
     private static final String SAVED_WIFI_CREDS_PATH = "/data/local/tmp/itamas_wifi_creds.json";
-    private static final String SAVED_CF_CACHE_PATH = "/data/local/tmp/itamas_cf_cache.json";
     private static final String USSD_DUMP_PATH = "/data/local/tmp/itamas_ussd_ui.xml";
     private static final int DEVICE_OUT_WIRED_HEADSET = 0x4;
     private static final int DEVICE_OUT_WIRED_HEADPHONE = 0x8;
@@ -219,9 +222,6 @@ public final class ItamasBridgeUserService extends Binder {
             case "ussd_cancel" -> ussdCancel();
             case "ussd_wait_dialog" -> waitUssdDialog(request.optBoolean("force_dismiss", false));
             case "radio_snapshot" -> radioSnapshot();
-            case "cf_get" -> getCallForwarding(request.optInt("subscription", -1),
-                    request.optBoolean("query_mmi", false), request.optString("reason", ""));
-            case "cf_set" -> setCallForwarding(request.getString("config"));
             case "ensure_dialer_role" -> ensureDialerRole();
             case "mic_muted" -> setLocalMicMuted(request.optBoolean("muted", false));
             case "sleep_screen" -> sleepScreen();
@@ -2829,6 +2829,55 @@ public final class ItamasBridgeUserService extends Binder {
         return "ok";
     }
 
+    private java.util.List<android.telephony.CellInfo> pollLiveCellInfo(
+            android.telephony.TelephonyManager scoped, int sub) {
+        if (scoped == null || Build.VERSION.SDK_INT < 29) return null;
+        long now = android.os.SystemClock.elapsedRealtime();
+        Long prevAt = lastCellPollAtMs.get(sub);
+        if (prevAt != null && (now - prevAt) < 2_800L) {
+            return lastCellPollResult.get(sub);
+        }
+        lastCellPollAtMs.put(sub, now);
+        final CountDownLatch latch = new CountDownLatch(1);
+        final java.util.concurrent.atomic.AtomicReference<java.util.List<android.telephony.CellInfo>> ref =
+                new java.util.concurrent.atomic.AtomicReference<>(null);
+        try {
+            long ident = Binder.clearCallingIdentity();
+            try {
+                scoped.requestCellInfoUpdate(RADIO_POLL_EXEC, new android.telephony.TelephonyManager.CellInfoCallback() {
+                    @Override public void onCellInfo(java.util.List<android.telephony.CellInfo> cellInfo) {
+                        ref.set(cellInfo);
+                        latch.countDown();
+                    }
+                    @Override public void onError(int errorCode, Throwable detail) {
+                        latch.countDown();
+                    }
+                });
+            } finally {
+                Binder.restoreCallingIdentity(ident);
+            }
+            latch.await(750L, TimeUnit.MILLISECONDS);
+        } catch (Throwable ignored) { }
+        java.util.List<android.telephony.CellInfo> fresh = ref.get();
+        if (fresh != null && !fresh.isEmpty()) {
+            lastCellPollResult.put(sub, fresh);
+            return fresh;
+        }
+        try {
+            long ident = Binder.clearCallingIdentity();
+            try {
+                java.util.List<android.telephony.CellInfo> fallback = scoped.getAllCellInfo();
+                if (fallback != null && !fallback.isEmpty()) {
+                    lastCellPollResult.put(sub, fallback);
+                    return fallback;
+                }
+            } finally {
+                Binder.restoreCallingIdentity(ident);
+            }
+        } catch (Throwable ignored) { }
+        return lastCellPollResult.get(sub);
+    }
+
     private String radioSnapshot() throws Exception {
         verifyIdentity();
         JSONArray values = new JSONArray();
@@ -2850,13 +2899,63 @@ public final class ItamasBridgeUserService extends Binder {
             Integer level = null;
             Integer dbm = null;
             String mode = "";
+
+            // Actively query the cellular baseband via RIL_REQUEST_GET_CELL_INFO_LIST!
+            // This bypasses Android's screen-off unsolicited indication filter so live dBm,
+            // signal bars, and radio technology update even while Android's display is OFF!
+            java.util.List<android.telephony.CellInfo> liveCells = pollLiveCellInfo(scoped, sub);
+            boolean hasLiveNrCell = false;
+            String cellMode = "";
+            Integer cellLevel = null;
+            Integer cellDbm = null;
+            if (liveCells != null) {
+                for (android.telephony.CellInfo ci : liveCells) {
+                    if (ci == null) continue;
+                    boolean isNr = Build.VERSION.SDK_INT >= 29 && ci instanceof android.telephony.CellInfoNr;
+                    if (isNr) hasLiveNrCell = true;
+                    if (!ci.isRegistered()) continue;
+                    android.telephony.CellSignalStrength css = null;
+                    String tech = "";
+                    if (isNr) {
+                        tech = "5G";
+                        css = ci.getCellSignalStrength();
+                    } else if (ci instanceof android.telephony.CellInfoLte) {
+                        tech = "LTE";
+                        css = ((android.telephony.CellInfoLte) ci).getCellSignalStrength();
+                    } else if (ci instanceof android.telephony.CellInfoWcdma) {
+                        tech = "3G";
+                        css = ((android.telephony.CellInfoWcdma) ci).getCellSignalStrength();
+                    } else if (Build.VERSION.SDK_INT >= 29 && ci instanceof android.telephony.CellInfoTdscdma) {
+                        tech = "3G";
+                        css = ci.getCellSignalStrength();
+                    } else if (ci instanceof android.telephony.CellInfoGsm) {
+                        tech = "2G";
+                        css = ((android.telephony.CellInfoGsm) ci).getCellSignalStrength();
+                    } else if (ci instanceof android.telephony.CellInfoCdma) {
+                        tech = "3G";
+                        css = ((android.telephony.CellInfoCdma) ci).getCellSignalStrength();
+                    }
+                    if (!tech.isEmpty()) {
+                        if ("5G".equals(tech) || cellMode.isEmpty()) cellMode = tech;
+                    }
+                    if (css != null) {
+                        int d = css.getDbm();
+                        int l = css.getLevel();
+                        if (d < -1 && d > -150 && (cellDbm == null || "5G".equals(tech))) cellDbm = d;
+                        if (l >= 0 && l <= 4 && (cellLevel == null || "5G".equals(tech))) cellLevel = l;
+                    }
+                }
+            }
+
             long id2 = Binder.clearCallingIdentity();
             try {
+                if (cellLevel != null) level = cellLevel;
+                if (cellDbm != null) dbm = cellDbm;
                 try {
                     android.telephony.SignalStrength sig = scoped.getSignalStrength();
                     if (sig != null) {
-                        level = sig.getLevel();
-                        if (Build.VERSION.SDK_INT >= 29) {
+                        if (level == null) level = sig.getLevel();
+                        if (dbm == null && Build.VERSION.SDK_INT >= 29) {
                             for (android.telephony.CellSignalStrength cell : sig.getCellSignalStrengths()) {
                                 int d = cell.getDbm();
                                 if (d < -1) { dbm = d; break; }
@@ -2908,6 +3007,11 @@ public final class ItamasBridgeUserService extends Binder {
                         }
                     } catch (Throwable ignored) { }
                 }
+                if (mode.isEmpty() && !cellMode.isEmpty()) {
+                    mode = ("LTE".equals(cellMode) && hasLiveNrCell && !nrDisabled) ? "5G" : cellMode;
+                } else if ("LTE".equals(mode) && hasLiveNrCell && !nrDisabled) {
+                    mode = "5G";
+                }
                 if (mode.isEmpty()) {
                     try {
                         int dt = scoped.getDataNetworkType();
@@ -2953,276 +3057,6 @@ public final class ItamasBridgeUserService extends Binder {
         return values.toString();
     }
 
-    private JSONObject readCfCache() {
-        try {
-            java.io.File f = new java.io.File(SAVED_CF_CACHE_PATH);
-            if (f.isFile() && f.canRead() && f.length() > 1 && f.length() < 32_768) {
-                return new JSONObject(new String(java.nio.file.Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8));
-            }
-        } catch (Exception ignored) { }
-        return new JSONObject();
-    }
-
-    private void saveCfCache(JSONObject cache) {
-        try {
-            java.nio.file.Files.write(
-                    java.nio.file.Paths.get(SAVED_CF_CACHE_PATH),
-                    cache.toString().getBytes(StandardCharsets.UTF_8));
-        } catch (Exception ignored) { }
-    }
-
-    private static int cfReasonCode(String reason) {
-        return switch (reason == null ? "" : reason.toLowerCase(java.util.Locale.ROOT)) {
-            case "always" -> 0;
-            case "busy" -> 1;
-            case "unanswered" -> 2;
-            case "unreachable" -> 3;
-            default -> -1;
-        };
-    }
-
-    private static String cfMmiPrefix(String reason) {
-        return switch (reason == null ? "" : reason.toLowerCase(java.util.Locale.ROOT)) {
-            case "always" -> "21";
-            case "busy" -> "67";
-            case "unanswered" -> "61";
-            case "unreachable" -> "62";
-            default -> "";
-        };
-    }
-
-    private JSONObject querySingleCfViaApi(android.telephony.TelephonyManager tm, int reasonCode) {
-        if (tm == null || Build.VERSION.SDK_INT < 33 || reasonCode < 0) return null;
-        try {
-            Class<?> cbClass = Class.forName("android.telephony.TelephonyManager$CallForwardingInfoCallback");
-            final CountDownLatch latch = new CountDownLatch(1);
-            final java.util.concurrent.atomic.AtomicReference<Object> infoRef = new java.util.concurrent.atomic.AtomicReference<>(null);
-            Object proxy = java.lang.reflect.Proxy.newProxyInstance(
-                    cbClass.getClassLoader(), new Class<?>[]{cbClass},
-                    (p, method, args) -> {
-                        if ("onCallForwardingInfoAvailable".equals(method.getName()) && args != null && args.length > 0) {
-                            infoRef.set(args[0]);
-                        }
-                        latch.countDown();
-                        return null;
-                    });
-            java.lang.reflect.Method getMethod = tm.getClass().getMethod(
-                    "getCallForwarding", int.class, java.util.concurrent.Executor.class, cbClass);
-            long ident = Binder.clearCallingIdentity();
-            try {
-                getMethod.invoke(tm, reasonCode, CF_CALLBACK_EXEC, proxy);
-            } finally {
-                Binder.restoreCallingIdentity(ident);
-            }
-            if (!latch.await(3, TimeUnit.SECONDS)) return null;
-            Object info = infoRef.get();
-            if (info == null) return null;
-            boolean enabled = Boolean.TRUE.equals(info.getClass().getMethod("isEnabled").invoke(info));
-            Object numObj = info.getClass().getMethod("getNumber").invoke(info);
-            Object timeoutObj = info.getClass().getMethod("getTimeoutSeconds").invoke(info);
-            return new JSONObject()
-                    .put("enabled", enabled)
-                    .put("number", numObj == null ? "" : numObj.toString())
-                    .put("timer_sec", timeoutObj instanceof Integer ? (Integer) timeoutObj : 20);
-        } catch (Throwable ignored) {
-            return null;
-        }
-    }
-
-    private boolean setSingleCfViaApi(android.telephony.TelephonyManager tm, int reasonCode, boolean enabled, String number, int timerSec) {
-        if (tm == null || Build.VERSION.SDK_INT < 33 || reasonCode < 0) return false;
-        try {
-            Class<?> infoCls = Class.forName("android.telephony.CallForwardingInfo");
-            Object cfInfo = infoCls.getConstructor(boolean.class, int.class, String.class, int.class)
-                    .newInstance(enabled, reasonCode, enabled ? number : "", Math.max(0, timerSec));
-            final CountDownLatch latch = new CountDownLatch(1);
-            final java.util.concurrent.atomic.AtomicReference<Integer> resRef = new java.util.concurrent.atomic.AtomicReference<>(-1);
-            java.util.function.Consumer<Integer> cb = code -> {
-                resRef.set(code);
-                latch.countDown();
-            };
-            java.lang.reflect.Method setMethod = tm.getClass().getMethod(
-                    "setCallForwarding", infoCls, java.util.concurrent.Executor.class, java.util.function.Consumer.class);
-            long ident = Binder.clearCallingIdentity();
-            try {
-                setMethod.invoke(tm, cfInfo, CF_CALLBACK_EXEC, cb);
-            } finally {
-                Binder.restoreCallingIdentity(ident);
-            }
-            return latch.await(8, TimeUnit.SECONDS) && Integer.valueOf(0).equals(resRef.get());
-        } catch (Throwable ignored) {
-            return false;
-        }
-    }
-
-    private static JSONObject parseCfFromMmiText(String text, String reason) throws Exception {
-        String raw = text == null ? "" : text;
-        String low = raw.toLowerCase(java.util.Locale.ROOT);
-        boolean disabled = low.contains("not forwarded") || low.contains("disabled") || low.contains("erasure")
-                || low.contains("inactive") || raw.contains("غیرفعال") || raw.contains("لغو") || raw.contains("انتقال نیافته");
-        var phoneMatcher = java.util.regex.Pattern.compile("(\\+?\\d[\\d\\s-]{5,18}\\d)").matcher(raw);
-        String foundNum = "";
-        while (phoneMatcher.find()) {
-            String candidate = phoneMatcher.group(1).replaceAll("[\\s-]+", "");
-            if (candidate.length() >= 7) { foundNum = candidate; break; }
-        }
-        boolean enabled = !disabled && (!foundNum.isEmpty() || low.contains("forwarded") || raw.contains("فعال"));
-        return new JSONObject()
-                .put("reason", reason)
-                .put("enabled", enabled)
-                .put("number", enabled ? foundNum : "")
-                .put("timer_sec", 20);
-    }
-
-    private String getCallForwarding(int subscription, boolean queryMmi, String specificReason) throws Exception {
-        verifyIdentity();
-        String[] reasons = {"always", "busy", "unanswered", "unreachable"};
-        JSONObject cache = readCfCache();
-        String subKey = "sub_" + subscription;
-        JSONObject subCache = cache.optJSONObject(subKey);
-        if (subCache == null) subCache = new JSONObject();
-
-        android.telephony.TelephonyManager tm = null;
-        try { tm = shellTelephony(subscription); } catch (Exception ignored) { }
-
-        String lastMessage = "";
-        JSONArray rules = new JSONArray();
-        boolean apiAvailable = true;
-        for (String r : reasons) {
-            boolean shouldRunMmiForThis = queryMmi && (
-                    (specificReason != null && !specificReason.isEmpty() && specificReason.equals(r))
-                    || ((specificReason == null || specificReason.isEmpty()) && "always".equals(r)));
-            JSONObject live = apiAvailable ? querySingleCfViaApi(tm, cfReasonCode(r)) : null;
-            if (live == null) apiAvailable = false;
-            if (live != null) {
-                live.put("reason", r);
-                subCache.put(r, live);
-                rules.put(live);
-                continue;
-            }
-            if (shouldRunMmiForThis) {
-                String prefix = cfMmiPrefix(r);
-                if (!prefix.isEmpty()) {
-                    try {
-                        String headless = tryHeadlessSendUssd(subscription, "*#" + prefix + "#", 6_000L);
-                        String text;
-                        if (headless != null) {
-                            text = headless;
-                        } else {
-                            String rawResp = executeNativeMmiOrUssd(subscription, "*#" + prefix + "#", true);
-                            text = new JSONObject(rawResp).optString("text", rawResp);
-                        }
-                        lastMessage = text;
-                        JSONObject parsed = parseCfFromMmiText(text, r);
-                        subCache.put(r, parsed);
-                        rules.put(parsed);
-                        continue;
-                    } catch (Exception err) {
-                        lastMessage = err.getMessage() == null ? "" : err.getMessage();
-                    }
-                }
-            }
-            JSONObject cached = subCache.optJSONObject(r);
-            if (cached == null) {
-                cached = new JSONObject().put("reason", r).put("enabled", false).put("number", "").put("timer_sec", 20);
-            } else {
-                cached.put("reason", r);
-            }
-            rules.put(cached);
-        }
-        cache.put(subKey, subCache);
-        saveCfCache(cache);
-        return new JSONObject()
-                .put("subscription", subscription)
-                .put("rules", rules)
-                .put("message", lastMessage)
-                .toString();
-    }
-
-    private String setCallForwarding(String json) throws Exception {
-        verifyIdentity();
-        JSONObject req = new JSONObject(json);
-        int subscription = req.optInt("subscription", -1);
-        String reason = req.optString("reason", "always").trim().toLowerCase(java.util.Locale.ROOT);
-        boolean enabled = req.optBoolean("enabled", false);
-        String number = req.optString("number", "").trim().replaceAll("[\\s-]+", "");
-        int timerSec = req.optInt("timer_sec", 20);
-        if (enabled && !"all".equals(reason) && number.isEmpty()) {
-            throw new IllegalArgumentException("Forwarding phone number cannot be empty");
-        }
-
-        JSONObject cache = readCfCache();
-        String subKey = "sub_" + subscription;
-        JSONObject subCache = cache.optJSONObject(subKey);
-        if (subCache == null) subCache = new JSONObject();
-
-        String carrierMsg = "";
-        boolean appliedViaApi = false;
-        android.telephony.TelephonyManager tm = null;
-        try { tm = shellTelephony(subscription); } catch (Exception ignored) { }
-        if ("all".equals(reason)) {
-            appliedViaApi = setSingleCfViaApi(tm, 4 /* REASON_ALL */, false, "", 0);
-            if (appliedViaApi) carrierMsg = "All call forwarding disabled";
-        } else {
-            appliedViaApi = setSingleCfViaApi(tm, cfReasonCode(reason), enabled, number, timerSec);
-            if (appliedViaApi) {
-                carrierMsg = enabled ? ("Call forwarding enabled to " + number) : "Call forwarding disabled";
-            }
-        }
-
-        if (!appliedViaApi) {
-            String mmiCode;
-            if ("all".equals(reason)) {
-                mmiCode = "##002#";
-            } else {
-                String prefix = cfMmiPrefix(reason);
-                if (prefix.isEmpty()) throw new IllegalArgumentException("Unknown call forwarding reason: " + reason);
-                if (enabled) {
-                    if ("unanswered".equals(reason) && timerSec >= 5 && timerSec <= 30) {
-                        mmiCode = "**" + prefix + "*" + number + "*11*" + timerSec + "#";
-                    } else {
-                        mmiCode = "**" + prefix + "*" + number + "#";
-                    }
-                } else {
-                    mmiCode = "##" + prefix + "#";
-                }
-            }
-            // Try headless sendUssdRequest FIRST (works 100% screen-off & locked, no unlock needed!)
-            String headless = tryHeadlessSendUssd(subscription, mmiCode, 6_000L);
-            if (headless != null) {
-                carrierMsg = headless;
-            } else {
-                String rawResp = executeNativeMmiOrUssd(subscription, mmiCode, true);
-                carrierMsg = new JSONObject(rawResp).optString("text", rawResp);
-            }
-        }
-
-        if ("all".equals(reason)) {
-            for (String r : new String[]{"always", "busy", "unanswered", "unreachable"}) {
-                subCache.put(r, new JSONObject().put("reason", r).put("enabled", false).put("number", "").put("timer_sec", 20));
-            }
-        } else {
-            subCache.put(reason, new JSONObject()
-                    .put("reason", reason)
-                    .put("enabled", enabled)
-                    .put("number", enabled ? number : "")
-                    .put("timer_sec", timerSec));
-        }
-        cache.put(subKey, subCache);
-        saveCfCache(cache);
-
-        JSONArray rules = new JSONArray();
-        for (String r : new String[]{"always", "busy", "unanswered", "unreachable"}) {
-            JSONObject item = subCache.optJSONObject(r);
-            if (item == null) item = new JSONObject().put("reason", r).put("enabled", false).put("number", "").put("timer_sec", 20);
-            rules.put(item);
-        }
-        return new JSONObject()
-                .put("subscription", subscription)
-                .put("rules", rules)
-                .put("message", carrierMsg)
-                .toString();
-    }
 
     private String hotspotStatus() throws Exception {
         try {

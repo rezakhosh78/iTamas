@@ -466,6 +466,20 @@ struct HangUpiTamasCallIntent: LiveActivityIntent {
 /// Cross-process Control Center IPC fallback (Extension <-> Host App via App Group + Darwin Notify).
 enum iTamasControlIPC {
     static let darwinNotificationName = "com.itamas.control.command"
+    static let cmdAirplaneToggle = "com.itamas.cc.cmd.airplane.toggle"
+    static let cmdMobileDataToggle = "com.itamas.cc.cmd.mobile_data.toggle"
+    static let cmdDataSIMNext = "com.itamas.cc.cmd.data_sim.next"
+    static let cmdHotspotToggle = "com.itamas.cc.cmd.hotspot.toggle"
+
+    static func directDarwinName(action: String) -> String? {
+        switch action {
+        case "airplane": return cmdAirplaneToggle
+        case "mobile_data": return cmdMobileDataToggle
+        case "data_sim": return cmdDataSIMNext
+        case "hotspot": return cmdHotspotToggle
+        default: return nil
+        }
+    }
 
     struct Request: Codable, Sendable {
         let id: String
@@ -489,19 +503,30 @@ enum iTamasControlIPC {
     private static var resURL: URL? { containerURL?.appendingPathComponent("control-ipc-res.json") }
 
     static func sendAndWait(action: String, expected: String, target: String) async -> Bool {
-        guard let reqURL, let resURL else { return false }
+        let beforeAck = iTamasDarwinStateBridge.read().ackSeq
         let reqID = UUID().uuidString
-        let req = Request(id: reqID, action: action, expected: expected, target: target, createdAt: Date())
-        guard let data = try? JSONEncoder().encode(req) else { return false }
-        do {
-            try data.write(to: reqURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-        } catch { return false }
-        let center = CFNotificationCenterGetDarwinNotifyCenter()
-        CFNotificationCenterPostNotification(center, CFNotificationName(darwinNotificationName as CFString), nil, nil, true)
-        for _ in 0..<45 {
+        var wroteAppGroup = false
+        if let reqURL,
+           let data = try? JSONEncoder().encode(Request(id: reqID, action: action, expected: expected, target: target, createdAt: Date())) {
+            if (try? data.write(to: reqURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])) != nil {
+                wroteAppGroup = true
+            }
+        }
+        // Always post the action-specific Darwin notification — works with ZERO App Group on sideloaded IPAs!
+        if let directName = directDarwinName(action: action) {
+            iTamasDarwinStateBridge.postNotification(directName)
+        } else if wroteAppGroup {
+            iTamasDarwinStateBridge.postNotification(darwinNotificationName)
+        }
+        for _ in 0..<40 {
             guard !Task.isCancelled else { return false }
             try? await Task.sleep(for: .milliseconds(150))
-            if let resData = try? Data(contentsOf: resURL),
+            let afterSnap = iTamasDarwinStateBridge.read()
+            if afterSnap.valid && afterSnap.ackSeq != beforeAck {
+                return afterSnap.ackOK
+            }
+            if wroteAppGroup, let resURL,
+               let resData = try? Data(contentsOf: resURL),
                let res = try? JSONDecoder().decode(Response.self, from: resData),
                res.id == reqID {
                 return res.ok
@@ -570,16 +595,21 @@ struct iTamasWidgetSwitchIntent: LiveActivityIntent {
     }
 }
 
-/// Shortcuts/Control Center Airplane Mode toggle (iOS 18+).
+/// Control Center & Shortcuts Airplane Mode toggle (iOS 18+).
+/// Conforms to LiveActivityIntent so iOS executes directly in the Host App in background,
+/// with automatic Zero-AppGroup Darwin IPC fallback when sideloaded.
 @available(iOS 18.0, *)
-struct ToggleAndroidAirplaneModeIntent: AppIntent {
+struct ToggleAndroidAirplaneModeIntent: LiveActivityIntent {
     static var title: LocalizedStringResource = "Airplane Mode"
     static var openAppWhenRun: Bool = false
+    @available(iOS 26.0, *)
+    static var supportedModes: IntentModes { .background }
 
     init() {}
 
-    func perform() async throws -> some IntentResult & OpensIntent {
-        return .result(opensIntent: OpenURLIntent(URL(string: "airsim://control?action=airplane&target=toggle")!))
+    func perform() async throws -> some IntentResult {
+        _ = await iTamasWidgetControlBridge.perform(action: "airplane", expected: "", target: "toggle")
+        return .result()
     }
 }
 
@@ -646,42 +676,51 @@ struct iTamasMobileDataConfigurationIntent: ControlConfigurationIntent {
     init(sim: iTamasDataSIMEntity?) { self.sim = sim }
 }
 
-/// Shortcuts/Control Center Mobile Data toggle (iOS 18+).
+/// Control Center & Shortcuts Mobile Data toggle (iOS 18+).
 @available(iOS 18.0, *)
-struct ToggleAndroidMobileDataIntent: AppIntent {
+struct ToggleAndroidMobileDataIntent: LiveActivityIntent {
     static var title: LocalizedStringResource = "Mobile Data"
     static var openAppWhenRun: Bool = false
+    @available(iOS 26.0, *)
+    static var supportedModes: IntentModes { .background }
 
     init() {}
 
-    func perform() async throws -> some IntentResult & OpensIntent {
-        return .result(opensIntent: OpenURLIntent(URL(string: "airsim://control?action=mobile_data&target=toggle")!))
+    func perform() async throws -> some IntentResult {
+        _ = await iTamasWidgetControlBridge.perform(action: "mobile_data", expected: "", target: "toggle")
+        return .result()
     }
 }
 
-/// Shortcuts/Control Center Data SIM switch (iOS 18+).
+/// Control Center & Shortcuts Data SIM switch (iOS 18+).
 @available(iOS 18.0, *)
-struct SwitchAndroidDataSIMIntent: AppIntent {
+struct SwitchAndroidDataSIMIntent: LiveActivityIntent {
     static var title: LocalizedStringResource = "Switch Data SIM"
     static var openAppWhenRun: Bool = false
+    @available(iOS 26.0, *)
+    static var supportedModes: IntentModes { .background }
 
     init() {}
 
-    func perform() async throws -> some IntentResult & OpensIntent {
-        return .result(opensIntent: OpenURLIntent(URL(string: "airsim://control?action=data_sim&target=next")!))
+    func perform() async throws -> some IntentResult {
+        _ = await iTamasWidgetControlBridge.perform(action: "data_sim", expected: "", target: "next")
+        return .result()
     }
 }
 
-/// Shortcuts/Control Center Hotspot toggle (iOS 18+).
+/// Control Center & Shortcuts Hotspot toggle (iOS 18+).
 @available(iOS 18.0, *)
-struct ToggleAndroidHotspotIntent: AppIntent {
+struct ToggleAndroidHotspotIntent: LiveActivityIntent {
     static var title: LocalizedStringResource = "Hotspot"
     static var openAppWhenRun: Bool = false
+    @available(iOS 26.0, *)
+    static var supportedModes: IntentModes { .background }
 
     init() {}
 
-    func perform() async throws -> some IntentResult & OpensIntent {
-        return .result(opensIntent: OpenURLIntent(URL(string: "airsim://control?action=hotspot&target=toggle")!))
+    func perform() async throws -> some IntentResult {
+        _ = await iTamasWidgetControlBridge.perform(action: "hotspot", expected: "", target: "toggle")
+        return .result()
     }
 }
 

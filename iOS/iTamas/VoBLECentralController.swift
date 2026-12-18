@@ -676,7 +676,7 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
             title: "Android network command", fields: safeFields)
         do {
             let timeoutSec: Int = switch command {
-            case "ussd", "ussd_reply", "cf_get", "cf_set": 42
+            case "ussd", "ussd_reply": 42
             case "wifi_connect": 40
             case "hotspot_set": 30
             case "apn": 28
@@ -1330,7 +1330,9 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
         if let peripheral {
             staleNotifiableCharacteristics.removeAll { $0.0 == peripheral.identifier }
         }
-        guard retry <= 2, let peripheral else {
+        // Keep the link alive long enough (~4.1s across 5 retries) for Android's GATT server
+        // to emit BLE Service Changed (0x2A05) after an Android Bluetooth OFF->ON toggle!
+        guard retry <= 5, let peripheral else {
             writeBatches.removeAll()
             failAuthentication("Bluetooth write was denied. Turn Bluetooth off and on on both phones, then reconnect.")
             return
@@ -1338,12 +1340,14 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
         invalidateServices()
         discoveryRetries = retry
         let retryRev = connectionRevision
-        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(450)) { [weak self, weak peripheral] in
+        let delayMs = min(1_200, 300 + retry * 180)
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(delayMs)) { [weak self, weak peripheral] in
             guard let self, let peripheral,
                   self.connectionRevision == retryRev,
                   self.acceptsCallback(from: peripheral),
                   peripheral.state == .connected else { return }
-            peripheral.discoverServices([Self.serviceUUID])
+            // On retry >= 2, use wildcard nil discovery to nudge CoreBluetooth's GATT cache refresh.
+            peripheral.discoverServices(retry >= 2 ? nil : [Self.serviceUUID])
         }
     }
 
@@ -1722,8 +1726,16 @@ extension VoBLECentralController: @preconcurrency CBCentralManagerDelegate {
 extension VoBLECentralController: @preconcurrency CBPeripheralDelegate {
     func peripheral(_ peripheral: CBPeripheral, didModifyServices invalidatedServices: [CBService]) {
         guard acceptsCallback(from: peripheral),
-              invalidatedServices.contains(where: { $0.uuid == Self.serviceUUID }) else { return }
-        traceConnectionEvent(phase: "services_invalidated", title: "VoBLE Service Failure")
+              invalidatedServices.isEmpty || invalidatedServices.contains(where: { $0.uuid == Self.serviceUUID }) else { return }
+        traceConnectionEvent(phase: "services_invalidated", title: "VoBLE GATT cache invalidated — refreshing")
+        staleNotifiableCharacteristics.removeAll { $0.0 == peripheral.identifier }
+        pendingStaleUnsubscriptions.removeAll()
+        staleUnsubscriptionTimeout?.cancel(); staleUnsubscriptionTimeout = nil
+        staleUnsubscriptionPeripheralID = nil
+        discoveryRetries = 0
+        serviceDiscoveryRetries = 0
+        audioSubscribeRetries = 0
+        bondSubscribeRetries = 0
         invalidateServices()
         peripheral.discoverServices([Self.serviceUUID])
     }
@@ -1821,6 +1833,11 @@ extension VoBLECentralController: @preconcurrency CBPeripheralDelegate {
                 traceConnectionEvent(phase: "reconnect_cccd_reset_failed",
                     title: "Could not clear stale Bluetooth notification subscription",
                     fields: errorFields(error), isFailure: true)
+                // If ATT handles are already invalid after an Android BT toggle, abort the
+                // remaining stale unsubscriptions immediately instead of stalling for 250ms.
+                pendingStaleUnsubscriptions.removeAll()
+                finishStaleUnsubscriptionReset(for: peripheral)
+                return
             }
             pendingStaleUnsubscriptions.remove(at: index)
             finishStaleUnsubscriptionReset(for: peripheral)

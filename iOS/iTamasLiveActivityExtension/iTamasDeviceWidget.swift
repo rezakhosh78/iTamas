@@ -77,7 +77,7 @@ struct iTamasAirplaneModeControl: ControlWidget {
 
     var body: some ControlWidgetConfiguration {
         StaticControlConfiguration(kind: Self.kind, provider: iTamasAirplaneModeControlProvider()) { isEnabled in
-            ControlWidgetButton(action: OpenURLIntent(URL(string: "airsim://control?action=airplane&target=toggle")!)) {
+            ControlWidgetButton(action: ToggleAndroidAirplaneModeIntent()) {
                 Label(Self.statusLabel(isEnabled), systemImage: "airplane")
             }
             .tint(isEnabled ? .orange : .secondary)
@@ -132,7 +132,7 @@ struct iTamasMobileDataControl: ControlWidget {
 
     var body: some ControlWidgetConfiguration {
         StaticControlConfiguration(kind: Self.kind, provider: iTamasMobileDataControlProvider()) { value in
-            ControlWidgetButton(action: OpenURLIntent(URL(string: "airsim://control?action=mobile_data&target=toggle")!)) {
+            ControlWidgetButton(action: ToggleAndroidMobileDataIntent()) {
                 Label(Self.statusLabel(for: value, isOn: value.isOn), systemImage: "antenna.radiowaves.left.and.right")
             }
             .tint(value.isOn ? .green : .secondary)
@@ -175,7 +175,7 @@ struct iTamasDataSIMControl: ControlWidget {
 
     var body: some ControlWidgetConfiguration {
         StaticControlConfiguration(kind: Self.kind, provider: iTamasDataSIMControlProvider()) { value in
-            ControlWidgetButton(action: OpenURLIntent(URL(string: "airsim://control?action=data_sim&target=next")!)) {
+            ControlWidgetButton(action: SwitchAndroidDataSIMIntent()) {
                 Label(Self.labelText(for: value), systemImage: "simcard.2")
             }
         }
@@ -209,7 +209,7 @@ struct iTamasHotspotControl: ControlWidget {
 
     var body: some ControlWidgetConfiguration {
         StaticControlConfiguration(kind: Self.kind, provider: iTamasHotspotControlProvider()) { isEnabled in
-            ControlWidgetButton(action: OpenURLIntent(URL(string: "airsim://control?action=hotspot&target=toggle")!)) {
+            ControlWidgetButton(action: ToggleAndroidHotspotIntent()) {
                 Label(Self.statusLabel(isEnabled), systemImage: "personalhotspot")
             }
             .tint(isEnabled ? .green : .secondary)

@@ -824,16 +824,6 @@ public final class ItamasBridgeManager {
         return manager.awaitDirectControlBridge().radioSnapshot();
     }
 
-    public static String getCallForwarding(Context context, int subscription, boolean queryMmi, String reason) throws Exception {
-        ItamasBridgeManager manager = requireManager(context);
-        return manager.awaitDirectControlBridge().getCallForwarding(subscription, queryMmi, reason);
-    }
-
-    public static String setCallForwarding(Context context, String configJson) throws Exception {
-        ItamasBridgeManager manager = requireManager(context);
-        return manager.awaitDirectControlBridge().setCallForwarding(configJson);
-    }
-
     public static String setHotspot(boolean enabled) throws Exception {
         return setHotspot(null, enabled);
     }

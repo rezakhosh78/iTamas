@@ -748,20 +748,46 @@ public final class VoBLEGattServer implements AutoCloseable {
     private void scheduleIdleUnauthenticatedKickLocked(String id, BluetoothDevice device, long watchToken) {
         final long connectedAt = android.os.SystemClock.elapsedRealtime();
         lastPeerActivityAt.put(id, connectedAt);
-        new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
+        android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
+        // 1. At 550ms: if iOS is connected but ZERO Java GATT writes/CCCDs arrived, iOS's bonded
+        //    ATT handle cache is stale after an Android Bluetooth OFF->ON toggle (native stack
+        //    rejected writes with GATT_INVALID_HANDLE before Java). Emit Service Changed (0x2A05)
+        //    WHILE iOS is still connected so CoreBluetooth wipes its cache & fires didModifyServices!
+        main.postDelayed(() -> {
             synchronized (VoBLEGattServer.this) {
                 if (!isCurrent(watchToken) || server == null) return;
                 if (!devices.containsKey(id) || channel.isReady(id)) return;
                 Long activity = lastPeerActivityAt.get(id);
                 if (activity != null && activity == connectedAt) {
-                    // iOS remained suspended on a pre-toggle link and never started pairing.
-                    // Dropping the connection forces CoreBluetooth to deliver didDisconnect
-                    // and wake the iOS app in background so it immediately reconnects & authenticates.
+                    com.itamas.BridgeLog.info("voble_gatt_stale_cache_probe_refresh_550ms");
+                    triggerServiceChangedLocked();
+                }
+            }
+        }, 550L);
+        // 2. Second Service Changed nudge at 2,000ms if still no valid GATT traffic.
+        main.postDelayed(() -> {
+            synchronized (VoBLEGattServer.this) {
+                if (!isCurrent(watchToken) || server == null) return;
+                if (!devices.containsKey(id) || channel.isReady(id)) return;
+                Long activity = lastPeerActivityAt.get(id);
+                if (activity != null && activity == connectedAt) {
+                    com.itamas.BridgeLog.info("voble_gatt_stale_cache_probe_refresh_2000ms");
+                    triggerServiceChangedLocked();
+                }
+            }
+        }, 2_000L);
+        // 3. Only kick at 4,600ms if iOS stayed genuinely suspended/unresponsive.
+        main.postDelayed(() -> {
+            synchronized (VoBLEGattServer.this) {
+                if (!isCurrent(watchToken) || server == null) return;
+                if (!devices.containsKey(id) || channel.isReady(id)) return;
+                Long activity = lastPeerActivityAt.get(id);
+                if (activity != null && activity == connectedAt) {
                     com.itamas.BridgeLog.info("voble_gatt_idle_unauthenticated_kick");
                     try { server.cancelConnection(device); } catch (RuntimeException ignored) { }
                 }
             }
-        }, 2_200L);
+        }, 4_600L);
     }
 
     @SuppressLint("MissingPermission")
@@ -895,7 +921,7 @@ public final class VoBLEGattServer implements AutoCloseable {
     private void triggerServiceChangedLocked() {
         if (server == null || activeService == null) return;
         long now = android.os.SystemClock.elapsedRealtime();
-        if (now - lastServiceChangedAt < 4_000L) return;
+        if (now - lastServiceChangedAt < 1_200L) return;
         lastServiceChangedAt = now;
         try {
             com.itamas.BridgeLog.info("voble_gatt_refreshing_service_for_cache_invalidation");

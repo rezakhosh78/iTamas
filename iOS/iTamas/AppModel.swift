@@ -2044,20 +2044,31 @@ final class AppModel: ObservableObject {
             return await self.performWidgetControl(action: action, expected: expected, target: target)
         }
         let darwinCenter = CFNotificationCenterGetDarwinNotifyCenter()
-        CFNotificationCenterAddObserver(
-            darwinCenter,
-            Unmanaged.passUnretained(self).toOpaque(),
-            { _, observer, _, _, _ in
-                guard let observer else { return }
-                let model = Unmanaged<AppModel>.fromOpaque(observer).takeUnretainedValue()
-                Task { @MainActor in
-                    await model.processPendingControlCenterIPC()
-                }
-            },
-            iTamasControlIPC.darwinNotificationName as CFString,
-            nil,
-            .deliverImmediately
-        )
+        let observerPtr = Unmanaged.passUnretained(self).toOpaque()
+        let controlObserverCallback: CFNotificationCallback = { _, observer, name, _, _ in
+            guard let observer else { return }
+            let notifName = (name?.rawValue as String?) ?? ""
+            let model = Unmanaged<AppModel>.fromOpaque(observer).takeUnretainedValue()
+            Task { @MainActor in
+                await model.processControlCenterDarwinNotification(name: notifName)
+            }
+        }
+        for notif in [
+            iTamasControlIPC.darwinNotificationName,
+            iTamasControlIPC.cmdAirplaneToggle,
+            iTamasControlIPC.cmdMobileDataToggle,
+            iTamasControlIPC.cmdDataSIMNext,
+            iTamasControlIPC.cmdHotspotToggle,
+        ] {
+            CFNotificationCenterAddObserver(
+                darwinCenter,
+                observerPtr,
+                controlObserverCallback,
+                notif as CFString,
+                nil,
+                .deliverImmediately
+            )
+        }
         vowlan.onAvailabilityChange = { [weak self] availability in
             guard let self else { return }
             self.objectWillChange.send()
@@ -6664,47 +6675,6 @@ extension AppModel {
                       userInfo: [NSLocalizedDescriptionKey: L10n.t("Connect via Bluetooth")])
     }
 
-    func fetchCallForwarding(slot: AndroidSIMSlot, queryMMI: Bool = false, reason: String = "", agentID: String) async throws -> AndroidCallForwardingSnapshot {
-        let sub = slot.subID ?? -1
-        let fields: [String: Any] = ["subscription": sub, "query_mmi": queryMMI, "reason": reason]
-        if let central = vobleHub.session(for: agentID),
-           central.state == .ready, central.authenticatedIdentity == agentID {
-            let raw = try await central.androidNetworkCommand("cf_get", fields: fields)
-            return try JSONDecoder().decode(AndroidCallForwardingSnapshot.self, from: Data(raw.utf8))
-        }
-        if remoteRelay.isReadyForCommands {
-            let reply = try await remoteRelay.sendCommand("cf_get", body: fields, timeout: 35)
-            guard reply.ok else { throw RemoteRelayError.serverError(reply.detail) }
-            return try JSONDecoder().decode(AndroidCallForwardingSnapshot.self, from: Data(reply.detail.utf8))
-        }
-        throw NSError(domain: "AndroidNetwork", code: 1,
-                      userInfo: [NSLocalizedDescriptionKey: L10n.t("Connect via Bluetooth")])
-    }
-
-    func setCallForwarding(slot: AndroidSIMSlot, reason: String, enabled: Bool, number: String, timerSec: Int = 20, agentID: String) async throws -> AndroidCallForwardingSnapshot {
-        let sub = slot.subID ?? -1
-        let cfgObj: [String: Any] = [
-            "subscription": sub,
-            "reason": reason,
-            "enabled": enabled,
-            "number": number,
-            "timer_sec": timerSec
-        ]
-        let cfgData = try JSONSerialization.data(withJSONObject: cfgObj)
-        let cfgStr = String(data: cfgData, encoding: .utf8) ?? "{}"
-        if let central = vobleHub.session(for: agentID),
-           central.state == .ready, central.authenticatedIdentity == agentID {
-            let raw = try await central.androidNetworkCommand("cf_set", fields: ["config": cfgStr])
-            return try JSONDecoder().decode(AndroidCallForwardingSnapshot.self, from: Data(raw.utf8))
-        }
-        if remoteRelay.isReadyForCommands {
-            let reply = try await remoteRelay.sendCommand("cf_set", body: ["config": cfgStr], timeout: 35)
-            guard reply.ok else { throw RemoteRelayError.serverError(reply.detail) }
-            return try JSONDecoder().decode(AndroidCallForwardingSnapshot.self, from: Data(reply.detail.utf8))
-        }
-        throw NSError(domain: "AndroidNetwork", code: 1,
-                      userInfo: [NSLocalizedDescriptionKey: L10n.t("Connect via Bluetooth")])
-    }
 
     func androidMobileDataEnabled(for agentID: String) -> Bool? {
         vobleHub.session(for: agentID)?.deviceInformation?.mobileDataEnabled
@@ -7052,6 +7022,11 @@ extension AppModel {
                 != devices.map { [$0.battery?.percent ?? -1, $0.battery?.charging == true ? 1 : 0] }
             || lastWidgetSnapshot?.devices.map { [$0.unreadMessages ?? 0, $0.unseenMissedCalls ?? 0] }
                 != devices.map { [$0.unreadMessages ?? 0, $0.unseenMissedCalls ?? 0] }
+        // Always sync Control Center state (App Group + Zero-AppGroup Darwin register),
+        // even when sideloading strips App Groups and causes iTamasWidgetStore().save() to return false!
+        syncAirplaneControlCenterState()
+        syncMobileDataControlCenterState()
+        syncHotspotControlCenterState()
         guard stateChanged || now.timeIntervalSince(lastWidgetReloadAt) >= 60 else { return }
         guard iTamasWidgetStore().save(snapshot) else { return }
         Task {
@@ -7064,9 +7039,6 @@ extension AppModel {
         lastWidgetSnapshot = snapshot
         lastWidgetReloadAt = now
         WidgetCenter.shared.reloadTimelines(ofKind: iTamasWidgetSnapshot.kind)
-        syncAirplaneControlCenterState()
-        syncMobileDataControlCenterState()
-        syncHotspotControlCenterState()
     }
 
     private func syncHotspotControlCenterState(explicit: Bool? = nil) {
@@ -7074,8 +7046,10 @@ extension AppModel {
         guard let current = explicit ?? agentID.flatMap({ androidHotspotEnabled(for: $0) }) else { return }
         let store = iTamasHotspotControlStore()
         let prev = store.load()
-        if prev.enabled != current || prev.updatedAt == .distantPast {
+        let prevDarwin = iTamasDarwinStateBridge.read()
+        if prev.enabled != current || prev.updatedAt == .distantPast || !prevDarwin.valid || prevDarwin.hotspot != current {
             store.save(iTamasHotspotControlState(enabled: current, updatedAt: Date()))
+            iTamasDarwinStateBridge.update { $0.hotspot = current }
             if #available(iOS 18.0, *) {
                 ControlCenter.shared.reloadControls(ofKind: iTamasHotspotControlState.kind)
             }
@@ -7115,8 +7089,18 @@ extension AppModel {
             sims: options.isEmpty ? prev.sims : options,
             updatedAt: Date()
         )
-        if prev.visualSignature != next.visualSignature || prev.updatedAt == .distantPast {
+        let simSlotNum = (activeSIM?.slotIndex ?? -1) + 1
+        let netCode = iTamasDarwinStateBridge.Snapshot.encodeNetworkMode(next.activeNetworkMode)
+        let prevDarwin = iTamasDarwinStateBridge.read()
+        let darwinChanged = !prevDarwin.valid || prevDarwin.mobileData != next.enabled
+            || prevDarwin.dataSimSlot != max(0, simSlotNum) || prevDarwin.networkCode != netCode
+        if prev.visualSignature != next.visualSignature || prev.updatedAt == .distantPast || darwinChanged {
             store.save(next)
+            iTamasDarwinStateBridge.update { snap in
+                snap.mobileData = next.enabled
+                if simSlotNum > 0 { snap.dataSimSlot = simSlotNum }
+                snap.networkCode = netCode
+            }
             if #available(iOS 18.0, *) {
                 ControlCenter.shared.reloadControls(ofKind: iTamasMobileDataControlState.kind)
                 ControlCenter.shared.reloadControls(ofKind: iTamasMobileDataControlState.simSwitchKind)
@@ -7128,8 +7112,10 @@ extension AppModel {
         guard let current = explicit ?? androidAirplaneMode else { return }
         let store = iTamasAirplaneControlStore()
         let prev = store.load()
-        if prev.enabled != current || prev.updatedAt == .distantPast {
+        let prevDarwin = iTamasDarwinStateBridge.read()
+        if prev.enabled != current || prev.updatedAt == .distantPast || !prevDarwin.valid || prevDarwin.airplane != current {
             store.save(iTamasAirplaneControlState(enabled: current, updatedAt: Date()))
+            iTamasDarwinStateBridge.update { $0.airplane = current }
             if #available(iOS 18.0, *) {
                 ControlCenter.shared.reloadControls(ofKind: iTamasAirplaneControlState.kind)
             }
@@ -7177,12 +7163,37 @@ extension AppModel {
             || deviceCallRouter.hasPendingTermination
     }
 
-    private func processPendingControlCenterIPC() async {
-        guard let req = iTamasControlIPC.consumePendingRequest() else { return }
+    private func processControlCenterDarwinNotification(name: String) async {
+        let directAction: (String, String)?
+        switch name {
+        case iTamasControlIPC.cmdAirplaneToggle: directAction = ("airplane", "toggle")
+        case iTamasControlIPC.cmdMobileDataToggle: directAction = ("mobile_data", "toggle")
+        case iTamasControlIPC.cmdDataSIMNext: directAction = ("data_sim", "next")
+        case iTamasControlIPC.cmdHotspotToggle: directAction = ("hotspot", "toggle")
+        default: directAction = nil
+        }
+        let pendingReq = iTamasControlIPC.consumePendingRequest()
+        let action: String
+        let expected: String
+        let target: String
+        if let pendingReq {
+            action = pendingReq.action
+            expected = pendingReq.expected
+            target = pendingReq.target
+        } else if let directAction {
+            action = directAction.0
+            expected = ""
+            target = directAction.1
+        } else {
+            return
+        }
         if !hasStarted { start(sceneIsActive: UIApplication.shared.applicationState == .active) }
         vobleHub.radio.extendBackgroundWake(seconds: 8.0)
-        let ok = await performWidgetControl(action: req.action, expected: req.expected, target: req.target)
-        iTamasControlIPC.writeResponse(id: req.id, ok: ok)
+        let ok = await performWidgetControl(action: action, expected: expected, target: target)
+        iTamasDarwinStateBridge.writeAck(ok: ok)
+        if let pendingReq {
+            iTamasControlIPC.writeResponse(id: pendingReq.id, ok: ok)
+        }
     }
 
     func performWidgetControl(action: String, expected: String, target: String) async -> Bool {

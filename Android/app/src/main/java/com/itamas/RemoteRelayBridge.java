@@ -178,17 +178,6 @@ public final class RemoteRelayBridge {
                 ItamasBridgeManager.ussdCancel(app);
                 return new JSONObject().put("ok", true).put("code", "ok").put("detail", "ok");
             }
-            if ("cf_get".equals(action)) {
-                int sub = body.optInt("subscription", -1);
-                boolean queryMmi = body.optBoolean("query_mmi", false);
-                String reason = body.optString("reason", "");
-                return new JSONObject().put("ok", true).put("code", "ok")
-                        .put("detail", ItamasBridgeManager.getCallForwarding(app, sub, queryMmi, reason));
-            }
-            if ("cf_set".equals(action)) {
-                return new JSONObject().put("ok", true).put("code", "ok")
-                        .put("detail", ItamasBridgeManager.setCallForwarding(app, body.getString("config")));
-            }
             if ("data_sim".equals(action)) {
                 ItamasBridgeManager.changeDataSIM(app, body.getInt("subscription"));
                 pushMetricsAsync(app);

@@ -206,7 +206,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                         startAdvertisingWithRetry();
                     }
                 };
-                mainHandler.postDelayed(pendingBluetoothRestart, 900L);
+                mainHandler.postDelayed(pendingBluetoothRestart, 450L);
             } else if (state == BluetoothAdapter.STATE_TURNING_OFF || state == BluetoothAdapter.STATE_OFF) {
                 if (state == BluetoothAdapter.STATE_TURNING_OFF) {
                     notifyPeerDisconnectingBeforeClose();
@@ -561,8 +561,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                     || "record_seen".equals(action) || "local_mode_status".equals(action)
                     || "local_mode_set".equals(action) || "history_begin".equals(action)
                     || "history_chunk".equals(action) || "history_end".equals(action)
-                    || "ussd".equals(action) || "ussd_reply".equals(action) || "ussd_cancel".equals(action)
-                    || "cf_get".equals(action) || "cf_set".equals(action);
+                    || "ussd".equals(action) || "ussd_reply".equals(action) || "ussd_cancel".equals(action);
             SessionContext previousSession = session;
             if (!nonCallAction || previousSession == null) {
                 session = new SessionContext(deviceId, envelope.sessionId(),
@@ -615,7 +614,6 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                     || "wifi_set".equals(action) || "wifi_scan".equals(action)
                     || "wifi_connect".equals(action) || "wifi_forget".equals(action)
                     || "ussd_reply".equals(action) || "ussd_cancel".equals(action)
-                    || "cf_get".equals(action) || "cf_set".equals(action)
                     || "data_sim".equals(action)) {
                 networkQueue.execute(() -> {
                     PowerManager.WakeLock wl = acquireShortWakeLock("iTamas:NetworkAction", 25_000L);
@@ -661,7 +659,6 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                             }
                             if (finalReply.success() && !"apn".equals(action) && !"ussd".equals(action)
                                     && !"ussd_reply".equals(action) && !"ussd_cancel".equals(action)
-                                    && !"cf_get".equals(action) && !"cf_set".equals(action)
                                     && !"hotspot_config_get".equals(action) && !"hotspot_config_set".equals(action)
                                     && !"wifi_scan".equals(action)) {
                                 triggerInstantMetricsPush();
@@ -1259,103 +1256,6 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                 return VoBLECallController.Result.failure("ussd_failed",
                         unavailable.getMessage() == null ? "USSD cancel failed" : unavailable.getMessage());
             }
-        } else if ("cf_get".equals(action)) {
-            try {
-                int sub = body.optInt("subscription", -1);
-                boolean queryMmi = body.optBoolean("query_mmi", false);
-                String reason = body.optString("reason", "");
-                String raw = com.itamas.ItamasBridgeManager.getCallForwarding(this, sub, queryMmi, reason);
-                if (queryMmi) {
-                    JSONObject parsed = new JSONObject(raw);
-                    if (parsed.optString("message", "").isEmpty()) {
-                        String targetReason = (reason == null || reason.isEmpty()) ? "always" : reason;
-                        String prefix = switch (targetReason.toLowerCase(java.util.Locale.ROOT)) {
-                            case "always" -> "21";
-                            case "busy" -> "67";
-                            case "unanswered" -> "61";
-                            case "unreachable" -> "62";
-                            default -> "21";
-                        };
-                        String mmiCode = "*#" + prefix + "#";
-                        String carrierMsg = tryAppSendUssd(sub, mmiCode, 6_000L);
-                        if (carrierMsg == null) {
-                            String d = executeMmiAsDefaultDialer(sub, mmiCode, true);
-                            if (d != null) carrierMsg = new JSONObject(d).optString("text", d);
-                        }
-                        if (carrierMsg != null && !carrierMsg.isEmpty()) {
-                            parsed.put("message", carrierMsg);
-                            raw = parsed.toString();
-                        }
-                    }
-                }
-                return VoBLECallController.Result.success(raw);
-            } catch (Exception unavailable) {
-                return VoBLECallController.Result.failure("cf_failed",
-                        unavailable.getMessage() == null ? "Call forwarding status unavailable" : unavailable.getMessage());
-            }
-        } else if ("cf_set".equals(action)) {
-            try {
-                String cfg = body.getString("config");
-                JSONObject req = new JSONObject(cfg);
-                int sub = req.optInt("subscription", -1);
-                String reason = req.optString("reason", "always").trim().toLowerCase(java.util.Locale.ROOT);
-                boolean enabled = req.optBoolean("enabled", false);
-                String number = req.optString("number", "").trim().replaceAll("[\\s-]+", "");
-                int timerSec = req.optInt("timer_sec", 20);
-                String mmiCode;
-                if ("all".equals(reason)) {
-                    mmiCode = "##002#";
-                } else {
-                    String prefix = switch (reason) {
-                        case "always" -> "21";
-                        case "busy" -> "67";
-                        case "unanswered" -> "61";
-                        case "unreachable" -> "62";
-                        default -> "";
-                    };
-                    if (prefix.isEmpty()) throw new IllegalArgumentException("Unknown call forwarding reason: " + reason);
-                    if (enabled) {
-                        mmiCode = ("unanswered".equals(reason) && timerSec >= 5 && timerSec <= 30)
-                                ? ("**" + prefix + "*" + number + "*11*" + timerSec + "#")
-                                : ("**" + prefix + "*" + number + "#");
-                    } else {
-                        mmiCode = "##" + prefix + "#";
-                    }
-                }
-                // 1. Try headless app-owned TelephonyManager.sendUssdRequest FIRST (100% screen-off & locked, works with iTamas default dialer!)
-                String carrierMsg = tryAppSendUssd(sub, mmiCode, 6_000L);
-                if (carrierMsg == null) {
-                    // 2. Try privileged shell API / headless / UiAutomation
-                    try {
-                        return VoBLECallController.Result.success(
-                                com.itamas.ItamasBridgeManager.setCallForwarding(this, cfg));
-                    } catch (Exception shellErr) {
-                        // 3. Default-dialer TelecomManager.handleMmi + MmiResultBus + UiAutomation
-                        String rawDialog = executeMmiAsDefaultDialer(sub, mmiCode, true);
-                        if (rawDialog == null || rawDialog.trim().isEmpty()) throw shellErr;
-                        carrierMsg = new JSONObject(rawDialog).optString("text", rawDialog);
-                    }
-                }
-                JSONObject snap = new JSONObject(com.itamas.ItamasBridgeManager.getCallForwarding(this, sub, false, ""));
-                org.json.JSONArray rules = snap.optJSONArray("rules");
-                if (rules != null) {
-                    for (int i = 0; i < rules.length(); i++) {
-                        JSONObject item = rules.optJSONObject(i);
-                        if (item == null) continue;
-                        String r = item.optString("reason", "");
-                        if ("all".equals(reason)) {
-                            item.put("enabled", false).put("number", "");
-                        } else if (reason.equals(r)) {
-                            item.put("enabled", enabled).put("number", enabled ? number : "").put("timer_sec", timerSec);
-                        }
-                    }
-                }
-                snap.put("message", carrierMsg);
-                return VoBLECallController.Result.success(snap.toString());
-            } catch (Exception unavailable) {
-                return VoBLECallController.Result.failure("cf_failed",
-                        unavailable.getMessage() == null ? "Call forwarding update failed" : unavailable.getMessage());
-            }
         } else if ("data_sim".equals(action)) {
             try {
                 int sub = body.getInt("subscription");
@@ -1591,12 +1491,10 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                     || "wifi_set".equals(action) || "wifi_scan".equals(action)
                     || "wifi_connect".equals(action) || "wifi_forget".equals(action)
                     || "ussd_reply".equals(action) || "ussd_cancel".equals(action)
-                    || "cf_get".equals(action) || "cf_set".equals(action)
                     || "data_sim".equals(action)) {
                 VoBLECallController.Result res = executeAsyncNetworkAction(action, body);
                 if (res.success() && !"apn".equals(action) && !"wifi_scan".equals(action)
-                        && !"ussd".equals(action) && !"ussd_reply".equals(action) && !"ussd_cancel".equals(action)
-                        && !"cf_get".equals(action) && !"cf_set".equals(action)) triggerInstantMetricsPush();
+                        && !"ussd".equals(action) && !"ussd_reply".equals(action) && !"ussd_cancel".equals(action)) triggerInstantMetricsPush();
                 return new JSONObject().put("ok", res.success()).put("code", res.code()).put("detail", res.detail());
             }
             if ("start_media".equals(action)) {
