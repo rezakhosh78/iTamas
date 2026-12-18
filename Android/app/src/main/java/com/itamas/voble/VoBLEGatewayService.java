@@ -1003,7 +1003,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                 if (peerIdentity != null && !alreadyLive) {
                     BridgeLog.info("voble_media_prestart_on_active generation=" + generation);
                     VoBLEProtocol.ControlEnvelope preEnvelope = new VoBLEProtocol.ControlEnvelope(
-                            target.sessionId, "start_media", callId, generation,
+                            "start_media", callId, generation, target.sessionId,
                             new byte[0], new byte[0], new byte[0]);
                     try {
                         startMedia(target.deviceId, peerIdentity, preEnvelope, new JSONObject());
