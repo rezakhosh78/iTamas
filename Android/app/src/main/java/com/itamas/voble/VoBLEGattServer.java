@@ -56,6 +56,8 @@ public final class VoBLEGattServer implements AutoCloseable {
     public static final UUID AUDIO_DOWNLINK_UUID = UUID.fromString("7e57a006-7a17-4d9f-9a3c-41a17b1e0001");
     public static final UUID DIAGNOSTICS_UUID = UUID.fromString("7e57a007-7a17-4d9f-9a3c-41a17b1e0001");
     private static final UUID CCCD_UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb");
+    /** Bluetooth 5.1 Robust Caching ATT error (Database Out of Sync). */
+    private static final int GATT_DATABASE_OUT_OF_SYNC = 0x12;
 
     private final Context context;
     private final Listener listener;
@@ -684,34 +686,50 @@ public final class VoBLEGattServer implements AutoCloseable {
                                 + (value == null ? 0 : value.length));
                     }
                     if (PAIRING_UUID.equals(characteristic.getUuid())) {
-                        lastValidHandshakeAt.put(id, android.os.SystemClock.elapsedRealtime());
-                        acceptMessage(id, value, VoBLEProtocol.MESSAGE_PAIRING);
+                        // A valid VoBLE framed pairing write is always >= 8 bytes. A 2-byte write
+                        // (e.g. 0x02 0x00) means iOS's cached PAIRING CCCD handle shifted onto the
+                        // PAIRING value handle! Reply GATT_DATABASE_OUT_OF_SYNC (0x12) + Service Changed.
+                        if (value.length == 2 && !channel.isReady(id)) {
+                            com.itamas.BridgeLog.info("voble_stale_gatt_cache_detected bytes=2 channel=pairing");
+                            status = GATT_DATABASE_OUT_OF_SYNC;
+                            triggerServiceChangedLocked();
+                        } else {
+                            lastValidHandshakeAt.put(id, android.os.SystemClock.elapsedRealtime());
+                            acceptMessage(id, value, VoBLEProtocol.MESSAGE_PAIRING);
+                        }
                     }
                     else if (CONTROL_RX_UUID.equals(characteristic.getUuid())) {
-                        if (channel.owns(id) && !channel.isControlSubscribed(id)) {
-                            // CoreBluetooth kept controlTX subscribed across background restore/reconnect.
-                            channel.subscribeControl(id);
-                            com.itamas.BridgeLog.info("voble_control_subscription_auto_healed_inbound");
-                        }
-                        if (!channel.isReady(id)) {
-                            com.itamas.BridgeLog.info("voble_control_unauthenticated_reject_and_drop");
-                            status = BluetoothGatt.GATT_INSUFFICIENT_AUTHENTICATION;
-                            final BluetoothDevice stalePeer = device;
-                            final long kickToken = token;
-                            new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
-                                synchronized (VoBLEGattServer.this) {
-                                    if (isCurrent(kickToken) && server != null && !channel.isReady(id)) {
-                                        try { server.cancelConnection(stalePeer); } catch (RuntimeException ignored) { }
-                                    }
-                                }
-                            }, 120L);
+                        if (value.length == 2 && !channel.isReady(id)) {
+                            com.itamas.BridgeLog.info("voble_stale_gatt_cache_detected bytes=2 channel=control");
+                            status = GATT_DATABASE_OUT_OF_SYNC;
+                            triggerServiceChangedLocked();
                         } else {
-                            acceptMessage(id, value, VoBLEProtocol.MESSAGE_CONTROL);
+                            if (channel.owns(id) && !channel.isControlSubscribed(id)) {
+                                // CoreBluetooth kept controlTX subscribed across background restore/reconnect.
+                                channel.subscribeControl(id);
+                                com.itamas.BridgeLog.info("voble_control_subscription_auto_healed_inbound");
+                            }
+                            if (!channel.isReady(id)) {
+                                com.itamas.BridgeLog.info("voble_control_unauthenticated_reject_and_drop");
+                                status = BluetoothGatt.GATT_INSUFFICIENT_AUTHENTICATION;
+                                final BluetoothDevice stalePeer = device;
+                                final long kickToken = token;
+                                new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
+                                    synchronized (VoBLEGattServer.this) {
+                                        if (isCurrent(kickToken) && server != null && !channel.isReady(id)) {
+                                            try { server.cancelConnection(stalePeer); } catch (RuntimeException ignored) { }
+                                        }
+                                    }
+                                }, 120L);
+                            } else {
+                                acceptMessage(id, value, VoBLEProtocol.MESSAGE_CONTROL);
+                            }
                         }
                     }
                     else if (AUDIO_UPLINK_UUID.equals(characteristic.getUuid())) {
                         if (value.length == 2 && !channel.isReady(id)) {
                             com.itamas.BridgeLog.info("voble_stale_gatt_cache_detected bytes=2 channel=audio");
+                            status = GATT_DATABASE_OUT_OF_SYNC;
                             triggerServiceChangedLocked();
                         } else {
                             listener.onAudioWrite(id, value.clone());
@@ -830,25 +848,32 @@ public final class VoBLEGattServer implements AutoCloseable {
         lastPeerActivityAt.put(id, connectedAt);
         lastValidHandshakeAt.put(id, connectedAt);
         android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
-        // 1. At 750ms: if a BONDED peer connected with ZERO valid pairing writes/subscriptions,
-        //    emit BLE Service Changed (0x2A05) once to flush iOS's bonded ATT handle cache.
+        // 1. At 450ms: if zero valid pairing handshake arrived, emit non-destructive BLE
+        //    Service Changed (0x2A05) WITHOUT removing or shifting SERVICE_UUID's handles!
         main.postDelayed(() -> {
             synchronized (VoBLEGattServer.this) {
                 if (!isCurrent(watchToken) || server == null) return;
                 if (!devices.containsKey(id) || channel.isReady(id)) return;
                 Long hs = lastValidHandshakeAt.get(id);
                 if (hs == null || hs <= connectedAt) {
-                    try {
-                        if (device.getBondState() == BluetoothDevice.BOND_BONDED) {
-                            com.itamas.BridgeLog.info("voble_gatt_stale_cache_service_changed_750ms");
-                            triggerServiceChangedLocked();
-                        }
-                    } catch (Throwable ignored) { }
+                    com.itamas.BridgeLog.info("voble_gatt_stale_cache_service_changed_450ms");
+                    triggerServiceChangedLocked();
                 }
             }
-        }, 750L);
-        // 2. At 2,200ms: if STILL zero valid pairing handshake arrived, drop the wedged link AND
-        //    rotate our AdvertisingSet so Android immediately advertises on a brand-new RPA address!
+        }, 450L);
+        // 2. At 1,650ms: second non-destructive Service Changed nudge while iOS is still connected.
+        main.postDelayed(() -> {
+            synchronized (VoBLEGattServer.this) {
+                if (!isCurrent(watchToken) || server == null) return;
+                if (!devices.containsKey(id) || channel.isReady(id)) return;
+                Long hs = lastValidHandshakeAt.get(id);
+                if (hs == null || hs <= connectedAt) {
+                    com.itamas.BridgeLog.info("voble_gatt_stale_cache_service_changed_1650ms");
+                    triggerServiceChangedLocked();
+                }
+            }
+        }, 1_650L);
+        // 3. At 3,600ms: if STILL zero valid handshake arrived, drop the wedged link and rotate RPA.
         main.postDelayed(() -> {
             synchronized (VoBLEGattServer.this) {
                 if (!isCurrent(watchToken) || server == null) return;
@@ -860,7 +885,7 @@ public final class VoBLEGattServer implements AutoCloseable {
                     restartAdvertisingLocked(watchToken);
                 }
             }
-        }, 2_200L);
+        }, 3_600L);
     }
 
     @SuppressLint("MissingPermission")
@@ -930,6 +955,25 @@ public final class VoBLEGattServer implements AutoCloseable {
     public synchronized void refreshAdvertisingIfIdle() {
         if (server == null || !devices.isEmpty() || adapter == null || !adapter.isEnabled()) return;
         restartAdvertisingLocked(generation);
+    }
+
+    /** Periodic idle watchdog: keeps BLE server & advertising alive after 15+ minutes out of range. */
+    @SuppressLint("MissingPermission")
+    public synchronized boolean ensureAdvertisingAlive() {
+        if (!hasBluetoothPermissions()) return false;
+        BluetoothManager manager = context.getSystemService(BluetoothManager.class);
+        BluetoothAdapter currentAdapter = manager == null ? null : manager.getAdapter();
+        if (currentAdapter == null || !currentAdapter.isEnabled()) return false;
+        if (server == null) {
+            return start();
+        }
+        if (devices.isEmpty() && !channel.hasReadyOwner()) {
+            if (advertisingSetCallback == null && advertiseCallback == null) {
+                com.itamas.BridgeLog.info("voble_gatt_watchdog_reviving_advertising");
+                advertise(generation);
+            }
+        }
+        return true;
     }
 
     @SuppressLint("MissingPermission")
@@ -1027,16 +1071,29 @@ public final class VoBLEGattServer implements AutoCloseable {
     private void triggerServiceChangedLocked() {
         if (server == null || activeService == null) return;
         long now = android.os.SystemClock.elapsedRealtime();
-        if (now - lastServiceChangedAt < 2_500L) return;
+        if (now - lastServiceChangedAt < 1_000L) return;
         lastServiceChangedAt = now;
+        final BluetoothGattServer targetServer = server;
+        final long currentGen = generation;
         try {
-            com.itamas.BridgeLog.info("voble_gatt_refreshing_service_for_cache_invalidation");
-            // Remove and re-add SERVICE_UUID itself so BLE Service Changed (0x2A05) covers
-            // SERVICE_UUID's exact handle range (adding a separate service does NOT overlap!).
-            server.removeService(activeService);
-            BluetoothGattService fresh = createService();
-            activeService = fresh;
-            server.addService(fresh);
+            com.itamas.BridgeLog.info("voble_gatt_emitting_service_changed_stable_handles");
+            // NEVER remove/re-add activeService (SERVICE_UUID), which shifts its ATT handles +20
+            // higher on every retry! Adding & removing a tiny companion service triggers AOSP's
+            // full-range (0x0001..0xFFFF) Service Changed (0x2A05) while keeping SERVICE_UUID's
+            // ATT handles 100% static and valid!
+            final BluetoothGattService trigger = new BluetoothGattService(
+                    SERVICE_CHANGED_TRIGGER_UUID, BluetoothGattService.SERVICE_TYPE_PRIMARY);
+            trigger.addCharacteristic(new BluetoothGattCharacteristic(
+                    UUID.fromString("7E57A001-7A17-4D9F-9A3C-41A17B1E00FF"),
+                    BluetoothGattCharacteristic.PROPERTY_READ,
+                    BluetoothGattCharacteristic.PERMISSION_READ));
+            targetServer.addService(trigger);
+            new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
+                synchronized (VoBLEGattServer.this) {
+                    if (generation != currentGen || server != targetServer) return;
+                    try { targetServer.removeService(trigger); } catch (RuntimeException ignored) { }
+                }
+            }, 320L);
         } catch (RuntimeException error) {
             com.itamas.BridgeLog.info("voble_gatt_service_refresh_failed type=" + error.getClass().getSimpleName());
         }

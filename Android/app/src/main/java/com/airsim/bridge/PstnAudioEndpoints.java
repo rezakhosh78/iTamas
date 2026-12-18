@@ -41,6 +41,7 @@ final class PstnAudioEndpoints implements AutoCloseable {
     private static final Object PSTN_LIFECYCLE_LOCK = new Object();
     private static volatile AudioManager shellManager;
     private static volatile Context shellContext;
+    static Context shellContextBestEffort() { return shellContext; }
     final AudioRecord record;
     final AudioTrack track;
     final int initialMode;
@@ -193,10 +194,20 @@ final class PstnAudioEndpoints implements AutoCloseable {
         try { effectiveMode = manager.getMode(); }
         catch (Exception | LinkageError ignored) { }
         if (modeRedirectApplied) {
-            // Re-zero built-in earpiece & speaker immediately after MODE_CALL_REDIRECT takes effect
-            // so AudioPolicyManager::setPhoneState() never restores audible call output on Android.
+            // Guarantee STREAM_VOICE_CALL is unmuted & nonzero for capture-coupled MediaTek HALs
+            // while keeping speakerphone OFF and built-in earpiece/speaker per-device indices zeroed!
             try {
                 if (manager.isSpeakerphoneOn()) manager.setSpeakerphoneOn(false);
+                if (manager.isStreamMute(AudioManager.STREAM_VOICE_CALL)) {
+                    manager.adjustStreamVolume(AudioManager.STREAM_VOICE_CALL, AudioManager.ADJUST_UNMUTE, 0);
+                }
+                int curVol = manager.getStreamVolume(AudioManager.STREAM_VOICE_CALL);
+                int minVol = Math.max(1, manager.getStreamMinVolume(AudioManager.STREAM_VOICE_CALL));
+                int maxVol = Math.max(minVol, manager.getStreamMaxVolume(AudioManager.STREAM_VOICE_CALL));
+                int safeVol = Math.min(maxVol, Math.max(2, minVol));
+                if (curVol < safeVol) {
+                    manager.setStreamVolume(AudioManager.STREAM_VOICE_CALL, safeVol, 0);
+                }
             } catch (Throwable ignored) { }
             try {
                 Class<?> audioSystem = Class.forName("android.media.AudioSystem");

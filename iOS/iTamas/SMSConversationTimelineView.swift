@@ -30,7 +30,7 @@ final class SMSConversationTimelineController: UIViewController, UICollectionVie
     private var headers: [String: SMSTimelineHeader] = [:]
     private var heights: [String: (width: CGFloat, selecting: Bool, hasTapback: Bool, showsStatus: Bool, height: CGFloat)] = [:]
     private var collection: UICollectionView!
-    private var springLayout: SMSSpringFlowLayout!
+    private var flowLayout: UICollectionViewFlowLayout!
     private weak var tapbackOverlay: SMSTapbackPickerOverlay?
     private let scrollToBottomButton = SMSScrollToBottomButton()
     private var scrollToBottomVisible = false
@@ -80,14 +80,15 @@ final class SMSConversationTimelineController: UIViewController, UICollectionVie
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = Self.chatCanvasColor
-        let layout = SMSSpringFlowLayout()
+        let layout = UICollectionViewFlowLayout()
         layout.minimumLineSpacing = 0
         layout.minimumInteritemSpacing = 0
-        springLayout = layout
+        flowLayout = layout
         collection = UICollectionView(frame: .zero, collectionViewLayout: layout)
         collection.backgroundColor = Self.chatCanvasColor
         collection.semanticContentAttribute = .forceLeftToRight
         collection.alwaysBounceVertical = true
+        collection.decelerationRate = .normal
         collection.contentInsetAdjustmentBehavior = .always
         collection.contentInset = UIEdgeInsets(
             top: presentation.topExtraInset,
@@ -191,7 +192,7 @@ final class SMSConversationTimelineController: UIViewController, UICollectionVie
         }
         if contentChanged || localeChanged || simNamesChanged {
             heights.removeAll(keepingCapacity: true)
-            springLayout.resetDynamics()
+            flowLayout.invalidateLayout()
             rebuildItems()
             collection.reloadData()
         } else {
@@ -203,7 +204,7 @@ final class SMSConversationTimelineController: UIViewController, UICollectionVie
             }
             if old.selection.isSelecting != value.selection.isSelecting {
                 heights.removeAll(keepingCapacity: true)
-                springLayout.resetDynamics()
+                flowLayout.invalidateLayout()
             }
         }
         collection.layoutIfNeeded()
@@ -265,7 +266,7 @@ final class SMSConversationTimelineController: UIViewController, UICollectionVie
         defer { applyingGeometryChange = false }
         if widthChanged {
             heights.removeAll(keepingCapacity: true)
-            springLayout.resetDynamics()
+            flowLayout.invalidateLayout()
         }
         collection.layoutIfNeeded()
         if !initializedPosition {
@@ -328,7 +329,7 @@ final class SMSConversationTimelineController: UIViewController, UICollectionVie
         endTextSelection()
         rebuildItems()
         heights.removeAll(keepingCapacity: true)
-        springLayout.resetDynamics()
+        flowLayout.invalidateLayout()
         collection.reloadData()
         collection.layoutIfNeeded()
         restore(anchor)
@@ -339,7 +340,7 @@ final class SMSConversationTimelineController: UIViewController, UICollectionVie
         let anchor = captureAnchor()
         endTextSelection()
         heights.removeAll(keepingCapacity: true)
-        springLayout.resetDynamics()
+        flowLayout.invalidateLayout()
         collection.reloadData()
         collection.layoutIfNeeded()
         restore(anchor)
@@ -375,9 +376,7 @@ final class SMSConversationTimelineController: UIViewController, UICollectionVie
     private func setOffset(_ y: CGFloat) {
         let minimum = -collection.adjustedContentInset.top
         let maximum = max(minimum, collection.contentSize.height - collection.bounds.height + collection.adjustedContentInset.bottom)
-        springLayout.resetDynamics()
         collection.setContentOffset(CGPoint(x: 0, y: min(maximum, max(minimum, y))), animated: false)
-        springLayout.resetDynamics()
     }
 
     private func scrollToBottom() {
@@ -389,7 +388,6 @@ final class SMSConversationTimelineController: UIViewController, UICollectionVie
         messageFeedbackHaptic.impactOccurred(intensity: 0.65)
         let minimum = -collection.adjustedContentInset.top
         let maximum = max(minimum, collection.contentSize.height - collection.bounds.height + collection.adjustedContentInset.bottom)
-        springLayout.resetDynamics()
         collection.setContentOffset(CGPoint(x: 0, y: maximum), animated: !UIAccessibility.isReduceMotionEnabled)
         updateScrollToBottomButton(animated: true)
     }
@@ -634,7 +632,7 @@ final class SMSConversationTimelineController: UIViewController, UICollectionVie
         if hadTapback != hasTapbackNow {
             let anchor = captureAnchor()
             heights.removeValue(forKey: messageID)
-            springLayout.resetDynamics()
+            flowLayout.invalidateLayout()
             collection.performBatchUpdates({
                 collection.reloadItems(at: [indexPath])
             }, completion: { [weak self] _ in
@@ -1246,115 +1244,6 @@ private enum SMSEmojiClassifier {
     }
 }
 
-/// Real Apple Messages-style springy scroll physics via UIDynamicAnimator + UIAttachmentBehavior.
-private final class SMSSpringFlowLayout: UICollectionViewFlowLayout {
-    private var dynamicAnimator: UIDynamicAnimator?
-    private var visibleIndexPaths: Set<IndexPath> = []
-    private var latestDelta: CGFloat = 0
-
-    func resetDynamics() {
-        dynamicAnimator?.removeAllBehaviors()
-        visibleIndexPaths.removeAll(keepingCapacity: true)
-        latestDelta = 0
-        invalidateLayout()
-    }
-
-    override func prepare() {
-        super.prepare()
-        guard let collectionView else { return }
-        if UIAccessibility.isReduceMotionEnabled {
-            if let animator = dynamicAnimator, !animator.behaviors.isEmpty {
-                animator.removeAllBehaviors()
-                visibleIndexPaths.removeAll(keepingCapacity: true)
-            }
-            return
-        }
-        let animator = dynamicAnimator ?? {
-            let created = UIDynamicAnimator(collectionViewLayout: self)
-            dynamicAnimator = created
-            return created
-        }()
-        let visibleRect = CGRect(origin: collectionView.bounds.origin, size: collectionView.frame.size)
-            .insetBy(dx: -100, dy: -220)
-        let itemsInRect = super.layoutAttributesForElements(in: visibleRect) ?? []
-        let activePaths = Set(itemsInRect.map(\.indexPath))
-
-        for behavior in animator.behaviors {
-            guard let attachment = behavior as? UIAttachmentBehavior,
-                  let item = attachment.items.first as? UICollectionViewLayoutAttributes,
-                  !activePaths.contains(item.indexPath) else { continue }
-            animator.removeBehavior(attachment)
-            visibleIndexPaths.remove(item.indexPath)
-        }
-
-        let touchLocation = collectionView.panGestureRecognizer.location(in: collectionView)
-        for item in itemsInRect where !visibleIndexPaths.contains(item.indexPath) {
-            let copied = item.copy() as! UICollectionViewLayoutAttributes
-            let behavior = UIAttachmentBehavior(item: copied, attachedToAnchor: copied.center)
-            behavior.length = 0
-            behavior.damping = 0.86
-            behavior.frequency = 1.65
-            if latestDelta != 0, touchLocation != .zero {
-                let yDist = abs(touchLocation.y - behavior.anchorPoint.y)
-                let xDist = abs(touchLocation.x - behavior.anchorPoint.x)
-                let resistance = min(0.85, (yDist + xDist * 0.25) / 1450.0)
-                var center = copied.center
-                center.y += latestDelta < 0
-                    ? max(latestDelta, latestDelta * resistance)
-                    : min(latestDelta, latestDelta * resistance)
-                copied.center = center
-            }
-            animator.addBehavior(behavior)
-            visibleIndexPaths.insert(copied.indexPath)
-        }
-    }
-
-    override func layoutAttributesForElements(in rect: CGRect) -> [UICollectionViewLayoutAttributes]? {
-        if !UIAccessibility.isReduceMotionEnabled,
-           let items = dynamicAnimator?.items(in: rect) as? [UICollectionViewLayoutAttributes],
-           !items.isEmpty {
-            return items
-        }
-        return super.layoutAttributesForElements(in: rect)
-    }
-
-    override func layoutAttributesForItem(at indexPath: IndexPath) -> UICollectionViewLayoutAttributes? {
-        if !UIAccessibility.isReduceMotionEnabled,
-           let item = dynamicAnimator?.layoutAttributesForCell(at: indexPath) {
-            return item
-        }
-        return super.layoutAttributesForItem(at: indexPath)
-    }
-
-    override func shouldInvalidateLayout(forBoundsChange newBounds: CGRect) -> Bool {
-        guard let scrollView = collectionView,
-              !UIAccessibility.isReduceMotionEnabled,
-              let animator = dynamicAnimator else {
-            return super.shouldInvalidateLayout(forBoundsChange: newBounds)
-        }
-        if abs(newBounds.width - scrollView.bounds.width) > 0.5 {
-            resetDynamics()
-            return true
-        }
-        let delta = newBounds.origin.y - scrollView.bounds.origin.y
-        latestDelta = delta
-        let touchLocation = scrollView.panGestureRecognizer.location(in: scrollView)
-        for behavior in animator.behaviors {
-            guard let spring = behavior as? UIAttachmentBehavior,
-                  let item = spring.items.first as? UICollectionViewLayoutAttributes else { continue }
-            let yDist = abs(touchLocation.y - spring.anchorPoint.y)
-            let xDist = abs(touchLocation.x - spring.anchorPoint.x)
-            let resistance = min(0.85, (yDist + xDist * 0.25) / 1450.0)
-            var center = item.center
-            center.y += delta < 0
-                ? max(delta, delta * resistance)
-                : min(delta, delta * resistance)
-            item.center = center
-            animator.updateItem(usingCurrentState: item)
-        }
-        return false
-    }
-}
 
 private final class SMSBubbleView: UIView {
     var outgoing = false { didSet { if oldValue != outgoing { needsPath = true; setNeedsLayout() } } }

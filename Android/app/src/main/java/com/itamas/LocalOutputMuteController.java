@@ -126,9 +126,10 @@ final class LocalOutputMuteController {
             String virtualHp = "unused";
             try { virtualHp = backend.enableVirtualHeadphone(); } catch (Exception ignored) { virtualHp = "err"; }
             boolean virtualOk = virtualHp != null && virtualHp.startsWith("ok");
-            boolean usesPstnRedirection = android.os.Build.VERSION.SDK_INT >= 33;
-            if (virtualOk && !usesPstnRedirection) {
-                // Legacy Android 10-12 capture-coupled HAL path only.
+            if (virtualOk) {
+                // Virtual headphone/USB sink active: physically routes cellular DAC away from built-in
+                // earpiece & speaker (100% silent on Android) while keeping STREAM_VOICE_CALL unmuted
+                // at level 2 so MediaTek & Qualcomm VOICE_DOWNLINK capture stays at full volume!
                 try {
                     int minVol = 1;
                     int maxVol = 7;
@@ -140,23 +141,10 @@ final class LocalOutputMuteController {
                 } catch (Exception ignored) { }
                 try { backend.applyOutputMute(); } catch (Exception ignored) { }
             } else {
-                // On Android 13+ (MODE_CALL_REDIRECT), downlink extraction is completely decoupled
-                // from STREAM_VOICE_CALL volume/mute. Keep STREAM_VOICE_CALL muted + minimum volume
-                // AND zero Earpiece/Speaker/SpeakerSafe AND virtual headphone so Android NEVER leaks sound!
-                try {
-                    if (usesPstnRedirection) {
-                        // Try true zero first on Android 13+; backend falls back to stream minimum if ROM clamps.
-                        backend.setVolume(0);
-                    } else {
-                        boolean alreadyMuted = false;
-                        try { alreadyMuted = backend.isMuted(); } catch (Exception ignored) { }
-                        int minVol = 1;
-                        try { minVol = Math.max(1, backend.minimumVolume()); } catch (Exception ignored) { }
-                        if (!alreadyMuted) {
-                            backend.setVolume(minVol);
-                        }
-                    }
-                } catch (Exception ignored) { }
+                // Fallback when OEM ROM refuses virtual headphone: maximally silence built-in earpiece
+                // & speaker via policy zero + stream mute; PhoneAudioBridge's 1.2s silence watchdog
+                // automatically unmutes STREAM_VOICE_CALL only if this HAL zeroes VOICE_DOWNLINK.
+                try { backend.setVolume(0); } catch (Exception ignored) { }
                 try { backend.setMuted(true); } catch (Exception ignored) { }
                 try { backend.applyOutputMute(); } catch (Exception ignored) { }
             }

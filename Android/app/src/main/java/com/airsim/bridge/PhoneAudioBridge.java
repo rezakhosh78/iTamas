@@ -681,6 +681,11 @@ public final class PhoneAudioBridge {
             boolean observeRoute) {
         byte[] frame = new byte[BridgeProtocol.FRAME_BYTES];
         long nextRouteProbe = 0;
+        boolean everHeardDownlink = false;
+        boolean volumeHealAttempted = false;
+        int silentFramesAtStart = 0;
+        int clientSilencedProbes = 0;
+        final boolean fullDuplexCall = !awaitAudibleFrame;
         try {
             OutputStream output = client.getOutputStream();
             while (running.get()) {
@@ -704,11 +709,39 @@ public final class PhoneAudioBridge {
                     } catch (RuntimeException | LinkageError ignored) { /* Missing metadata is not verified routing. */ }
                     emit(0, "capture_route_observed", Map.of("capture_route", route, "capture_silenced", silenced));
                     if (strictTelephony && (route.equals("other") || silenced.equals("yes"))) throw new IOException("capture is not routed to Telephony Rx");
+                    if (fullDuplexCall && "yes".equals(silenced)) {
+                        clientSilencedProbes++;
+                        if (clientSilencedProbes >= 2) {
+                            emit(0, "downlink_client_silenced_reopen", Map.of("probes", clientSilencedProbes));
+                            throw new IOException("Downlink capture clientSilenced — reopening PSTN endpoints");
+                        }
+                    } else {
+                        clientSilencedProbes = 0;
+                    }
                 }
                 if (awaitAudibleFrame) {
                     if (!hasSignal(frame, evenCount)) continue;
                     awaitAudibleFrame = false;
+                    everHeardDownlink = true;
                     emit(0, "early_media_signal_observed", Map.of("direction", "recvonly"));
+                } else if (!everHeardDownlink) {
+                    if (hasSignal(frame, evenCount)) {
+                        everHeardDownlink = true;
+                        silentFramesAtStart = 0;
+                    } else {
+                        silentFramesAtStart++;
+                        // Stage 1 (~1.2s of pure zeros on a live call): unmute & bump capture-safe
+                        // STREAM_VOICE_CALL while keeping built-in speaker/earpiece zeroed!
+                        if (!volumeHealAttempted && silentFramesAtStart == 60) {
+                            volumeHealAttempted = true;
+                            healSilentDownlinkGain();
+                        } else if (silentFramesAtStart == 150) {
+                            // Stage 2 (~3.0s of pure zeros): cleanly reopen PSTN endpoints mid-call
+                            // via VoBLEGatewayService's 250ms auto-recovery without dropping the call!
+                            emit(0, "downlink_zero_reopen", Map.of("silent_frames", silentFramesAtStart));
+                            throw new IOException("Downlink capture remained all-zero — reopening PSTN endpoints");
+                        }
+                    }
                 }
                 if (!running.get()) break;
                 output.write(frame, 0, evenCount);
@@ -724,6 +757,50 @@ public final class PhoneAudioBridge {
             Arrays.fill(frame, (byte) 0);
             stop.run();
         }
+    }
+
+    private static void healSilentDownlinkGain() {
+        try {
+            android.content.Context ctx = PstnAudioEndpoints.shellContextBestEffort();
+            if (ctx == null) return;
+            AudioManager am = ctx.getSystemService(AudioManager.class);
+            if (am == null) return;
+            boolean wasMuted = false;
+            int beforeVol = -1;
+            try { wasMuted = am.isStreamMute(AudioManager.STREAM_VOICE_CALL); } catch (Throwable ignored) { }
+            try { beforeVol = am.getStreamVolume(AudioManager.STREAM_VOICE_CALL); } catch (Throwable ignored) { }
+            if (wasMuted) {
+                try { am.adjustStreamVolume(AudioManager.STREAM_VOICE_CALL, AudioManager.ADJUST_UNMUTE, 0); }
+                catch (Throwable ignored) { }
+            }
+            int minVol = 1, maxVol = 7;
+            try { minVol = Math.max(1, am.getStreamMinVolume(AudioManager.STREAM_VOICE_CALL)); } catch (Throwable ignored) { }
+            try { maxVol = Math.max(minVol, am.getStreamMaxVolume(AudioManager.STREAM_VOICE_CALL)); } catch (Throwable ignored) { }
+            int targetVol = Math.min(maxVol, Math.max(2, minVol));
+            if (beforeVol < targetVol) {
+                try { am.setStreamVolume(AudioManager.STREAM_VOICE_CALL, targetVol, 0); } catch (Throwable ignored) { }
+            }
+            try { if (am.isSpeakerphoneOn()) am.setSpeakerphoneOn(false); } catch (Throwable ignored) { }
+            try {
+                Class<?> audioSystem = Class.forName("android.media.AudioSystem");
+                int[] devs = {1, 2, 0x400000};
+                for (int dev : devs) {
+                    try {
+                        audioSystem.getMethod("setStreamVolumeIndexAS", int.class, int.class, boolean.class, int.class)
+                                .invoke(null, AudioManager.STREAM_VOICE_CALL, 0, true, dev);
+                    } catch (Throwable ignored) {
+                        try {
+                            audioSystem.getMethod("setStreamVolumeIndexAS", int.class, int.class, int.class)
+                                    .invoke(null, AudioManager.STREAM_VOICE_CALL, 0, dev);
+                        } catch (Throwable ignored2) { }
+                    }
+                }
+            } catch (Throwable ignored) { }
+            emit(0, "downlink_silence_auto_healed", Map.of(
+                    "was_muted", wasMuted,
+                    "before_vol", beforeVol,
+                    "target_vol", targetVol));
+        } catch (Throwable ignored) { }
     }
 
     static boolean hasSignal(byte[] frame, int count) {

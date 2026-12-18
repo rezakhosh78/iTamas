@@ -485,10 +485,10 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
             let payload = Data(response.detail.utf8)
             if lightweight, let current = deviceInformation {
                 let merged = try AndroidAgentMetadata.mergingMetrics(payload, expectedID: identity, into: current)
-                Self.saveCachedDeviceInformation(merged)
                 if !merged.isVisuallyEquivalent(to: current)
                     || Self.needsBatteryTimestampRefresh(from: current, to: merged) {
                     deviceInformation = merged
+                    Self.saveCachedDeviceInformation(merged)
                 }
             } else {
                 let decoded = try AndroidAgentMetadata.decode(payload, expectedID: identity)
@@ -496,8 +496,10 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
                     generationSyncedSessionID = session
                     syncedCallGenerationFloor = max(syncedCallGenerationFloor, gen)
                 }
-                Self.saveCachedDeviceInformation(decoded)
-                if decoded != deviceInformation { deviceInformation = decoded }
+                if decoded != deviceInformation {
+                    deviceInformation = decoded
+                    Self.saveCachedDeviceInformation(decoded)
+                }
             }
             await AgentVerboseTraceRecorder.shared.recordEvent(source: "APP", category: "voble", phase: "battery_metadata",
                 title: "Bluetooth Power Metadata", fields: [
@@ -814,8 +816,11 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
     }
 
     private static func saveCachedDeviceInformation(_ metadata: AndroidAgentMetadata) {
-        if let data = try? JSONEncoder().encode(metadata) {
-            UserDefaults.standard.set(data, forKey: metadataCacheKey(for: metadata.agentID))
+        let key = metadataCacheKey(for: metadata.agentID)
+        DispatchQueue.global(qos: .utility).async {
+            if let data = try? JSONEncoder().encode(metadata) {
+                UserDefaults.standard.set(data, forKey: key)
+            }
         }
     }
 
@@ -893,7 +898,9 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
             apply(.connected)
             value.discoverServices([Self.serviceUUID])
         } else {
-            let useAutoReconnect = consecutiveEncryptionFailures == 0 && rapidDisconnectCount == 0
+            // Keep OS-level CBConnectPeripheralOptionEnableAutoReconnect armed even after a
+            // weak-signal out-of-range drop so returning 15+ minutes later auto-reconnects in background!
+            let useAutoReconnect = consecutiveEncryptionFailures < 3
             radio.connect(peripheralID: value.identifier, enableAutoReconnect: useAutoReconnect)
             scheduleConnectionTimeout(for: value)
         }
@@ -1015,7 +1022,9 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
         pairingTask?.cancel(); pairingTask = nil; queuedPairingMessages = 0
         systemReconnecting = false
         connectionTimeoutTask?.cancel(); connectionTimeoutTask = nil
-        if let peripheral {
+        // Only record previously subscribed characteristics when tearing down an authenticated
+        // `.ready` link — never save broken/shifted handles from a failed handshake!
+        if state == .ready, let peripheral {
             for characteristic in [pairing, controlTX, audioDownlink].compactMap({ $0 }) {
                 if !staleNotifiableCharacteristics.contains(where: {
                     $0.0 == peripheral.identifier && $0.1 === characteristic
@@ -1352,17 +1361,17 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
         if let peripheral {
             staleNotifiableCharacteristics.removeAll { $0.0 == peripheral.identifier }
         }
-        // Retry twice (~1.3s) to catch Android's 650ms Service Changed (0x2A05).
-        // If ATT handles are still rejected, cleanly recycle the BLE connection so Android's
-        // stale-bond cleaner removes the desynced OS bond and CoreBluetooth discovers fresh handles!
-        guard retry <= 2, let peripheral else {
+        // Keep the live BLE link open across 3 retries (~3.0s) so Android's non-destructive
+        // Service Changed (0x2A05) at +450ms/+1650ms arrives and fires didModifyServices!
+        guard retry <= 3, let peripheral else {
             writeBatches.removeAll()
-            connectCooldownUntil = Date().addingTimeInterval(0.9)
-            if let peripheral {
-                staleNotifiableCharacteristics.removeAll { $0.0 == peripheral.identifier }
-            }
+            connectCooldownUntil = Date().addingTimeInterval(1.1)
+            let failingID = peripheral?.identifier
             cancelCurrentConnection()
             resetConnection()
+            if let failingID {
+                staleNotifiableCharacteristics.removeAll { $0.0 == failingID }
+            }
             apply(.disconnected("Refreshing Bluetooth connection…"))
             onHandshakeSettled?()
             if enabled {
@@ -1378,13 +1387,14 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
         }
         discoveryRetries = retry
         let retryRev = connectionRevision
-        let delayMs = retry == 1 ? 500 : 800
+        let delayMs = retry == 1 ? 550 : (retry == 2 ? 950 : 1_350)
         DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(delayMs)) { [weak self, weak peripheral] in
             guard let self, let peripheral,
                   self.connectionRevision == retryRev,
                   self.acceptsCallback(from: peripheral),
                   peripheral.state == .connected else { return }
-            peripheral.discoverServices(retry >= 2 ? nil : [Self.serviceUUID])
+            // Probe Generic Attribute (0x1801) alongside SERVICE_UUID / wildcard nil to nudge cache sync.
+            peripheral.discoverServices(retry >= 2 ? nil : [Self.serviceUUID, CBUUID(string: "1801")])
         }
     }
 
@@ -1475,11 +1485,12 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
             } else if envelope.command == "peer_disconnecting" {
                 radio.extendBackgroundWake(seconds: 5.0)
                 traceConnectionEvent(phase: "peer_disconnecting", title: "Android Bluetooth turning off")
-                // Clear cached characteristic references so reconnect never wastes 250ms resetting dead handles.
-                staleNotifiableCharacteristics.removeAll()
-                connectCooldownUntil = Date().addingTimeInterval(1.8)
+                connectCooldownUntil = Date().addingTimeInterval(1.6)
                 onPeerDisconnecting?()
                 recoverFromStaleReadyConnection(reason: "Android Bluetooth turned off. Waiting to reconnect…")
+                // Clear AFTER recoverFromStaleReadyConnection() -> resetConnection() so dead pre-toggle
+                // handles are NEVER queued into RECONNECT_CCCD_RESET!
+                staleNotifiableCharacteristics.removeAll()
                 radio.rearmScan()
             } else if envelope.command == "metrics_update" {
                 radio.extendBackgroundWake(seconds: 4.5)
@@ -1490,16 +1501,16 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
                    let data = try? JSONSerialization.data(withJSONObject: body) {
                     if let current = deviceInformation,
                        let merged = try? AndroidAgentMetadata.mergingMetrics(data, expectedID: identity, into: current) {
-                        Self.saveCachedDeviceInformation(merged)
                         if !merged.isVisuallyEquivalent(to: current)
                             || Self.needsBatteryTimestampRefresh(from: current, to: merged) {
                             deviceInformation = merged
+                            Self.saveCachedDeviceInformation(merged)
                             updated = true
                         }
                     } else if let decoded = try? AndroidAgentMetadata.decode(data, expectedID: identity) {
-                        Self.saveCachedDeviceInformation(decoded)
                         if decoded != deviceInformation {
                             deviceInformation = decoded
+                            Self.saveCachedDeviceInformation(decoded)
                             updated = true
                         }
                     }
@@ -1780,7 +1791,27 @@ extension VoBLECentralController: @preconcurrency CBPeripheralDelegate {
 
     func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
         guard acceptsCallback(from: peripheral) else { return }
-        if let error { apply(.authenticationFailed(error.localizedDescription)); return }
+        if let error {
+            if explicitPairingPeripheral == peripheral.identifier,
+               serviceDiscoveryRetries < 4, enabled, !BridgeUserConnection.paused {
+                serviceDiscoveryRetries += 1
+                let retryRev = connectionRevision
+                let delayMs = min(800, 300 + serviceDiscoveryRetries * 150)
+                traceConnectionEvent(phase: "pairing_service_discovery_retry",
+                    title: "Retrying service discovery while initial OS bonding completes",
+                    fields: ["attempt": String(serviceDiscoveryRetries)].merging(errorFields(error)) { _, new in new })
+                Task { @MainActor [weak self, weak peripheral] in
+                    try? await Task.sleep(for: .milliseconds(delayMs))
+                    guard let self, let peripheral, self.enabled, !BridgeUserConnection.paused,
+                          self.connectionRevision == retryRev,
+                          self.acceptsCallback(from: peripheral),
+                          peripheral.state == .connected else { return }
+                    peripheral.discoverServices([Self.serviceUUID])
+                }
+                return
+            }
+            apply(.authenticationFailed(error.localizedDescription)); return
+        }
         guard let service = peripheral.services?.first(where: { $0.uuid == Self.serviceUUID }) else {
             // When Android Bluetooth toggles back ON, iOS can reconnect ~50-200ms before
             // Android finishes registering the GATT service. Retry discovery instead of
@@ -1805,7 +1836,26 @@ extension VoBLECentralController: @preconcurrency CBPeripheralDelegate {
     }
     func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
         guard acceptsCallback(from: peripheral), currentService === service else { return }
-        if let error { apply(.authenticationFailed(error.localizedDescription)); return }
+        if let error {
+            if explicitPairingPeripheral == peripheral.identifier,
+               bondSubscribeRetries < 4, enabled, !BridgeUserConnection.paused {
+                bondSubscribeRetries += 1
+                let retryRev = connectionRevision
+                traceConnectionEvent(phase: "pairing_char_discovery_retry",
+                    title: "Retrying characteristic discovery while initial OS bonding completes",
+                    fields: ["attempt": String(bondSubscribeRetries)].merging(errorFields(error)) { _, new in new })
+                Task { @MainActor [weak self, weak peripheral, weak service] in
+                    try? await Task.sleep(for: .milliseconds(400))
+                    guard let self, let peripheral, let service, self.enabled, !BridgeUserConnection.paused,
+                          self.connectionRevision == retryRev,
+                          self.acceptsCallback(from: peripheral),
+                          peripheral.state == .connected else { return }
+                    peripheral.discoverCharacteristics(nil, for: service)
+                }
+                return
+            }
+            apply(.authenticationFailed(error.localizedDescription)); return
+        }
         pairing = nil; controlRX = nil; controlTX = nil; audioUplink = nil; audioDownlink = nil
         let required: [(CBUUID, CBCharacteristicProperties, String)] = [
             (Self.pairingUUID, [.write, .indicate], "Pair"),
@@ -1938,18 +1988,20 @@ extension VoBLECentralController: @preconcurrency CBPeripheralDelegate {
                 || value.code == CBATTError.Code.invalidHandle.rawValue
                 || value.code == CBATTError.Code.attributeNotFound.rawValue
                 || value.code == CBATTError.Code.unlikelyError.rawValue
+                || value.code == 18 /* Bluetooth 5.1 ATT_ERR_DATABASE_OUT_OF_SYNC */
             ) {
                 recoverFromWritePermissionError(characteristic: characteristic, error: error)
-            } else if value.domain == CBATTErrorDomain
+            } else if ((value.domain == CBATTErrorDomain
                         && (value.code == CBATTError.Code.insufficientAuthentication.rawValue
-                            || value.code == CBATTError.Code.insufficientEncryption.rawValue),
+                            || value.code == CBATTError.Code.insufficientEncryption.rawValue))
+                        || explicitPairingPeripheral == peripheral.identifier),
                       bondSubscribeRetries < 4 {
                 bondSubscribeRetries += 1
                 let retryRev = connectionRevision
                 traceConnectionEvent(phase: "bond_subscribe_retry",
                     title: "Retrying GATT subscription while OS bonding completes",
-                    fields: ["attempt": String(bondSubscribeRetries)])
-                DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(350)) { [weak self, weak peripheral, weak characteristic] in
+                    fields: ["attempt": String(bondSubscribeRetries)].merging(errorFields(error)) { _, new in new })
+                DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(400)) { [weak self, weak peripheral, weak characteristic] in
                     guard let self, let peripheral, let characteristic,
                           self.connectionRevision == retryRev,
                           self.acceptsCallback(from: peripheral),
@@ -2007,8 +2059,23 @@ extension VoBLECentralController: @preconcurrency CBPeripheralDelegate {
                 nsError.code == CBATTError.Code.writeNotPermitted.rawValue
                 || nsError.code == CBATTError.Code.invalidHandle.rawValue
                 || nsError.code == CBATTError.Code.attributeNotFound.rawValue
+                || nsError.code == 18 /* Bluetooth 5.1 ATT_ERR_DATABASE_OUT_OF_SYNC */
             ) {
                 recoverFromWritePermissionError(characteristic: characteristic, error: error)
+            } else if explicitPairingPeripheral == peripheral.identifier,
+                      characteristic === pairing, bondSubscribeRetries < 3 {
+                bondSubscribeRetries += 1
+                let retryRev = connectionRevision
+                traceConnectionEvent(phase: "pairing_write_retry",
+                    title: "Retrying initial pairing write while OS bonding settles",
+                    fields: ["attempt": String(bondSubscribeRetries)].merging(errorFields(error)) { _, new in new })
+                DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(400)) { [weak self, weak peripheral] in
+                    guard let self, let peripheral,
+                          self.connectionRevision == retryRev,
+                          self.acceptsCallback(from: peripheral),
+                          peripheral.state == .connected else { return }
+                    self.writeNext()
+                }
             } else {
                 traceConnectionEvent(phase: "write_failed", title: "VoBLE GATT write failed",
                     fields: errorFields(error), isFailure: true)
@@ -2028,9 +2095,13 @@ extension VoBLECentralController: @preconcurrency CBPeripheralDelegate {
 
     private func recordRSSI(_ rssiValue: Int) {
         guard rssiValue < 0 && rssiValue != 127 else { return }
-        if bluetoothRSSI != rssiValue { bluetoothRSSI = rssiValue }
         let level = BluetoothProximitySignal.level(forRSSI: rssiValue)
-        if bluetoothSignalLevel != level { bluetoothSignalLevel = level }
+        let levelChanged = bluetoothSignalLevel != level
+        if levelChanged { bluetoothSignalLevel = level }
+        // Only publish raw dBm when signal bars change or delta >= 5 dBm to stop 3-second full-app UI churn!
+        if bluetoothRSSI == nil || levelChanged || abs((bluetoothRSSI ?? rssiValue) - rssiValue) >= 5 {
+            bluetoothRSSI = rssiValue
+        }
     }
 
     func peripheral(_ peripheral: CBPeripheral, didReadRSSI RSSI: NSNumber, error: Error?) {

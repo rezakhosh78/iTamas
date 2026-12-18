@@ -48,6 +48,7 @@ final class VoBLEAudioEngine: ObservableObject {
 #if DEBUG
     private var capturedFrames = 0
     private var playedFrames = 0
+    private var recentDownlinkPeak: Int = 0
 #endif
 
     func prepareForCall(managedByCallKit: Bool, callKitAudioActive: Bool, receiveOnly: Bool = false) async throws {
@@ -360,6 +361,7 @@ final class VoBLEAudioEngine: ObservableObject {
                     self?.fillPlaybackQueue()
                     diagnosticTicks += 1
                     if diagnosticTicks % 200 == 0, let self {
+                        defer { self.recentDownlinkPeak = 0 }
                         let fields = ["engine_running": String(self.engine?.isRunning == true),
                             "player_playing": String(self.player?.isPlaying == true),
                             "capture_buffers": String(self.encoder?.capturedBuffers ?? 0),
@@ -368,6 +370,7 @@ final class VoBLEAudioEngine: ObservableObject {
                             "system_output_volume": String(AVAudioSession.sharedInstance().outputVolume),
                             "player_volume": String(self.player?.volume ?? 0),
                             "player_render_sample": String(self.player?.lastRenderTime?.sampleTime ?? -1),
+                            "rx_peak": String(self.recentDownlinkPeak),
                             "queued_frames": String(self.transport.queuedFrameCount),
                             "dropped_frames": String(self.transport.droppedFrameCount),
                             "jitter_frames": String(self.transport.jitterTargetFrames),
@@ -493,13 +496,18 @@ final class VoBLEAudioEngine: ObservableObject {
                 pcmFormat: format, frameCapacity: AVAudioFrameCount(samples)),
               let output = buffer.floatChannelData?[0] else { return }
         buffer.frameLength = AVAudioFrameCount(samples)
+        var framePeak = 0
         frame.pcm.withUnsafeBytes { raw in
             let bytes = raw.bindMemory(to: UInt8.self)
             for index in 0..<samples {
                 let bits = UInt16(bytes[index * 2]) | UInt16(bytes[index * 2 + 1]) << 8
-                output[index] = Float(Int16(bitPattern: bits)) / 32_768
+                let sample = Int16(bitPattern: bits)
+                let amp = abs(Int(sample))
+                if amp > framePeak { framePeak = amp }
+                output[index] = Float(sample) / 32_768
             }
         }
+        if framePeak > recentDownlinkPeak { recentDownlinkPeak = framePeak }
         guard playbackQueue.reserve(frames: samples) else { return }
         let generation = playbackGeneration
         do {

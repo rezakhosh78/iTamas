@@ -165,6 +165,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private Runnable pendingBluetoothRestart;
     private Runnable pendingBluetoothClose;
+    private volatile long lastAdvertisingWatchdogAt = 0L;
     private final AtomicLong advertisingRetries = new AtomicLong();
     private final AtomicBoolean advertisingRetryPending = new AtomicBoolean();
     private final VoBLERecoveryRequest recoveryRequest = new VoBLERecoveryRequest();
@@ -193,6 +194,13 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                 com.itamas.BridgeLog.info("voble_bond_state_changed prev=" + prev + " curr=" + curr);
                 return;
             }
+            if (Intent.ACTION_SCREEN_ON.equals(intent.getAction())
+                    || Intent.ACTION_USER_PRESENT.equals(intent.getAction())) {
+                if (!destroyed && gatt != null && com.itamas.BridgeConnectionState.allowed(context, false)) {
+                    gatt.ensureAdvertisingAlive();
+                }
+                return;
+            }
             if (!BluetoothAdapter.ACTION_STATE_CHANGED.equals(intent.getAction())) return;
             int state = intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR);
             if (state == BluetoothAdapter.STATE_ON) {
@@ -214,7 +222,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                         startAdvertisingWithRetry();
                     }
                 };
-                mainHandler.postDelayed(pendingBluetoothRestart, 450L);
+                mainHandler.postDelayed(pendingBluetoothRestart, 80L);
             } else if (state == BluetoothAdapter.STATE_TURNING_OFF || state == BluetoothAdapter.STATE_OFF) {
                 if (state == BluetoothAdapter.STATE_TURNING_OFF) {
                     notifyPeerDisconnectingBeforeClose();
@@ -317,6 +325,20 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                     if (destroyed) return;
                     try { controlQueue.execute(this::pushLiveMetricsTick); }
                     catch (java.util.concurrent.RejectedExecutionException ignored) { }
+                    // Periodic idle BLE advertising watchdog (every 24s) so leaving the Android
+                    // phone behind for 15+ minutes or Doze never silently drops BLE advertising.
+                    long nowMs = android.os.SystemClock.elapsedRealtime();
+                    if (nowMs - lastAdvertisingWatchdogAt >= 24_000L) {
+                        lastAdvertisingWatchdogAt = nowMs;
+                        mainHandler.post(() -> {
+                            if (!destroyed && gatt != null
+                                    && com.itamas.BridgeConnectionState.allowed(VoBLEGatewayService.this, false)) {
+                                if (!gatt.ensureAdvertisingAlive()) {
+                                    startAdvertisingWithRetry();
+                                }
+                            }
+                        });
+                    }
                 },
                 1000, 2000, java.util.concurrent.TimeUnit.MILLISECONDS);
         START_GATE.created(this);
@@ -352,6 +374,8 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
         try {
             IntentFilter filter = new IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED);
             filter.addAction(android.bluetooth.BluetoothDevice.ACTION_BOND_STATE_CHANGED);
+            filter.addAction(Intent.ACTION_SCREEN_ON);
+            filter.addAction(Intent.ACTION_USER_PRESENT);
             if (Build.VERSION.SDK_INT >= 33) {
                 registerReceiver(bluetoothStateReceiver, filter, Context.RECEIVER_EXPORTED);
             } else {

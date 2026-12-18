@@ -108,7 +108,7 @@ public final class VoBLEMediaSession implements Closeable {
             try {
                 while (running) {
                     if (!captureAllowed.getAsBoolean()) {
-                        recordFailure("capture_gate", null);
+                        com.itamas.BridgeLog.info("voble_early_media_finished reason=capture_gate");
                         stopFromPump();
                         return;
                     }
@@ -171,6 +171,10 @@ public final class VoBLEMediaSession implements Closeable {
             while (running) {
                 byte[] pcm = readFrame(bridge.input(), 320);
                 if (!captureAllowed.getAsBoolean()) {
+                    if (receiveOnly) {
+                        com.itamas.BridgeLog.info("voble_early_media_finished reason=capture_gate");
+                        return;
+                    }
                     recordFailure("capture_gate", null);
                     throw new IOException("call no longer permits capture");
                 }

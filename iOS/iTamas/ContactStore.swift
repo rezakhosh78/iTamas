@@ -70,15 +70,47 @@ struct ContactFetcher: ContactFetching {
         guard state == .authorized || state == .limited else { return nil }
         let target = ContactStore.normalized(number)
         guard !target.isEmpty else { return nil }
-        let contacts = try fetchAll()
-        if let exact = contacts.first(where: { $0.phones.contains(target) }) {
-            return exact.name
+        // Fast indexed phone-number lookup (microseconds, no thumbnail photos!)
+        let store = CNContactStore()
+        let nameKeys: [CNKeyDescriptor] = [
+            CNContactFormatter.descriptorForRequiredKeys(for: .fullName)
+        ]
+        let predicate = CNContact.predicateForContacts(matching: CNPhoneNumber(stringValue: number))
+        if let matches = try? store.unifiedContacts(matching: predicate, keysToFetch: nameKeys) {
+            for match in matches {
+                let name = (CNContactFormatter.string(from: match, style: .fullName) ?? "")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                if !name.isEmpty { return name }
+            }
         }
-        guard target.count >= 7 else { return nil }
-        let suffix = target.suffix(7)
-        return contacts.first { contact in
-            contact.phones.contains { $0.count >= 7 && $0.hasSuffix(suffix) }
-        }?.name
+        // Lightweight fallback without thumbnail photo loading for non-standard formats (e.g. +98 vs 09)
+        let lightKeys: [CNKeyDescriptor] = [
+            CNContactFormatter.descriptorForRequiredKeys(for: .fullName),
+            CNContactPhoneNumbersKey as CNKeyDescriptor
+        ]
+        let request = CNContactFetchRequest(keysToFetch: lightKeys)
+        let suffix = target.count >= 7 ? target.suffix(7) : nil
+        var suffixHit: String?
+        var exactHit: String?
+        try store.enumerateContacts(with: request) { contact, stop in
+            for entry in contact.phoneNumbers {
+                let norm = ContactStore.normalized(entry.value.stringValue)
+                if norm == target {
+                    let name = (CNContactFormatter.string(from: contact, style: .fullName) ?? "")
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !name.isEmpty {
+                        exactHit = name
+                        stop.pointee = true
+                        return
+                    }
+                } else if suffixHit == nil, let suffix, norm.count >= 7, norm.hasSuffix(suffix) {
+                    let name = (CNContactFormatter.string(from: contact, style: .fullName) ?? "")
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !name.isEmpty { suffixHit = name }
+                }
+            }
+        }
+        return exactHit ?? suffixHit
     }
 
     static func contact(from contact: CNContact) -> ContactStore.Contact? {
@@ -140,6 +172,10 @@ final class ContactStore: ObservableObject {
     private let cache: ContactCacheStore
     private let fetcher: any ContactFetching
     private var contactsObserver: NSObjectProtocol?
+    private var exactPhoneIndex: [String: Contact] = [:]
+    private var suffix7PhoneIndex: [String: Contact] = [:]
+    private var coldCacheLoadedOnce = false
+    private var unresolvedColdNumbers: Set<String> = []
 
     init(fileManager: FileManager = .default, fetcher: any ContactFetching = ContactFetcher(),
          cache: ContactCacheStore? = nil) {
@@ -147,6 +183,7 @@ final class ContactStore: ObservableObject {
         self.fetcher = fetcher
         // Contacts belong to mobile phone data. Show a native copy when the module is offline or the system contact database is not readable.
         contacts = self.cache.load()
+        rebuildPhoneIndex()
         let state = fetcher.authorizationState()
         authorizationState = state
         isAuthorized = state == .authorized || state == .limited
@@ -199,10 +236,17 @@ final class ContactStore: ObservableObject {
 
     private func refresh(userInitiated: Bool = false, force: Bool = false) async {
         do {
-            // After the phone restart may read to an empty array first when the data protection is not unlocked; retry disk cache every front desk refresh.
-            let cachedContacts = cache.load()
-            if !cachedContacts.isEmpty {
-                contacts = cachedContacts
+            // Only reload disk cache if memory is empty (avoids decoding large JSON + photos on MainActor every tab switch).
+            if contacts.isEmpty {
+                let cacheURL = cache.storageURL
+                let loaded = await Task.detached(priority: .userInitiated) {
+                    ContactCacheStore.readFromDisk(url: cacheURL)
+                }.value
+                if !loaded.contacts.isEmpty {
+                    contacts = loaded.contacts
+                    cache.updateNeedsNameRefresh(loaded.needsNameRefresh)
+                    rebuildPhoneIndex()
+                }
             }
 
             let fetcher = self.fetcher
@@ -244,14 +288,21 @@ final class ContactStore: ObservableObject {
                 errorMessage = nil
                 return
             }
-            contacts = try await Task.detached(priority: .userInitiated) {
+            let fetched = try await Task.detached(priority: .userInitiated) {
                 try fetcher.fetchAll()
             }.value
-            guard cache.save(contacts) else {
+            contacts = fetched
+            rebuildPhoneIndex()
+            let cacheURL = cache.storageURL
+            let saved = await Task.detached(priority: .utility) {
+                ContactCacheStore.writeToDisk(fetched, url: cacheURL)
+            }.value
+            if saved {
+                cache.updateNeedsNameRefresh(false)
+                errorMessage = nil
+            } else {
                 errorMessage = "Contacts read, but saving to native failed"
-                return
             }
-            errorMessage = nil
         } catch {
             isAuthorized = false
             isLimitedAccess = false
@@ -259,15 +310,32 @@ final class ContactStore: ObservableObject {
         }
     }
 
+    private func rebuildPhoneIndex() {
+        var exact: [String: Contact] = [:]
+        var suffix7: [String: Contact] = [:]
+        exact.reserveCapacity(contacts.count * 2)
+        suffix7.reserveCapacity(contacts.count * 2)
+        for contact in contacts {
+            for phone in contact.phones {
+                if exact[phone] == nil { exact[phone] = contact }
+                if phone.count >= 7 {
+                    let s = String(phone.suffix(7))
+                    if suffix7[s] == nil { suffix7[s] = contact }
+                }
+            }
+        }
+        exactPhoneIndex = exact
+        suffix7PhoneIndex = suffix7
+        unresolvedColdNumbers.removeAll()
+    }
+
+    /// O(1) pure in-memory contact lookup — safe for SwiftUI 120Hz scrolling!
     func contact(for number: String) -> Contact? {
         let target = Self.normalized(number)
         guard !target.isEmpty else { return nil }
-        if let exact = contacts.first(where: { $0.phones.contains(target) }) { return exact }
+        if let exact = exactPhoneIndex[target] { return exact }
         guard target.count >= 7 else { return nil }
-        let suffix = target.suffix(7)
-        return contacts.first { contact in
-            contact.phones.contains { $0.count >= 7 && $0.hasSuffix(suffix) }
-        }
+        return suffix7PhoneIndex[String(target.suffix(7))]
     }
 
     func deleteContact(id: String) async throws {
@@ -281,32 +349,39 @@ final class ContactStore: ObservableObject {
             try store.execute(req)
         }.value
         contacts.removeAll { $0.id == id }
+        rebuildPhoneIndex()
         await loadIfAuthorized(force: true)
     }
 
-    /// Returns the matched contact's display name (or nil if unknown).
-    /// Safe to call synchronously during incoming CallKit presentation, even on cold background launch.
+    /// Used ONLY for incoming CallKit caller ID presentation (not SwiftUI list rows).
+    /// Checks O(1) memory index first, and only queries CNContactStore via fast phone predicate on cold launch.
     func resolvedCallerName(for number: String?) -> String? {
         guard let number, !number.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
         if let cached = contact(for: number)?.name, !cached.isEmpty {
             return cached
         }
-        if contacts.isEmpty {
+        if contacts.isEmpty && !coldCacheLoadedOnce {
+            coldCacheLoadedOnce = true
             let reloaded = cache.load()
             if !reloaded.isEmpty {
                 contacts = reloaded
+                rebuildPhoneIndex()
                 if let hit = contact(for: number)?.name, !hit.isEmpty { return hit }
             }
         }
-        if let live = try? ContactFetcher().displayName(for: number), !live.isEmpty {
+        let key = Self.normalized(number)
+        guard !key.isEmpty, !unresolvedColdNumbers.contains(key) else { return nil }
+        if contacts.isEmpty, let live = try? ContactFetcher().displayName(for: number), !live.isEmpty {
             return live
         }
+        if unresolvedColdNumbers.count < 256 { unresolvedColdNumbers.insert(key) }
         return nil
     }
 
+    /// Pure O(1) in-memory lookup for SwiftUI rows (Recents, Messages, Contacts, Search) — zero disk or CNContactStore I/O!
     func displayName(for number: String?) -> String {
         guard let number, !number.isEmpty else { return "Unknown number" }
-        return resolvedCallerName(for: number) ?? number
+        return contact(for: number)?.name ?? number
     }
 }
 
@@ -320,6 +395,33 @@ final class ContactCacheStore {
     private(set) var needsNameRefresh = true
     private let fileManager: FileManager
     private let fileURL: URL
+    var storageURL: URL { fileURL }
+
+    func updateNeedsNameRefresh(_ value: Bool) {
+        needsNameRefresh = value
+    }
+
+    nonisolated static func readFromDisk(url: URL) -> (contacts: [ContactStore.Contact], needsNameRefresh: Bool) {
+        guard let data = try? Data(contentsOf: url) else { return ([], true) }
+        if let snapshot = try? JSONDecoder().decode(Snapshot.self, from: data) {
+            return (snapshot.contacts, snapshot.nameFormatVersion != nameFormatVersion)
+        }
+        if let legacy = try? JSONDecoder().decode([ContactStore.Contact].self, from: data) {
+            return (legacy, true)
+        }
+        return ([], true)
+    }
+
+    nonisolated static func writeToDisk(_ contacts: [ContactStore.Contact], url: URL) -> Bool {
+        do {
+            let data = try JSONEncoder().encode(Snapshot(nameFormatVersion: nameFormatVersion,
+                                                       contacts: contacts))
+            try data.write(to: url, options: [.atomic])
+            return true
+        } catch {
+            return false
+        }
+    }
 
     init(fileURL: URL) {
         self.fileManager = .default

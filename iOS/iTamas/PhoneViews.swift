@@ -1979,8 +1979,17 @@ struct MessagesView: View {
                                     model.markMessagesRead(conversation.messages)
                                     openConversation(conversation.sender)
                                 } label: {
+                                    let pinnedContact = contacts.contact(for: conversation.sender)
                                     VStack(spacing: 7) {
-                                        InitialAvatar(name: contacts.displayName(for: conversation.sender), photoData: contacts.contact(for: conversation.sender)?.photoData, size: 80)
+                                        InitialAvatar(
+                                            name: contacts.displayName(for: conversation.sender),
+                                            photoData: pinnedContact?.photoData,
+                                            fallbackContent: pinnedContact == nil
+                                                ? .person
+                                                : RecentAvatarPolicy.content(contactName: pinnedContact?.name),
+                                            size: 80,
+                                            style: .messages
+                                        )
                                             .overlay(alignment: .topTrailing) {
                                                 if let recent = conversation.messages.last, model.unreadMessageIDs.contains(recent.id) {
                                                     Text(recent.content).font(.caption2).lineLimit(2)
@@ -2288,7 +2297,8 @@ struct MessagesView: View {
                     fallbackContent: contact == nil
                         ? .person
                         : RecentAvatarPolicy.content(contactName: contact?.name),
-                    size: PhoneListMetrics.avatarSize
+                    size: PhoneListMetrics.avatarSize,
+                    style: .messages
                 )
                 VStack(alignment: .leading, spacing: 7) {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
@@ -2706,11 +2716,16 @@ struct MessageThreadView: View {
                 composerFocused = false
                 showingProfile = true
             } label: {
+                let headerContact = model.contacts.contact(for: sender)
                 VStack(spacing: -11) {
                     InitialAvatar(
                         name: displayName,
-                        photoData: model.contacts.contact(for: sender)?.photoData,
-                        size: 54
+                        photoData: headerContact?.photoData,
+                        fallbackContent: headerContact == nil
+                            ? .person
+                            : RecentAvatarPolicy.content(contactName: headerContact?.name),
+                        size: 54,
+                        style: .messages
                     )
                     .overlay(
                         Circle()
@@ -3207,7 +3222,13 @@ private struct MessageComposer: View {
 
             if let contact = matchedContact {
                 HStack(spacing: 6) {
-                    InitialAvatar(name: contact.name, photoData: contact.photoData, size: 28)
+                    InitialAvatar(
+                        name: contact.name,
+                        photoData: contact.photoData,
+                        fallbackContent: RecentAvatarPolicy.content(contactName: contact.name),
+                        size: 28,
+                        style: .messages
+                    )
                     Text(contact.name)
                         .font(.subheadline.weight(.semibold))
                         .lineLimit(1)
@@ -3248,7 +3269,13 @@ private struct MessageComposer: View {
                         }
                     } label: {
                         HStack(spacing: 7) {
-                            InitialAvatar(name: contact.name, photoData: contact.photoData, size: 28)
+                            InitialAvatar(
+                                name: contact.name,
+                                photoData: contact.photoData,
+                                fallbackContent: RecentAvatarPolicy.content(contactName: contact.name),
+                                size: 28,
+                                style: .messages
+                            )
                             VStack(alignment: .leading, spacing: 1) {
                                 Text(contact.name)
                                     .font(.footnote.weight(.semibold))
@@ -4257,7 +4284,8 @@ private struct MessageContactProfile: View {
                             name: displayName,
                             photoData: knownContact?.photoData,
                             fallbackContent: knownContact == nil ? .person : .initial(initials),
-                            size: isDark ? 116 : 104
+                            size: isDark ? 116 : 104,
+                            style: .messages
                         )
                         Text(displayName)
                             .font(.system(size: isDark ? 31 : 27, weight: .bold))
@@ -4550,13 +4578,20 @@ enum RecentAvatarPolicy {
     }
 }
 
+enum AvatarVisualStyle: Equatable {
+    case standard
+    case messages
+}
+
 struct InitialAvatar: View {
     @Environment(\.locale) private var presentationLocale
+    @Environment(\.colorScheme) private var colorScheme
 
     let name: String
     var photoData: Data? = nil
     var fallbackContent: AvatarFallbackContent? = nil
     var size: CGFloat = 44
+    var style: AvatarVisualStyle = .standard
 
     private var resolvedFallback: AvatarFallbackContent {
         fallbackContent
@@ -4569,12 +4604,62 @@ struct InitialAvatar: View {
         Group {
             if let photoData, let image = UIImage(data: photoData) {
                 Image(uiImage: image).resizable().scaledToFill()
+            } else if style == .messages {
+                messagesAvatarFallback
             } else {
                 avatarFallback
             }
         }
         .frame(width: size, height: size)
         .clipShape(Circle())
+    }
+
+    /// Native Apple Messages contact avatar: adapts cleanly to Light Mode (cool blue-slate gradient)
+    /// and Dark Mode (sleek charcoal-slate gradient), with crisp white person bust or monogram letter.
+    private var messagesAvatarFallback: some View {
+        ZStack {
+            Circle()
+                .fill(
+                    LinearGradient(
+                        colors: messagesBackgroundColors,
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+            switch resolvedFallback {
+            case .person:
+                ZStack {
+                    Circle()
+                        .fill(Color.white)
+                        .frame(width: size * 0.37, height: size * 0.37)
+                        .offset(y: -size * 0.115)
+                    Ellipse()
+                        .fill(Color.white)
+                        .frame(width: size * 0.74, height: size * 0.52)
+                        .offset(y: size * 0.39)
+                }
+                .frame(width: size, height: size)
+                .clipShape(Circle())
+            case let .initial(initial):
+                Text(initial.uppercased())
+                    .font(.system(size: size * 0.44, weight: .semibold, design: .rounded))
+                    .foregroundStyle(.white)
+                    .minimumScaleFactor(0.65)
+            }
+        }
+    }
+
+    private var messagesBackgroundColors: [Color] {
+        if colorScheme == .dark {
+            return [
+                Color(red: 0.37, green: 0.38, blue: 0.44),
+                Color(red: 0.25, green: 0.26, blue: 0.31),
+            ]
+        }
+        return [
+            Color(red: 0.63, green: 0.68, blue: 0.78),
+            Color(red: 0.50, green: 0.56, blue: 0.68),
+        ]
     }
 
     private var avatarFallback: some View {

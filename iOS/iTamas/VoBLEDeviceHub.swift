@@ -64,6 +64,8 @@ final class VoBLEDeviceHub: ObservableObject, VoBLECentralControlling {
     private var recoveryAgentID: String?
     private var recoveryCandidates: [UUID: String] = [:]
     private var authorizedAccessoryIDs: Set<UUID> = []
+    private var pendingAuthorizedConnectIDs: Set<UUID> = []
+    var hasPendingAuthorizedConnect: Bool { !pendingAuthorizedConnectIDs.isEmpty }
     private var interactivePairingDeadline: Date?
     private var interactivePairingQR: iTamasPairingQR?
     private var lastDiscoveryTraceByPeer: [UUID: Date] = [:]
@@ -198,6 +200,7 @@ final class VoBLEDeviceHub: ObservableObject, VoBLECentralControlling {
         if enabled { enabled = false }
         disarmInteractivePairing()
         authorizedAccessoryIDs.removeAll()
+        pendingAuthorizedConnectIDs.removeAll()
         pending.removeAll(); handshake = nil
         recoveryCandidates.removeAll(); recoveryAgentID = nil
         reconnectTasks.values.forEach { $0.cancel() }
@@ -216,6 +219,7 @@ final class VoBLEDeviceHub: ObservableObject, VoBLECentralControlling {
     func prepareForNewDevicePairing() {
         disarmInteractivePairing()
         authorizedAccessoryIDs.removeAll()
+        pendingAuthorizedConnectIDs.removeAll()
         pending.removeAll()
         handshake = nil
         recoveryCandidates.removeAll()
@@ -253,6 +257,7 @@ final class VoBLEDeviceHub: ObservableObject, VoBLECentralControlling {
 
         disarmInteractivePairing()
         authorizedAccessoryIDs.removeAll()
+        pendingAuthorizedConnectIDs.removeAll()
         pending.removeAll()
         handshake = nil
         recoveryCandidates.removeAll()
@@ -327,6 +332,7 @@ final class VoBLEDeviceHub: ObservableObject, VoBLECentralControlling {
 
     private func connectAuthorizedAccessory(_ id: UUID) {
         guard !BridgeUserConnection.paused else { return }
+        guard !pendingAuthorizedConnectIDs.contains(id) else { return }
         if let existing = sessions[id]?.central {
             if existing.pendingSAS != nil { return }
             switch existing.state {
@@ -345,21 +351,44 @@ final class VoBLEDeviceHub: ObservableObject, VoBLECentralControlling {
             session.central.authorizeScannedQR(qr, peripheralID: id)
         }
         guard radio.poweredOn else { return }
-        if let peer = radio.discoveredPeers.first(where: { $0.id == id }) {
-            authorizedAccessoryIDs.remove(id)
-            disarmInteractivePairing()
-            session.central.connect(peer, forceReconnect: false)
-        } else if let peripheral = radio.peripheral(id) {
-            authorizedAccessoryIDs.remove(id)
-            disarmInteractivePairing()
-            let fallbackPeer = VoBLEDiscoveredPeer(
-                id: id,
-                name: peripheral.name ?? "iTamas",
-                signal: 0
-            )
-            session.central.connect(fallbackPeer, forceReconnect: false)
+        let isFirstTimePairing = !isKnown(id)
+        authorizedAccessoryIDs.remove(id)
+        disarmInteractivePairing()
+
+        let startConnect: () -> Void = { [weak self] in
+            guard let self, !BridgeUserConnection.paused, self.radio.poweredOn else { return }
+            if let current = self.sessions[id]?.central {
+                if current.pendingSAS != nil { return }
+                switch current.state {
+                case .connecting, .connected, .authenticating, .ready: return
+                default: break
+                }
+            }
+            if let peer = self.radio.discoveredPeers.first(where: { $0.id == id }) {
+                session.central.connect(peer, forceReconnect: false)
+            } else if let peripheral = self.radio.peripheral(id) {
+                let fallbackPeer = VoBLEDiscoveredPeer(
+                    id: id,
+                    name: peripheral.name ?? "iTamas",
+                    signal: 0
+                )
+                session.central.connect(fallbackPeer, forceReconnect: false)
+            } else {
+                self.radio.rescan()
+            }
+        }
+
+        if isFirstTimePairing {
+            // Give iOS AccessorySetupKit (.bluetoothPairingLE) 350ms to finish initial OS bonding
+            // before opening GATT discovery & pairing subscriptions so the first handshake succeeds cleanly.
+            pendingAuthorizedConnectIDs.insert(id)
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(350))
+                self?.pendingAuthorizedConnectIDs.remove(id)
+                startConnect()
+            }
         } else {
-            radio.rescan()
+            startConnect()
         }
     }
 
@@ -458,12 +487,8 @@ final class VoBLEDeviceHub: ObservableObject, VoBLECentralControlling {
                 self.scheduleReconnect(peripheralID)
             }
         }.store(in: &subscriptions)
-        value.central.$deviceInformation.dropFirst().sink { [weak self] _ in self?.objectWillChange.send() }
-            .store(in: &subscriptions)
-        // The pairing sheet reads pendingSAS/errorMessage directly from the
-        // selected central. Those @Published fields are not mirrored by $state,
-        // so without this forward the six-digit code appears only after another
-        // tap changes selectedPeripheralID and forces a re-render.
+        // Forward central's @Published changes (state, deviceInformation, pendingSAS, errorMessage)
+        // once without duplicating $deviceInformation invalidations on every refresh tick.
         value.central.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &subscriptions)
         value.audio.objectWillChange.sink { [weak self] _ in
@@ -485,7 +510,7 @@ final class VoBLEDeviceHub: ObservableObject, VoBLECentralControlling {
     }
 
     private func scheduleReconnect(_ id: UUID) {
-        guard enabled, isKnown(id), isReconnectTarget(id) else { return }
+        guard !BridgeUserConnection.paused, enabled, isKnown(id), isReconnectTarget(id) else { return }
         let attempt = (reconnectAttempts[id] ?? 0) + 1
         reconnectAttempts[id] = attempt
         reconnectTasks[id]?.cancel()
@@ -498,13 +523,8 @@ final class VoBLEDeviceHub: ObservableObject, VoBLECentralControlling {
     }
 
     private func attemptReconnect(_ id: UUID, force: Bool = false) {
-        guard enabled, isKnown(id), isReconnectTarget(id) else { return }
+        guard !BridgeUserConnection.paused, enabled, isKnown(id), isReconnectTarget(id) else { return }
         let value = prepare(peripheralID: id)
-        // A reconnect attempt may already be in flight after CoreBluetooth
-        // restored the peripheral. Starting a second attempt while connected
-        // but still authenticating cancels that healthy GATT link. In the
-        // Android log this appeared as a second connection with the default
-        // MTU, followed by media packets too large to fragment.
         switch value.central.state {
         case .connecting, .connected, .authenticating, .ready:
             reconnectTasks.removeValue(forKey: id)?.cancel()
@@ -514,10 +534,16 @@ final class VoBLEDeviceHub: ObservableObject, VoBLECentralControlling {
         }
         value.central.start()
         radio.start()
-        // Do not attach a disconnected peripheral while the radio is unknown:
-        // its connect would be dropped, yet the session would look connecting.
         guard radio.poweredOn else { return }
         reconnectTasks.removeValue(forKey: id)?.cancel()
+        // Periodically re-arm BLE scan while disconnected (e.g. phone was 15+ minutes out of range)
+        // so iOS never misses the Android peripheral once it comes back into range!
+        let attempts = reconnectAttempts[id] ?? 0
+        if attempts > 0 && attempts % 4 == 0 {
+            radio.rearmScan()
+        } else {
+            radio.scanIfNeeded()
+        }
         if let peer = radio.discoveredPeers.first(where: { $0.id == id }) {
             value.central.connect(peer, forceReconnect: force)
         } else if let peripheral = radio.peripheral(id) {
@@ -527,9 +553,15 @@ final class VoBLEDeviceHub: ObservableObject, VoBLECentralControlling {
                 signal: 0
             ), forceReconnect: force)
         }
-        // Failed connects and disconnects transition through the state sink
-        // above and schedule the next backoff. Do not poll/reconnect while an
-        // authentication handshake is still settling.
+        // If connect() did not transition into connecting/connected/ready (for example while
+        // the Android phone is out of range for 15 minutes or cooling down), keep scheduling
+        // automatic retries forever until connected or manually paused by the user!
+        switch value.central.state {
+        case .connecting, .connected, .authenticating, .ready:
+            break
+        default:
+            scheduleReconnect(id)
+        }
     }
     private func discover(_ peer: VoBLEDiscoveredPeer) {
         if let existingCentral = sessions[peer.id]?.central {
@@ -561,7 +593,8 @@ final class VoBLEDeviceHub: ObservableObject, VoBLECentralControlling {
                 handshake = nil
             }
         }
-        guard enabled, !pending.contains(where: { $0.id == peer.id }),
+        guard enabled, !pendingAuthorizedConnectIDs.contains(peer.id),
+              !pending.contains(where: { $0.id == peer.id }),
               handshake != peer.id else { return }
         if !known {
             // If the user just authorized this peripheral via AccessorySetupKit,

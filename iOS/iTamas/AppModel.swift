@@ -418,6 +418,10 @@ final class AppModel: ObservableObject {
     private var cancellables: Set<AnyCancellable> = []
     private var lastWidgetSnapshot: iTamasWidgetSnapshot?
     private var lastWidgetReloadAt = Date.distantPast
+    private var widgetSnapshotTask: Task<Void, Never>?
+    private var lastSyncedAirplaneCC: Bool?
+    private var lastSyncedHotspotCC: Bool?
+    private var lastSyncedMobileDataSignature: String?
 
     private var pollingTask: Task<Void, Never>?
     private let callUpdateWork = CallUpdateWorkScheduler()
@@ -6962,8 +6966,20 @@ extension AppModel {
     }
 
     /// Widgets observe the app's verified state; they never open their own
-    /// socket or Relay session. System timeline expiry handles suspended apps.
+    /// Coalesces rapid burst calls (BLE connect + metrics + SMS) without delaying data refresh.
     private func publishWidgetSnapshot() {
+        guard hasStarted else { return }
+        guard widgetSnapshotTask == nil else { return }
+        widgetSnapshotTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(160))
+            guard let self, !Task.isCancelled else { return }
+            self.widgetSnapshotTask = nil
+            self.publishWidgetSnapshotNow()
+        }
+    }
+
+    /// socket or Relay session. System timeline expiry handles suspended apps.
+    private func publishWidgetSnapshotNow() {
         guard hasStarted else { return }
         let now = Date()
         let agents = pairedAndroidAgents.sorted { a, b in
@@ -7030,27 +7046,31 @@ extension AppModel {
         syncMobileDataControlCenterState()
         syncHotspotControlCenterState()
         guard stateChanged || now.timeIntervalSince(lastWidgetReloadAt) >= 60 else { return }
-        guard iTamasWidgetStore().save(snapshot) else { return }
-        Task {
-            await AgentVerboseTraceRecorder.shared.recordEvent(source: "APP", category: "widget", phase: "battery_snapshot",
-                title: "Small Component Power Snapshot", fields: [
-                    "devices": String(devices.count),
-                    "battery_count": String(devices.filter { $0.battery != nil }.count),
-                    "selected_percent": String(devices.first?.battery?.percent ?? -1)])
-        }
         lastWidgetSnapshot = snapshot
         lastWidgetReloadAt = now
-        WidgetCenter.shared.reloadTimelines(ofKind: iTamasWidgetSnapshot.kind)
+        let deviceCount = devices.count
+        let batteryCount = devices.filter { $0.battery != nil }.count
+        let selectedPercent = devices.first?.battery?.percent ?? -1
+        Task.detached(priority: .utility) {
+            let saved = iTamasWidgetStore().save(snapshot)
+            guard saved else { return }
+            await AgentVerboseTraceRecorder.shared.recordEvent(source: "APP", category: "widget", phase: "battery_snapshot",
+                title: "Small Component Power Snapshot", fields: [
+                    "devices": String(deviceCount),
+                    "battery_count": String(batteryCount),
+                    "selected_percent": String(selectedPercent)])
+            WidgetCenter.shared.reloadTimelines(ofKind: iTamasWidgetSnapshot.kind)
+        }
     }
 
     private func syncHotspotControlCenterState(explicit: Bool? = nil) {
         let agentID = currentAndroidAgent?.id ?? boundAgentID ?? pairedAndroidAgents.first?.id
         guard let current = explicit ?? agentID.flatMap({ androidHotspotEnabled(for: $0) }) else { return }
-        let store = iTamasHotspotControlStore()
-        let prev = store.load()
-        let prevDarwin = iTamasDarwinStateBridge.read()
-        if prev.enabled != current || prev.updatedAt == .distantPast || !prevDarwin.valid || prevDarwin.hotspot != current {
-            store.save(iTamasHotspotControlState(enabled: current, updatedAt: Date()))
+        guard explicit != nil || lastSyncedHotspotCC != current else { return }
+        lastSyncedHotspotCC = current
+        let nextState = iTamasHotspotControlState(enabled: current, updatedAt: Date())
+        Task.detached(priority: .utility) {
+            iTamasHotspotControlStore().save(nextState)
             iTamasDarwinStateBridge.update { $0.hotspot = current }
             if #available(iOS 18.0, *) {
                 ControlCenter.shared.reloadControls(ofKind: iTamasHotspotControlState.kind)
@@ -7064,9 +7084,7 @@ extension AppModel {
         let slots = radioSlots(for: agentID).sorted { ($0.slotIndex ?? 99) < ($1.slotIndex ?? 99) }
         let enabled = explicitEnabled ?? androidMobileDataEnabled(for: agentID)
         guard enabled != nil || !slots.isEmpty else { return }
-        let store = iTamasMobileDataControlStore()
-        let prev = store.load()
-        let resolvedEnabled = enabled ?? prev.enabled
+        let resolvedEnabled = enabled ?? false
         let options: [iTamasMobileDataControlState.SIMOption] = slots.compactMap { slot in
             guard let sub = slot.subID, sub >= 0 else { return nil }
             let idx = slot.slotIndex ?? 0
@@ -7085,19 +7103,19 @@ extension AppModel {
         let activeSIM = options.first(where: \.isDefaultData) ?? options.first
         let next = iTamasMobileDataControlState(
             enabled: resolvedEnabled,
-            activeSubID: explicitSubID ?? activeSIM?.subID ?? prev.activeSubID,
-            activeSIMLabel: activeSIM?.label ?? prev.activeSIMLabel,
-            activeNetworkMode: activeSIM?.networkMode ?? prev.activeNetworkMode,
-            sims: options.isEmpty ? prev.sims : options,
+            activeSubID: explicitSubID ?? activeSIM?.subID,
+            activeSIMLabel: activeSIM?.label ?? "",
+            activeNetworkMode: activeSIM?.networkMode ?? "",
+            sims: options,
             updatedAt: Date()
         )
+        let signature = next.visualSignature
+        guard explicitEnabled != nil || explicitSubID != nil || lastSyncedMobileDataSignature != signature else { return }
+        lastSyncedMobileDataSignature = signature
         let simSlotNum = (activeSIM?.slotIndex ?? -1) + 1
         let netCode = iTamasDarwinStateBridge.Snapshot.encodeNetworkMode(next.activeNetworkMode)
-        let prevDarwin = iTamasDarwinStateBridge.read()
-        let darwinChanged = !prevDarwin.valid || prevDarwin.mobileData != next.enabled
-            || prevDarwin.dataSimSlot != max(0, simSlotNum) || prevDarwin.networkCode != netCode
-        if prev.visualSignature != next.visualSignature || prev.updatedAt == .distantPast || darwinChanged {
-            store.save(next)
+        Task.detached(priority: .utility) {
+            iTamasMobileDataControlStore().save(next)
             iTamasDarwinStateBridge.update { snap in
                 snap.mobileData = next.enabled
                 if simSlotNum > 0 { snap.dataSimSlot = simSlotNum }
@@ -7112,11 +7130,11 @@ extension AppModel {
 
     private func syncAirplaneControlCenterState(explicit: Bool? = nil) {
         guard let current = explicit ?? androidAirplaneMode else { return }
-        let store = iTamasAirplaneControlStore()
-        let prev = store.load()
-        let prevDarwin = iTamasDarwinStateBridge.read()
-        if prev.enabled != current || prev.updatedAt == .distantPast || !prevDarwin.valid || prevDarwin.airplane != current {
-            store.save(iTamasAirplaneControlState(enabled: current, updatedAt: Date()))
+        guard explicit != nil || lastSyncedAirplaneCC != current else { return }
+        lastSyncedAirplaneCC = current
+        let nextState = iTamasAirplaneControlState(enabled: current, updatedAt: Date())
+        Task.detached(priority: .utility) {
+            iTamasAirplaneControlStore().save(nextState)
             iTamasDarwinStateBridge.update { $0.airplane = current }
             if #available(iOS 18.0, *) {
                 ControlCenter.shared.reloadControls(ofKind: iTamasAirplaneControlState.kind)

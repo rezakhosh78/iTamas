@@ -116,7 +116,11 @@ public final class iTamasInCallService extends InCallService {
         if (instance != this || localAudio == null) return;
         boolean micUnexpectedlyUnmuted = remoteMicMutedByService && state != null && !state.isMuted();
         boolean speakerActive = state != null && state.getRoute() == android.telecom.CallAudioState.ROUTE_SPEAKER;
-        if (state != null && state.getRoute() == lastAudioRoute && !micUnexpectedlyUnmuted && !speakerActive) return;
+        boolean virtualHeadsetReady = state != null
+                && (state.getSupportedRouteMask() & android.telecom.CallAudioState.ROUTE_WIRED_HEADSET) != 0
+                && state.getRoute() != android.telecom.CallAudioState.ROUTE_WIRED_HEADSET;
+        if (state != null && state.getRoute() == lastAudioRoute && !micUnexpectedlyUnmuted
+                && !speakerActive && !virtualHeadsetReady) return;
         if (state != null) lastAudioRoute = state.getRoute();
         if (micUnexpectedlyUnmuted) {
             try { setMuted(true); } catch (RuntimeException ignored) { }
@@ -498,21 +502,9 @@ public final class iTamasInCallService extends InCallService {
         try {
             android.media.AudioManager am = getSystemService(android.media.AudioManager.class);
             if (am == null) return;
+            // Force built-in speakerphone OFF immediately without muting global STREAM_VOICE_CALL
+            // (muting global STREAM_VOICE_CALL zeroes MediaTek VOICE_DOWNLINK capture!).
             if (am.isSpeakerphoneOn()) am.setSpeakerphoneOn(false);
-            if (android.os.Build.VERSION.SDK_INT >= 33) {
-                try {
-                    am.setStreamVolume(android.media.AudioManager.STREAM_VOICE_CALL, 0, 0);
-                } catch (RuntimeException clamped) {
-                    try {
-                        int minV = am.getStreamMinVolume(android.media.AudioManager.STREAM_VOICE_CALL);
-                        am.setStreamVolume(android.media.AudioManager.STREAM_VOICE_CALL, Math.max(0, minV), 0);
-                    } catch (RuntimeException ignored) { }
-                }
-                try {
-                    am.adjustStreamVolume(android.media.AudioManager.STREAM_VOICE_CALL,
-                            android.media.AudioManager.ADJUST_MUTE, 0);
-                } catch (RuntimeException ignored) { }
-            }
         } catch (Throwable ignored) { }
     }
 
