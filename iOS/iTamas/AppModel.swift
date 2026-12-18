@@ -3372,6 +3372,125 @@ final class AppModel: ObservableObject {
         )
     }
 
+    private var liveActivityTransport: iTamasCallActivityAttributes.ContentState.Transport? {
+        switch currentCallTransport {
+        case .vowlan: return .vowlan
+        case .bluetooth: return .bluetooth
+        case .cloud: return .cloud
+        case nil: break
+        }
+        switch DialRouteSelector.preferred(
+            mode: ConnectionModePreference.selected(),
+            vowlanReady: verifiedVoWLANAPI() != nil,
+            bluetoothReady: boundBluetoothReady,
+            cloudReady: boundCloudReady || remoteRelay.isReadyForCommands
+        ) {
+        case .vowlan: return .vowlan
+        case .bluetooth: return .bluetooth
+        case .cloud: return .cloud
+        case nil: return remoteRelay.isReadyForCommands ? .cloud : nil
+        }
+    }
+
+    private var liveActivityAgentSnapshot: LiveActivityAgentSnapshot? {
+        let agents = LiveActivityAgentOrder.ordered(pairedAndroidAgents)
+        guard !agents.isEmpty else { return nil }
+        let current = deviceCalls.active.flatMap { owner in
+            agents.first { $0.id == owner.agentID }
+        } ?? agents.first(where: \.isCurrent)
+        let lastEvent: iTamasCallActivityAttributes.ContentState.BridgeEvent?
+        switch (latestUnreadIslandSMS?.timestamp, unseenMissedCallIDs.isEmpty ? nil : latestBridgeMissed) {
+        case let (sms?, missed?): lastEvent = sms >= missed ? .sms : .missedCall
+        case (_?, nil): lastEvent = .sms
+        case (nil, _?): lastEvent = .missedCall
+        case (nil, nil): lastEvent = nil
+        }
+        let latestUnreadSMS = latestUnreadIslandSMS
+        let latestSMSName = latestUnreadSMS.map { contacts.displayName(for: $0.sender) }
+        let latestSMSSnippet: String? = nil
+        let missedNames = callHistory
+            .filter { $0.missed && unseenMissedCallIDs.contains($0.id) }
+            .sorted { $0.startedAt > $1.startedAt }
+            .prefix(3)
+            .map { contacts.displayName(for: $0.number) }
+        let bluetoothSignalAgentID = current?.id ?? agents.first?.id
+        let bluetoothSession = bluetoothSignalAgentID.flatMap { agentID in
+            vobleHub.sessions.values.first {
+                $0.central.authenticatedIdentity == agentID
+            }?.central
+        }
+        let bluetoothSignalLevel = bluetoothSession?.bluetoothSignalLevel
+        let bluetoothRSSI = bluetoothSession?.bluetoothRSSI
+        return LiveActivityAgentSnapshot(
+            agent: current,
+            pairedAgentCount: agents.count,
+            agents: agents,
+            currentID: current?.id,
+            bluetoothSignalLevel: bluetoothSignalLevel,
+            bluetoothRSSI: bluetoothRSSI,
+            cellLevels: (current ?? agents.first).map { radioSlots(for: $0.id).sorted { ($0.slotIndex ?? 99) < ($1.slotIndex ?? 99) }.prefix(2).map { $0.signalLevel ?? -1 } } ?? [],
+            cellularSIMs: (current ?? agents.first).map { agent in
+                radioSlots(for: agent.id).sorted { ($0.slotIndex ?? 99) < ($1.slotIndex ?? 99) }
+                    .prefix(2).map { slot in
+                        let custom = SIMCustomNameStore.customName(for: slot)
+                        let shownName = !custom.isEmpty ? custom : (slot.carrierName?.isEmpty == false ? slot.carrierName! : slot.label)
+                        return .init(name: shownName,
+                                     mode: SIMPreferredNetworkStore.resolvedNetworkMode(for: slot),
+                                     dbm: slot.signalDBM, level: slot.signalLevel)
+                    }
+            } ?? [],
+            batteryPercentByAgentID: agents.reduce(into: [String: Int]()) { result, value in
+                if let reading = androidBattery(for: value.id) { result[value.id] = reading.percent }
+            },
+            batteryChargingByAgentID: agents.reduce(into: [String: Bool]()) { result, value in
+                if let reading = androidBattery(for: value.id) { result[value.id] = reading.charging }
+            },
+            page: liveActivityAgentPage,
+            missedCallCount: unseenMissedCallIDs.count,
+            latestSMSName: latestSMSName,
+            latestSMSSnippet: latestSMSSnippet,
+            missedCallNames: missedNames,
+            lastEvent: lastEvent
+        )
+    }
+
+    var liveActivityOrderedAgents: [AndroidAgentPresentation] {
+        LiveActivityAgentOrder.ordered(pairedAndroidAgents)
+    }
+
+    func toggleLiveActivityAgentPin(_ agentID: String) {
+        LiveActivityAgentOrder.togglePin(agentID)
+        liveActivityAgentPage = 0
+        objectWillChange.send()
+        Task { await refreshLiveActivityIdle() }
+    }
+
+    func moveLiveActivityAgent(_ agentID: String, by delta: Int) {
+        LiveActivityAgentOrder.move(agentID, by: delta,
+            agents: pairedAndroidAgents)
+        liveActivityAgentPage = 0
+        objectWillChange.send()
+        Task { await refreshLiveActivityIdle() }
+    }
+
+    func refreshAfterPreferredNetworkChange() {
+        lastSyncedMobileDataSignature = nil
+        objectWillChange.send()
+        publishWidgetSnapshot()
+        Task { @MainActor [weak self] in
+            await self?.refreshLiveActivityIdle(force: true)
+        }
+    }
+
+    private var liveActivityPageCount: Int {
+        LiveActivityAgentPaging.pageCount(for: liveActivityOrderedAgents.count)
+    }
+
+    private func advanceLiveActivityAgentPage() {
+        liveActivityAgentPage = (LiveActivityAgentPaging.pageIndex(
+            liveActivityAgentPage, for: liveActivityOrderedAgents.count) + 1) % liveActivityPageCount
+    }
+
     private static func pcmRoute(for route: LocalAgentRoute) -> PCMRoute {
         switch route {
         case let .vowlan(endpoint, credential):
@@ -3818,27 +3937,14 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private func confirmRemoteEnd(_ command: String, id: String) async throws -> Bool {
-        do {
-            try await remoteRelay.requestTermination(command, id: id)
-            // Terminal events can precede the reply. A newer call owns its own UI.
-            return remoteRelay.activeCallID == id
-        } catch {
-            guard remoteRelay.activeCallID == id else { return false }
-            errorMessage = error.localizedDescription
-            await remoteRelay.reconcileCall()
-            if remoteRelay.activeCallID != id { return false }
-            throw error
-        }
-    }
-
     private func rejectUsingAvailableTransport() async throws {
         if remoteRelay.hasActiveCall {
             let callID = remoteRelay.activeCallID ?? ""
-            guard try await confirmRemoteEnd("reject", id: callID) else { return }
             remoteRelay.clearActiveCall()
             remoteCall = nil
             pendingOutgoingCall = nil
+            _ = try? await remoteRelay.sendCommand("reject", callID: callID, timeout: 8)
+            _ = try? await remoteRelay.sendCommand("stop_media", callID: callID, timeout: 6)
             backgroundStandby.resumeAfterCall()
             return
         }
@@ -3868,10 +3974,11 @@ final class AppModel: ObservableObject {
     private func hangupUsingAvailableTransport() async throws {
         if remoteRelay.hasActiveCall {
             let callID = remoteRelay.activeCallID ?? ""
-            guard try await confirmRemoteEnd("end", id: callID) else { return }
             remoteRelay.clearActiveCall()
             remoteCall = nil
             pendingOutgoingCall = nil
+            _ = try? await remoteRelay.sendCommand("end", callID: callID, timeout: 8)
+            _ = try? await remoteRelay.sendCommand("stop_media", callID: callID, timeout: 6)
             backgroundStandby.resumeAfterCall()
             return
         }
@@ -3989,6 +4096,260 @@ final class AppModel: ObservableObject {
 #if DEBUG
         print(String(describing: "[iTamas Dial] \(message)").replacingOccurrences(of: "[\\x{2E80}-\\x{9FFF}\\x{F900}-\\x{FAFF}\\x{20000}-\\x{323AF}]+", with: "[external text]", options: .regularExpression))
 #endif
+    }
+
+    func sendSMS(to phone: String, content: String) async -> Bool {
+        let boundAtStart = boundAgentID
+        let target = Self.validatedNumber(phone)
+        let body = content.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !target.isEmpty, !body.isEmpty, body.count <= 2_000 else { return false }
+        var smsRoute = "none"
+        var smsSlotLabel = "-"
+        do {
+            // The outgoing SMS selection is independent of the current call's
+            // immutable PCM route and of the legacy default browser's status.
+            let localAPI: iTamasAPI?
+            if let boundAtStart {
+                localAPI = localDevices.api(for: boundAtStart) ?? verifiedVoWLANAPI()
+            } else {
+                localAPI = verifiedVoWLANAPI()
+            }
+            // A signed VoWLAN health check is the reachability authority. The global
+            // polling flags can briefly lag during route switches and must not disable SMS.
+            let localReachable = localAPI != nil
+            let smsAgentID = boundAtStart ?? currentAndroidAgent?.id
+            let smsSlot = smsAgentID.flatMap { selectedSMSSlotID(for: $0, recipient: target) }
+            let voBLEReady = voble.state == .ready
+                && (boundAtStart == nil || voble.authenticatedIdentity == boundAtStart)
+            if localReachable {
+                smsRoute = "vowlan"
+            } else if voBLEReady {
+                smsRoute = "voble"
+            } else if remoteRelay.isReadyForCommands {
+                smsRoute = "remote_relay"
+            } else {
+                smsRoute = CloudModePreference.isEnabled() ? "cloud" : "none"
+            }
+            smsSlotLabel = smsSlot ?? "-"
+            let startRoute = smsRoute
+            let startSlot = smsSlotLabel
+            let startChars = body.count
+            let startBound = boundAtStart != nil
+            let slotLabel: String? = smsAgentID.flatMap { id in
+                let slots = smsSIMSlots(for: id)
+                let chosen = slots.first { $0.id == smsSlot }
+                    ?? slots.first(where: { $0.isDefaultSMS == true || $0.isDefault == true })
+                    ?? slots.first
+                    ?? radioSlots(for: id).first
+                return chosen.map { slot in
+                    if let idx = slot.slotIndex, idx >= 0 { return "SIM \(idx + 1)" }
+                    return slot.label
+                }
+            }
+            // Show outgoing bubble IMMEDIATELY (optimistic UI) instead of waiting 3-10s for carrier/remote round-trip.
+            let optimisticDeliveryID = "out-\(UUID().uuidString.lowercased())"
+            let optimisticMessage = SMSMessage(
+                sender: target,
+                content: body,
+                code: nil,
+                timestamp: Date(),
+                deliveryID: optimisticDeliveryID,
+                direction: .outgoing,
+                sourceAgentID: smsAgentID,
+                simSlot: slotLabel
+            )
+            let canSendAnyRoute = localReachable || voBLEReady || remoteRelay.isReadyForCommands || CloudModePreference.isEnabled()
+            if canSendAnyRoute {
+                messages = normalizedMessages(messages + [optimisticMessage])
+            }
+            Task {
+                await AgentVerboseTraceRecorder.shared.recordEvent(
+                    source: "ios", category: "sms", phase: "send_start",
+                    title: "Send a text",
+                    fields: ["route": startRoute, "slot": startSlot,
+                             "chars": String(startChars),
+                             "bound": String(startBound)]
+                )
+            }
+            let result: SMSSendResult
+            if localReachable {
+                result = try await localAPI!.sendSMS(to: target, message: body, simAccount: smsSlot)
+            } else if voBLEReady {
+                do {
+                    let response = try await voble.sendSMS(
+                        to: target, message: body, simAccount: smsSlot)
+                    guard response.success else {
+                        throw VoBLECentralError.bluetooth(
+                            response.detail.isEmpty ? response.code : response.detail)
+                    }
+                    result = SMSSendResult(sent: true, segments: Int(response.detail) ?? 1)
+                } catch {
+                    // Seamless failover to Remote Server if Bluetooth just dropped out of range
+                    if remoteRelay.isReadyForCommands {
+                        smsRoute = "remote_relay_failover"
+                        var fields: [String: Any] = ["number": target, "message": body]
+                        if let smsSlot { fields["sim_account"] = smsSlot }
+                        let response = try await remoteRelay.sendCommand("sms_send", body: fields, timeout: 25)
+                        guard response.ok else {
+                            throw RemoteRelayError.serverError(response.detail.isEmpty ? response.code : response.detail)
+                        }
+                        result = SMSSendResult(sent: true, segments: Int(response.detail) ?? 1)
+                    } else {
+                        throw error
+                    }
+                }
+            } else if remoteRelay.isReadyForCommands {
+                var fields: [String: Any] = ["number": target, "message": body]
+                if let smsSlot { fields["sim_account"] = smsSlot }
+                let response = try await remoteRelay.sendCommand("sms_send", body: fields, timeout: 25)
+                guard response.ok else {
+                    throw RemoteRelayError.serverError(response.detail.isEmpty ? response.code : response.detail)
+                }
+                result = SMSSendResult(sent: true, segments: Int(response.detail) ?? 1)
+            } else if CloudModePreference.isEnabled() {
+                let route: CloudCommandTarget
+                if let cached = cloudDialTarget(bound: boundAtStart) {
+                    route = cached
+                    CloudAgentTargetStore.remember(route.agentID)
+                } else {
+                    let status = try await VoIPPushController.shared.fetchCloudAgentStatus()
+                    route = try cloudTarget(status: status, bound: boundAtStart,
+                                            requireOnline: false)
+                    CloudAgentTargetStore.remember(route.agentID)
+                }
+                if smsSlot != nil, route.agentID != smsAgentID {
+                    throw CloudCommandError.failed("SMS sending device has changed, please re-select card")
+                }
+                result = try await VoIPPushController.shared.sendCloudSMS(to: target, message: body, target: route, simAccount: smsSlot)
+            } else {
+                throw CloudCommandError.cloudModeDisabled
+            }
+            let sentPhase = result.sent ? "sent" : "not_sent"
+            let sentTitle = result.sent ? "Text message has been sent" : "Text message not sent"
+            let sentSegments = result.segments ?? 0
+            let sentRoute = smsRoute
+            let sentSlot = smsSlotLabel
+            let sent = result.sent
+            Task {
+                await AgentVerboseTraceRecorder.shared.recordEvent(
+                    source: "ios", category: "sms",
+                    phase: sentPhase, title: sentTitle,
+                    fields: ["route": sentRoute, "slot": sentSlot,
+                             "segments": String(sentSegments)],
+                    isFailure: !sent
+                )
+            }
+            if result.sent {
+                if let smsAgentID, let smsSlot {
+                    SMSSIMPreference.select(smsSlot, agentID: smsAgentID, recipient: target)
+                }
+                if !historyStore.saveMessages([optimisticMessage]) {
+                    errorMessage = "SMS sent but saved to this machine failed, please refresh confirmation later"
+                } else if let latest = historyStore.messageSnapshot() {
+                    messages = normalizedMessages(latest)
+                }
+            } else {
+                messages.removeAll { $0.deliveryID == optimisticDeliveryID }
+            }
+            if localReachable { await refreshMessages(silently: true) }
+            return result.sent
+        } catch {
+            messages.removeAll { $0.deliveryID?.hasPrefix("out-") == true && $0.sender == target && $0.content == body && Date().timeIntervalSince($0.timestamp) < 60 }
+            let failureDetail = error.localizedDescription
+            let failureType = String(describing: type(of: error))
+            let failureRoute = smsRoute
+            let failureSlot = smsSlotLabel
+            Task {
+                await AgentVerboseTraceRecorder.shared.recordEvent(
+                    source: "ios", category: "sms", phase: "send_failed",
+                    title: "SMS sending failed",
+                    detail: failureDetail,
+                    fields: ["route": failureRoute, "slot": failureSlot,
+                             "error_type": failureType],
+                    isFailure: true
+                )
+            }
+            errorMessage = error.localizedDescription
+            return false
+        }
+    }
+
+    func sendWatchSMSReply(recipient: String, body: String, agentID: String, slotID: String) async -> WatchSMSReplyOutcome {
+        guard !callLifecycleSnapshot.state.representsCall else { return .failed("Send text after the call") }
+        guard PairedAndroidDeviceStore.records().contains(where: { $0.id == agentID }),
+              let api = localDevices.api(for: agentID) else { return .failed("Android device is not VoWLAN Connect") }
+        guard let slot = localDevices.metadata(for: agentID)?.simSlots?.first(where: { $0.id == slotID }) else {
+            return .failed("Send card has changed, please re-select")
+        }
+        do {
+            let result = try await api.sendSMS(to: recipient, message: body, simAccount: slot.id)
+            guard result.sent else { return .failed("Android Report Text Message Not Sent") }
+            let label = slot.slotIndex.map { "SIM \($0 + 1)" } ?? slot.label
+            saveSentMessage(recipient: recipient, content: body, agentID: agentID, simSlot: label)
+            return .sent
+        } catch {
+            // The write may have reached Android before transport failed.
+            return .uncertain
+        }
+    }
+
+    private func receiveVoBLESMS(_ sms: VoBLEAndroidSMS, agentID: String?) {
+        guard !sms.content.isEmpty else { return }
+        let dedupKey = sms.deliveryID.isEmpty
+            ? "\(sms.sender)|\(sms.content)|\(sms.timestamp)"
+            : "id:\(sms.deliveryID)"
+        if recentIncomingSMSKeys.contains(dedupKey) { return }
+        recentIncomingSMSKeys.append(dedupKey)
+        if recentIncomingSMSKeys.count > 64 { recentIncomingSMSKeys.removeFirst(16) }
+        let started = ProcessInfo.processInfo.systemUptime
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let timestamp = formatter.date(from: sms.timestamp)
+            ?? ISO8601DateFormatter().date(from: sms.timestamp)
+            ?? Date()
+        var message = SMSMessage(
+            sender: sms.sender.isEmpty ? "Unknown number" : sms.sender,
+            content: sms.content,
+            code: nil,
+            timestamp: timestamp,
+            deliveryID: sms.deliveryID.isEmpty ? nil : sms.deliveryID,
+            direction: .incoming,
+            sourceAgentID: agentID,
+            simSlot: sms.simSlot.isEmpty ? nil : sms.simSlot
+        )
+        if let agentID, !agentID.isEmpty { message.sourceAgentID = agentID }
+        let hasVerificationCode = SMSVerificationCodeExtractor.extract(from: message.content) != nil
+        let silenceUnknown = !hasVerificationCode
+            && UnknownSendersPreference.isFilterEnabled()
+            && UnknownSendersPreference.isSilenceNotificationsEnabled()
+            && contacts.contact(for: message.sender) == nil
+        if !silenceUnknown && historyStore.canNotifyBeforeIngestion(message) {
+            incomingSMSNotifier.notify(message: message, displayName: contacts.displayName(for: message.sender))
+        }
+        let saved = PairedAndroidDeviceStore.withSMSIdentitySnapshot(
+            localAgentIDs: localDevices.agentIDs, defaults: pairedDeviceDefaults
+        ) { current in historyStore.ingestMessages([message], legacySourceAgentID: current.uniqueAgentID) }
+        let storageMS = Int((ProcessInfo.processInfo.systemUptime - started) * 1_000)
+        guard let saved else { return }
+        if let incoming = saved.newMessages.first {
+            if !silenceUnknown {
+                incomingSMSNotifier.notify(
+                    message: incoming,
+                    displayName: contacts.displayName(for: incoming.sender)
+                )
+            }
+            let elapsedMS = Int((ProcessInfo.processInfo.systemUptime - started) * 1_000)
+            Task {
+                await AgentVerboseTraceRecorder.shared.recordEvent(
+                    source: "ios", category: "sms", phase: "received_voble",
+                    title: "VoBLE SMS saved and passed to notifier",
+                    fields: ["slot": incoming.simSlot ?? "-", "processing_ms": String(elapsedMS),
+                             "storage_ms": String(storageMS)]
+                )
+            }
+            SMSVerificationCodeClipboard.handle([incoming])
+        }
+        messages = normalizedMessages(saved.messages)
     }
 
     func refreshMessages(silently: Bool = false) async {
@@ -5613,7 +5974,6 @@ extension AppModel: CallKitActionHandling {
             let callID = remoteRelay.activeCallID ?? ""
             let callUUID = remoteRelayCallUUID ?? callKit.currentSystemCallUUID ?? UUID()
             let cmd = (remoteRelay.activeCallState == "incoming" || wasRinging) ? "reject" : "end"
-            guard try await confirmRemoteEnd(cmd, id: callID) else { return }
             remoteRelay.clearActiveCall()
             remoteRelayCallUUID = nil
             _ = applyCallLifecycle(CallLifecycleEvent(
@@ -5625,6 +5985,8 @@ extension AppModel: CallKitActionHandling {
             remoteCall = nil
             pendingOutgoingCall = nil
             callPresentationSurface = nil
+            _ = try? await remoteRelay.sendCommand(cmd, callID: callID, timeout: 8)
+            _ = try? await remoteRelay.sendCommand("stop_media", callID: callID, timeout: 6)
             backgroundStandby.resumeAfterCall()
             Task { @MainActor [weak self] in
                 try? await Task.sleep(for: .milliseconds(400))
@@ -5955,6 +6317,212 @@ extension AppModel {
     func refreshLiveActivityForSIMLabelChange() async {
         publishWidgetSnapshot()
         await refreshLiveActivityIdle(force: true)
+    }
+
+    private func handleRemoteRelayCallState(_ event: RemoteRelayCallEvent) {
+        // Dual VoBLE + Remote priority: ONLY skip Remote call events when Bluetooth is ALREADY
+        // authenticated & ready (.ready) right now. During a cold launch (e.g. tapping a Bark wake
+        // notification), BLE takes several seconds to reconnect so Remote MUST handle the ringing call immediately!
+        let bleActuallyReadyNow = voble.state == .ready && !BridgeUserConnection.paused
+        if bleActuallyReadyNow && !remoteRelay.hasActiveCall {
+            return
+        }
+        if boundBluetoothReady && (currentCallTransport == .bluetooth || deviceCalls.active != nil) {
+            return
+        }
+        let now = Date()
+        let normalizedState = event.state.lowercased()
+        let displayNum = event.number.isEmpty ? (remoteRelay.activeCallNumber ?? "") : event.number
+        let slotIdx: Int? = event.slotIndex >= 0 ? event.slotIndex : nil
+        let agentID = remoteRelay.deviceInformation?.agentID
+
+        let gen = max(1, max(event.generation, callLifecycleSnapshot.generation))
+
+        if normalizedState == "ended" || normalizedState == "failed" {
+            let isTrackedRemoteCall = remoteRelay.hasActiveCall || remoteCall?.id == event.callID
+            let endedNum = displayNum.isEmpty ? remoteCall?.number : displayNum
+            let wasRinging = remoteRelay.activeCallState == "incoming"
+                || remoteCall?.state == "incoming"
+                || (!isTrackedRemoteCall && event.direction == "incoming")
+            let dir = remoteRelay.activeCallDirection ?? event.direction
+            let endedCallID = event.callID.isEmpty ? (remoteRelay.activeCallID ?? UUID().uuidString) : event.callID
+            let endedRecord = CallRecord(
+                id: endedCallID,
+                index: 0,
+                direction: dir,
+                state: "ended",
+                number: endedNum,
+                startedAt: remoteCall?.startedAt ?? now,
+                updatedAt: now,
+                endedAt: now,
+                missed: wasRinging && dir == "incoming" && remoteCall?.connectedAt == nil
+                && !wasCallLocallyEnded(key: nil, callID: endedCallID, backendID: remoteCall?.androidID),
+                connectedAt: remoteCall?.connectedAt,
+                androidID: endedCallID,
+                sourceAgentID: agentID,
+                slotIndex: slotIdx
+            )
+            _ = persistDeviceHistory([endedRecord], agentID: agentID ?? "remote-agent")
+            guard isTrackedRemoteCall else { return }
+            let callUUID = remoteRelayCallUUID ?? callKit.currentSystemCallUUID ?? UUID()
+            remoteRelay.clearActiveCall()
+            remoteRelayCallUUID = nil
+            _ = applyCallLifecycle(CallLifecycleEvent(
+                callID: endedCallID, callUUID: callUUID, generation: gen,
+                state: .ended, source: .relay, timestamp: now,
+                traceID: "remote-ended", failure: nil
+            ))
+            audio.stopCallTone()
+            callKit.reportCurrentCallEnded(reason: wasRinging && dir == "incoming" ? .unanswered : .remoteEnded)
+            remoteCall = nil
+            pendingOutgoingCall = nil
+            callPresentationSurface = nil
+            backgroundStandby.resumeAfterCall()
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(400))
+                self?.backgroundStandby.resumeAfterCall()
+                await self?.refreshLiveActivityIdle(force: true)
+            }
+            return
+        }
+
+        if normalizedState == "incoming" || normalizedState == "waiting" {
+            retireStaleRemoteLifecycleIfNeeded(beforeNewCallID: event.callID, at: now)
+            let callUUID = (remoteRelay.activeCallID == event.callID ? remoteRelayCallUUID : nil) ?? UUID()
+            remoteRelayCallUUID = callUUID
+            let record = CallRecord(
+                id: event.callID,
+                index: 0,
+                direction: "incoming",
+                state: "incoming",
+                number: displayNum.isEmpty ? nil : displayNum,
+                startedAt: now,
+                updatedAt: now,
+                endedAt: nil,
+                missed: false,
+                sourceAgentID: agentID,
+                slotIndex: slotIdx
+            )
+            remoteRelay.beginCall(callID: event.callID, direction: "incoming", number: displayNum, state: "incoming")
+            let incomingGen = callLifecycleSnapshot.callID == event.callID ? gen : max(gen, callLifecycleSnapshot.generation + 1)
+            _ = applyCallLifecycle(CallLifecycleEvent(
+                callID: event.callID, callUUID: callUUID, generation: incomingGen,
+                state: .ringing, source: .relay, timestamp: now,
+                traceID: "remote-incoming", failure: nil
+            ))
+            remoteCall = record
+            callPresentationSurface = .app
+            IncomingCallPresentationRequest.markPending()
+            let callerName = contacts.displayName(for: record.number)
+            callKit.synchronize(call: record, previous: nil, callerName: callerName)
+            presentManagedCallAfterForegroundTransition()
+            notifyObjectWillChangeOnMain()
+            return
+        }
+
+        if normalizedState == "dialing" || normalizedState == "connecting" {
+            let dir = remoteRelay.activeCallDirection ?? event.direction
+            let provisionalID = (callLifecycleSnapshot.callID?.hasPrefix("pending-remote") == true)
+                ? callLifecycleSnapshot.callID : nil
+            if provisionalID == nil {
+                retireStaleRemoteLifecycleIfNeeded(beforeNewCallID: event.callID, at: now)
+            }
+            let callUUID = (provisionalID != nil ? callLifecycleSnapshot.callUUID : nil)
+                ?? remoteRelayCallUUID ?? callKit.currentSystemCallUUID ?? UUID()
+            remoteRelayCallUUID = callUUID
+            let record = CallRecord(
+                id: event.callID,
+                index: 0,
+                direction: dir,
+                state: "dialing",
+                number: displayNum.isEmpty ? nil : displayNum,
+                startedAt: remoteCall?.startedAt ?? now,
+                updatedAt: now,
+                endedAt: nil,
+                missed: false,
+                sourceAgentID: agentID,
+                slotIndex: slotIdx
+            )
+            remoteRelay.beginCall(callID: event.callID, direction: dir, number: displayNum, state: "dialing")
+            let dialGen = provisionalID != nil ? callLifecycleSnapshot.generation : max(gen, callLifecycleSnapshot.generation + 1)
+            _ = applyCallLifecycle(CallLifecycleEvent(
+                callID: event.callID, callUUID: callUUID, generation: dialGen,
+                state: .connecting, source: .relay, timestamp: now,
+                traceID: "remote-dialing", failure: nil
+            ), replacingProvisionalCallID: provisionalID)
+            pendingOutgoingCall = record
+            remoteCall = record
+            callPresentationSurface = .app
+            callKit.synchronize(call: record, previous: nil, callerName: contacts.displayName(for: record.number))
+            notifyObjectWillChangeOnMain()
+            if dir == "outgoing" {
+                Task {
+                    await remoteRelay.ensureRemoteAudioStarted(
+                        managedByCallKit: callKit.managesCurrentCall,
+                        callKitAudioActive: callKit.audioSessionIsActive
+                    )
+                }
+            }
+            return
+        }
+
+        if normalizedState == "active" {
+            let dir = remoteRelay.activeCallDirection ?? event.direction
+            let provisionalID = (callLifecycleSnapshot.callID?.hasPrefix("pending-remote") == true)
+                ? callLifecycleSnapshot.callID : nil
+            let callUUID = (provisionalID != nil ? callLifecycleSnapshot.callUUID : nil)
+                ?? remoteRelayCallUUID ?? callKit.currentSystemCallUUID ?? UUID()
+            remoteRelayCallUUID = callUUID
+            let record = CallRecord(
+                id: event.callID,
+                index: 0,
+                direction: dir,
+                state: "active",
+                number: displayNum.isEmpty ? nil : displayNum,
+                startedAt: remoteCall?.startedAt ?? now,
+                updatedAt: now,
+                endedAt: nil,
+                missed: false,
+                connectedAt: remoteCall?.connectedAt ?? now,
+                sourceAgentID: agentID,
+                slotIndex: slotIdx
+            )
+            remoteRelay.updateCallState(callID: event.callID, state: "active", number: displayNum)
+            let activeGen = (provisionalID != nil || callLifecycleSnapshot.callID == event.callID)
+                ? callLifecycleSnapshot.generation : max(gen, callLifecycleSnapshot.generation + 1)
+            _ = applyCallLifecycle(CallLifecycleEvent(
+                callID: event.callID, callUUID: callUUID, generation: activeGen,
+                state: .active, source: .relay, timestamp: now,
+                traceID: "remote-active", failure: nil
+            ), replacingProvisionalCallID: provisionalID)
+            pendingOutgoingCall = nil
+            remoteCall = record
+            callPresentationSurface = .app
+            audio.stopCallTone(deactivateSession: false)
+            if dir == "outgoing" {
+                callKit.reportCurrentOutgoingConnected()
+            }
+            notifyObjectWillChangeOnMain()
+            Task {
+                await remoteRelay.ensureRemoteAudioStarted(
+                    managedByCallKit: callKit.managesCurrentCall,
+                    callKitAudioActive: callKit.audioSessionIsActive
+                )
+            }
+        }
+    }
+
+    private func retireStaleRemoteLifecycleIfNeeded(beforeNewCallID newID: String, at now: Date) {
+        let snap = callLifecycleSnapshot
+        guard snap.source == .relay,
+              snap.state.representsCall,
+              let oldID = snap.callID, oldID != newID,
+              let oldUUID = snap.callUUID else { return }
+        _ = applyCallLifecycle(CallLifecycleEvent(
+            callID: oldID, callUUID: oldUUID, generation: max(1, snap.generation),
+            state: .ended, source: .relay, timestamp: now,
+            traceID: "remote-stale-cleanup", failure: nil
+        ))
     }
 
     private var flightModeCentral: VoBLECentralController? {
@@ -7049,602 +7617,5 @@ extension AppModel {
         let request = UNNotificationRequest(identifier: "itamas.alert.left_behind", content: content, trigger: trigger)
         center.removePendingNotificationRequests(withIdentifiers: ["itamas.alert.left_behind"])
         center.add(request)
-    }
-}
-
-// MARK: - SMS delivery and reception
-extension AppModel {
-    func sendSMS(to phone: String, content: String) async -> Bool {
-        let boundAtStart = boundAgentID
-        let target = Self.validatedNumber(phone)
-        let body = content.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !target.isEmpty, !body.isEmpty, body.count <= 2_000 else { return false }
-        var smsRoute = "none"
-        var smsSlotLabel = "-"
-        do {
-            // The outgoing SMS selection is independent of the current call's
-            // immutable PCM route and of the legacy default browser's status.
-            let localAPI: iTamasAPI?
-            if let boundAtStart {
-                localAPI = localDevices.api(for: boundAtStart) ?? verifiedVoWLANAPI()
-            } else {
-                localAPI = verifiedVoWLANAPI()
-            }
-            // A signed VoWLAN health check is the reachability authority. The global
-            // polling flags can briefly lag during route switches and must not disable SMS.
-            let localReachable = localAPI != nil
-            let smsAgentID = boundAtStart ?? currentAndroidAgent?.id
-            let smsSlot = smsAgentID.flatMap { selectedSMSSlotID(for: $0, recipient: target) }
-            let voBLEReady = voble.state == .ready
-                && (boundAtStart == nil || voble.authenticatedIdentity == boundAtStart)
-            if localReachable {
-                smsRoute = "vowlan"
-            } else if voBLEReady {
-                smsRoute = "voble"
-            } else if remoteRelay.isReadyForCommands {
-                smsRoute = "remote_relay"
-            } else {
-                smsRoute = CloudModePreference.isEnabled() ? "cloud" : "none"
-            }
-            smsSlotLabel = smsSlot ?? "-"
-            let startRoute = smsRoute
-            let startSlot = smsSlotLabel
-            let startChars = body.count
-            let startBound = boundAtStart != nil
-            let slotLabel: String? = smsAgentID.flatMap { id in
-                let slots = smsSIMSlots(for: id)
-                let chosen = slots.first { $0.id == smsSlot }
-                    ?? slots.first(where: { $0.isDefaultSMS == true || $0.isDefault == true })
-                    ?? slots.first
-                    ?? radioSlots(for: id).first
-                return chosen.map { slot in
-                    if let idx = slot.slotIndex, idx >= 0 { return "SIM \(idx + 1)" }
-                    return slot.label
-                }
-            }
-            // Show outgoing bubble IMMEDIATELY (optimistic UI) instead of waiting 3-10s for carrier/remote round-trip.
-            let optimisticDeliveryID = "out-\(UUID().uuidString.lowercased())"
-            let optimisticMessage = SMSMessage(
-                sender: target,
-                content: body,
-                code: nil,
-                timestamp: Date(),
-                deliveryID: optimisticDeliveryID,
-                direction: .outgoing,
-                sourceAgentID: smsAgentID,
-                simSlot: slotLabel
-            )
-            let canSendAnyRoute = localReachable || voBLEReady || remoteRelay.isReadyForCommands || CloudModePreference.isEnabled()
-            if canSendAnyRoute {
-                messages = normalizedMessages(messages + [optimisticMessage])
-            }
-            Task {
-                await AgentVerboseTraceRecorder.shared.recordEvent(
-                    source: "ios", category: "sms", phase: "send_start",
-                    title: "Send a text",
-                    fields: ["route": startRoute, "slot": startSlot,
-                             "chars": String(startChars),
-                             "bound": String(startBound)]
-                )
-            }
-            let result: SMSSendResult
-            if localReachable {
-                result = try await localAPI!.sendSMS(to: target, message: body, simAccount: smsSlot)
-            } else if voBLEReady {
-                do {
-                    let response = try await voble.sendSMS(
-                        to: target, message: body, simAccount: smsSlot)
-                    guard response.success else {
-                        throw VoBLECentralError.bluetooth(
-                            response.detail.isEmpty ? response.code : response.detail)
-                    }
-                    result = SMSSendResult(sent: true, segments: Int(response.detail) ?? 1)
-                } catch {
-                    // Seamless failover to Remote Server if Bluetooth just dropped out of range
-                    if remoteRelay.isReadyForCommands {
-                        smsRoute = "remote_relay_failover"
-                        var fields: [String: Any] = ["number": target, "message": body]
-                        if let smsSlot { fields["sim_account"] = smsSlot }
-                        let response = try await remoteRelay.sendCommand("sms_send", body: fields, timeout: 25)
-                        guard response.ok else {
-                            throw RemoteRelayError.serverError(response.detail.isEmpty ? response.code : response.detail)
-                        }
-                        result = SMSSendResult(sent: true, segments: Int(response.detail) ?? 1)
-                    } else {
-                        throw error
-                    }
-                }
-            } else if remoteRelay.isReadyForCommands {
-                var fields: [String: Any] = ["number": target, "message": body]
-                if let smsSlot { fields["sim_account"] = smsSlot }
-                let response = try await remoteRelay.sendCommand("sms_send", body: fields, timeout: 25)
-                guard response.ok else {
-                    throw RemoteRelayError.serverError(response.detail.isEmpty ? response.code : response.detail)
-                }
-                result = SMSSendResult(sent: true, segments: Int(response.detail) ?? 1)
-            } else if CloudModePreference.isEnabled() {
-                let route: CloudCommandTarget
-                if let cached = cloudDialTarget(bound: boundAtStart) {
-                    route = cached
-                    CloudAgentTargetStore.remember(route.agentID)
-                } else {
-                    let status = try await VoIPPushController.shared.fetchCloudAgentStatus()
-                    route = try cloudTarget(status: status, bound: boundAtStart,
-                                            requireOnline: false)
-                    CloudAgentTargetStore.remember(route.agentID)
-                }
-                if smsSlot != nil, route.agentID != smsAgentID {
-                    throw CloudCommandError.failed("SMS sending device has changed, please re-select card")
-                }
-                result = try await VoIPPushController.shared.sendCloudSMS(to: target, message: body, target: route, simAccount: smsSlot)
-            } else {
-                throw CloudCommandError.cloudModeDisabled
-            }
-            let sentPhase = result.sent ? "sent" : "not_sent"
-            let sentTitle = result.sent ? "Text message has been sent" : "Text message not sent"
-            let sentSegments = result.segments ?? 0
-            let sentRoute = smsRoute
-            let sentSlot = smsSlotLabel
-            let sent = result.sent
-            Task {
-                await AgentVerboseTraceRecorder.shared.recordEvent(
-                    source: "ios", category: "sms",
-                    phase: sentPhase, title: sentTitle,
-                    fields: ["route": sentRoute, "slot": sentSlot,
-                             "segments": String(sentSegments)],
-                    isFailure: !sent
-                )
-            }
-            if result.sent {
-                if let smsAgentID, let smsSlot {
-                    SMSSIMPreference.select(smsSlot, agentID: smsAgentID, recipient: target)
-                }
-                if !historyStore.saveMessages([optimisticMessage]) {
-                    errorMessage = "SMS sent but saved to this machine failed, please refresh confirmation later"
-                } else if let latest = historyStore.messageSnapshot() {
-                    messages = normalizedMessages(latest)
-                }
-            } else {
-                messages.removeAll { $0.deliveryID == optimisticDeliveryID }
-            }
-            if localReachable { await refreshMessages(silently: true) }
-            return result.sent
-        } catch {
-            messages.removeAll { $0.deliveryID?.hasPrefix("out-") == true && $0.sender == target && $0.content == body && Date().timeIntervalSince($0.timestamp) < 60 }
-            let failureDetail = error.localizedDescription
-            let failureType = String(describing: type(of: error))
-            let failureRoute = smsRoute
-            let failureSlot = smsSlotLabel
-            Task {
-                await AgentVerboseTraceRecorder.shared.recordEvent(
-                    source: "ios", category: "sms", phase: "send_failed",
-                    title: "SMS sending failed",
-                    detail: failureDetail,
-                    fields: ["route": failureRoute, "slot": failureSlot,
-                             "error_type": failureType],
-                    isFailure: true
-                )
-            }
-            errorMessage = error.localizedDescription
-            return false
-        }
-    }
-
-    func sendWatchSMSReply(recipient: String, body: String, agentID: String, slotID: String) async -> WatchSMSReplyOutcome {
-        guard !callLifecycleSnapshot.state.representsCall else { return .failed("Send text after the call") }
-        guard PairedAndroidDeviceStore.records().contains(where: { $0.id == agentID }),
-              let api = localDevices.api(for: agentID) else { return .failed("Android device is not VoWLAN Connect") }
-        guard let slot = localDevices.metadata(for: agentID)?.simSlots?.first(where: { $0.id == slotID }) else {
-            return .failed("Send card has changed, please re-select")
-        }
-        do {
-            let result = try await api.sendSMS(to: recipient, message: body, simAccount: slot.id)
-            guard result.sent else { return .failed("Android Report Text Message Not Sent") }
-            let label = slot.slotIndex.map { "SIM \($0 + 1)" } ?? slot.label
-            saveSentMessage(recipient: recipient, content: body, agentID: agentID, simSlot: label)
-            return .sent
-        } catch {
-            // The write may have reached Android before transport failed.
-            return .uncertain
-        }
-    }
-
-    private func receiveVoBLESMS(_ sms: VoBLEAndroidSMS, agentID: String?) {
-        guard !sms.content.isEmpty else { return }
-        let dedupKey = sms.deliveryID.isEmpty
-            ? "\(sms.sender)|\(sms.content)|\(sms.timestamp)"
-            : "id:\(sms.deliveryID)"
-        if recentIncomingSMSKeys.contains(dedupKey) { return }
-        recentIncomingSMSKeys.append(dedupKey)
-        if recentIncomingSMSKeys.count > 64 { recentIncomingSMSKeys.removeFirst(16) }
-        let started = ProcessInfo.processInfo.systemUptime
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        let timestamp = formatter.date(from: sms.timestamp)
-            ?? ISO8601DateFormatter().date(from: sms.timestamp)
-            ?? Date()
-        var message = SMSMessage(
-            sender: sms.sender.isEmpty ? "Unknown number" : sms.sender,
-            content: sms.content,
-            code: nil,
-            timestamp: timestamp,
-            deliveryID: sms.deliveryID.isEmpty ? nil : sms.deliveryID,
-            direction: .incoming,
-            sourceAgentID: agentID,
-            simSlot: sms.simSlot.isEmpty ? nil : sms.simSlot
-        )
-        if let agentID, !agentID.isEmpty { message.sourceAgentID = agentID }
-        let hasVerificationCode = SMSVerificationCodeExtractor.extract(from: message.content) != nil
-        let silenceUnknown = !hasVerificationCode
-            && UnknownSendersPreference.isFilterEnabled()
-            && UnknownSendersPreference.isSilenceNotificationsEnabled()
-            && contacts.contact(for: message.sender) == nil
-        if !silenceUnknown && historyStore.canNotifyBeforeIngestion(message) {
-            incomingSMSNotifier.notify(message: message, displayName: contacts.displayName(for: message.sender))
-        }
-        let saved = PairedAndroidDeviceStore.withSMSIdentitySnapshot(
-            localAgentIDs: localDevices.agentIDs, defaults: pairedDeviceDefaults
-        ) { current in historyStore.ingestMessages([message], legacySourceAgentID: current.uniqueAgentID) }
-        let storageMS = Int((ProcessInfo.processInfo.systemUptime - started) * 1_000)
-        guard let saved else { return }
-        if let incoming = saved.newMessages.first {
-            if !silenceUnknown {
-                incomingSMSNotifier.notify(
-                    message: incoming,
-                    displayName: contacts.displayName(for: incoming.sender)
-                )
-            }
-            let elapsedMS = Int((ProcessInfo.processInfo.systemUptime - started) * 1_000)
-            Task {
-                await AgentVerboseTraceRecorder.shared.recordEvent(
-                    source: "ios", category: "sms", phase: "received_voble",
-                    title: "VoBLE SMS saved and passed to notifier",
-                    fields: ["slot": incoming.simSlot ?? "-", "processing_ms": String(elapsedMS),
-                             "storage_ms": String(storageMS)]
-                )
-            }
-            SMSVerificationCodeClipboard.handle([incoming])
-        }
-        messages = normalizedMessages(saved.messages)
-    }
-}
-
-// MARK: - Live Activity presentation
-extension AppModel {
-    private var liveActivityTransport: iTamasCallActivityAttributes.ContentState.Transport? {
-        switch currentCallTransport {
-        case .vowlan: return .vowlan
-        case .bluetooth: return .bluetooth
-        case .cloud: return .cloud
-        case nil: break
-        }
-        switch DialRouteSelector.preferred(
-            mode: ConnectionModePreference.selected(),
-            vowlanReady: verifiedVoWLANAPI() != nil,
-            bluetoothReady: boundBluetoothReady,
-            cloudReady: boundCloudReady || remoteRelay.isReadyForCommands
-        ) {
-        case .vowlan: return .vowlan
-        case .bluetooth: return .bluetooth
-        case .cloud: return .cloud
-        case nil: return remoteRelay.isReadyForCommands ? .cloud : nil
-        }
-    }
-
-    private var liveActivityAgentSnapshot: LiveActivityAgentSnapshot? {
-        let agents = LiveActivityAgentOrder.ordered(pairedAndroidAgents)
-        guard !agents.isEmpty else { return nil }
-        let current = deviceCalls.active.flatMap { owner in
-            agents.first { $0.id == owner.agentID }
-        } ?? agents.first(where: \.isCurrent)
-        let lastEvent: iTamasCallActivityAttributes.ContentState.BridgeEvent?
-        switch (latestUnreadIslandSMS?.timestamp, unseenMissedCallIDs.isEmpty ? nil : latestBridgeMissed) {
-        case let (sms?, missed?): lastEvent = sms >= missed ? .sms : .missedCall
-        case (_?, nil): lastEvent = .sms
-        case (nil, _?): lastEvent = .missedCall
-        case (nil, nil): lastEvent = nil
-        }
-        let latestUnreadSMS = latestUnreadIslandSMS
-        let latestSMSName = latestUnreadSMS.map { contacts.displayName(for: $0.sender) }
-        let latestSMSSnippet: String? = nil
-        let missedNames = callHistory
-            .filter { $0.missed && unseenMissedCallIDs.contains($0.id) }
-            .sorted { $0.startedAt > $1.startedAt }
-            .prefix(3)
-            .map { contacts.displayName(for: $0.number) }
-        let bluetoothSignalAgentID = current?.id ?? agents.first?.id
-        let bluetoothSession = bluetoothSignalAgentID.flatMap { agentID in
-            vobleHub.sessions.values.first {
-                $0.central.authenticatedIdentity == agentID
-            }?.central
-        }
-        let bluetoothSignalLevel = bluetoothSession?.bluetoothSignalLevel
-        let bluetoothRSSI = bluetoothSession?.bluetoothRSSI
-        return LiveActivityAgentSnapshot(
-            agent: current,
-            pairedAgentCount: agents.count,
-            agents: agents,
-            currentID: current?.id,
-            bluetoothSignalLevel: bluetoothSignalLevel,
-            bluetoothRSSI: bluetoothRSSI,
-            cellLevels: (current ?? agents.first).map { radioSlots(for: $0.id).sorted { ($0.slotIndex ?? 99) < ($1.slotIndex ?? 99) }.prefix(2).map { $0.signalLevel ?? -1 } } ?? [],
-            cellularSIMs: (current ?? agents.first).map { agent in
-                radioSlots(for: agent.id).sorted { ($0.slotIndex ?? 99) < ($1.slotIndex ?? 99) }
-                    .prefix(2).map { slot in
-                        let custom = SIMCustomNameStore.customName(for: slot)
-                        let shownName = !custom.isEmpty ? custom : (slot.carrierName?.isEmpty == false ? slot.carrierName! : slot.label)
-                        return .init(name: shownName,
-                                     mode: SIMPreferredNetworkStore.activityMode(for: slot),
-                                     dbm: slot.signalDBM, level: slot.signalLevel)
-                    }
-            } ?? [],
-            batteryPercentByAgentID: agents.reduce(into: [String: Int]()) { result, value in
-                if let reading = androidBattery(for: value.id) { result[value.id] = reading.percent }
-            },
-            batteryChargingByAgentID: agents.reduce(into: [String: Bool]()) { result, value in
-                if let reading = androidBattery(for: value.id) { result[value.id] = reading.charging }
-            },
-            page: liveActivityAgentPage,
-            missedCallCount: unseenMissedCallIDs.count,
-            latestSMSName: latestSMSName,
-            latestSMSSnippet: latestSMSSnippet,
-            missedCallNames: missedNames,
-            lastEvent: lastEvent
-        )
-    }
-
-    var liveActivityOrderedAgents: [AndroidAgentPresentation] {
-        LiveActivityAgentOrder.ordered(pairedAndroidAgents)
-    }
-
-    func toggleLiveActivityAgentPin(_ agentID: String) {
-        LiveActivityAgentOrder.togglePin(agentID)
-        liveActivityAgentPage = 0
-        objectWillChange.send()
-        Task { await refreshLiveActivityIdle() }
-    }
-
-    func moveLiveActivityAgent(_ agentID: String, by delta: Int) {
-        LiveActivityAgentOrder.move(agentID, by: delta,
-            agents: pairedAndroidAgents)
-        liveActivityAgentPage = 0
-        objectWillChange.send()
-        Task { await refreshLiveActivityIdle() }
-    }
-
-    func refreshAfterPreferredNetworkChange() {
-        lastSyncedMobileDataSignature = nil
-        objectWillChange.send()
-        publishWidgetSnapshot()
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            let call = self.lifecycleRecord(from: self.activeCall ?? self.remoteCall)
-            await self.liveActivity.update(
-                call: call, callerName: call.map { self.contacts.displayName(for: $0.number) },
-                moduleOnline: self.isOnline || self.boundBluetoothReady,
-                cloudOnline: self.remoteRelay.isReadyForCommands || (CloudModePreference.isEnabled() && self.cloudAgentStatus?.cloudOnline == true),
-                transport: self.liveActivityTransport, radio: self.modemStatus,
-                agent: self.liveActivityAgentSnapshot, appIsActive: self.appIsActive, force: true)
-        }
-    }
-
-    private var liveActivityPageCount: Int {
-        LiveActivityAgentPaging.pageCount(for: liveActivityOrderedAgents.count)
-    }
-
-    private func advanceLiveActivityAgentPage() {
-        liveActivityAgentPage = (LiveActivityAgentPaging.pageIndex(
-            liveActivityAgentPage, for: liveActivityOrderedAgents.count) + 1) % liveActivityPageCount
-    }
-}
-
-// MARK: - Remote call lifecycle
-extension AppModel {
-    private func handleRemoteRelayCallState(_ event: RemoteRelayCallEvent) {
-        // Dual VoBLE + Remote priority: ONLY skip Remote call events when Bluetooth is ALREADY
-        // authenticated & ready (.ready) right now. During a cold launch (e.g. tapping a Bark wake
-        // notification), BLE takes several seconds to reconnect so Remote MUST handle the ringing call immediately!
-        let bleActuallyReadyNow = voble.state == .ready && !BridgeUserConnection.paused
-        if bleActuallyReadyNow && !remoteRelay.hasActiveCall {
-            return
-        }
-        if boundBluetoothReady && (currentCallTransport == .bluetooth || deviceCalls.active != nil) {
-            return
-        }
-        let now = Date()
-        let normalizedState = event.state.lowercased()
-        let displayNum = event.number.isEmpty ? (remoteRelay.activeCallNumber ?? "") : event.number
-        let slotIdx: Int? = event.slotIndex >= 0 ? event.slotIndex : nil
-        let agentID = remoteRelay.deviceInformation?.agentID
-
-        let gen = max(1, max(event.generation, callLifecycleSnapshot.generation))
-
-        if normalizedState == "ended" || normalizedState == "failed" {
-            if let current = remoteRelay.activeCallID, !current.hasPrefix("pending-remote"),
-               !event.callID.isEmpty, current != event.callID { return }
-            let isTrackedRemoteCall = remoteRelay.hasActiveCall || remoteCall?.id == event.callID
-            let endedNum = displayNum.isEmpty ? remoteCall?.number : displayNum
-            let wasRinging = remoteRelay.activeCallState == "incoming"
-                || remoteCall?.state == "incoming"
-                || (!isTrackedRemoteCall && event.direction == "incoming")
-            let dir = remoteRelay.activeCallDirection ?? event.direction
-            let endedCallID = event.callID.isEmpty ? (remoteRelay.activeCallID ?? UUID().uuidString) : event.callID
-            let endedRecord = CallRecord(
-                id: endedCallID,
-                index: 0,
-                direction: dir,
-                state: "ended",
-                number: endedNum,
-                startedAt: remoteCall?.startedAt ?? now,
-                updatedAt: now,
-                endedAt: now,
-                missed: wasRinging && dir == "incoming" && remoteCall?.connectedAt == nil
-                && !wasCallLocallyEnded(key: nil, callID: endedCallID, backendID: remoteCall?.androidID),
-                connectedAt: remoteCall?.connectedAt,
-                androidID: endedCallID,
-                sourceAgentID: agentID,
-                slotIndex: slotIdx
-            )
-            _ = persistDeviceHistory([endedRecord], agentID: agentID ?? "remote-agent")
-            guard isTrackedRemoteCall else { return }
-            let callUUID = remoteRelayCallUUID ?? callKit.currentSystemCallUUID ?? UUID()
-            remoteRelay.clearActiveCall()
-            remoteRelayCallUUID = nil
-            _ = applyCallLifecycle(CallLifecycleEvent(
-                callID: endedCallID, callUUID: callUUID, generation: gen,
-                state: .ended, source: .relay, timestamp: now,
-                traceID: "remote-ended", failure: nil
-            ))
-            audio.stopCallTone()
-            callKit.reportCurrentCallEnded(reason: wasRinging && dir == "incoming" ? .unanswered : .remoteEnded)
-            remoteCall = nil
-            pendingOutgoingCall = nil
-            callPresentationSurface = nil
-            backgroundStandby.resumeAfterCall()
-            Task { @MainActor [weak self] in
-                try? await Task.sleep(for: .milliseconds(400))
-                self?.backgroundStandby.resumeAfterCall()
-                await self?.refreshLiveActivityIdle(force: true)
-            }
-            return
-        }
-
-        if normalizedState == "incoming" || normalizedState == "waiting" {
-            retireStaleRemoteLifecycleIfNeeded(beforeNewCallID: event.callID, at: now)
-            let callUUID = (remoteRelay.activeCallID == event.callID ? remoteRelayCallUUID : nil) ?? UUID()
-            remoteRelayCallUUID = callUUID
-            let record = CallRecord(
-                id: event.callID,
-                index: 0,
-                direction: "incoming",
-                state: "incoming",
-                number: displayNum.isEmpty ? nil : displayNum,
-                startedAt: now,
-                updatedAt: now,
-                endedAt: nil,
-                missed: false,
-                sourceAgentID: agentID,
-                slotIndex: slotIdx
-            )
-            remoteRelay.beginCall(callID: event.callID, direction: "incoming", number: displayNum, state: "incoming")
-            let incomingGen = callLifecycleSnapshot.callID == event.callID ? gen : max(gen, callLifecycleSnapshot.generation + 1)
-            _ = applyCallLifecycle(CallLifecycleEvent(
-                callID: event.callID, callUUID: callUUID, generation: incomingGen,
-                state: .ringing, source: .relay, timestamp: now,
-                traceID: "remote-incoming", failure: nil
-            ))
-            remoteCall = record
-            callPresentationSurface = .app
-            IncomingCallPresentationRequest.markPending()
-            let callerName = contacts.displayName(for: record.number)
-            callKit.synchronize(call: record, previous: nil, callerName: callerName)
-            presentManagedCallAfterForegroundTransition()
-            notifyObjectWillChangeOnMain()
-            return
-        }
-
-        if normalizedState == "dialing" || normalizedState == "connecting" {
-            let dir = remoteRelay.activeCallDirection ?? event.direction
-            let provisionalID = (callLifecycleSnapshot.callID?.hasPrefix("pending-remote") == true)
-                ? callLifecycleSnapshot.callID : nil
-            if provisionalID == nil {
-                retireStaleRemoteLifecycleIfNeeded(beforeNewCallID: event.callID, at: now)
-            }
-            let callUUID = (provisionalID != nil ? callLifecycleSnapshot.callUUID : nil)
-                ?? remoteRelayCallUUID ?? callKit.currentSystemCallUUID ?? UUID()
-            remoteRelayCallUUID = callUUID
-            let record = CallRecord(
-                id: event.callID,
-                index: 0,
-                direction: dir,
-                state: "dialing",
-                number: displayNum.isEmpty ? nil : displayNum,
-                startedAt: remoteCall?.startedAt ?? now,
-                updatedAt: now,
-                endedAt: nil,
-                missed: false,
-                sourceAgentID: agentID,
-                slotIndex: slotIdx
-            )
-            remoteRelay.beginCall(callID: event.callID, direction: dir, number: displayNum, state: "dialing")
-            let dialGen = provisionalID != nil ? callLifecycleSnapshot.generation : max(gen, callLifecycleSnapshot.generation + 1)
-            _ = applyCallLifecycle(CallLifecycleEvent(
-                callID: event.callID, callUUID: callUUID, generation: dialGen,
-                state: .connecting, source: .relay, timestamp: now,
-                traceID: "remote-dialing", failure: nil
-            ), replacingProvisionalCallID: provisionalID)
-            pendingOutgoingCall = record
-            remoteCall = record
-            callPresentationSurface = .app
-            callKit.synchronize(call: record, previous: nil, callerName: contacts.displayName(for: record.number))
-            notifyObjectWillChangeOnMain()
-            if dir == "outgoing" {
-                Task {
-                    await remoteRelay.ensureRemoteAudioStarted(
-                        managedByCallKit: callKit.managesCurrentCall,
-                        callKitAudioActive: callKit.audioSessionIsActive
-                    )
-                }
-            }
-            return
-        }
-
-        if normalizedState == "active" {
-            let dir = remoteRelay.activeCallDirection ?? event.direction
-            let provisionalID = (callLifecycleSnapshot.callID?.hasPrefix("pending-remote") == true)
-                ? callLifecycleSnapshot.callID : nil
-            let callUUID = (provisionalID != nil ? callLifecycleSnapshot.callUUID : nil)
-                ?? remoteRelayCallUUID ?? callKit.currentSystemCallUUID ?? UUID()
-            remoteRelayCallUUID = callUUID
-            let record = CallRecord(
-                id: event.callID,
-                index: 0,
-                direction: dir,
-                state: "active",
-                number: displayNum.isEmpty ? nil : displayNum,
-                startedAt: remoteCall?.startedAt ?? now,
-                updatedAt: now,
-                endedAt: nil,
-                missed: false,
-                connectedAt: remoteCall?.connectedAt ?? now,
-                sourceAgentID: agentID,
-                slotIndex: slotIdx
-            )
-            remoteRelay.updateCallState(callID: event.callID, state: "active", number: displayNum)
-            let activeGen = (provisionalID != nil || callLifecycleSnapshot.callID == event.callID)
-                ? callLifecycleSnapshot.generation : max(gen, callLifecycleSnapshot.generation + 1)
-            _ = applyCallLifecycle(CallLifecycleEvent(
-                callID: event.callID, callUUID: callUUID, generation: activeGen,
-                state: .active, source: .relay, timestamp: now,
-                traceID: "remote-active", failure: nil
-            ), replacingProvisionalCallID: provisionalID)
-            pendingOutgoingCall = nil
-            remoteCall = record
-            callPresentationSurface = .app
-            audio.stopCallTone(deactivateSession: false)
-            if dir == "outgoing" {
-                callKit.reportCurrentOutgoingConnected()
-            }
-            notifyObjectWillChangeOnMain()
-            Task {
-                await remoteRelay.ensureRemoteAudioStarted(
-                    managedByCallKit: callKit.managesCurrentCall,
-                    callKitAudioActive: callKit.audioSessionIsActive
-                )
-            }
-        }
-    }
-
-    private func retireStaleRemoteLifecycleIfNeeded(beforeNewCallID newID: String, at now: Date) {
-        let snap = callLifecycleSnapshot
-        guard snap.source == .relay,
-              snap.state.representsCall,
-              let oldID = snap.callID, oldID != newID,
-              let oldUUID = snap.callUUID else { return }
-        _ = applyCallLifecycle(CallLifecycleEvent(
-            callID: oldID, callUUID: oldUUID, generation: max(1, snap.generation),
-            state: .ended, source: .relay, timestamp: now,
-            traceID: "remote-stale-cleanup", failure: nil
-        ))
     }
 }

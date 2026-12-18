@@ -165,19 +165,10 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private Runnable pendingBluetoothRestart;
     private Runnable pendingBluetoothClose;
-    private volatile PowerManager.WakeLock bluetoothRecoveryWakeLock;
     private volatile long lastAdvertisingWatchdogAt = 0L;
     private final AtomicLong advertisingRetries = new AtomicLong();
     private final AtomicBoolean advertisingRetryPending = new AtomicBoolean();
     private final VoBLERecoveryRequest recoveryRequest = new VoBLERecoveryRequest();
-    private long adapterCycle;
-    private boolean adapterReady() {
-        try {
-            android.bluetooth.BluetoothManager manager = getSystemService(android.bluetooth.BluetoothManager.class);
-            return manager != null && manager.getAdapter() != null && manager.getAdapter().isEnabled();
-        } catch (RuntimeException unavailable) { return false; }
-    }
-
     private final Runnable advertisingRetry = () -> {
         advertisingRetryPending.set(false);
         if (destroyed) return;
@@ -214,11 +205,6 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
             int state = intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR);
             if (state == BluetoothAdapter.STATE_ON) {
                 BridgeLog.info("voble_bluetooth_on_restart_advertising");
-                // With the screen locked the CPU can sleep between the 650 ms restart and
-                // the advertiser callbacks. Hold a bounded wake lock until advertising is
-                // ready (or 20 s pass).
-                releaseWakeLock(bluetoothRecoveryWakeLock);
-                bluetoothRecoveryWakeLock = acquireShortWakeLock("iTamas:BluetoothRecovery", 20_000L);
                 advertisingRetries.set(0);
                 clearAdvertisingRetry();
                 if (pendingBluetoothClose != null) {
@@ -237,17 +223,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                     }
                 };
                 mainHandler.postDelayed(pendingBluetoothRestart, 650L);
-                // Check this power cycle even if addService or advertiser callbacks never arrive.
-                long cycle = ++adapterCycle;
-                mainHandler.postDelayed(() -> {
-                    if (!destroyed && adapterCycle == cycle && adapterReady() && gatt != null
-                            && com.itamas.BridgeConnectionState.allowed(VoBLEGatewayService.this, false)
-                            && !gatt.ensureAdvertisingAlive()) scheduleAdvertisingRetry(-5);
-                }, 14000L);
             } else if (state == BluetoothAdapter.STATE_TURNING_OFF || state == BluetoothAdapter.STATE_OFF) {
-                releaseWakeLock(bluetoothRecoveryWakeLock);
-                bluetoothRecoveryWakeLock = null;
-                ++adapterCycle;
                 if (state == BluetoothAdapter.STATE_TURNING_OFF) {
                     notifyPeerDisconnectingBeforeClose();
                 } else {
@@ -347,7 +323,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
         metricsPushScheduler.scheduleWithFixedDelay(
                 () -> {
                     if (destroyed) return;
-                    if (channel.hasReadyOwner() || RemoteRelayClient.get(this).isPartnerOnline()) try { controlQueue.execute(this::pushLiveMetricsTick); }
+                    try { controlQueue.execute(this::pushLiveMetricsTick); }
                     catch (java.util.concurrent.RejectedExecutionException ignored) { }
                     // Periodic idle BLE advertising watchdog (every 24s) so leaving the Android
                     // phone behind for 15+ minutes or Doze never silently drops BLE advertising.
@@ -355,7 +331,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                     if (nowMs - lastAdvertisingWatchdogAt >= 24_000L) {
                         lastAdvertisingWatchdogAt = nowMs;
                         mainHandler.post(() -> {
-                            if (!destroyed && gatt != null && adapterReady() && pendingBluetoothRestart == null
+                            if (!destroyed && gatt != null
                                     && com.itamas.BridgeConnectionState.allowed(VoBLEGatewayService.this, false)) {
                                 if (!gatt.ensureAdvertisingAlive()) {
                                     startAdvertisingWithRetry();
@@ -461,13 +437,13 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
     }
 
     private void scheduleAdvertisingRetry(int code) {
-        if (destroyed || !adapterReady() || !advertisingRetryPending.compareAndSet(false, true)) return;
+        if (destroyed || !advertisingRetryPending.compareAndSet(false, true)) return;
         long attempt = advertisingRetries.incrementAndGet();
         // Keep the peripheral recoverable if the adapter reports ON before its
         // advertiser is ready. A fixed capped backoff avoids a hot retry loop
         // while ensuring a later-ready adapter doesn't require reopening iTamas.
-        int exponent = (int) Math.min(5L, attempt - 1L);
-        long delay = Math.min(12_000L, 400L << exponent);
+        int exponent = (int) Math.min(1L, attempt - 1L);
+        long delay = Math.min(1_000L, 400L << exponent);
         BridgeLog.info("voble_gatt_advertising_retry_scheduled attempt=" + attempt
                 + " delay_ms=" + delay + " code=" + code);
         mainHandler.postDelayed(advertisingRetry, delay);
@@ -476,9 +452,6 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
     @Override public void onAdvertisingReady() {
         advertisingRetries.set(0);
         clearAdvertisingRetry();
-        PowerManager.WakeLock recovery = bluetoothRecoveryWakeLock;
-        bluetoothRecoveryWakeLock = null;
-        releaseWakeLock(recovery);
     }
 
     @Override public void onAdvertisingFailed(int code) {
@@ -893,11 +866,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
 
     @Override public void onDisconnected(String deviceId) {
         if (destroyed) return;
-        SessionContext disconnected = session;
         try { controlQueue.execute(() -> {
-            SessionContext current = session;
-            if (current != null && current != disconnected && current.deviceId.equals(deviceId)
-                    && channel.isReady(deviceId)) return;
             BridgeLog.info("voble_peer_disconnected");
             peerIdentities.remove(deviceId);
             com.itamas.BridgeConnectionState.bluetoothName("");
@@ -911,13 +880,8 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
             pendingPairingCode = "";
             diagnostics = VoBLEDiagnostics.idle(RuntimeMode.agentLabel(this));
             publishDiagnostics();
-            final PowerManager.WakeLock refreshLock = acquireShortWakeLock("iTamas:DisconnectRefresh", 3_000L);
             mainHandler.postDelayed(() -> {
-                try {
-                    if (!destroyed && gatt != null) gatt.refreshAdvertisingIfIdle();
-                } finally {
-                    releaseWakeLock(refreshLock);
-                }
+                if (!destroyed && gatt != null) gatt.refreshAdvertisingIfIdle();
             }, 350L);
         }); } catch (java.util.concurrent.RejectedExecutionException error) {
             // close() also retires peers during onDestroy, after queues shut down.
@@ -1587,11 +1551,14 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
             if ("dial".equals(action) || "answer".equals(action) || "reject".equals(action)
                     || "hangup".equals(action) || "end".equals(action) || "dtmf".equals(action)) {
                 String normalized = "hangup".equals(action) ? "end" : action;
-                boolean ending = "end".equals(normalized) || "reject".equals(normalized);
-                String effectiveCallId = (callId != null && !callId.isEmpty()) ? callId :
-                        (ending ? "" : CallRepository.firstId());
-                if ("dial".equals(normalized)) {
-                    return com.itamas.RemoteRelayBridge.executeCommand(this, "dial", "", 0, body);
+                String effectiveCallId = (callId != null && !callId.isEmpty()) ? callId : CallRepository.firstId();
+                if ("end".equals(normalized) || "reject".equals(normalized)) {
+                    stopRemoteRelayMedia();
+                    com.itamas.RemoteRelayBridge.onCallEnded(this, effectiveCallId);
+                } else if ("dial".equals(normalized)) {
+                    // Mark pending remote dial so Android silences speaker as soon as Telecom adds the call
+                    try { com.itamas.RemoteRelayBridge.executeCommand(this, "dial", "", 0, body); } catch (Exception ignored) { }
+                    return new JSONObject().put("ok", true).put("code", "ok").put("detail", "accepted");
                 } else if ("answer".equals(normalized)) {
                     String liveId = (effectiveCallId != null && !effectiveCallId.isEmpty() && !"pending-remote".equals(effectiveCallId))
                             ? effectiveCallId : CallRepository.firstId();
@@ -1608,13 +1575,6 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                         this, "relay-" + System.currentTimeMillis(), normalized,
                         effectiveCallId == null ? "" : effectiveCallId,
                         body.optString("number", ""), body.optString("sim_account", ""));
-                if (res.success && ending) {
-                    synchronized (remoteMediaLock) {
-                        if (effectiveCallId.equals(remoteRelayCallId)) stopRemoteRelayMediaLocked();
-                    }
-                    com.itamas.RemoteRelayBridge.onCallEnded(this, effectiveCallId);
-                }
-
                 if (res.success && "answer".equals(normalized)) {
                     final String answeredId = (effectiveCallId != null && !effectiveCallId.isEmpty())
                             ? effectiveCallId : CallRepository.firstId();
@@ -2136,8 +2096,6 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
             stopMedia("", 0);
         }
         stopRemoteRelayMedia();
-        releaseWakeLock(bluetoothRecoveryWakeLock);
-        bluetoothRecoveryWakeLock = null;
         if (instance == this) instance = null;
         SimSlotJson.stopDisplayListeners();
         START_GATE.destroyed(this);

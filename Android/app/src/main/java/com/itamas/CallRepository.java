@@ -11,7 +11,9 @@ import android.telecom.VideoProfile;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 public final class CallRepository {
     private static final Map<String, Call> CALLS = new ConcurrentHashMap<>();
@@ -64,13 +66,7 @@ public final class CallRepository {
 
     static final EarlyMediaLeases EARLY_MEDIA = new EarlyMediaLeases(() -> System.nanoTime()/1_000_000L, CallRepository::earlyMediaEligible);
     static void revokeEarlyMedia(String id) { EARLY_MEDIA.revokeAndroid(id); }
-    private static final Object stateChanged = new Object();
-    private static void signalStateChange() {
-        synchronized (stateChanged) { stateChanged.notifyAll(); }
-    }
-
     static void earlyMediaCallStateChanged(String id, int state) {
-        signalStateChange();
         // A dial receipt can precede repeated CONNECTING/details callbacks.
         // Keep its identity through setup; only DIALING may actually open PCM.
         if (!earlyMediaSetupState(state)) revokeEarlyMedia(id);
@@ -150,14 +146,13 @@ public final class CallRepository {
         String id = IDS.remove(call);
         if (id != null) {
             CALLS.remove(id);
-            signalStateChange();
             LOCAL_ANDROID_CALLS.remove(id);
             REMOTE_OWNED_CALLS.remove(id);
         }
     }
 
     public static String firstId() {
-        return idForAction("status");
+        return idForAction("end");
     }
 
     public static java.util.Set<String> callIDs() { return new java.util.HashSet<>(CALLS.keySet()); }
@@ -235,13 +230,12 @@ public final class CallRepository {
     }
 
     public static String idForAction(String action) {
-        if (CALLS.size() > 1 && ("end".equals(action) || "reject".equals(action))) return "";
         int preferred = ("answer".equals(action) || "reject".equals(action))
                 ? Call.STATE_RINGING : Call.STATE_ACTIVE;
         for (Map.Entry<String, Call> entry : CALLS.entrySet()) {
             if (entry.getValue().getState() == preferred) return entry.getKey();
         }
-        if ("answer".equals(action) || "reject".equals(action)) return "";
+        if ("answer".equals(action)) return "";
         for (Map.Entry<String, Call> entry : CALLS.entrySet()) {
             int state = entry.getValue().getState();
             if (state != Call.STATE_DISCONNECTED && state != Call.STATE_DISCONNECTING) return entry.getKey();
@@ -283,30 +277,7 @@ public final class CallRepository {
         return error.isEmpty() ? ActionResult.success() : ActionResult.failure(error);
     }
 
-    // Main-looper confined. Each digit owns its full tone and inter-digit gap.
-    private static final Map<Call, Long> nextTone = new java.util.WeakHashMap<>();
-    private static void queueTone(Handler main, Call call, char digit) {
-        long now = android.os.SystemClock.uptimeMillis();
-        long at = Math.max(now, nextTone.getOrDefault(call, now));
-        if (at - now > 1800 || call.getState() != Call.STATE_ACTIVE)
-            throw new IllegalStateException("DTMF queue busy or call inactive");
-        nextTone.put(call, at + 240);
-        Runnable play = () -> {
-            if (!IDS.containsKey(call) || call.getState() != Call.STATE_ACTIVE
-                    || android.os.SystemClock.uptimeMillis() - at > 200) return;
-            call.playDtmfTone(digit);
-            main.postAtTime(() -> {
-                try { call.stopDtmfTone(); } catch (RuntimeException ignored) {}
-            }, at + 180);
-        };
-        if (at == now) play.run();
-        else main.postAtTime(() -> {
-            try { play.run(); } catch (RuntimeException ignored) {}
-        }, at);
-    }
-
     public static ActionResult execute(Context context, AgentCommand command) {
-        if (Looper.myLooper() == Looper.getMainLooper()) return ActionResult.failure("Telecom requires worker thread");
         if (!command.isSupported()) return ActionResult.failure("unsupported action");
         if ("dial".equals(command.action)) {
             if (command.number.isEmpty()) return ActionResult.failure("number missing");
@@ -319,11 +290,10 @@ public final class CallRepository {
         }
         Call call = CALLS.get(command.callId);
         if (call == null) return ActionResult.failure("active call id mismatch");
-        Handler main = new Handler(Looper.getMainLooper());
-        String error = TelecomInvocation.run(task -> {
-            if (!main.post(task)) throw new IllegalStateException("Telecom queue unavailable");
-        }, () -> {
-                if (CALLS.get(command.callId) != call) throw new IllegalStateException("stale call");
+        CountDownLatch invoked = new CountDownLatch(1);
+		AtomicReference<Throwable> invocationError = new AtomicReference<>();
+        new Handler(Looper.getMainLooper()).post(() -> {
+            try {
                 switch (command.action) {
                     case "answer" -> {
                         // A retry for this exact Telecom call must not re-answer or
@@ -337,39 +307,72 @@ public final class CallRepository {
                     }
                     case "reject" -> {
                         if (call.getState() == Call.STATE_RINGING) call.reject(false, null);
-                        else throw new IllegalStateException("call is no longer ringing");
+                        else call.disconnect();
                     }
                     case "end" -> call.disconnect();
                     case "dtmf" -> {
                         if (command.number.length() != 1) throw new IllegalArgumentException("DTMF digit missing");
-                        queueTone(main, call, command.number.charAt(0));
+                        call.playDtmfTone(command.number.charAt(0));
+                        // Some ColorOS/Telecom stacks cancel a DTMF tone when
+                        // stopDtmfTone() is called in the same main-thread turn.
+                        // Let the tone reach the network before stopping it.
+                        new Handler(Looper.getMainLooper()).postDelayed(() -> {
+                            try { call.stopDtmfTone(); } catch (RuntimeException ignored) {}
+                        }, 180);
                     }
                     default -> throw new IllegalArgumentException("unsupported action");
                 }
-        }, 2000L);
-        if (!error.isEmpty()) return ActionResult.failure(error);
+			} catch (Throwable error) {
+				invocationError.set(error);
+            } finally {
+                invoked.countDown();
+            }
+        });
         try {
+            if (!invoked.await(2, TimeUnit.SECONDS)) return ActionResult.failure("Telecom invocation timeout");
+			if (invocationError.get() != null) {
+				Throwable error = invocationError.get();
+				return ActionResult.failure(error.getClass().getSimpleName() + ": " + error.getMessage());
+			}
             if ("dtmf".equals(command.action)) return ActionResult.success();
             int expected = "answer".equals(command.action) ? Call.STATE_ACTIVE : Call.STATE_DISCONNECTED;
             long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-            synchronized (stateChanged) {
-                while (System.nanoTime() < deadline) {
-                    if (call.getState() == expected
-                            || (expected == Call.STATE_ACTIVE && call.getState() == Call.STATE_HOLDING)
-                            || (expected == Call.STATE_DISCONNECTED && !IDS.containsKey(call))) {
+            while (System.nanoTime() < deadline) {
+                if (call.getState() == expected
+                        || (expected == Call.STATE_ACTIVE && call.getState() == Call.STATE_HOLDING)
+                        || (expected == Call.STATE_DISCONNECTED && !IDS.containsKey(call))) {
+                    return ActionResult.success();
+                }
+                if (expected == Call.STATE_ACTIVE && (call.getState() == Call.STATE_DISCONNECTED
+                        || call.getState() == Call.STATE_DISCONNECTING || !IDS.containsKey(call))) {
+                    return ActionResult.failure("call ended before answer was confirmed");
+                }
+                Thread.sleep(50);
+            }
+            // A few OEM Telecom implementations accept Call.disconnect() but
+            // never deliver the terminal callback. Ask Telecom to end the same
+            // call once before reporting failure; never reboot/restart audio.
+            if ("end".equals(command.action) && !IDS.containsKey(call)) return ActionResult.success();
+            if ("end".equals(command.action)) {
+                try {
+                    TelecomManager telecom = context.getSystemService(TelecomManager.class);
+                    if (telecom != null) {
+                        java.lang.reflect.Method endCall =
+                                TelecomManager.class.getMethod("endCall");
+                        endCall.invoke(telecom);
+                    }
+                } catch (Exception ignored) {}
+                long fallbackDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+                while (System.nanoTime() < fallbackDeadline) {
+                    if (!IDS.containsKey(call) || call.getState() == Call.STATE_DISCONNECTED) {
                         return ActionResult.success();
                     }
-                    if (expected == Call.STATE_ACTIVE && (call.getState() == Call.STATE_DISCONNECTED
-                            || call.getState() == Call.STATE_DISCONNECTING || !IDS.containsKey(call))) {
-                        return ActionResult.failure("call ended before answer was confirmed");
-                    }
-                    stateChanged.wait(100L);
+                    Thread.sleep(50);
                 }
             }
             return ActionResult.failure("Telecom state confirmation timeout");
-        } catch (Exception failure) {
-            if (failure instanceof InterruptedException) Thread.currentThread().interrupt();
-            return ActionResult.failure(failure.getClass().getSimpleName() + ": " + failure.getMessage());
+        } catch (Exception error) {
+            return ActionResult.failure(error.getClass().getSimpleName() + ": " + error.getMessage());
         }
     }
 

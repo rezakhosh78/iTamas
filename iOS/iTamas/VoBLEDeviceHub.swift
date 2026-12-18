@@ -89,7 +89,6 @@ final class VoBLEDeviceHub: ObservableObject, VoBLECentralControlling {
             // Clear any wedged handshake/backoff state left over from before Bluetooth
             // was toggled off so auto-reconnect starts immediately on power-on.
             self.handshake = nil
-            self.pendingAuthorizedConnectIDs.removeAll()
             self.pending.removeAll()
             self.recoveryCandidates.removeAll()
             self.reconnectAttempts.removeAll()
@@ -182,7 +181,7 @@ final class VoBLEDeviceHub: ObservableObject, VoBLECentralControlling {
     /// link must remain discoverable/reconnectable; pausing merely because a
     /// session is ready breaks multi-Agent discovery and existing tests.
     private func syncMediaScanPolicy() {
-        if sessions.values.contains(where: { $0.central.state == .ready }) && (callActive || sessions.values.contains(where: { $0.audio.running })) {
+        if callActive || sessions.values.contains(where: { $0.audio.running }) {
             radio.pauseScanForMedia()
         } else {
             radio.resumeScanAfterMedia()
@@ -461,7 +460,6 @@ final class VoBLEDeviceHub: ObservableObject, VoBLECentralControlling {
         var subscriptions = Set<AnyCancellable>()
         value.central.$state.dropFirst().receive(on: DispatchQueue.main).sink { [weak self, weak value] state in
             guard let self, let value, value.central.state == state else { return }
-            self.syncMediaScanPolicy()
             self.objectWillChange.send()
             if state == .ready, let expected = self.recoveryCandidates[peripheralID],
                self.recoveryAgentID == expected,
@@ -478,16 +476,8 @@ final class VoBLEDeviceHub: ObservableObject, VoBLECentralControlling {
                     phase: "address_recovery_authenticated", title: "Bluetooth new address has been verified with original pairing key") }
             }
             if state == .bluetoothUnavailable || state == .stopped {
-                if self.handshake == peripheralID {
-                    self.handshake = nil
-                    Task { @MainActor [weak self] in self?.nextHandshake() }
-                }
+                if self.handshake == peripheralID { self.handshake = nil }
                 self.pending.removeAll { $0.id == peripheralID }
-            }
-            if self.recoveryCandidates[peripheralID] != nil {
-                var recoveryEnded = state == .stopped
-                if case .failed = state { recoveryEnded = true }
-                if recoveryEnded { self.resumeSelectedAfterFailedRecovery(candidate: peripheralID) }
             }
             if state == .ready {
                 self.recoveryAgentID = self.recoveryAgentID ?? value.central.authenticatedIdentity
@@ -526,19 +516,6 @@ final class VoBLEDeviceHub: ObservableObject, VoBLECentralControlling {
         return selectedPeripheralID == nil && sessions.count == 1
     }
 
-    /// A recovery probe stops the previously selected session before it starts. If the probe
-    /// fails, nothing else would re-arm that session, so reconnecting to the original device
-    /// would stay stopped. Re-arm it here and keep draining the handshake queue.
-    private func resumeSelectedAfterFailedRecovery(candidate: UUID) {
-        if handshake == candidate { handshake = nil }
-        if let oldID = selectedPeripheralID, oldID != candidate,
-           sessions[oldID]?.central.state != .ready {
-            reconnectAttempts[oldID] = 0
-            scheduleReconnect(oldID)
-        }
-        Task { @MainActor [weak self] in self?.nextHandshake() }
-    }
-
     private func scheduleReconnect(_ id: UUID) {
         guard !BridgeUserConnection.paused, enabled, isKnown(id), isReconnectTarget(id) else { return }
         let attempt = (reconnectAttempts[id] ?? 0) + 1
@@ -561,6 +538,10 @@ final class VoBLEDeviceHub: ObservableObject, VoBLECentralControlling {
             return
         case .stopped, .bluetoothUnavailable, .scanning, .failed:
             break
+        }
+        if !force && value.central.isInConnectCooldown {
+            scheduleReconnect(id)
+            return
         }
         value.central.start()
         radio.start()
@@ -659,7 +640,7 @@ final class VoBLEDeviceHub: ObservableObject, VoBLECentralControlling {
         nextHandshake()
     }
     private func nextHandshake() {
-        guard enabled, radio.poweredOn, !BridgeUserConnection.paused, handshake == nil, !pending.isEmpty else { return }
+        guard enabled, handshake == nil, !pending.isEmpty else { return }
         let peer = pending.removeFirst()
         if let expected = recoveryCandidates[peer.id],
            expected != recoveryAgentID || bundle(for: expected) != nil {

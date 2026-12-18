@@ -9,33 +9,22 @@ final class TelecomInvocation {
     private TelecomInvocation() {}
 
     static String run(Executor executor, Runnable action, long timeoutMillis) {
-        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis);
-        var pending = new java.util.concurrent.atomic.AtomicBoolean(true);
         CountDownLatch finished = new CountDownLatch(1);
         AtomicReference<Throwable> failure = new AtomicReference<>();
         try {
             executor.execute(() -> {
-                try {
-                    if (!pending.compareAndSet(true, false) || System.nanoTime() - deadline >= 0) {
-                        failure.set(new IllegalStateException("Telecom invocation timeout"));
-                        return;
-                    }
-                    action.run();
-                }
+                try { action.run(); }
                 catch (Throwable error) { failure.set(error); }
                 finally { finished.countDown(); }
             });
         } catch (Throwable error) {
-            pending.set(false);
             return describe(error);
         }
         try {
-            if (!finished.await(Math.max(0L, deadline - System.nanoTime()), TimeUnit.NANOSECONDS)) {
-                pending.set(false);
+            if (!finished.await(timeoutMillis, TimeUnit.MILLISECONDS)) {
                 return "Telecom invocation timeout";
             }
         } catch (InterruptedException error) {
-            pending.set(false);
             Thread.currentThread().interrupt();
             return describe(error);
         }

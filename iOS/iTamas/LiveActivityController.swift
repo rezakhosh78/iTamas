@@ -209,7 +209,7 @@ enum LiveActivityStateBuilder {
             bluetoothRSSI: agent?.bluetoothRSSI,
             signalDBM: radio?.signalDBM,
             operatorName: radio?.operatorName,
-            networkMode: agent?.cellularSIMs.first(where: { !$0.mode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })?.mode,
+            networkMode: agent?.cellularSIMs.first(where: { !$0.mode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })?.mode ?? radio?.networkMode,
             radioBand: radio?.radioBand,
             downloadBytesPerSecond: nil,
             uploadBytesPerSecond: nil,

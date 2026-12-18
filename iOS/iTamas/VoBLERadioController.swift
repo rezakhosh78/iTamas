@@ -20,7 +20,6 @@ protocol VoBLERadioIO: AnyObject {
     func peripheral(_ id: UUID) -> CBPeripheral?
     func observe(_ peripheral: CBPeripheral)
     func clearObserved()
-    func connect(_ id: UUID, enableAutoReconnect: Bool)
 }
 
 extension VoBLERadioIO {
@@ -270,18 +269,13 @@ final class VoBLERadioController: NSObject, ObservableObject {
 extension VoBLERadioController: @preconcurrency CBCentralManagerDelegate {
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
         if central.state != .poweredOn {
-            recoveryScan?.cancel()
-            recoveryScan = nil
-            mediaPaused = false
-            lastRecoveryScan = .distantPast
-            lastScanRestart = .distantPast
             scanning = false
             io.clearObserved()
             discoveredPeers.removeAll()
         }
         trace("radio_state", fields: ["state": String(central.state.rawValue),
                                       "authorization": String(CBManager.authorization.rawValue)])
-        for slot in Array(sessions.values) { slot.value?.centralManagerDidUpdateState(central) }
+        for slot in sessions.values { slot.value?.centralManagerDidUpdateState(central) }
         scanIfNeeded()
         if central.state == .poweredOn { onPoweredOn?() }
     }

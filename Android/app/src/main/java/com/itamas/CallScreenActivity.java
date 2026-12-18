@@ -45,8 +45,6 @@ import android.widget.TextView;
  * Modern iOS 27 Liquid Glass full-screen Android call UI for incoming and local Keypad calls.
  */
 public final class CallScreenActivity extends Activity {
-    private static final java.util.concurrent.ExecutorService tones =
-            java.util.concurrent.Executors.newSingleThreadExecutor(r -> new Thread(r, "itamas-local-dtmf"));
     static final String EXTRA_CALL_ID = "com.itamas.SCREEN_CALL_ID";
     private static volatile CallScreenActivity activeInstance;
 
@@ -387,10 +385,10 @@ public final class CallScreenActivity extends Activity {
                 if (dtmfTyped.length() > 24) dtmfTyped = dtmfTyped.substring(dtmfTyped.length() - 24);
                 dtmfBanner.setText(dtmfTyped);
                 dtmfBanner.setVisibility(View.VISIBLE);
-                tones.execute(() -> CallRepository.execute(
+                new Thread(() -> CallRepository.execute(
                         getApplicationContext(),
                         new AgentCommand(java.util.UUID.randomUUID().toString(), "dtmf", callId, key)
-                ));
+                ), "itamas-local-dtmf").start();
             });
 
             GridLayout.LayoutParams lp = new GridLayout.LayoutParams();

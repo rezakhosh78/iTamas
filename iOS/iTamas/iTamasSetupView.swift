@@ -436,7 +436,7 @@ enum iTamasSettingsPage: Hashable, Identifiable {
         case .bluetoothPair: return L10n.t("Bluetooth pairing")
         case .bluetoothStatus: return L10n.t("Bluetooth Link Status")
         case .relay: return L10n.t("Cloud Relay")
-        case .remoteRelay: return dashboardText("Remote Server (Internet Relay)", "سرور از راه دور (اینترنتی)")
+        case .remoteRelay: return dashboardText("Remote Server", "سرور از راه دور")
         case .tls: return L10n.t("Public Domain Direct")
         case .tlsGuide: return L10n.t("Domain Name Direct Tutorial")
         case .calls: return L10n.t("Call and Text")
@@ -580,8 +580,7 @@ private struct iTamasSettingsHomeContent: View, Equatable {
             }
             Section {
                 link(.bluetoothPair, "wave.3.right", detail: "Bluetooth")
-                link(.remoteRelay, "globe")
-                link(.bluetoothStatus, "waveform.path.ecg", detail: dashboardText("Connection diagnostics", "عیب‌یابی اتصال"))
+                link(.remoteRelay, "globe", detail: dashboardText("Internet relay", "اتصال از راه دور"))
                 link(.calls, "phone", detail: L10n.t("Call and Text"))
                 link(.widgets, "platter.filled.top.iphone", detail: "Connection status at a glance")
                 link(.preferences, "paintpalette", detail: "Theme, appearance and language")
@@ -978,7 +977,9 @@ struct iTamasSettingsView: View {
                 }
 
                 bridgeSettingsGroup("More settings", "تنظیمات بیشتر") {
-                    bridgeSettingsLink(.advanced, dashboardText("More settings", "تنظیمات بیشتر"), "slider.horizontal.3", .blue)
+                    bridgeSettingsLink(.remoteRelay,
+                        dashboardText("Remote Server (Internet Relay)", "سرور از راه دور (اینترنتی)"),
+                        "globe", .blue)
                     Divider().padding(.leading, 42)
                     bridgeSettingsLink(.preferences, dashboardText("Appearance and language", "ظاهر و زبان"), "paintpalette", .indigo)
                     Divider().padding(.leading, 42)
@@ -1839,21 +1840,6 @@ struct iTamasSettingsView: View {
 
     private var bluetoothDiagnosticsSection: some View {
         Section(L10n.t("Bluetooth Diagnostic (Desensitized)")) {
-            TimelineView(.periodic(from: .now, by: 1)) { _ in
-                let quality = model.remoteRelay.quality
-                VStack(spacing: 8) {
-                    LabeledContent("Wi-Fi / VoWLAN", value: model.vowlan.availability.isOnlineForDisplay ? "✓" : "—")
-                    LabeledContent("Remote Server", value: model.remoteRelay.isReadyForCommands ? "✓" : "—")
-                    if model.remoteRelay.isConnected, let delay = model.remoteRelay.relayRTT {
-                        LabeledContent("Relay RTT", value: "\(delay) ms")
-                    }
-                    if model.remoteRelay.isAudioRunning {
-                        LabeledContent("Relay jitter", value: "\(quality.jitter) ms")
-                        LabeledContent("Playback queue", value: "≈ \(quality.buffer) ms")
-                        LabeledContent("Sequence gaps / drops", value: "\(quality.gaps) / \(quality.dropped)")
-                    }
-                }
-            }
             let diagnostics = model.vobleDiagnostics
             LabeledContent(L10n.t("Certification"), value: diagnostics.peerAuthenticated ? "By" : L10n.t("Unfinished"))
             LabeledContent("Audio Bridge", value: diagnostics.pcmReady ? L10n.t("Running") : L10n.t("Not started"))
@@ -2585,15 +2571,6 @@ enum SIMPreferredNetworkStore {
 
     /// Authoritative network type for Dynamic Island, Lock Screen, and Control Center:
     /// always uses the iPhone's saved Preferred Network (5G / LTE / 3G) when set.
-    static func activityMode(for slot: AndroidSIMSlot) -> String {
-        switch savedPreferredNetwork(for: slot)?.uppercased() {
-        case "5G": return "5G"
-        case "4G", "LTE": return "LTE"
-        case "3G": return "3G"
-        default: return ""
-        }
-    }
-
     static func resolvedNetworkMode(for slot: AndroidSIMSlot) -> String {
         if let saved = savedPreferredNetwork(for: slot), !saved.isEmpty {
             return saved
@@ -2669,6 +2646,7 @@ private struct AndroidSIMPreferredNetworkView: View {
 
     private func applyNetwork(_ mode: String) {
         let target = mode == "5g" ? "5G" : mode.uppercased()
+        let previous = selectedNetwork
         // Optimistically update the checkmark, persisted preference, Dynamic Island & Lock Screen immediately.
         selectedNetwork = target
         SIMPreferredNetworkStore.save(target, for: slot)
@@ -2694,9 +2672,15 @@ private struct AndroidSIMPreferredNetworkView: View {
                 }
                 status = dashboardText("Applied on Android", "روی اندروید اعمال شد")
             } catch {
-                // The display preference belongs to this iPhone, independently
-                // of whether the modem accepted the radio command.
-                status = error.localizedDescription
+                // Keep the selected target if Android already applied it but timed out on reply;
+                // only revert on explicit non-timeout failure.
+                let msg = error.localizedDescription
+                if msg.localizedCaseInsensitiveContains("connect") {
+                    selectedNetwork = previous
+                    SIMPreferredNetworkStore.save(previous, for: slot)
+                    model.refreshAfterPreferredNetworkChange()
+                }
+                status = msg
             }
             working = false
         }

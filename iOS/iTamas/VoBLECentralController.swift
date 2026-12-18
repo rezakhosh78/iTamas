@@ -33,9 +33,9 @@ enum VoBLEConnectionTimeoutPolicy {
                          systemReconnecting: Bool, awaitingConfirmation: Bool) -> TimeInterval? {
         guard !awaitingConfirmation else { return nil }
         switch state {
-        // A suspended app relies on CoreBluetooth. Foreground attempts must
-        // eventually release stale cached handles and rediscover the device.
-        case .connecting: return isBackground ? nil : (systemReconnecting ? 30 : timeout)
+        // Never time out a pending BLE reconnect; CoreBluetooth holds the connect
+        // request indefinitely until the Android device returns or the user manually unpairs.
+        case .connecting: return nil
         // Active handshakes complete in ~1.2s; expire stalled half-open handshakes quickly
         // even in background so rapid Android Bluetooth toggles never stall auto-reconnect.
         case .connected, .authenticating: return isBackground ? 8 : 6
@@ -412,7 +412,7 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
     func setApplicationIsBackground(_ value: Bool) {
         applicationIsBackground = value
         connectionTimeoutTask?.cancel(); connectionTimeoutTask = nil
-        if let peripheral {
+        if !value || addressRecoveryIdentity != nil, let peripheral {
             scheduleConnectionTimeout(for: peripheral)
         }
         if !value && state == .ready {
@@ -959,16 +959,10 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
             // Pending connection cancellation can update the peripheral state
             // without delivering a disconnect callback. Observe the actual
             // state, never unlock the barrier just because time has elapsed.
-            var attempt = 0
-            while !Task.isCancelled {
-                do { try await Task.sleep(for: .milliseconds(attempt < 30 ? 100 : 1500)) }
+            for attempt in 0..<80 {
+                do { try await Task.sleep(for: .milliseconds(100)) }
                 catch { return }
                 guard let self, self.reconnectBarrier.disconnectingID == value.identifier else { return }
-                if !self.enabled && attempt >= 30 {
-                    self.reconnectBarrier = VoBLEReconnectBarrier()
-                    self.localCancelRequested = false
-                    return
-                }
 #if DEBUG
                 if attempt == 0 {
                     print(String(describing: "[iTamas VoBLE Connection] cancellation_observed peripheralState=\(value.state.rawValue)").replacingOccurrences(of: "[\\x{2E80}-\\x{9FFF}\\x{F900}-\\x{FAFF}\\x{20000}-\\x{323AF}]+", with: "[external text]", options: .regularExpression))
@@ -978,16 +972,14 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
                     self.continueAfterCancellation()
                     return
                 }
-                attempt += 1
-                if attempt % 10 == 0, self.radio.poweredOn {
-                    self.radio.cancel(peripheralID: value.identifier)
-                }
             }
+            guard let self, self.enabled,
+                  self.reconnectBarrier.disconnectingID == value.identifier else { return }
+            self.apply(.authenticationFailed("Old Bluetooth connection has not been released, please try again later"))
         }
     }
 
     private func continueAfterCancellation() {
-        localCancelRequested = false
         cancellationObservationTask?.cancel(); cancellationObservationTask = nil
 #if DEBUG
         print(String(describing: "[iTamas VoBLE Connection] cancellation_finished enabled=\(enabled) waitingDisconnect=\(!reconnectBarrier.permitsConnection)").replacingOccurrences(of: "[\\x{2E80}-\\x{9FFF}\\x{F900}-\\x{FAFF}\\x{20000}-\\x{323AF}]+", with: "[external text]", options: .regularExpression))
@@ -1371,9 +1363,11 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
         }
         // Keep the live BLE link open across 3 retries (~3.0s) so Android's non-destructive
         // Service Changed (0x2A05) at +450ms/+1650ms arrives and fires didModifyServices!
-        guard retry <= 3, let peripheral else {
+        guard retry <= 2, let peripheral else {
             writeBatches.removeAll()
-            connectCooldownUntil = Date().addingTimeInterval(1.1)
+            // Hold a real 2.5s cooldown after disconnecting so the physical BLE ACL link
+            // terminates cleanly instead of re-attaching in 5ms to the same stale GATT cache!
+            connectCooldownUntil = Date().addingTimeInterval(2.5)
             let failingID = peripheral?.identifier
             cancelCurrentConnection()
             resetConnection()
@@ -1567,12 +1561,11 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
 extension VoBLECentralController: @preconcurrency CBCentralManagerDelegate {
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
         // Restoration can arrive before the manager finishes leaving .unknown.
-        if central.state == .unknown { return }
+        if central.state == .unknown || central.state == .resetting { return }
         deferredConnectTask?.cancel(); deferredConnectTask = nil
         consecutiveEncryptionFailures = 0
         connectCooldownUntil = .distantPast
         if central.state != .poweredOn {
-            localCancelRequested = false
             cancellationObservationTask?.cancel(); cancellationObservationTask = nil
             reconnectBarrier = VoBLEReconnectBarrier()
             queuedPeer = nil
@@ -1606,17 +1599,6 @@ extension VoBLECentralController: @preconcurrency CBCentralManagerDelegate {
                         advertisementData: [String: Any], rssi RSSI: NSNumber) {
         guard enabled, reconnectBarrier.permitsConnection,
               targetPeripheralID == nil || targetPeripheralID == peripheral.identifier else { return }
-        // A foreground timeout cannot run while suspended. A fresh advertisement
-        // is a recovery opportunity if the OS has lost the pending connection.
-        if state == .connecting, let old = self.peripheral,
-           old.identifier == peripheral.identifier, old.state == .disconnected,
-           Date().timeIntervalSince(lastConnectAttemptAt) > 8, pendingSAS == nil,
-           !BridgeUserConnection.paused {
-            resetConnection()
-            apply(.disconnected(nil))
-            connect(peripheral, restored: false)
-            return
-        }
         let rssiValue = RSSI.intValue
         if rssiValue < 0 && rssiValue != 127 {
             lastDiscoveredRSSI[peripheral.identifier] = rssiValue
@@ -1757,7 +1739,6 @@ extension VoBLECentralController: @preconcurrency CBCentralManagerDelegate {
         resetConnection(keepingPeripheral: isReconnecting)
         onDisconnected?()
         if isReconnecting {
-            radio.restartDiscoveryAfterDisconnect()
             systemReconnecting = true
             apply(.restored(peripheral.identifier))
             // Keep shared scanning active even during OS auto-reconnect so rotated BLE
@@ -1766,7 +1747,7 @@ extension VoBLECentralController: @preconcurrency CBCentralManagerDelegate {
         }
         else {
             apply(.disconnected(error?.localizedDescription))
-            if enabled { radio.restartDiscoveryAfterDisconnect(); restoreOrScan() }
+            if enabled { restoreOrScan() }
         }
     }
 
@@ -1895,26 +1876,40 @@ extension VoBLECentralController: @preconcurrency CBPeripheralDelegate {
         }
         guard missing.isEmpty else {
             let attempt = discoveryRetries + 1
+            let foundCount = values.count
             Task { await AgentVerboseTraceRecorder.shared.recordEvent(
                 source: "APP", category: "bluetooth", phase: "service_discovery",
-                title: "VoBLE Service Discovery", fields: ["attempt": String(attempt), "missing": missing.joined(separator: ",")],
+                title: "VoBLE Service Discovery",
+                fields: ["attempt": String(attempt), "found_count": String(foundCount), "missing": missing.joined(separator: ",")],
                 isFailure: true
             ) }
             if discoveryRetries < 2 {
                 let retries = discoveryRetries + 1
                 invalidateServices()
                 discoveryRetries = retries
-                // A bounded rediscovery; never weaken required authentication or
-                // silently accept an incomplete/old GATT database.
+                // Wildcard nil service discovery bypasses CoreBluetooth's single-UUID cached empty service.
                 Task { [weak self, weak peripheral] in
-                    try? await Task.sleep(nanoseconds: UInt64(retries) * 200_000_000)
+                    try? await Task.sleep(nanoseconds: UInt64(retries) * 300_000_000)
                     guard let self, let peripheral, self.acceptsCallback(from: peripheral),
                           self.discoveryRetries == retries, self.currentService == nil,
                           peripheral.state == .connected else { return }
-                    peripheral.discoverServices([Self.serviceUUID])
+                    peripheral.discoverServices(nil)
                 }
             } else {
-                apply(.authenticationFailed("iTamas Bluetooth Feature Incomplete: Missing \(missing.joined(separator: ", ")); Please confirm Android  App Version and reconnect"))
+                // Cleanly drop the link with a real 2.5s cooldown so the physical ACL connection
+                // closes and CoreBluetooth flushes its stale empty service cache instead of 5ms looping!
+                writeBatches.removeAll()
+                connectCooldownUntil = Date().addingTimeInterval(2.5)
+                let failingID = peripheral.identifier
+                cancelCurrentConnection()
+                resetConnection()
+                staleNotifiableCharacteristics.removeAll { $0.0 == failingID }
+                apply(.disconnected("Refreshing Bluetooth services…"))
+                onHandshakeSettled?()
+                if enabled {
+                    radio.rearmScan()
+                    restoreOrScan()
+                }
             }
             return
         }

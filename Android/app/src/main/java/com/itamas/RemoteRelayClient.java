@@ -91,7 +91,6 @@ public final class RemoteRelayClient {
         t.setDaemon(true);
         return t;
     });
-    private final ExecutorService callQueue = Executors.newSingleThreadExecutor(r -> new Thread(r, "itamas-relay-call"));
     private final ExecutorService commandQueue = Executors.newFixedThreadPool(3, r -> {
         Thread t = new Thread(r, "itamas-relay-cmd");
         t.setDaemon(true);
@@ -676,26 +675,10 @@ public final class RemoteRelayClient {
             CommandHandler handler = commandHandler;
             if (handler == null) return;
             final JSONObject reqBody = body;
-            boolean ordered = switch (action) {
-                case "answer", "reject", "end", "hangup", "dial", "dtmf" -> true;
-                default -> false;
-            };
-            long queuedAt = android.os.SystemClock.elapsedRealtime();
-            (ordered ? callQueue : commandQueue).execute(() -> {
+            commandQueue.execute(() -> {
                 JSONObject reply;
                 try {
-                    if (ordered && android.os.SystemClock.elapsedRealtime() - queuedAt > 1800) {
-                        reply = new JSONObject().put("ok", false).put("code", "expired").put("detail", "Call command expired");
-                    } else if ("call_snapshot".equals(action) && !callId.isEmpty()) {
-                        String state = switch (CallRepository.state(callId)) {
-                            case android.telecom.Call.STATE_ACTIVE -> "active";
-                            case android.telecom.Call.STATE_RINGING -> "incoming";
-                            case android.telecom.Call.STATE_DIALING -> "dialing";
-                            case -1, android.telecom.Call.STATE_DISCONNECTED -> "ended";
-                            default -> "transition";
-                        };
-                        reply = new JSONObject().put("ok", true).put("code", "ok").put("detail", state);
-                    } else reply = handler.handleRemoteCommand(action, callId, gen, reqBody);
+                    reply = handler.handleRemoteCommand(action, callId, gen, reqBody);
                     if (reply == null) reply = new JSONObject().put("ok", false).put("code", "empty").put("detail", "");
                 } catch (Exception err) {
                     reply = new JSONObject();
