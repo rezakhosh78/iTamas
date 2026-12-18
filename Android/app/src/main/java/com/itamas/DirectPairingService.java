@@ -7,7 +7,8 @@ import android.os.*;
 /** Persistent foreground pairing session: reply with 6-digit pairing code or 5-digit connect port while Settings is open. */
 public final class DirectPairingService extends Service {
     static final String BEGIN = "com.itamas.adb.BEGIN", REPLY = "com.itamas.adb.REPLY",
-            CONNECT_PORT = "com.itamas.adb.CONNECT_PORT", CANCEL = "com.itamas.adb.CANCEL";
+            CONNECT_PORT = "com.itamas.adb.CONNECT_PORT", CANCEL = "com.itamas.adb.CANCEL",
+            REPOST = "com.itamas.adb.REPOST";
     static final String CODE = "pairing_code", CODE_EXTRA = "pairing_code_extra";
     static final String PORT = "connect_port", PORT_EXTRA = "connect_port_extra";
     private static final String CHANNEL = "direct_adb_pairing";
@@ -20,6 +21,8 @@ public final class DirectPairingService extends Service {
     private Thread discovery;
     private long deadline;
     private String currentSession;
+    private String lastMessage = "Searching for pairing service";
+    private InputMode lastMode = InputMode.PAIR_CODE;
     private static String t(String s) { return AppLocalization.t(s); }
     @Override public IBinder onBind(Intent intent) { return null; }
     @Override public void onCreate() {
@@ -36,6 +39,15 @@ public final class DirectPairingService extends Service {
             ItamasBridgeManager.get(this).cancelDirectPairing();
             stopSelf(); return START_NOT_STICKY;
         }
+        if (REPOST.equals(action)) {
+            // The notification was swiped away while this session is still waiting for input.
+            if (currentSession != null && !completed) {
+                getSystemService(NotificationManager.class).notify(ID, notification(lastMessage, lastMode, true));
+            } else {
+                stopSelf();
+            }
+            return START_NOT_STICKY;
+        }
         if (BEGIN.equals(action)) {
             getSharedPreferences("direct_adb", MODE_PRIVATE).edit()
                     .putBoolean("pairing_in_progress", true).apply();
@@ -48,25 +60,7 @@ public final class DirectPairingService extends Service {
                 startForeground(ID, initial);
             }
             handler.removeCallbacksAndMessages(null);
-            if (discovery != null) discovery.interrupt();
-            String session = currentSession;
-            discovery = new Thread(() -> {
-                while (!Thread.currentThread().isInterrupted()) {
-                    try {
-                        LocalAdbDiscovery.find(this, true, 30000);
-                        handler.post(() -> {
-                            if (session.equals(currentSession) && !busy && !connecting)
-                                getSystemService(NotificationManager.class).notify(ID,
-                                    notification("Pairing service found", InputMode.PAIR_CODE, true));
-                        });
-                        return;
-                    } catch (InterruptedException cancelled) { return; }
-                    catch (Exception unavailable) {
-                        try { Thread.sleep(1500); } catch (InterruptedException cancelled) { return; }
-                    }
-                }
-            }, "Pairing discovery");
-            discovery.start();
+            startDiscovery(currentSession);
         } else if (CONNECT_PORT.equals(action)) {
             Bundle reply = RemoteInput.getResultsFromIntent(intent);
             CharSequence remotePort = reply == null ? null : reply.getCharSequence(PORT);
@@ -127,10 +121,53 @@ public final class DirectPairingService extends Service {
                     // Offer direct 5-digit port entry right on the notification as a zero-wait fallback!
                     update(message, InputMode.CONNECT_PORT, true);
                     handler.post(checkConnection);
-                } else update(message, InputMode.PAIR_CODE, true);
+                } else {
+                    update(message, InputMode.PAIR_CODE, true);
+                    if (currentSession != null) startDiscovery(currentSession);
+                }
             });
         }
         return START_NOT_STICKY;
+    }
+    /**
+     * Keeps watching for the Wireless debugging "Pair device with pairing code" service for the
+     * whole session. Every time the service appears (or reappears on a new port) the input
+     * notification is re-posted with an alert so the code can be typed without reopening iTamas.
+     */
+    private void startDiscovery(String session) {
+        if (discovery != null) discovery.interrupt();
+        discovery = new Thread(() -> {
+            LocalAdbDiscovery.Endpoint announced = null;
+            int misses = 0;
+            while (!Thread.currentThread().isInterrupted()) {
+                try {
+                    LocalAdbDiscovery.Endpoint found = LocalAdbDiscovery.find(this, true,
+                            announced == null ? 30000 : 3000);
+                    misses = 0;
+                    if (announced == null || announced.port() != found.port()) {
+                        announced = found;
+                        handler.post(() -> {
+                            if (session.equals(currentSession) && !busy && !connecting)
+                                update("Pairing service found", InputMode.PAIR_CODE, true);
+                        });
+                    }
+                    Thread.sleep(1000);
+                } catch (InterruptedException cancelled) { return; }
+                catch (Exception unavailable) {
+                    // Require several misses before treating the service as gone, so a slow
+                    // mDNS resolve does not make the notification alert repeatedly.
+                    if (announced != null && ++misses >= 3) {
+                        announced = null; misses = 0;
+                        handler.post(() -> {
+                            if (session.equals(currentSession) && !busy && !connecting)
+                                update("Searching for pairing service", InputMode.PAIR_CODE, true);
+                        });
+                    }
+                    try { Thread.sleep(1000); } catch (InterruptedException cancelled) { return; }
+                }
+            }
+        }, "Pairing discovery");
+        discovery.start();
     }
     private final Runnable checkConnection = new Runnable() { public void run() {
         if (!connecting) return;
@@ -176,6 +213,7 @@ public final class DirectPairingService extends Service {
     }
     private Notification notification(String message, InputMode inputMode, boolean ongoing) {
         boolean fa = AppLocalization.isPersian();
+        if (ongoing) { lastMessage = message; lastMode = inputMode; }
         Notification.Builder builder = new Notification.Builder(this, CHANNEL)
                 .setSmallIcon(getResources().getIdentifier("itamas_notification", "drawable", getPackageName()))
                 .setContentTitle("iTamas · " + t("Wireless debugging pairing"))
@@ -240,6 +278,9 @@ public final class DirectPairingService extends Service {
             builder.addAction(actionBuilder.build());
         }
 
+        if (ongoing) builder.setDeleteIntent(PendingIntent.getService(this, ID + 4,
+                new Intent(this, DirectPairingService.class).setAction(REPOST),
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE));
         if (ongoing) builder.addAction(new Notification.Action.Builder(null, t("Cancel"), PendingIntent.getService(this,
                 ID + 1, new Intent(this, DirectPairingService.class).setAction(CANCEL),
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE)).build());

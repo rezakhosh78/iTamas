@@ -484,6 +484,11 @@ final class VoBLEDeviceHub: ObservableObject, VoBLECentralControlling {
                 }
                 self.pending.removeAll { $0.id == peripheralID }
             }
+            if self.recoveryCandidates[peripheralID] != nil {
+                var recoveryEnded = state == .stopped
+                if case .failed = state { recoveryEnded = true }
+                if recoveryEnded { self.resumeSelectedAfterFailedRecovery(candidate: peripheralID) }
+            }
             if state == .ready {
                 self.recoveryAgentID = self.recoveryAgentID ?? value.central.authenticatedIdentity
                 self.reconnectAttempts[peripheralID] = 0
@@ -519,6 +524,19 @@ final class VoBLEDeviceHub: ObservableObject, VoBLECentralControlling {
         if let handshake, recoveryCandidates[handshake] != nil, handshake != id { return false }
         if selectedPeripheralID == id { return true }
         return selectedPeripheralID == nil && sessions.count == 1
+    }
+
+    /// A recovery probe stops the previously selected session before it starts. If the probe
+    /// fails, nothing else would re-arm that session, so reconnecting to the original device
+    /// would stay stopped. Re-arm it here and keep draining the handshake queue.
+    private func resumeSelectedAfterFailedRecovery(candidate: UUID) {
+        if handshake == candidate { handshake = nil }
+        if let oldID = selectedPeripheralID, oldID != candidate,
+           sessions[oldID]?.central.state != .ready {
+            reconnectAttempts[oldID] = 0
+            scheduleReconnect(oldID)
+        }
+        Task { @MainActor [weak self] in self?.nextHandshake() }
     }
 
     private func scheduleReconnect(_ id: UUID) {

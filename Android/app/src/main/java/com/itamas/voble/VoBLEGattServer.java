@@ -114,6 +114,7 @@ public final class VoBLEGattServer implements AutoCloseable {
     private BluetoothGattCharacteristic audioDownlink;
     private BluetoothGattCharacteristic diagnostics;
     private volatile long startupAt;
+    private volatile long lastAdvertisingRestartAt;
     private boolean serviceRegistered;
     private AdvertiseCallback advertiseCallback;
     private AdvertisingSetCallback advertisingSetCallback;
@@ -948,6 +949,14 @@ public final class VoBLEGattServer implements AutoCloseable {
     @SuppressLint("MissingPermission")
     public synchronized void refreshAdvertisingIfIdle() {
         if (server == null || !devices.isEmpty() || adapter == null || !adapter.isEnabled()) return;
+        // The disconnect handler already restarts advertising after 250 ms; the service's
+        // delayed refresh arrives ~100 ms later. Skip it while that restart is still fresh
+        // and advertising is active, so the stack is not torn down and rebuilt twice.
+        if ((advertisingSetCallback != null || advertiseCallback != null)
+                && android.os.SystemClock.elapsedRealtime() - lastAdvertisingRestartAt < 1500L) {
+            com.itamas.BridgeLog.info("voble_gatt_advertising_refresh_skipped_recent_restart");
+            return;
+        }
         restartAdvertisingLocked(generation);
     }
 
@@ -980,6 +989,7 @@ public final class VoBLEGattServer implements AutoCloseable {
     @SuppressLint("MissingPermission")
     private synchronized void restartAdvertisingLocked(long token) {
         if (server == null || generation != token || adapter == null || !adapter.isEnabled()) return;
+        lastAdvertisingRestartAt = android.os.SystemClock.elapsedRealtime();
         android.bluetooth.le.BluetoothLeAdvertiser advertiser = adapter.getBluetoothLeAdvertiser();
         if (advertisingSetCallback != null) {
             try {

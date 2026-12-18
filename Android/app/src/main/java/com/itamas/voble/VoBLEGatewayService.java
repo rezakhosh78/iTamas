@@ -165,6 +165,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private Runnable pendingBluetoothRestart;
     private Runnable pendingBluetoothClose;
+    private volatile PowerManager.WakeLock bluetoothRecoveryWakeLock;
     private volatile long lastAdvertisingWatchdogAt = 0L;
     private final AtomicLong advertisingRetries = new AtomicLong();
     private final AtomicBoolean advertisingRetryPending = new AtomicBoolean();
@@ -213,6 +214,11 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
             int state = intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR);
             if (state == BluetoothAdapter.STATE_ON) {
                 BridgeLog.info("voble_bluetooth_on_restart_advertising");
+                // With the screen locked the CPU can sleep between the 650 ms restart and
+                // the advertiser callbacks. Hold a bounded wake lock until advertising is
+                // ready (or 20 s pass).
+                releaseWakeLock(bluetoothRecoveryWakeLock);
+                bluetoothRecoveryWakeLock = acquireShortWakeLock("iTamas:BluetoothRecovery", 20_000L);
                 advertisingRetries.set(0);
                 clearAdvertisingRetry();
                 if (pendingBluetoothClose != null) {
@@ -239,6 +245,8 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                             && !gatt.ensureAdvertisingAlive()) scheduleAdvertisingRetry(-5);
                 }, 14000L);
             } else if (state == BluetoothAdapter.STATE_TURNING_OFF || state == BluetoothAdapter.STATE_OFF) {
+                releaseWakeLock(bluetoothRecoveryWakeLock);
+                bluetoothRecoveryWakeLock = null;
                 ++adapterCycle;
                 if (state == BluetoothAdapter.STATE_TURNING_OFF) {
                     notifyPeerDisconnectingBeforeClose();
@@ -468,6 +476,9 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
     @Override public void onAdvertisingReady() {
         advertisingRetries.set(0);
         clearAdvertisingRetry();
+        PowerManager.WakeLock recovery = bluetoothRecoveryWakeLock;
+        bluetoothRecoveryWakeLock = null;
+        releaseWakeLock(recovery);
     }
 
     @Override public void onAdvertisingFailed(int code) {
@@ -900,8 +911,13 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
             pendingPairingCode = "";
             diagnostics = VoBLEDiagnostics.idle(RuntimeMode.agentLabel(this));
             publishDiagnostics();
+            final PowerManager.WakeLock refreshLock = acquireShortWakeLock("iTamas:DisconnectRefresh", 3_000L);
             mainHandler.postDelayed(() -> {
-                if (!destroyed && gatt != null) gatt.refreshAdvertisingIfIdle();
+                try {
+                    if (!destroyed && gatt != null) gatt.refreshAdvertisingIfIdle();
+                } finally {
+                    releaseWakeLock(refreshLock);
+                }
             }, 350L);
         }); } catch (java.util.concurrent.RejectedExecutionException error) {
             // close() also retires peers during onDestroy, after queues shut down.
@@ -2120,6 +2136,8 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
             stopMedia("", 0);
         }
         stopRemoteRelayMedia();
+        releaseWakeLock(bluetoothRecoveryWakeLock);
+        bluetoothRecoveryWakeLock = null;
         if (instance == this) instance = null;
         SimSlotJson.stopDisplayListeners();
         START_GATE.destroyed(this);
