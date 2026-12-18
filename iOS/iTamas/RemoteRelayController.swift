@@ -47,6 +47,19 @@ final class RemoteRelayAudioEngine {
     private var pendingCapture = Data()
     private var downlinkQueue: [Data] = []
     private var scheduledBuffers = 0
+    private var audioEpoch = 0
+    private var lastArrival: TimeInterval?
+    private var lastSequence: UInt32?
+    private var jitterMs = 0.0
+    private var gaps = 0
+    private var discarded = 0
+    private var target = 2
+    private var stable = 0
+    private var priming = true
+    private var release: Task<Void, Never>?
+    var quality: (Int, Int, Int, Int) {
+        (Int(jitterMs.rounded()), (scheduledBuffers + downlinkQueue.count) * 20, gaps, discarded)
+    }
     private var muted = false
     private var desiredActive = false
     private var callKitAudioActive = false
@@ -129,10 +142,25 @@ final class RemoteRelayAudioEngine {
         encoder?.setMuted(value)
     }
 
-    func enqueueDownlinkPCM(_ pcm16: Data) {
+    func enqueueDownlinkPCM(_ pcm16: Data, sequence: UInt32) {
         guard desiredActive, !pcm16.isEmpty else { return }
-        // Keep max 8 frames (160ms) queued to absorb internet jitter without building latency.
+        let now = ProcessInfo.processInfo.systemUptime
+        if let previous = lastArrival {
+            let delta = (now - previous) * 1000
+            jitterMs += (min(200, abs(delta - 20)) - jitterMs) / 16
+            let desired = min(5, 2 + Int(jitterMs / 10))
+            stable = desired < target ? stable + 1 : 0
+            if desired > target { target = desired }
+            if stable >= 100 { target -= 1; stable = 0 }
+        }
+        if let last = lastSequence {
+            let step = sequence &- last
+            if step > 1 && step < 10000 { gaps += Int(step - 1) }
+        }
+        lastArrival = now
+        lastSequence = sequence
         if downlinkQueue.count >= 8 {
+            discarded += downlinkQueue.count - 5
             downlinkQueue.removeFirst(downlinkQueue.count - 5)
         }
         downlinkQueue.append(pcm16)
@@ -143,6 +171,13 @@ final class RemoteRelayAudioEngine {
 
     func stop() {
         desiredActive = false
+        lastArrival = nil
+        lastSequence = nil
+        jitterMs = 0
+        gaps = 0
+        discarded = 0
+        target = 2
+        stable = 0
         downlinkQueue.removeAll()
         pendingCapture.removeAll()
         teardownEngine()
@@ -269,6 +304,10 @@ final class RemoteRelayAudioEngine {
     }
 
     private func teardownEngine() {
+        audioEpoch &+= 1
+        release?.cancel()
+        release = nil
+        priming = true
         if let obs = configChangeObserver {
             NotificationCenter.default.removeObserver(obs)
             configChangeObserver = nil
@@ -296,7 +335,24 @@ final class RemoteRelayAudioEngine {
     private func drainPlaybackQueue() {
         guard running, let player, let format = playbackFormat else { return }
         if !player.isPlaying { player.play() }
-        while scheduledBuffers < 6, !downlinkQueue.isEmpty {
+        let epoch = audioEpoch
+        if priming && !downlinkQueue.isEmpty && downlinkQueue.count < target {
+            if release == nil {
+                release = Task { @MainActor [weak self] in
+                    do { try await Task.sleep(for: .milliseconds(90)) } catch { return }
+                    guard let self, self.audioEpoch == epoch else { return }
+                    self.priming = false
+                    self.release = nil
+                    self.drainPlaybackQueue()
+                }
+            }
+            return
+        }
+        guard !downlinkQueue.isEmpty else { return }
+        release?.cancel()
+        release = nil
+        priming = false
+        while scheduledBuffers < target + 1, !downlinkQueue.isEmpty {
             let pcm = downlinkQueue.removeFirst()
             let sampleCount = pcm.count / 2
             guard sampleCount > 0,
@@ -312,8 +368,9 @@ final class RemoteRelayAudioEngine {
             scheduledBuffers += 1
             player.scheduleBuffer(buffer, completionCallbackType: .dataConsumed) { [weak self] _ in
                 Task { @MainActor [weak self] in
-                    guard let self else { return }
+                    guard let self, self.audioEpoch == epoch else { return }
                     self.scheduledBuffers = max(0, self.scheduledBuffers - 1)
+                    if self.scheduledBuffers == 0 && self.downlinkQueue.isEmpty { self.priming = true }
                     self.drainPlaybackQueue()
                 }
             }
@@ -367,6 +424,28 @@ final class RemoteRelayController: ObservableObject {
     @Published private(set) var activeCallState: String?
 
     var hasActiveCall: Bool { activeCallID != nil }
+    var quality: (jitter: Int, buffer: Int, gaps: Int, dropped: Int) { audioEngine.quality }
+    private var terminating = Set<String>()
+    private var eventRevision: UInt64 = 0
+    func requestTermination(_ action: String, id: String) async throws {
+        guard !id.isEmpty, id == activeCallID, terminating.insert(id).inserted else {
+            throw RemoteRelayError.serverError("Call changed or action already pending")
+        }
+        defer { terminating.remove(id) }
+        let reply = try await sendCommand(action, callID: id, timeout: 9)
+        guard reply.ok else { throw RemoteRelayError.serverError(reply.detail.isEmpty ? reply.code : reply.detail) }
+    }
+
+    func reconcileCall() async {
+        let revision = eventRevision
+        guard let id = activeCallID, !id.hasPrefix("pending-remote"), isReadyForCommands,
+              let reply = try? await sendCommand("call_snapshot", callID: id, timeout: 3),
+              reply.ok, id == activeCallID, revision == eventRevision,
+              ["active", "ended"].contains(reply.detail), reply.detail != activeCallState else { return }
+        onCallState?(RemoteRelayCallEvent(callID: id, direction: activeCallDirection ?? "",
+            state: reply.detail, number: activeCallNumber ?? "", slotIndex: -1, generation: 0))
+    }
+
     var isAudioRunning: Bool { audioEngine.running }
 
     var onSMS: ((VoBLEAndroidSMS, String?) -> Void)?
@@ -397,6 +476,7 @@ final class RemoteRelayController: ObservableObject {
     private var wsDelegate: SocketDelegate?
     private var socketTask: URLSessionWebSocketTask?
     private var loopTask: Task<Void, Never>?
+    private(set) var relayRTT: Int?
     private var pingTask: Task<Void, Never>?
     private var pending: [String: (CheckedContinuation<(ok: Bool, code: String, detail: String), Error>, Task<Void, Never>)] = [:]
 
@@ -442,9 +522,8 @@ final class RemoteRelayController: ObservableObject {
     }
 
     func updateCallState(callID: String, state: String, number: String? = nil) {
-        if activeCallID == nil || (activeCallID?.hasPrefix("pending-remote") == true) || activeCallID == callID {
-            activeCallID = callID
-        }
+        guard activeCallID == nil || activeCallID?.hasPrefix("pending-remote") == true || activeCallID == callID else { return }
+        activeCallID = callID
         activeCallState = state
         if let number, !number.isEmpty { activeCallNumber = number }
     }
@@ -673,7 +752,8 @@ final class RemoteRelayController: ObservableObject {
         guard data.count >= 34, data[data.startIndex] == Self.audioMagic else { return }
         guard let mulaw = try? decryptBinaryAudio(data) else { return }
         let pcm16 = VoBLEMULaw.decode(mulaw)
-        audioEngine.enqueueDownlinkPCM(pcm16)
+        let seq = data.dropFirst(2).prefix(4).reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
+        audioEngine.enqueueDownlinkPCM(pcm16, sequence: seq)
     }
 
     private func buildWebSocketURL() -> URL? {
@@ -727,6 +807,7 @@ final class RemoteRelayController: ObservableObject {
             request.setValue("iTamas-iOS/1.1.4", forHTTPHeaderField: "User-Agent")
 
             let task = session.webSocketTask(with: request)
+            relayRTT = nil
             socketTask = task
 
             delegate.onOpen = { [weak self, weak task] openedTask in
@@ -770,10 +851,17 @@ final class RemoteRelayController: ObservableObject {
                 while !Task.isCancelled, let self, let task, self.socketTask === task {
                     try? await Task.sleep(for: .seconds(20))
                     guard !Task.isCancelled, self.socketTask === task, self.isConnected else { continue }
-                    task.sendPing { [weak self] err in
-                        if let err {
-                            Task { @MainActor [weak self] in
-                                self?.lastError = err.localizedDescription
+                    let started = ProcessInfo.processInfo.systemUptime
+                    task.sendPing { [weak self, weak task] err in
+                        let elapsed = ProcessInfo.processInfo.systemUptime - started
+                        Task { @MainActor [weak self, weak task] in
+                            guard let self, let task, self.socketTask === task else { return }
+                            if let err {
+                                self.relayRTT = nil
+                                self.lastError = err.localizedDescription
+                                task.cancel(with: .goingAway, reason: nil)
+                            } else {
+                                self.relayRTT = Int((elapsed * 1000).rounded())
                             }
                         }
                     }
@@ -783,6 +871,7 @@ final class RemoteRelayController: ObservableObject {
             do {
                 while !Task.isCancelled && enabled && socketTask === task {
                     let message = try await task.receive()
+                    guard !Task.isCancelled, self.socketTask === task else { break }
                     if !isConnected {
                         isConnected = true
                         lastError = nil
@@ -817,6 +906,10 @@ final class RemoteRelayController: ObservableObject {
                 }
             }
 
+            guard socketTask === task else {
+                session.invalidateAndCancel()
+                break
+            }
             pingTask?.cancel(); pingTask = nil
             task.cancel(with: .goingAway, reason: nil)
             session.invalidateAndCancel()
@@ -846,6 +939,7 @@ final class RemoteRelayController: ObservableObject {
                 let changed = androidOnline != online
                 androidOnline = online
                 if changed { onConnectionChanged?() }
+                if changed && online { Task { await reconcileCall() } }
                 if online {
                     Task { await refreshDeviceInformation() }
                 }
@@ -902,6 +996,7 @@ final class RemoteRelayController: ObservableObject {
                     slotIndex: (body["slot_index"] as? NSNumber)?.intValue ?? -1,
                     generation: gen
                 )
+                eventRevision &+= 1
                 onCallState?(event)
             }
         }

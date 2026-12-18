@@ -71,6 +71,15 @@ final class VoBLEMultiDeviceTests: XCTestCase {
         radio.onPoweredOn?()
         XCTAssertTrue(io.retrieved.contains(id), "Retry cached target immediately, without waiting for an advertisement or 10s timer")
         XCTAssertFalse(io.retrieved.contains(other))
+        for _ in 0..<100 {
+            io.poweredOn = false
+            hub.selected.central.apply(.bluetoothUnavailable)
+            io.retrieved.removeAll()
+            io.poweredOn = true
+            radio.onPoweredOn?()
+            XCTAssertTrue(io.retrieved.contains(id))
+            XCTAssertFalse(io.retrieved.contains(other))
+        }
         hub.stop()
         io.retrieved.removeAll()
         radio.onPoweredOn?()
@@ -129,12 +138,12 @@ final class VoBLEMultiDeviceTests: XCTestCase {
 
     func testHandshakeDeadlinesCoverDiscoveryAndAuthenticationButNotUserConfirmation() {
         for state in [VoBLEConnectionState.connected, .authenticating] {
-            XCTAssertFalse(VoBLEConnectionTimeoutPolicy.shouldExpire(state: state, enabled: true, elapsed: 19))
-            XCTAssertTrue(VoBLEConnectionTimeoutPolicy.shouldExpire(state: state, enabled: true, elapsed: 20))
+            XCTAssertFalse(VoBLEConnectionTimeoutPolicy.shouldExpire(state: state, enabled: true, elapsed: 5.9))
+            XCTAssertTrue(VoBLEConnectionTimeoutPolicy.shouldExpire(state: state, enabled: true, elapsed: 6))
             XCTAssertFalse(VoBLEConnectionTimeoutPolicy.shouldExpire(state: state, enabled: true,
                 elapsed: 120, awaitingConfirmation: true))
             XCTAssertFalse(VoBLEConnectionTimeoutPolicy.shouldExpire(state: state, enabled: true,
-                elapsed: 120, isBackground: true))
+                elapsed: 7.9, isBackground: true))
         }
         XCTAssertFalse(VoBLEConnectionTimeoutPolicy.shouldExpire(state: .connecting, enabled: true,
             elapsed: 29, systemReconnecting: true))
