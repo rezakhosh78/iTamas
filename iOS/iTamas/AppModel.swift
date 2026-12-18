@@ -3435,7 +3435,8 @@ final class AppModel: ObservableObject {
                         let custom = SIMCustomNameStore.customName(for: slot)
                         let shownName = !custom.isEmpty ? custom : (slot.carrierName?.isEmpty == false ? slot.carrierName! : slot.label)
                         return .init(name: shownName,
-                                     mode: slot.networkMode ?? "", dbm: slot.signalDBM, level: slot.signalLevel)
+                                     mode: SIMPreferredNetworkStore.resolvedNetworkMode(for: slot),
+                                     dbm: slot.signalDBM, level: slot.signalLevel)
                     }
             } ?? [],
             batteryPercentByAgentID: agents.reduce(into: [String: Int]()) { result, value in
@@ -3470,6 +3471,15 @@ final class AppModel: ObservableObject {
         liveActivityAgentPage = 0
         objectWillChange.send()
         Task { await refreshLiveActivityIdle() }
+    }
+
+    func refreshAfterPreferredNetworkChange() {
+        lastSyncedMobileDataSignature = nil
+        objectWillChange.send()
+        publishWidgetSnapshot()
+        Task { @MainActor [weak self] in
+            await self?.refreshLiveActivityIdle(force: true)
+        }
     }
 
     private var liveActivityPageCount: Int {
@@ -7096,7 +7106,7 @@ extension AppModel {
                 slotIndex: idx,
                 label: customOrLabel,
                 carrier: slot.carrierName ?? "",
-                networkMode: slot.networkMode ?? "",
+                networkMode: SIMPreferredNetworkStore.resolvedNetworkMode(for: slot),
                 isDefaultData: isDefault
             )
         }

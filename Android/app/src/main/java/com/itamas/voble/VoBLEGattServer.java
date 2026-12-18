@@ -848,32 +848,21 @@ public final class VoBLEGattServer implements AutoCloseable {
         lastPeerActivityAt.put(id, connectedAt);
         lastValidHandshakeAt.put(id, connectedAt);
         android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
-        // 1. At 450ms: if zero valid pairing handshake arrived, emit non-destructive BLE
-        //    Service Changed (0x2A05) WITHOUT removing or shifting SERVICE_UUID's handles!
+        // 1. At 500ms: if zero valid pairing handshake arrived (e.g. an already-bonded iOS
+        //    peer hitting CBATTError.invalidHandle=1 in native stack), emit a REAL Service Changed
+        //    (0x2A05) covering SERVICE_UUID via clearServices() + addService(fresh) ONCE!
         main.postDelayed(() -> {
             synchronized (VoBLEGattServer.this) {
                 if (!isCurrent(watchToken) || server == null) return;
                 if (!devices.containsKey(id) || channel.isReady(id)) return;
                 Long hs = lastValidHandshakeAt.get(id);
                 if (hs == null || hs <= connectedAt) {
-                    com.itamas.BridgeLog.info("voble_gatt_stale_cache_service_changed_450ms");
+                    com.itamas.BridgeLog.info("voble_gatt_stale_cache_service_changed_500ms");
                     triggerServiceChangedLocked();
                 }
             }
-        }, 450L);
-        // 2. At 1,650ms: second non-destructive Service Changed nudge while iOS is still connected.
-        main.postDelayed(() -> {
-            synchronized (VoBLEGattServer.this) {
-                if (!isCurrent(watchToken) || server == null) return;
-                if (!devices.containsKey(id) || channel.isReady(id)) return;
-                Long hs = lastValidHandshakeAt.get(id);
-                if (hs == null || hs <= connectedAt) {
-                    com.itamas.BridgeLog.info("voble_gatt_stale_cache_service_changed_1650ms");
-                    triggerServiceChangedLocked();
-                }
-            }
-        }, 1_650L);
-        // 3. At 3,600ms: if STILL zero valid handshake arrived, drop the wedged link and rotate RPA.
+        }, 500L);
+        // 2. At 2,600ms: if STILL zero valid handshake arrived, drop the wedged link and rotate RPA.
         main.postDelayed(() -> {
             synchronized (VoBLEGattServer.this) {
                 if (!isCurrent(watchToken) || server == null) return;
@@ -885,7 +874,7 @@ public final class VoBLEGattServer implements AutoCloseable {
                     restartAdvertisingLocked(watchToken);
                 }
             }
-        }, 3_600L);
+        }, 2_600L);
     }
 
     @SuppressLint("MissingPermission")
@@ -1071,29 +1060,28 @@ public final class VoBLEGattServer implements AutoCloseable {
     private void triggerServiceChangedLocked() {
         if (server == null || activeService == null) return;
         long now = android.os.SystemClock.elapsedRealtime();
-        if (now - lastServiceChangedAt < 1_000L) return;
+        if (now - lastServiceChangedAt < 3_000L) return;
         lastServiceChangedAt = now;
         final BluetoothGattServer targetServer = server;
         final long currentGen = generation;
         try {
-            com.itamas.BridgeLog.info("voble_gatt_emitting_service_changed_stable_handles");
-            // NEVER remove/re-add activeService (SERVICE_UUID), which shifts its ATT handles +20
-            // higher on every retry! Adding & removing a tiny companion service triggers AOSP's
-            // full-range (0x0001..0xFFFF) Service Changed (0x2A05) while keeping SERVICE_UUID's
-            // ATT handles 100% static and valid!
-            final BluetoothGattService trigger = new BluetoothGattService(
-                    SERVICE_CHANGED_TRIGGER_UUID, BluetoothGattService.SERVICE_TYPE_PRIMARY);
-            trigger.addCharacteristic(new BluetoothGattCharacteristic(
-                    UUID.fromString("7E57A001-7A17-4D9F-9A3C-41A17B1E00FF"),
-                    BluetoothGattCharacteristic.PROPERTY_READ,
-                    BluetoothGattCharacteristic.PERMISSION_READ));
-            targetServer.addService(trigger);
+            com.itamas.BridgeLog.info("voble_gatt_clear_and_readd_service_for_service_changed");
+            // Clear and re-add SERVICE_UUID itself so AOSP's GATT DB emits a genuine
+            // BLE Service Changed (0x2A05) indication covering SERVICE_UUID's handle range!
+            targetServer.clearServices();
+            activeService = null;
             new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
                 synchronized (VoBLEGattServer.this) {
                     if (generation != currentGen || server != targetServer) return;
-                    try { targetServer.removeService(trigger); } catch (RuntimeException ignored) { }
+                    try {
+                        BluetoothGattService fresh = createService();
+                        activeService = fresh;
+                        targetServer.addService(fresh);
+                    } catch (RuntimeException err) {
+                        com.itamas.BridgeLog.info("voble_gatt_readd_service_failed type=" + err.getClass().getSimpleName());
+                    }
                 }
-            }, 320L);
+            }, 120L);
         } catch (RuntimeException error) {
             com.itamas.BridgeLog.info("voble_gatt_service_refresh_failed type=" + error.getClass().getSimpleName());
         }

@@ -94,12 +94,17 @@ final class VoBLEDeviceHub: ObservableObject, VoBLECentralControlling {
             self.reconnectAttempts.removeAll()
             for task in self.reconnectTasks.values { task.cancel() }
             self.reconnectTasks.removeAll()
+            if self.recoveryAgentID == nil {
+                let paired = PairedAndroidDeviceStore.records()
+                self.recoveryAgentID = AndroidAgentBindingPreference.selected() ?? paired.first?.id
+            }
             let storedID = self.recoveryAgentID.flatMap {
                 PairedAndroidDeviceStore.peripheralID(for: $0)
             } ?? PairedAndroidDeviceStore.records().first.flatMap {
                 PairedAndroidDeviceStore.peripheralID(for: $0.id)
             }
-            // Re-arm scan cleanly so OS duplicate suppression never hides the re-appearing host.
+            // Re-arm scan cleanly so OS duplicate suppression never hides the re-appearing host
+            // after N consecutive iPhone Bluetooth off/on cycles.
             self.radio.rearmScan()
             if let pendingAuthID = self.authorizedAccessoryIDs.first {
                 self.connectAuthorizedAccessory(pendingAuthID)
@@ -110,6 +115,8 @@ final class VoBLEDeviceHub: ObservableObject, VoBLECentralControlling {
             }
             if self.selectedPeripheralID == nil { self.selectedPeripheralID = id }
             self.attemptReconnect(id, force: true)
+            // Keep a follow-up check in case the peripheral advertisement arrives right after iPhone BT power-on.
+            self.scheduleReconnect(id)
         }
         self.radio.onAccessoryAuthorized = { [weak self] id in
             guard let self else { return }

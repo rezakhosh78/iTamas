@@ -395,7 +395,7 @@ struct iTamasLiveActivityWidget: Widget {
                         Text(sim.name)
                             .font(compact ? .system(size: 9, weight: .medium) : .subheadline.weight(.medium))
                             .lineLimit(1)
-                        Text([sim.mode, sim.dbm.map { "\($0) dBm" }].compactMap { $0 }.joined(separator: " · "))
+                        Text([sim.mode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : sim.mode, sim.dbm.map { "\($0) dBm" }].compactMap { $0 }.joined(separator: " · "))
                             .font(.system(size: compact ? 7 : 11)).foregroundStyle(.secondary).lineLimit(1)
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading)

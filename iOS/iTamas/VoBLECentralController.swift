@@ -1567,10 +1567,14 @@ extension VoBLECentralController: @preconcurrency CBCentralManagerDelegate {
             cancellationObservationTask?.cancel(); cancellationObservationTask = nil
             reconnectBarrier = VoBLEReconnectBarrier()
             queuedPeer = nil
+            rapidDisconnectCount = 0
             if peripheral != nil { failPending(with: VoBLECentralError.disconnected); onDisconnected?() }
             resetConnection()
+            staleNotifiableCharacteristics.removeAll()
         } else if peripheral == nil {
+            rapidDisconnectCount = 0
             reconnectBarrier = VoBLEReconnectBarrier()
+            staleNotifiableCharacteristics.removeAll()
         }
         guard enabled else { return }
         central.state == .poweredOn ? restoreOrScan() : apply(.bluetoothUnavailable)
@@ -1774,8 +1778,8 @@ extension VoBLECentralController: @preconcurrency CBCentralManagerDelegate {
 
 extension VoBLECentralController: @preconcurrency CBPeripheralDelegate {
     func peripheral(_ peripheral: CBPeripheral, didModifyServices invalidatedServices: [CBService]) {
-        guard acceptsCallback(from: peripheral),
-              invalidatedServices.isEmpty || invalidatedServices.contains(where: { $0.uuid == Self.serviceUUID }) else { return }
+        // Always refresh GATT discovery on any Service Changed indication from our peer!
+        guard acceptsCallback(from: peripheral) else { return }
         traceConnectionEvent(phase: "services_invalidated", title: "VoBLE GATT cache invalidated — refreshing")
         staleNotifiableCharacteristics.removeAll { $0.0 == peripheral.identifier }
         pendingStaleUnsubscriptions.removeAll()

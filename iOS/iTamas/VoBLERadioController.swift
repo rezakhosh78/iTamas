@@ -268,7 +268,11 @@ final class VoBLERadioController: NSObject, ObservableObject {
 
 extension VoBLERadioController: @preconcurrency CBCentralManagerDelegate {
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
-        if central.state != .poweredOn { scanning = false; io.clearObserved() }
+        if central.state != .poweredOn {
+            scanning = false
+            io.clearObserved()
+            discoveredPeers.removeAll()
+        }
         trace("radio_state", fields: ["state": String(central.state.rawValue),
                                       "authorization": String(CBManager.authorization.rawValue)])
         for slot in sessions.values { slot.value?.centralManagerDidUpdateState(central) }
@@ -457,7 +461,9 @@ private final class VoBLEAccessorySetupManager {
     private func presentPickerNow(completion: ((Error?) -> Void)?) {
         let descriptor = ASDiscoveryDescriptor()
         descriptor.bluetoothServiceUUID = VoBLECentralController.serviceUUID
-        descriptor.supportedOptions = .bluetoothPairingLE
+        // Do NOT set `.bluetoothPairingLE`: VoBLE authenticates & encrypts at the app layer
+        // (Curve25519 ECDH + AES-256-GCM + 6-digit SAS). Avoiding OS-level BLE SMP bonding
+        // prevents iOS bluetoothd from caching stale ATT handles across Bluetooth off/on toggles!
         let image = Self.renderedPickerImage()
         let item = ASPickerDisplayItem(name: "iTamas", productImage: image, descriptor: descriptor)
         session.showPicker(for: [item]) { error in

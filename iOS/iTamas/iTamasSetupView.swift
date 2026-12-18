@@ -976,13 +976,11 @@ struct iTamasSettingsView: View {
 
                 }
 
-                bridgeSettingsGroup("Remote Connection", "ارتباط از راه دور") {
+                bridgeSettingsGroup("More settings", "تنظیمات بیشتر") {
                     bridgeSettingsLink(.remoteRelay,
                         dashboardText("Remote Server (Internet Relay)", "سرور از راه دور (اینترنتی)"),
                         "globe", .blue)
-                }
-
-                bridgeSettingsGroup("More settings", "تنظیمات بیشتر") {
+                    Divider().padding(.leading, 42)
                     bridgeSettingsLink(.preferences, dashboardText("Appearance and language", "ظاهر و زبان"), "paintpalette", .indigo)
                     Divider().padding(.leading, 42)
                     bridgeSettingsLink(.logs, dashboardText("Diagnostics", "عیب‌یابی"), "questionmark.circle", .blue)
@@ -2549,7 +2547,8 @@ enum SIMPreferredNetworkStore {
     }
 
     static func savedPreferredNetwork(for slot: AndroidSIMSlot) -> String? {
-        if let saved = UserDefaults.standard.string(forKey: preferredNetworkKey(subID: slot.subID)),
+        if let sub = slot.subID, sub >= 0,
+           let saved = UserDefaults.standard.string(forKey: preferredNetworkKey(subID: sub)),
            !saved.isEmpty {
             return saved
         }
@@ -2562,20 +2561,29 @@ enum SIMPreferredNetworkStore {
     }
 
     static func save(_ mode: String, for slot: AndroidSIMSlot) {
-        UserDefaults.standard.set(mode, forKey: preferredNetworkKey(subID: slot.subID))
+        if let sub = slot.subID, sub >= 0 {
+            UserDefaults.standard.set(mode, forKey: preferredNetworkKey(subID: sub))
+        }
         if let slotKey = slotFallbackKey(slotIndex: slot.slotIndex) {
             UserDefaults.standard.set(mode, forKey: slotKey)
         }
     }
 
-    static func displayedNetwork(for slot: AndroidSIMSlot) -> String {
+    /// Authoritative network type for Dynamic Island, Lock Screen, and Control Center:
+    /// always uses the iPhone's saved Preferred Network (5G / LTE / 3G) when set.
+    static func resolvedNetworkMode(for slot: AndroidSIMSlot) -> String {
         if let saved = savedPreferredNetwork(for: slot), !saved.isEmpty {
             return saved
         }
         if let live = slot.networkMode, !live.isEmpty {
             return live
         }
-        return "—"
+        return ""
+    }
+
+    static func displayedNetwork(for slot: AndroidSIMSlot) -> String {
+        let mode = resolvedNetworkMode(for: slot)
+        return mode.isEmpty ? "—" : mode
     }
 }
 
@@ -2639,10 +2647,10 @@ private struct AndroidSIMPreferredNetworkView: View {
     private func applyNetwork(_ mode: String) {
         let target = mode == "5g" ? "5G" : mode.uppercased()
         let previous = selectedNetwork
-        // Optimistically update the checkmark and persisted preference immediately on iPhone.
+        // Optimistically update the checkmark, persisted preference, Dynamic Island & Lock Screen immediately.
         selectedNetwork = target
         SIMPreferredNetworkStore.save(target, for: slot)
-        model.objectWillChange.send()
+        model.refreshAfterPreferredNetworkChange()
         working = true
         status = nil
         Task { @MainActor in
@@ -2650,7 +2658,7 @@ private struct AndroidSIMPreferredNetworkView: View {
                 _ = try await model.androidNetworkCommand("network_set", slot: slot, value: mode)
                 selectedNetwork = target
                 SIMPreferredNetworkStore.save(target, for: slot)
-                model.objectWillChange.send()
+                model.refreshAfterPreferredNetworkChange()
                 for delayMs in [1_200, 2_200] {
                     try? await Task.sleep(for: .milliseconds(delayMs))
                     if let agentID = model.currentAndroidAgent?.id,
@@ -2660,6 +2668,7 @@ private struct AndroidSIMPreferredNetworkView: View {
                     } else if model.remoteRelay.isReadyForCommands {
                         await model.remoteRelay.refreshDeviceInformation()
                     }
+                    model.refreshAfterPreferredNetworkChange()
                 }
                 status = dashboardText("Applied on Android", "روی اندروید اعمال شد")
             } catch {
@@ -2669,7 +2678,7 @@ private struct AndroidSIMPreferredNetworkView: View {
                 if msg.localizedCaseInsensitiveContains("connect") {
                     selectedNetwork = previous
                     SIMPreferredNetworkStore.save(previous, for: slot)
-                    model.objectWillChange.send()
+                    model.refreshAfterPreferredNetworkChange()
                 }
                 status = msg
             }
