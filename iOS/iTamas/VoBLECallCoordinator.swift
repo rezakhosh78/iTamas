@@ -460,8 +460,7 @@ final class VoBLECallCoordinator {
             audio.setCallKitAudioActive(audioSessionContext().active)
             central.ensureAudioSubscribed()
             // Parallel full-duplex startup: arm deterministic mediaKey + VoiceProcessingIO AVAudioEngine
-            // BEFORE awaiting BLE `start_media` so iOS audio engine boot (~450ms) overlaps Android's
-            // pre-started PCM bridge and zero initial voice frames are lost!
+            // BEFORE awaiting BLE `start_media` so iOS audio boot overlaps Android's PCM open and frame #0 plays immediately!
             if !receiveOnly {
                 let preKey = try central.mediaKey(callID: identity.callID, generation: identity.generation)
                 try media.start(identity: identity.mediaIdentity,
@@ -544,7 +543,7 @@ final class VoBLECallCoordinator {
             guard retryable, mediaStartAttempts < 3,
                   reducer.current == identity, mediaPermission(identity) else { return }
             mediaStartAttempts += 1
-            try? await Task.sleep(for: .milliseconds(300))
+            try? await Task.sleep(for: .milliseconds(200))
             guard !Task.isCancelled, reducer.current == identity else { return }
             await startMedia(for: identity)
         }

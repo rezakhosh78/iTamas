@@ -3366,7 +3366,7 @@ struct RemoteRelaySettingsView: View {
 
             Section {
                 Toggle(dashboardText("Enable Remote Server", "فعال‌سازی سرور از راه دور"), isOn: $enabledDraft)
-                TextField("wss://itamas.sufenta.ir", text: $urlDraft)
+                TextField("wss://relay.yourdomain.com", text: $urlDraft)
                     .keyboardType(.URL)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()

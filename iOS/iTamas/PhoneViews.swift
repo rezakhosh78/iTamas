@@ -10,7 +10,7 @@ import UserNotifications
 enum iTamasTime24H {
     private static let formatter: DateFormatter = {
         let df = DateFormatter()
-        df.locale = Locale(identifier: "en_GB")
+        df.locale = Locale(identifier: "en_US_POSIX")
         df.dateFormat = "HH:mm"
         return df
     }()
@@ -2311,7 +2311,7 @@ struct MessagesView: View {
                                 .foregroundStyle(.secondary)
                         }
                         Spacer(minLength: 4)
-                        Text(previewMessage?.timestamp ?? .now, style: .time)
+                        Text(iTamasTime24H.timeString(previewMessage?.timestamp ?? .now))
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                         if unreadCount > 0 {
@@ -2374,8 +2374,12 @@ private struct SMSConversationPreviewView: View {
                             .background(
                                 SMSPreviewBubbleShape(outgoing: message.isOutgoing, showsTail: showsTail)
                                     .fill(message.isOutgoing
-                                          ? Color(red: 0.17, green: 0.81, blue: 0.36)
-                                          : Color(uiColor: .secondarySystemFill))
+                                          ? Color(uiColor: UIColor { $0.userInterfaceStyle == .dark
+                                              ? UIColor(red: 0.212, green: 0.843, blue: 0.310, alpha: 1)
+                                              : UIColor(red: 0.263, green: 0.831, blue: 0.408, alpha: 1) })
+                                          : Color(uiColor: UIColor { $0.userInterfaceStyle == .dark
+                                              ? UIColor(red: 0.129, green: 0.125, blue: 0.141, alpha: 1)
+                                              : UIColor(red: 0.914, green: 0.914, blue: 0.914, alpha: 1) }))
                             )
                         if !message.isOutgoing { Spacer(minLength: 48) }
                     }
@@ -2899,6 +2903,7 @@ struct MessageThreadView: View {
     private func sendReply() {
         let body = trimmedReply
         guard !body.isEmpty else { return }
+        SMSChatSoundCoordinator.shared.playOutgoingSendSound()
         UIImpactFeedbackGenerator(style: .medium).impactOccurred(intensity: 0.75)
         reply = ""
         Task { _ = await model.sendSMS(to: sender, content: body) }
@@ -2921,7 +2926,12 @@ struct MessageThreadView: View {
                     selection.begin(with: id)
                 },
                 onToggleSelection: { selection.toggle($0) },
-                onBeginTextSelection: { composerFocused = false }
+                onBeginTextSelection: { composerFocused = false },
+                onSendTapback: { tapbackValue, targetText in
+                    let smsBody = SMSTapbackResolver.composeOutgoingSMS(value: tapbackValue, targetContent: targetText)
+                    guard !smsBody.isEmpty else { return }
+                    Task { _ = await model.sendSMS(to: sender, content: smsBody) }
+                }
             )
             .ignoresSafeArea(.container, edges: [.top, .bottom])
         }
@@ -3339,6 +3349,7 @@ private struct MessageComposer: View {
         let target = sanitized.isEmpty ? recipient.trimmingCharacters(in: .whitespacesAndNewlines) : sanitized
         let messageBody = content
         sending = true
+        SMSChatSoundCoordinator.shared.playOutgoingSendSound()
         Task {
             if await model.sendSMS(to: target, content: messageBody) {
                 let targetKey = SMSConversationPresentation.conversationKey(target)

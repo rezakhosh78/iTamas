@@ -5,6 +5,7 @@ import android.content.SharedPreferences;
 import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
+import android.net.NetworkRequest;
 import android.os.Build;
 
 import org.json.JSONObject;
@@ -15,8 +16,14 @@ import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.net.Socket;
 import java.net.URI;
 import java.net.URLEncoder;
@@ -28,6 +35,7 @@ import java.util.Collections;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 
 import javax.crypto.Cipher;
 import javax.crypto.spec.GCMParameterSpec;
@@ -109,6 +117,7 @@ public final class RemoteRelayClient {
     private volatile StatusListener statusListener;
     private final Object socketLock = new Object();
     private final AtomicBoolean running = new AtomicBoolean(false);
+    private final AtomicLong loopGeneration = new AtomicLong(0L);
     private volatile Thread loopThread;
     private volatile Socket activeSocket;
     private volatile OutputStream activeOut;
@@ -118,11 +127,36 @@ public final class RemoteRelayClient {
     private volatile String lastError = "";
     private volatile String activeRouteLabel = "";
     private volatile CommandHandler commandHandler;
+    private final Set<Network> trackedNonVpnNetworks = ConcurrentHashMap.newKeySet();
+    private final AtomicBoolean directNetworkCallbackRegistered = new AtomicBoolean(false);
 
     private RemoteRelayClient(Context app) {
         this.app = app;
         this.prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         ensureDefaultRoomAndSecret();
+        registerNonVpnNetworkTracker();
+    }
+
+    private void registerNonVpnNetworkTracker() {
+        if (!directNetworkCallbackRegistered.compareAndSet(false, true)) return;
+        try {
+            ConnectivityManager cm = app.getSystemService(ConnectivityManager.class);
+            if (cm == null) { directNetworkCallbackRegistered.set(false); return; }
+            NetworkRequest request = new NetworkRequest.Builder()
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                    .build();
+            cm.registerNetworkCallback(request, new ConnectivityManager.NetworkCallback() {
+                @Override public void onAvailable(Network network) {
+                    if (network != null) trackedNonVpnNetworks.add(network);
+                }
+                @Override public void onLost(Network network) {
+                    if (network != null) trackedNonVpnNetworks.remove(network);
+                }
+            });
+        } catch (Throwable ignored) {
+            directNetworkCallbackRegistered.set(false);
+        }
     }
 
     private synchronized void ensureDefaultRoomAndSecret() {
@@ -296,10 +330,11 @@ public final class RemoteRelayClient {
             return;
         }
         if (running.getAndSet(true)) return;
+        final long myGen = loopGeneration.incrementAndGet();
         lastError = "";
         statusText = "Connecting…";
         notifyStatusChanged();
-        Thread t = new Thread(this::connectionLoop, "itamas-relay-loop");
+        Thread t = new Thread(() -> connectionLoop(myGen), "itamas-relay-loop");
         t.setDaemon(true);
         loopThread = t;
         t.start();
@@ -311,6 +346,7 @@ public final class RemoteRelayClient {
     }
 
     public synchronized void stop() {
+        loopGeneration.incrementAndGet();
         running.set(false);
         connected = false;
         partnerOnline = false;
@@ -354,33 +390,59 @@ public final class RemoteRelayClient {
         });
     }
 
-    private Network findNonVpnNetwork() {
+    private List<Network> findNonVpnNetworks() {
+        List<Network> validatedWifi = new ArrayList<>();
+        List<Network> validatedCell = new ArrayList<>();
+        List<Network> validatedOther = new ArrayList<>();
+        List<Network> fallbackWifi = new ArrayList<>();
+        List<Network> fallbackCell = new ArrayList<>();
+        List<Network> fallbackOther = new ArrayList<>();
         try {
             ConnectivityManager cm = app.getSystemService(ConnectivityManager.class);
-            if (cm == null) return null;
-            Network wifiCandidate = null;
-            Network cellCandidate = null;
-            Network otherCandidate = null;
-            for (Network net : cm.getAllNetworks()) {
+            if (cm == null) return Collections.emptyList();
+            registerNonVpnNetworkTracker();
+            Set<Network> pool = new LinkedHashSet<>(trackedNonVpnNetworks);
+            try {
+                Network[] all = cm.getAllNetworks();
+                if (all != null) Collections.addAll(pool, all);
+            } catch (Throwable ignored) { }
+            for (Network net : pool) {
+                if (net == null) continue;
                 NetworkCapabilities caps = cm.getNetworkCapabilities(net);
                 if (caps == null) continue;
                 if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) continue;
                 if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) continue;
                 if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) continue;
+                boolean validated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED);
                 if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
-                    wifiCandidate = net;
+                    (validated ? validatedWifi : fallbackWifi).add(net);
                 } else if (caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) {
-                    cellCandidate = net;
-                } else if (otherCandidate == null) {
-                    otherCandidate = net;
+                    (validated ? validatedCell : fallbackCell).add(net);
+                } else {
+                    (validated ? validatedOther : fallbackOther).add(net);
                 }
             }
-            if (wifiCandidate != null) return wifiCandidate;
-            if (cellCandidate != null) return cellCandidate;
-            return otherCandidate;
-        } catch (Throwable ignored) {
-            return null;
-        }
+        } catch (Throwable ignored) { }
+        List<Network> ordered = new ArrayList<>();
+        ordered.addAll(validatedWifi);
+        ordered.addAll(validatedCell);
+        ordered.addAll(validatedOther);
+        ordered.addAll(fallbackWifi);
+        ordered.addAll(fallbackCell);
+        ordered.addAll(fallbackOther);
+        return ordered;
+    }
+
+    private String describeTransport(Network net) {
+        try {
+            ConnectivityManager cm = app.getSystemService(ConnectivityManager.class);
+            NetworkCapabilities caps = cm == null ? null : cm.getNetworkCapabilities(net);
+            if (caps == null) return "Direct";
+            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) return "Wi-Fi";
+            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) return "Cellular";
+            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) return "Ethernet";
+        } catch (Throwable ignored) { }
+        return "Direct";
     }
 
     private boolean isVpnInterfaceActive() {
@@ -388,57 +450,113 @@ public final class RemoteRelayClient {
             ConnectivityManager cm = app.getSystemService(ConnectivityManager.class);
             if (cm == null) return false;
             Network active = cm.getActiveNetwork();
-            if (active == null) return false;
-            NetworkCapabilities caps = cm.getNetworkCapabilities(active);
-            return caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN);
-        } catch (Throwable ignored) {
-            return false;
+            if (active != null) {
+                NetworkCapabilities caps = cm.getNetworkCapabilities(active);
+                if (caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return true;
+            }
+            Network[] all = cm.getAllNetworks();
+            if (all != null) {
+                for (Network n : all) {
+                    NetworkCapabilities c = cm.getNetworkCapabilities(n);
+                    if (c != null && c.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return true;
+                }
+            }
+        } catch (Throwable ignored) { }
+        return false;
+    }
+
+    private static List<InetAddress> preferIPv4First(InetAddress[] raw) {
+        List<InetAddress> v4 = new ArrayList<>();
+        List<InetAddress> v6 = new ArrayList<>();
+        if (raw != null) {
+            for (InetAddress a : raw) {
+                if (a instanceof Inet4Address) v4.add(a);
+                else if (a != null) v6.add(a);
+            }
         }
+        v4.addAll(v6);
+        return v4;
     }
 
     private Socket openTcpSocket(String host, int port) throws IOException {
+        boolean vpnActive = isVpnInterfaceActive();
+        boolean bypassBlockedByVpn = false;
         if (isBypassVpn()) {
-            Network directNet = findNonVpnNetwork();
-            if (directNet != null) {
+            List<Network> directNetworks = findNonVpnNetworks();
+            for (Network directNet : directNetworks) {
+                List<InetAddress> addrs = Collections.emptyList();
                 try {
-                    InetAddress[] addrs = directNet.getAllByName(host);
-                    if (addrs != null && addrs.length > 0) {
-                        IOException lastErr = null;
-                        for (InetAddress addr : addrs) {
-                            Socket s = new Socket();
-                            try {
-                                directNet.bindSocket(s);
-                                s.connect(new InetSocketAddress(addr, port), 10_000);
-                                activeRouteLabel = "Direct (Bypass VPN)";
-                                return s;
-                            } catch (IOException err) {
-                                lastErr = err;
-                                try { s.close(); } catch (IOException ignored) { }
-                            }
+                    addrs = preferIPv4First(directNet.getAllByName(host));
+                } catch (Exception dnsErr) {
+                    BridgeLog.info("remote_relay_bypass_vpn_net_dns_err reason=" + dnsErr.getMessage());
+                }
+                if (addrs.isEmpty()) {
+                    try {
+                        addrs = preferIPv4First(InetAddress.getAllByName(host));
+                    } catch (Exception ignored) { }
+                }
+                IOException lastErr = null;
+                for (InetAddress addr : addrs) {
+                    Socket s = null;
+                    try {
+                        javax.net.SocketFactory sf = directNet.getSocketFactory();
+                        s = sf != null ? sf.createSocket() : new Socket();
+                        directNet.bindSocket(s);
+                        s.connect(new InetSocketAddress(addr, port), 8_000);
+                        String via = describeTransport(directNet);
+                        activeRouteLabel = vpnActive
+                                ? ("Direct · Bypass VPN (" + via + ")")
+                                : ("Direct (" + via + ")");
+                        return s;
+                    } catch (IOException err) {
+                        lastErr = err;
+                        String msg = err.getMessage() == null ? "" : err.getMessage();
+                        if (msg.contains("EPERM") || msg.contains("Permission denied")) {
+                            bypassBlockedByVpn = true;
                         }
-                        if (lastErr != null) {
-                            BridgeLog.info("remote_relay_bypass_vpn_fallback reason=" + lastErr.getMessage());
-                            // Android strict VPN mode / SELinux EPERM: if VPN is active and bindSocket fails with EPERM,
-                            // avoid hanging/failing immediately if a direct default route still exists, or let system socket run.
-                            if (lastErr.getMessage() != null && lastErr.getMessage().contains("EPERM")) {
-                                activeRouteLabel = "System (VPN active)";
-                            }
+                        if (s != null) {
+                            try { s.close(); } catch (IOException ignored) { }
                         }
                     }
-                } catch (Exception err) {
-                    BridgeLog.info("remote_relay_bypass_vpn_dns_fallback reason=" + err.getMessage());
+                }
+                if (lastErr != null) {
+                    BridgeLog.info("remote_relay_bypass_vpn_net_failed via=" + describeTransport(directNet)
+                            + " reason=" + lastErr.getMessage());
                 }
             }
         }
         Socket fallback = new Socket();
+        List<InetAddress> sysAddrs = Collections.emptyList();
+        try {
+            sysAddrs = preferIPv4First(InetAddress.getAllByName(host));
+        } catch (Exception ignored) { }
+        if (!sysAddrs.isEmpty()) {
+            IOException lastSysErr = null;
+            for (InetAddress addr : sysAddrs) {
+                Socket s = new Socket();
+                try {
+                    s.connect(new InetSocketAddress(addr, port), 10_000);
+                    activeRouteLabel = bypassBlockedByVpn
+                            ? "System (VPN blocked direct bypass)"
+                            : (vpnActive ? "System (via VPN)" : "System network");
+                    return s;
+                } catch (IOException err) {
+                    lastSysErr = err;
+                    try { s.close(); } catch (IOException ignored) { }
+                }
+            }
+            if (lastSysErr != null) throw lastSysErr;
+        }
         fallback.connect(new InetSocketAddress(host, port), 10_000);
-        activeRouteLabel = "System network";
+        activeRouteLabel = bypassBlockedByVpn
+                ? "System (VPN blocked direct bypass)"
+                : (vpnActive ? "System (via VPN)" : "System network");
         return fallback;
     }
 
-    private void connectionLoop() {
+    private void connectionLoop(long myGen) {
         long backoffMs = 2_000L;
-        while (running.get()) {
+        while (running.get() && loopGeneration.get() == myGen) {
             try {
                 statusText = "Connecting…";
                 notifyStatusChanged();
@@ -447,17 +565,20 @@ public final class RemoteRelayClient {
             } catch (InterruptedException interrupted) {
                 break;
             } catch (Exception error) {
+                if (loopGeneration.get() != myGen) break;
                 lastError = error.getMessage() == null ? error.getClass().getSimpleName() : error.getMessage();
                 statusText = "Reconnecting…";
                 BridgeLog.info("remote_relay_disconnected err=" + lastError);
                 notifyStatusChanged();
             } finally {
-                connected = false;
-                partnerOnline = false;
-                closeActiveSocketSync();
-                notifyStatusChanged();
+                if (loopGeneration.get() == myGen) {
+                    connected = false;
+                    partnerOnline = false;
+                    closeActiveSocketSync();
+                    notifyStatusChanged();
+                }
             }
-            if (!running.get()) break;
+            if (!running.get() || loopGeneration.get() != myGen) break;
             try {
                 Thread.sleep(backoffMs);
             } catch (InterruptedException interrupted) {
@@ -465,8 +586,10 @@ public final class RemoteRelayClient {
             }
             backoffMs = Math.min(15_000L, backoffMs * 2L);
         }
-        statusText = "Disconnected";
-        notifyStatusChanged();
+        if (loopGeneration.get() == myGen) {
+            statusText = "Disconnected";
+            notifyStatusChanged();
+        }
     }
 
     private void runSingleConnection() throws Exception {

@@ -105,8 +105,6 @@ final class VoBLERadioController: NSObject, ObservableObject {
     private var lastScanRestart = Date.distantPast
     private var mediaPaused = false
     private var backgroundWakeTaskID: UIBackgroundTaskIdentifier = .invalid
-    private var advertisedEpochs: [UUID: UInt16] = [:]
-    private var advertisedEpochTimestamps: [UUID: Date] = [:]
     private var backgroundWakeReleaseTask: Task<Void, Never>?
     @Published private(set) var scanning = false
     var poweredOn: Bool { io.poweredOn }
@@ -193,16 +191,6 @@ final class VoBLERadioController: NSObject, ObservableObject {
     }
     func cancel(peripheralID: UUID) { io.cancel(peripheralID) }
     func peripheral(_ id: UUID) -> CBPeripheral? { io.peripheral(id) }
-    func advertisedEpoch(for id: UUID) -> UInt16? { advertisedEpochs[id] }
-    func hasFreshAdvertisedEpoch(for id: UUID, maxAge: TimeInterval = 45) -> Bool {
-        guard let ts = advertisedEpochTimestamps[id] else { return false }
-        return Date().timeIntervalSince(ts) <= maxAge
-    }
-    func recordAdvertisedEpoch(_ epoch: UInt16, for id: UUID) {
-        advertisedEpochs[id] = epoch
-        advertisedEpochTimestamps[id] = Date()
-        VoBLECentralController.saveLastKnownEpoch(epoch, for: id)
-    }
     func rescan() {
         guard enabled, !mediaPaused else {
             if mediaPaused { trace("scan_reset_ignored_media") }
@@ -284,7 +272,6 @@ extension VoBLERadioController: @preconcurrency CBCentralManagerDelegate {
             scanning = false
             io.clearObserved()
             discoveredPeers.removeAll()
-            advertisedEpochTimestamps.removeAll()
         }
         trace("radio_state", fields: ["state": String(central.state.rawValue),
                                       "authorization": String(CBManager.authorization.rawValue)])
@@ -313,9 +300,6 @@ extension VoBLERadioController: @preconcurrency CBCentralManagerDelegate {
                         advertisementData: [String: Any], rssi RSSI: NSNumber) {
         guard enabled else { return }
         io.observe(peripheral)
-        if let epoch = VoBLECentralController.parseAdvertisedEpoch(from: advertisementData) {
-            recordAdvertisedEpoch(epoch, for: peripheral.identifier)
-        }
         let advertisedHint = (advertisementData[CBAdvertisementDataServiceDataKey] as? [CBUUID: Data])?[VoBLECentralController.serviceUUID]
         let peer = VoBLEDiscoveredPeer(id: peripheral.identifier,
             name: advertisementData[CBAdvertisementDataLocalNameKey] as? String ?? peripheral.name ?? "iTamas Android",

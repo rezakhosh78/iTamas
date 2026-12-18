@@ -2,6 +2,25 @@ import AudioToolbox
 import SwiftUI
 import UIKit
 
+@MainActor
+final class SMSChatSoundCoordinator {
+    static let shared = SMSChatSoundCoordinator()
+    private var lastOutgoingSoundAt: Date = .distantPast
+
+    func playOutgoingSendSound() {
+        lastOutgoingSoundAt = Date()
+        AudioServicesPlaySystemSound(1004)
+    }
+
+    func shouldPlayOutgoingTimelineSound() -> Bool {
+        Date().timeIntervalSince(lastOutgoingSoundAt) > 1.8
+    }
+
+    func playIncomingReceiveSound() {
+        AudioServicesPlaySystemSound(1003)
+    }
+}
+
 struct SMSConversationTimelineView: UIViewControllerRepresentable {
     let messages: [SMSMessage]
     let simNames: [String: String]
@@ -13,6 +32,7 @@ struct SMSConversationTimelineView: UIViewControllerRepresentable {
     let onBeginSelection: (String) -> Void
     let onToggleSelection: (String) -> Void
     let onBeginTextSelection: () -> Void
+    var onSendTapback: ((SMSTapbackValue, String) -> Void)? = nil
 
     func makeUIViewController(context: Context) -> SMSConversationTimelineController {
         SMSConversationTimelineController(presentation: self)
@@ -27,11 +47,12 @@ final class SMSConversationTimelineController: UIViewController, UICollectionVie
     UICollectionViewDelegateFlowLayout, UIGestureRecognizerDelegate {
     private var presentation: SMSConversationTimelineView
     private var items: [SMSTimelineItem] = []
+    private var receivedTapbacks: [String: SMSResolvedTapback] = [:]
     private var headers: [String: SMSTimelineHeader] = [:]
     private var heights: [String: (width: CGFloat, selecting: Bool, hasTapback: Bool, showsStatus: Bool, height: CGFloat)] = [:]
     private var collection: UICollectionView!
     private var flowLayout: UICollectionViewFlowLayout!
-    private weak var tapbackOverlay: SMSTapbackPickerOverlay?
+    private weak var tapbackOverlay: SMSMessageLongPressOverlay?
     private let scrollToBottomButton = SMSScrollToBottomButton()
     private var scrollToBottomVisible = false
     private let scrollEdgeHaptic = UIImpactFeedbackGenerator(style: .soft)
@@ -208,14 +229,23 @@ final class SMSConversationTimelineController: UIViewController, UICollectionVie
             }
         }
         collection.layoutIfNeeded()
-        let appended = previousLastID != items.last?.id
         let previousMessageIDs = Set(old.messages.map(\.id))
-        if appended && previousLastID != nil && old.messages.count < value.messages.count,
-           let message = value.messages.last, message.importedFromAndroid != true,
-           !value.messages.contains(where: { $0.importedFromAndroid == true && !previousMessageIDs.contains($0.id) }),
+        let newMessages = value.messages.filter { !previousMessageIDs.contains($0.id) }
+        let appended = previousLastID != items.last?.id
+        let hasImportedBatch = newMessages.contains { $0.importedFromAndroid == true }
+        if initializedPosition && !newMessages.isEmpty && !hasImportedBatch,
+           let newest = newMessages.max(by: { $0.timestamp < $1.timestamp }),
            UIApplication.shared.applicationState == .active {
-            AudioServicesPlaySystemSound(message.isOutgoing ? 1004 : 1003)
-            messageFeedbackHaptic.impactOccurred(intensity: message.isOutgoing ? 0.85 : 0.55)
+            if newest.isOutgoing {
+                if SMSTapbackResolver.parse(newest.content) == nil,
+                   SMSChatSoundCoordinator.shared.shouldPlayOutgoingTimelineSound() {
+                    SMSChatSoundCoordinator.shared.playOutgoingSendSound()
+                }
+                messageFeedbackHaptic.impactOccurred(intensity: 0.85)
+            } else {
+                SMSChatSoundCoordinator.shared.playIncomingReceiveSound()
+                messageFeedbackHaptic.impactOccurred(intensity: 0.55)
+            }
         }
         if contentChanged && appended && anchor.nearBottom && !value.selection.isSelecting && selectedTextID == nil {
             scrollToBottom()
@@ -283,7 +313,9 @@ final class SMSConversationTimelineController: UIViewController, UICollectionVie
     }
 
     private func rebuildItems() {
-        items = SMSConversationPresentation.timeline(presentation.messages)
+        let resolved = SMSTapbackResolver.resolve(presentation.messages)
+        receivedTapbacks = resolved.tapbacks
+        items = SMSConversationPresentation.timeline(resolved.visibleMessages)
         emptyLabel.text = L10n.t("No Messages")
         emptyLabel.accessibilityLanguage = presentation.locale.identifier
         collection.backgroundView = items.isEmpty ? emptyLabel : nil
@@ -440,10 +472,17 @@ final class SMSConversationTimelineController: UIViewController, UICollectionVie
 
     func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int { items.count }
 
+    private func effectiveTapback(for messageID: String) -> SMSResolvedTapback? {
+        if let local = SMSTapbackStore.shared.value(for: messageID) {
+            return SMSResolvedTapback(value: local, fromContact: false)
+        }
+        return receivedTapbacks[messageID]
+    }
+
     func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
         let cell = collectionView.dequeueReusableCell(withReuseIdentifier: "message", for: indexPath) as! SMSConversationCell
         let item = items[indexPath.item]
-        let reaction = SMSTapbackStore.shared.reaction(for: item.id)
+        let reaction = effectiveTapback(for: item.id)
         let status = statusText(for: indexPath.item)
         cell.configure(item, header: headers[item.id], statusText: status, locale: presentation.locale,
                        isSelecting: presentation.selection.isSelecting,
@@ -453,7 +492,7 @@ final class SMSConversationTimelineController: UIViewController, UICollectionVie
         cell.onSelectText = { [weak self] in self?.beginTextSelection(item.id) }
         cell.onMore = { [weak self] in self?.beginMessageSelection(item.id) }
         cell.onToggle = { [weak self] in self?.presentation.onToggleSelection(item.id) }
-        cell.onReact = { [weak self] reaction in self?.applyTapback(reaction, to: item.id) }
+        cell.onReact = { [weak self] value in self?.applyTapback(value, to: item.id) }
         cell.onRequestTapbackPicker = { [weak self, weak cell] in
             guard let self, let cell else { return }
             self.presentTapbackPicker(for: item.id, sourceCell: cell)
@@ -465,7 +504,7 @@ final class SMSConversationTimelineController: UIViewController, UICollectionVie
                         sizeForItemAt indexPath: IndexPath) -> CGSize {
         let item = items[indexPath.item]
         let width = collectionView.bounds.width
-        let hasTapback = SMSTapbackStore.shared.reaction(for: item.id) != nil
+        let hasTapback = effectiveTapback(for: item.id) != nil
         let showsStatus = statusText(for: indexPath.item) != nil
         if let cached = heights[item.id], cached.width == width,
            cached.selecting == presentation.selection.isSelecting,
@@ -492,7 +531,7 @@ final class SMSConversationTimelineController: UIViewController, UICollectionVie
 
     func collectionView(_ collectionView: UICollectionView,
                         contextMenuConfigurationForItemAt indexPath: IndexPath, point: CGPoint) -> UIContextMenuConfiguration? {
-        guard !presentation.selection.isSelecting, selectedTextID == nil,
+        guard tapbackOverlay == nil, !presentation.selection.isSelecting, selectedTextID == nil,
               let cell = collectionView.cellForItem(at: indexPath) as? SMSConversationCell,
               cell.bubble.bubblePath().contains(collectionView.convert(point, to: cell.bubble)) else { return nil }
         endTextSelection()
@@ -501,7 +540,7 @@ final class SMSConversationTimelineController: UIViewController, UICollectionVie
             guard let self else { return nil }
             let currentReaction = SMSTapbackStore.shared.reaction(for: id)
             let reactionMenu = SMSTapbackReaction.contextMenu(current: currentReaction) { [weak self] reaction in
-                self?.applyTapback(reaction, to: id)
+                self?.applyTapback(.standard(reaction), to: id)
             }
             var menuItems: [UIMenuElement] = [reactionMenu]
             if let msg = self.items.first(where: { $0.id == id })?.message,
@@ -591,24 +630,69 @@ final class SMSConversationTimelineController: UIViewController, UICollectionVie
     }
 
     private func presentTapbackPicker(for messageID: String, sourceCell: SMSConversationCell) {
-        guard !presentation.selection.isSelecting, selectedTextID == nil else { return }
-        messageFeedbackHaptic.impactOccurred(intensity: 0.7)
-        dismissTapbackPicker(animated: false)
+        guard tapbackOverlay == nil, !presentation.selection.isSelecting, selectedTextID == nil else { return }
+        endTextSelection()
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred(intensity: 0.85)
         let hostView = view.window ?? view!
         let bubbleRect = sourceCell.bubble.convert(sourceCell.bubble.bounds, to: hostView)
-        let current = SMSTapbackStore.shared.reaction(for: messageID)
-        let outgoing = items.first(where: { $0.id == messageID })?.message.isOutgoing ?? false
-        let overlay = SMSTapbackPickerOverlay(
+        let bubbleSnapshot = sourceCell.bubble.snapshotView(afterScreenUpdates: false)
+        let item = items.first(where: { $0.id == messageID })
+        let outgoing = item?.message.isOutgoing ?? false
+        let current = SMSTapbackStore.shared.value(for: messageID)
+        let otpCode: String? = item.flatMap {
+            let msg = $0.message
+            return msg.code.flatMap { $0.isEmpty ? nil : $0 } ?? SMSVerificationCodeExtractor.extract(from: msg.content)
+        }
+
+        var actions: [SMSLongPressMenuAction] = []
+        if let otp = otpCode {
+            actions.append(SMSLongPressMenuAction(
+                title: dashboardText("Copy Code · \(otp)", "کپی کد · \(otp)"),
+                symbol: "number.circle"
+            ) {
+                UIPasteboard.general.string = otp
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+            })
+        }
+        actions.append(SMSLongPressMenuAction(
+            title: dashboardText("Copy", "کپی"),
+            symbol: "doc.on.doc"
+        ) { [weak self] in
+            self?.copyMessage(messageID)
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+        })
+        actions.append(SMSLongPressMenuAction(
+            title: dashboardText("Select", "انتخاب متن"),
+            symbol: "selection.pin.in.out"
+        ) { [weak self] in
+            self?.beginTextSelection(messageID)
+        })
+        actions.append(SMSLongPressMenuAction(
+            title: dashboardText("More…", "بیشتر…"),
+            symbol: "ellipsis.circle"
+        ) { [weak self] in
+            self?.beginMessageSelection(messageID)
+        })
+
+        sourceCell.setHiddenForLongPressLift(true)
+
+        let overlay = SMSMessageLongPressOverlay(
             frame: hostView.bounds,
             anchorRect: bubbleRect,
+            bubbleSnapshot: bubbleSnapshot,
             outgoing: outgoing,
-            currentReaction: current
+            currentSelection: current,
+            actions: actions
         )
         overlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        overlay.onSelect = { [weak self] reaction in
-            self?.applyTapback(reaction, to: messageID)
+        overlay.onSelectReaction = { [weak self] selectedValue in
+            // Let the blur & lifted bubble settle back (~160ms), then pop the emoji badge onto the message!
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(165)) { [weak self] in
+                self?.applyTapback(selectedValue, to: messageID)
+            }
         }
-        overlay.onDismiss = { [weak self, weak overlay] in
+        overlay.onDismiss = { [weak self, weak overlay, weak sourceCell] in
+            sourceCell?.setHiddenForLongPressLift(false)
             if self?.tapbackOverlay === overlay { self?.tapbackOverlay = nil }
         }
         hostView.addSubview(overlay)
@@ -621,13 +705,16 @@ final class SMSConversationTimelineController: UIViewController, UICollectionVie
         tapbackOverlay = nil
     }
 
-    private func applyTapback(_ reaction: SMSTapbackReaction, to messageID: String) {
-        let hadTapback = SMSTapbackStore.shared.reaction(for: messageID) != nil
-        let updated = SMSTapbackStore.shared.toggle(reaction, for: messageID)
+    private func applyTapback(_ value: SMSTapbackValue, to messageID: String) {
+        let hadTapback = effectiveTapback(for: messageID) != nil
+        let addedLocal = SMSTapbackStore.shared.toggle(value, for: messageID)
+        let updated = effectiveTapback(for: messageID)
         let hasTapbackNow = updated != nil
-        let feedback = UIImpactFeedbackGenerator(style: .light)
-        feedback.impactOccurred()
+        UIImpactFeedbackGenerator(style: .light).impactOccurred(intensity: 0.75)
         guard let index = items.firstIndex(where: { $0.id == messageID }) else { return }
+        if let addedLocal {
+            presentation.onSendTapback?(addedLocal, items[index].message.content)
+        }
         let indexPath = IndexPath(item: index, section: 0)
         if hadTapback != hasTapbackNow {
             let anchor = captureAnchor()
@@ -763,7 +850,7 @@ private final class SMSConversationCell: UICollectionViewCell, UIEditMenuInterac
     private let check = UIImageView()
     private var item: SMSTimelineItem?
     private var currentHeader: SMSTimelineHeader?
-    private var currentTapback: SMSTapbackReaction?
+    private var currentTapback: SMSResolvedTapback?
     private var highlightedCode: String?
     private var selecting = false
     private var measuredWidth: CGFloat = 0
@@ -779,11 +866,17 @@ private final class SMSConversationCell: UICollectionViewCell, UIEditMenuInterac
         tap.numberOfTapsRequired = 2
         return tap
     }()
+    private lazy var bubbleLongPress: UILongPressGestureRecognizer = {
+        let lp = UILongPressGestureRecognizer(target: self, action: #selector(handleLongPress(_:)))
+        lp.minimumPressDuration = 0.28
+        lp.cancelsTouchesInView = true
+        return lp
+    }()
     var onCopy: (() -> Void)?
     var onSelectText: (() -> Void)?
     var onMore: (() -> Void)?
     var onToggle: (() -> Void)?
-    var onReact: ((SMSTapbackReaction) -> Void)?
+    var onReact: ((SMSTapbackValue) -> Void)?
     var onRequestTapbackPicker: (() -> Void)?
 
     override init(frame: CGRect) {
@@ -823,8 +916,8 @@ private final class SMSConversationCell: UICollectionViewCell, UIEditMenuInterac
         body.dataDetectorTypes = [.link, .phoneNumber]
         body.adjustsFontForContentSizeCategory = true
         body.addInteraction(editMenu)
-        bubble.addInteraction(UIContextMenuInteraction(delegate: self))
         bubble.addGestureRecognizer(bubbleDoubleTap)
+        bubble.addGestureRecognizer(bubbleLongPress)
         check.contentMode = .scaleAspectFit
         isAccessibilityElement = false
         contentView.addGestureRecognizer(selectionTap)
@@ -842,7 +935,10 @@ private final class SMSConversationCell: UICollectionViewCell, UIEditMenuInterac
         dateLabel.attributedText = nil
         dateLabel.text = nil
         currentTapback = nil
+        bubble.alpha = 1
+        bubble.transform = .identity
         tapbackBadge.isHidden = true
+        tapbackBadge.alpha = 1
         tapbackBadge.transform = .identity
         highlightedCode = nil
         pendingContextAction = nil
@@ -855,7 +951,7 @@ private final class SMSConversationCell: UICollectionViewCell, UIEditMenuInterac
     }
 
     func configure(_ item: SMSTimelineItem, header: SMSTimelineHeader?, statusText: String?, locale: Locale,
-                   isSelecting: Bool, selected: Bool, tapback: SMSTapbackReaction? = nil) {
+                   isSelecting: Bool, selected: Bool, tapback: SMSResolvedTapback? = nil) {
         endTextSelection()
         self.item = item
         self.currentHeader = header
@@ -893,7 +989,7 @@ private final class SMSConversationCell: UICollectionViewCell, UIEditMenuInterac
         updateSelection(isSelecting: isSelecting, selected: selected)
     }
 
-    func setTapback(_ reaction: SMSTapbackReaction?, animated: Bool) {
+    func setTapback(_ reaction: SMSResolvedTapback?, animated: Bool) {
         currentTapback = reaction
         guard let reaction else {
             if animated, !tapbackBadge.isHidden, !UIAccessibility.isReduceMotionEnabled {
@@ -914,13 +1010,30 @@ private final class SMSConversationCell: UICollectionViewCell, UIEditMenuInterac
             }
             return
         }
-        tapbackBadge.configure(reaction: reaction, onOutgoingBubble: bubble.outgoing)
+        tapbackBadge.configure(tapback: reaction, onOutgoingBubble: bubble.outgoing)
         tapbackBadge.isHidden = false
         tapbackBadge.alpha = 1
         setNeedsLayout()
         layoutIfNeeded()
         if animated {
             tapbackBadge.animatePopIn()
+        }
+    }
+
+    func setHiddenForLongPressLift(_ hidden: Bool) {
+        bubble.alpha = hidden ? 0 : 1
+        tapbackBadge.alpha = hidden ? 0 : 1
+    }
+
+    @objc private func handleLongPress(_ recognizer: UILongPressGestureRecognizer) {
+        guard !selecting, !body.textSelectionEnabled else { return }
+        switch recognizer.state {
+        case .began:
+            let loc = recognizer.location(in: bubble)
+            guard bubble.bubblePath().contains(loc) else { return }
+            onRequestTapbackPicker?()
+        default:
+            break
         }
     }
 
@@ -1005,8 +1118,8 @@ private final class SMSConversationCell: UICollectionViewCell, UIEditMenuInterac
         return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
             guard let self else { return nil }
             var actions: [UIMenuElement] = [
-                SMSTapbackReaction.contextMenu(current: self.currentTapback) { [weak self] reaction in
-                    self?.onReact?(reaction)
+                SMSTapbackReaction.contextMenu(current: self.currentTapback?.standardReaction) { [weak self] reaction in
+                    self?.onReact?(.standard(reaction))
                 }
             ]
             if let code = self.highlightedCode {
@@ -1302,14 +1415,16 @@ private final class SMSBubbleView: UIView {
                 maskLayer.path = bubblePath().cgPath
                 let dark = traitCollection.userInterfaceStyle == .dark
                 if outgoing {
-                    let top = (dark ? UIColor(red: 0.188, green: 0.820, blue: 0.345, alpha: 1)
-                                    : UIColor(red: 0.204, green: 0.878, blue: 0.345, alpha: 1)).cgColor
-                    let bottom = (dark ? UIColor(red: 0.118, green: 0.725, blue: 0.267, alpha: 1)
-                                       : UIColor(red: 0.133, green: 0.765, blue: 0.282, alpha: 1)).cgColor
+                    // Exact iOS Messages SMS green sampled from Day screenshot & Night recording
+                    let top = (dark ? UIColor(red: 0.212, green: 0.894, blue: 0.318, alpha: 1)   // #36E451
+                                    : UIColor(red: 0.259, green: 0.839, blue: 0.408, alpha: 1)).cgColor // #42D668
+                    let bottom = (dark ? UIColor(red: 0.200, green: 0.824, blue: 0.298, alpha: 1) // #33D24C
+                                       : UIColor(red: 0.275, green: 0.816, blue: 0.427, alpha: 1)).cgColor // #46D06D
                     gradientLayer.colors = [top, bottom]
                 } else {
-                    let gray = (dark ? UIColor(red: 0.149, green: 0.149, blue: 0.161, alpha: 1)
-                                     : UIColor(red: 0.914, green: 0.914, blue: 0.922, alpha: 1)).cgColor
+                    // Exact iOS Messages incoming gray (#212024 in Dark Mode, #E9E9E9 in Light Mode)
+                    let gray = (dark ? UIColor(red: 0.129, green: 0.125, blue: 0.141, alpha: 1)
+                                     : UIColor(red: 0.914, green: 0.914, blue: 0.914, alpha: 1)).cgColor
                     gradientLayer.colors = [gray, gray]
                 }
             }
@@ -1426,20 +1541,37 @@ final class SMSTapbackStore {
         reactions = (UserDefaults.standard.dictionary(forKey: key) as? [String: String]) ?? [:]
     }
 
-    func reaction(for messageID: String) -> SMSTapbackReaction? {
+    func value(for messageID: String) -> SMSTapbackValue? {
         guard let raw = reactions[messageID] else { return nil }
-        return SMSTapbackReaction(rawValue: raw)
+        if raw.hasPrefix("emoji:") {
+            let emoji = String(raw.dropFirst(6))
+            return emoji.isEmpty ? nil : .customEmoji(emoji)
+        }
+        return SMSTapbackReaction(rawValue: raw).map { .standard($0) }
+    }
+
+    func reaction(for messageID: String) -> SMSTapbackReaction? {
+        guard case let .standard(r) = value(for: messageID) else { return nil }
+        return r
+    }
+
+    private func encode(_ val: SMSTapbackValue) -> String {
+        switch val {
+        case let .standard(r): return r.rawValue
+        case let .customEmoji(e): return "emoji:\(e)"
+        }
     }
 
     @discardableResult
-    func toggle(_ reaction: SMSTapbackReaction, for messageID: String) -> SMSTapbackReaction? {
-        let updated: SMSTapbackReaction?
-        if reactions[messageID] == reaction.rawValue {
+    func toggle(_ val: SMSTapbackValue, for messageID: String) -> SMSTapbackValue? {
+        let encoded = encode(val)
+        let updated: SMSTapbackValue?
+        if reactions[messageID] == encoded {
             reactions.removeValue(forKey: messageID)
             updated = nil
         } else {
-            reactions[messageID] = reaction.rawValue
-            updated = reaction
+            reactions[messageID] = encoded
+            updated = val
             if reactions.count > 2000 {
                 let overflow = reactions.count - 1800
                 for staleKey in reactions.keys.prefix(overflow) {
@@ -1450,12 +1582,313 @@ final class SMSTapbackStore {
         UserDefaults.standard.set(reactions, forKey: key)
         return updated
     }
+
+    @discardableResult
+    func toggle(_ reaction: SMSTapbackReaction, for messageID: String) -> SMSTapbackReaction? {
+        guard case let .standard(r) = toggle(.standard(reaction), for: messageID) else { return nil }
+        return r
+    }
 }
 
-/// Circular green Tapback badge with cutout border + two trailing thought-bubble dots (matches iOS 26 Messages).
+enum SMSTapbackValue: Equatable {
+    case standard(SMSTapbackReaction)
+    case customEmoji(String)
+
+    static func fromEmoji(_ emoji: String) -> SMSTapbackValue {
+        let cleaned = emoji.trimmingCharacters(in: .whitespacesAndNewlines)
+        switch cleaned {
+        case "❤️", "❤", "♥️", "♥", "🩷", "💗", "💖":
+            return .standard(.love)
+        case "👍", "👍🏻", "👍🏼", "👍🏽", "👍🏾", "👍🏿":
+            return .standard(.like)
+        case "👎", "👎🏻", "👎🏼", "👎🏽", "👎🏾", "👎🏿":
+            return .standard(.dislike)
+        case "😂", "🤣", "😆":
+            return .standard(.laugh)
+        case "‼️", "‼", "❗", "❗️":
+            return .standard(.emphasize)
+        case "❓", "❔":
+            return .standard(.question)
+        default:
+            return .customEmoji(cleaned)
+        }
+    }
+}
+
+struct SMSResolvedTapback: Equatable {
+    let value: SMSTapbackValue
+    let fromContact: Bool
+
+    var standardReaction: SMSTapbackReaction? {
+        if case let .standard(r) = value { return r }
+        return nil
+    }
+}
+
+/// Parses incoming/outgoing SMS reaction texts from iOS Messages and Android Google Messages
+/// (English & Persian) and attaches them onto the referenced target message bubble.
+enum SMSTapbackResolver {
+    enum Action: Equatable {
+        case add(SMSTapbackValue, quote: String)
+        case remove(quote: String)
+    }
+
+    struct Result {
+        let visibleMessages: [SMSMessage]
+        let tapbacks: [String: SMSResolvedTapback]
+    }
+
+    static func composeOutgoingSMS(value: SMSTapbackValue, targetContent: String) -> String {
+        let trimmed = targetContent
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "\n", with: " ")
+        guard !trimmed.isEmpty else { return "" }
+        let quote: String
+        if trimmed.count > 48 {
+            quote = String(trimmed.prefix(48)).trimmingCharacters(in: .whitespacesAndNewlines) + "…"
+        } else {
+            quote = trimmed
+        }
+        switch value {
+        case let .customEmoji(emoji):
+            return "Reacted \(emoji) to “\(quote)”"
+        case let .standard(reaction):
+            let prefix: String
+            switch reaction {
+            case .love: prefix = "Loved"
+            case .like: prefix = "Liked"
+            case .dislike: prefix = "Disliked"
+            case .laugh: prefix = "Laughed at"
+            case .emphasize: prefix = "Emphasized"
+            case .question: prefix = "Questioned"
+            }
+            return "\(prefix) “\(quote)”"
+        }
+    }
+
+    static func composeOutgoingSMS(reaction: SMSTapbackReaction, targetContent: String) -> String {
+        composeOutgoingSMS(value: .standard(reaction), targetContent: targetContent)
+    }
+
+    static func parse(_ raw: String) -> Action? {
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard text.count >= 4, text.count <= 600 else { return nil }
+
+        // 1. iOS English removal patterns: `Removed a heart from "..."`, `Removed 😍 from "..."`
+        let lower = text.lowercased()
+        if lower.hasPrefix("removed "), let quote = extractTrailingQuote(from: text, marker: " from ") {
+            return .remove(quote: quote)
+        }
+        // Persian removal patterns: `حذف واکنش ... از «...»` / `حذف 😍 از «...»`
+        if (text.hasPrefix("حذف ") || text.contains("حذف شد")), let quote = extractAnyQuote(from: text) {
+            if text.contains("واکنش") || text.contains("پسند") || text.contains("قلب") || text.hasPrefix("حذف ") {
+                return .remove(quote: quote)
+            }
+        }
+
+        // 2. iOS Standard English Tapbacks
+        let iosPrefixes: [(String, SMSTapbackReaction)] = [
+            ("Loved ", .love),
+            ("Liked ", .like),
+            ("Disliked ", .dislike),
+            ("Laughed at ", .laugh),
+            ("Emphasized ", .emphasize),
+            ("Questioned ", .question),
+        ]
+        for (prefix, reaction) in iosPrefixes {
+            if text.hasPrefix(prefix) {
+                let rest = String(text.dropFirst(prefix.count))
+                if let quote = unwrapExactQuote(rest) {
+                    return .add(.standard(reaction), quote: quote)
+                }
+            }
+        }
+
+        // 3. iOS 18+ / Android arbitrary emoji reaction: `Reacted <emoji> to "..."` / `Reacted with <emoji> to "..."`
+        for prefix in ["Reacted with ", "Reacted "] {
+            if text.hasPrefix(prefix) {
+                let rest = String(text.dropFirst(prefix.count))
+                if let (emoji, quote) = splitEmojiAndQuote(rest, separator: " to ") {
+                    return .add(.fromEmoji(emoji), quote: quote)
+                }
+            }
+        }
+
+        // 4. Google Messages Android universal format: `<emoji> to "..."` / `<emoji> to “...”` / `<emoji> to «...»`
+        if let (emoji, quote) = splitEmojiAndQuote(text, separator: " to ") {
+            return .add(.fromEmoji(emoji), quote: quote)
+        }
+
+        // 5. Persian iOS / Android Tapback & emoji reaction formats
+        if let quote = extractAnyQuote(from: text) {
+            if (text.hasPrefix("عاشق ") && text.hasSuffix(" شد")) || text.contains("دوست داشت") {
+                return .add(.standard(.love), quote: quote)
+            }
+            if text.contains("نپسندید") || text.contains("دیسلایک") {
+                return .add(.standard(.dislike), quote: quote)
+            }
+            if text.contains("پسندید") || text.contains("لایک کرد") {
+                return .add(.standard(.like), quote: quote)
+            }
+            if text.hasPrefix("به ") && text.contains("خندید") {
+                return .add(.standard(.laugh), quote: quote)
+            }
+            if text.contains("تأکید کرد") || text.contains("تاکید کرد") {
+                return .add(.standard(.emphasize), quote: quote)
+            }
+            if text.contains("سؤال پرسید") || text.contains("سوال پرسید") {
+                return .add(.standard(.question), quote: quote)
+            }
+            for sep in [" به ", " روی "] {
+                if let (prefixPart, quotePart) = splitBeforeSeparator(text, separator: sep),
+                   let unwrapped = unwrapExactQuote(quotePart.replacingOccurrences(of: " واکنش نشان داد", with: "")) {
+                    let candidate = prefixPart
+                        .replacingOccurrences(of: "واکنش ", with: "")
+                        .replacingOccurrences(of: "با ", with: "")
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    if isSingleEmojiToken(candidate) {
+                        return .add(.fromEmoji(candidate), quote: unwrapped)
+                    }
+                }
+            }
+        }
+
+        return nil
+    }
+
+    static func resolve(_ messages: [SMSMessage]) -> Result {
+        let ordered = messages.sorted {
+            if $0.timestamp != $1.timestamp { return $0.timestamp < $1.timestamp }
+            return $0.id < $1.id
+        }
+        var visible: [SMSMessage] = []
+        visible.reserveCapacity(ordered.count)
+        var tapbacks: [String: SMSResolvedTapback] = [:]
+
+        for message in ordered {
+            if let action = parse(message.content),
+               let target = findTarget(for: action, in: visible) {
+                switch action {
+                case let .add(value, _):
+                    tapbacks[target.id] = SMSResolvedTapback(value: value, fromContact: !message.isOutgoing)
+                case .remove:
+                    tapbacks.removeValue(forKey: target.id)
+                }
+                continue
+            }
+            visible.append(message)
+        }
+        return Result(visibleMessages: visible, tapbacks: tapbacks)
+    }
+
+    private static func findTarget(for action: Action, in candidates: [SMSMessage]) -> SMSMessage? {
+        let rawQuote: String
+        switch action {
+        case let .add(_, quote): rawQuote = quote
+        case let .remove(quote): rawQuote = quote
+        }
+        let needle = normalize(rawQuote)
+        guard !needle.isEmpty else { return nil }
+
+        let isTruncated = needle.hasSuffix("…") || needle.hasSuffix("...")
+        let trimmedPrefix: String
+        if needle.hasSuffix("…") {
+            trimmedPrefix = String(needle.dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
+        } else if needle.hasSuffix("...") {
+            trimmedPrefix = String(needle.dropLast(3)).trimmingCharacters(in: .whitespacesAndNewlines)
+        } else {
+            trimmedPrefix = needle
+        }
+
+        for candidate in candidates.reversed() {
+            if normalize(candidate.content) == needle {
+                return candidate
+            }
+        }
+        if isTruncated, trimmedPrefix.count >= 3 {
+            for candidate in candidates.reversed() {
+                if normalize(candidate.content).hasPrefix(trimmedPrefix) {
+                    return candidate
+                }
+            }
+        }
+        return nil
+    }
+
+    private static func normalize(_ s: String) -> String {
+        s.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "\r\n", with: " ")
+            .replacingOccurrences(of: "\n", with: " ")
+            .replacingOccurrences(of: "\u{200C}", with: " ")
+    }
+
+    private static func unwrapExactQuote(_ raw: String) -> String? {
+        let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let pairs: [(Character, Character)] = [
+            ("\"", "\""),
+            ("“", "”"),
+            ("”", "”"),
+            ("«", "»"),
+            ("'", "'"),
+            ("‘", "’"),
+        ]
+        for (open, close) in pairs {
+            if s.count >= 2, s.first == open, s.last == close {
+                let inner = String(s.dropFirst().dropLast())
+                return inner.isEmpty ? nil : inner
+            }
+        }
+        return nil
+    }
+
+    private static func extractAnyQuote(from text: String) -> String? {
+        let pairs: [(Character, Character)] = [
+            ("«", "»"),
+            ("“", "”"),
+            ("\"", "\""),
+        ]
+        for (open, close) in pairs {
+            if let first = text.firstIndex(of: open),
+               let last = text.lastIndex(of: close),
+               first < last {
+                let inner = String(text[text.index(after: first)..<last])
+                if !inner.isEmpty { return inner }
+            }
+        }
+        return nil
+    }
+
+    private static func extractTrailingQuote(from text: String, marker: String) -> String? {
+        guard let range = text.range(of: marker, options: [.caseInsensitive, .backwards]) else { return nil }
+        return unwrapExactQuote(String(text[range.upperBound...]))
+    }
+
+    private static func splitBeforeSeparator(_ text: String, separator: String) -> (String, String)? {
+        guard let range = text.range(of: separator) else { return nil }
+        return (String(text[..<range.lowerBound]), String(text[range.upperBound...]))
+    }
+
+    private static func splitEmojiAndQuote(_ text: String, separator: String) -> (String, String)? {
+        guard let (left, right) = splitBeforeSeparator(text, separator: separator) else { return nil }
+        let emoji = left.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard isSingleEmojiToken(emoji), let quote = unwrapExactQuote(right) else { return nil }
+        return (emoji, quote)
+    }
+
+    private static func isSingleEmojiToken(_ token: String) -> Bool {
+        let trimmed = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count == 1, let ch = trimmed.first else { return false }
+        let scalars = ch.unicodeScalars
+        let hasEmoji = scalars.contains { $0.properties.isEmojiPresentation || $0.properties.isEmoji }
+        let isPlainASCII = scalars.count == 1 && scalars.first!.isASCII
+        return hasEmoji && !isPlainASCII
+    }
+}
+
+/// Circular Tapback badge with cutout border + two trailing thought-bubble dots (matches iOS 26 Messages).
 private final class SMSTapbackBadgeView: UIView {
     var onTap: (() -> Void)?
-    private var reaction: SMSTapbackReaction = .love
+    private var tapback: SMSResolvedTapback = SMSResolvedTapback(value: .standard(.love), fromContact: false)
     private var onOutgoingBubble = false
 
     private let borderLayer = CAShapeLayer()
@@ -1486,7 +1919,8 @@ private final class SMSTapbackBadgeView: UIView {
         iconView.contentMode = .scaleAspectFit
         addSubview(iconView)
         emojiLabel.textAlignment = .center
-        emojiLabel.font = UIFont.systemFont(ofSize: 14.5)
+        emojiLabel.numberOfLines = 2
+        emojiLabel.font = UIFont.systemFont(ofSize: 15)
         addSubview(emojiLabel)
 
         let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap))
@@ -1499,21 +1933,69 @@ private final class SMSTapbackBadgeView: UIView {
         onTap?()
     }
 
-    func configure(reaction: SMSTapbackReaction, onOutgoingBubble: Bool) {
-        self.reaction = reaction
+    func configure(tapback: SMSResolvedTapback, onOutgoingBubble: Bool) {
+        self.tapback = tapback
         self.onOutgoingBubble = onOutgoingBubble
-        if let emoji = reaction.emojiGlyph {
+        emojiLabel.attributedText = nil
+        switch tapback.value {
+        case let .customEmoji(emoji):
             iconView.isHidden = true
             emojiLabel.isHidden = false
+            emojiLabel.font = UIFont.systemFont(ofSize: 15)
             emojiLabel.text = emoji
-        } else if let symbol = reaction.symbolName {
-            emojiLabel.isHidden = true
-            iconView.isHidden = false
-            let weight: UIImage.SymbolWeight = (reaction == .emphasize || reaction == .question) ? .heavy : .bold
-            let size: CGFloat = reaction == .love ? 14.5 : 13.5
-            let config = UIImage.SymbolConfiguration(pointSize: size, weight: weight)
-            iconView.image = UIImage(systemName: symbol, withConfiguration: config)
-            iconView.tintColor = reaction.badgeGlyphColor
+        case let .standard(reaction):
+            switch reaction {
+            case .love:
+                emojiLabel.isHidden = true
+                iconView.isHidden = false
+                let config = UIImage.SymbolConfiguration(pointSize: 14.5, weight: .bold)
+                iconView.image = UIImage(systemName: "heart.fill", withConfiguration: config)
+                iconView.tintColor = UIColor(red: 1.0, green: 0.30, blue: 0.54, alpha: 1.0)
+            case .like:
+                // Full-color yellow 👍 matching the iOS 18/26 Messages Tapback badge in the video
+                iconView.isHidden = true
+                emojiLabel.isHidden = false
+                emojiLabel.font = UIFont.systemFont(ofSize: 15)
+                emojiLabel.text = "👍"
+            case .dislike:
+                iconView.isHidden = true
+                emojiLabel.isHidden = false
+                emojiLabel.font = UIFont.systemFont(ofSize: 15)
+                emojiLabel.text = "👎"
+            case .laugh:
+                iconView.isHidden = true
+                emojiLabel.isHidden = false
+                let color: UIColor = tapback.fromContact
+                    ? UIColor(red: 0.16, green: 0.71, blue: 1.0, alpha: 1.0)
+                    : .white
+                let para = NSMutableParagraphStyle()
+                para.alignment = .center
+                para.maximumLineHeight = 8.5
+                emojiLabel.attributedText = NSAttributedString(
+                    string: "HA\nHA",
+                    attributes: [
+                        .font: UIFont.systemFont(ofSize: 8.5, weight: .black),
+                        .foregroundColor: color,
+                        .paragraphStyle: para
+                    ]
+                )
+            case .emphasize:
+                emojiLabel.isHidden = true
+                iconView.isHidden = false
+                let config = UIImage.SymbolConfiguration(pointSize: 13.5, weight: .heavy)
+                iconView.image = UIImage(systemName: "exclamationmark.2", withConfiguration: config)
+                iconView.tintColor = tapback.fromContact
+                    ? UIColor(red: 1.0, green: 0.23, blue: 0.19, alpha: 1.0)
+                    : .white
+            case .question:
+                emojiLabel.isHidden = true
+                iconView.isHidden = false
+                let config = UIImage.SymbolConfiguration(pointSize: 13.5, weight: .heavy)
+                iconView.image = UIImage(systemName: "questionmark", withConfiguration: config)
+                iconView.tintColor = tapback.fromContact
+                    ? UIColor(red: 0.62, green: 0.51, blue: 1.0, alpha: 1.0)
+                    : .white
+            }
         }
         needsShapeRebuild = true
         setNeedsLayout()
@@ -1521,11 +2003,13 @@ private final class SMSTapbackBadgeView: UIView {
 
     func animatePopIn() {
         guard !UIAccessibility.isReduceMotionEnabled else { return }
-        transform = CGAffineTransform(scaleX: 0.18, y: 0.18)
-        UIView.animate(withDuration: 0.44, delay: 0,
-                       usingSpringWithDamping: 0.56, initialSpringVelocity: 0.75,
+        transform = CGAffineTransform(scaleX: 0.12, y: 0.12).translatedBy(x: 0, y: 6)
+        alpha = 0
+        UIView.animate(withDuration: 0.46, delay: 0,
+                       usingSpringWithDamping: 0.54, initialSpringVelocity: 0.85,
                        options: [.beginFromCurrentState, .allowUserInteraction]) {
             self.transform = .identity
+            self.alpha = 1
         }
     }
 
@@ -1557,11 +2041,19 @@ private final class SMSTapbackBadgeView: UIView {
             fillGradient.frame = bounds
             fillMask.frame = bounds
             fillMask.path = path.cgPath
-            let topGreen = (dark ? UIColor(red: 0.21, green: 0.85, blue: 0.37, alpha: 1)
-                                 : UIColor(red: 0.22, green: 0.88, blue: 0.37, alpha: 1)).cgColor
-            let bottomGreen = (dark ? UIColor(red: 0.13, green: 0.73, blue: 0.28, alpha: 1)
-                                    : UIColor(red: 0.14, green: 0.77, blue: 0.29, alpha: 1)).cgColor
-            fillGradient.colors = [topGreen, bottomGreen]
+            if tapback.fromContact {
+                // Incoming contact Tapback pill (authentic iOS neutral gray badge)
+                let gray = (dark ? UIColor(red: 0.188, green: 0.188, blue: 0.204, alpha: 1)
+                                 : UIColor(red: 0.914, green: 0.914, blue: 0.914, alpha: 1)).cgColor
+                fillGradient.colors = [gray, gray]
+            } else {
+                // Exact vivid iOS SMS green badge matching the outgoing bubble & video recording
+                let topGreen = (dark ? UIColor(red: 0.216, green: 0.863, blue: 0.314, alpha: 1)
+                                     : UIColor(red: 0.259, green: 0.839, blue: 0.408, alpha: 1)).cgColor
+                let bottomGreen = (dark ? UIColor(red: 0.200, green: 0.824, blue: 0.298, alpha: 1)
+                                        : UIColor(red: 0.275, green: 0.816, blue: 0.427, alpha: 1)).cgColor
+                fillGradient.colors = [topGreen, bottomGreen]
+            }
             needsShapeRebuild = false
         }
     }
@@ -1598,25 +2090,61 @@ private final class SMSTapbackBadgeView: UIView {
     }
 }
 
-/// Floating iOS 26 Liquid Glass Tapback reaction bar displayed above a double-tapped message bubble.
-private final class SMSTapbackPickerOverlay: UIView {
-    var onSelect: ((SMSTapbackReaction) -> Void)?
+private struct SMSLongPressMenuAction {
+    let title: String
+    let symbol: String
+    let handler: () -> Void
+}
+
+/// Native-fidelity iOS 18/26 Messages long-press overlay:
+/// - Full-screen frosted blur backdrop + subtle scrim
+/// - Sharp lifted message bubble floating above the blur
+/// - Horizontally scrollable Tapback & Emoji pill above the bubble with 2 trailing thought dots
+/// - Frosted glass action menu card below the bubble (Copy Code, Copy, Select, More…)
+private final class SMSMessageLongPressOverlay: UIView {
+    var onSelectReaction: ((SMSTapbackValue) -> Void)?
     var onDismiss: (() -> Void)?
 
-    private let dimView = UIView()
+    private static let extraEmojis: [String] = [
+        "😀", "👌", "🤔", "❤️", "😍", "😎", "😂", "🔥", "🙏", "🎉", "😢", "😡", "👏", "💯"
+    ]
+
+    private let blurBackdrop = UIVisualEffectView(effect: nil)
+    private let dimScrim = UIView()
+    private let bubbleWrapper = UIView()
+    private let bubbleSnapshot: UIView?
+
     private let pillContainer = UIView()
-    private let blurView = UIVisualEffectView(effect: UIBlurEffect(style: .systemChromeMaterial))
-    private let stackView = UIStackView()
+    private let pillBlur = UIVisualEffectView(effect: UIBlurEffect(style: .systemChromeMaterial))
+    private let pillScroll = UIScrollView()
+    private let pillStack = UIStackView()
+    private let thoughtDotLarge = UIVisualEffectView(effect: UIBlurEffect(style: .systemChromeMaterial))
+    private let thoughtDotSmall = UIVisualEffectView(effect: UIBlurEffect(style: .systemChromeMaterial))
     private var reactionButtons: [UIButton] = []
+    private var reactionValues: [SMSTapbackValue] = []
+
+    private let menuContainer = UIView()
+    private let menuBlur = UIVisualEffectView(effect: UIBlurEffect(style: .systemChromeMaterial))
+    private let menuStack = UIStackView()
+
     private let anchorRect: CGRect
     private let outgoing: Bool
-    private let currentReaction: SMSTapbackReaction?
+    private let currentSelection: SMSTapbackValue?
+    private let actions: [SMSLongPressMenuAction]
+    private var liftedBubbleFrame: CGRect = .zero
     private var dismissing = false
 
-    init(frame: CGRect, anchorRect: CGRect, outgoing: Bool, currentReaction: SMSTapbackReaction?) {
+    init(frame: CGRect,
+         anchorRect: CGRect,
+         bubbleSnapshot: UIView?,
+         outgoing: Bool,
+         currentSelection: SMSTapbackValue?,
+         actions: [SMSLongPressMenuAction]) {
         self.anchorRect = anchorRect
+        self.bubbleSnapshot = bubbleSnapshot
         self.outgoing = outgoing
-        self.currentReaction = currentReaction
+        self.currentSelection = currentSelection
+        self.actions = actions
         super.init(frame: frame)
         setup()
     }
@@ -1627,99 +2155,313 @@ private final class SMSTapbackPickerOverlay: UIView {
         semanticContentAttribute = .forceLeftToRight
         let dark = traitCollection.userInterfaceStyle == .dark
 
-        dimView.frame = bounds
-        dimView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        dimView.backgroundColor = UIColor.black.withAlphaComponent(dark ? 0.44 : 0.16)
-        dimView.alpha = 0
-        dimView.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(handleBackdropTap)))
-        addSubview(dimView)
+        // 1. Frosted full-screen blur + dim scrim
+        blurBackdrop.frame = bounds
+        blurBackdrop.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        addSubview(blurBackdrop)
 
-        let pillWidth: CGFloat = 282
-        let pillHeight: CGFloat = 52
-        let safeTop = safeAreaInsets.top + 96
-        let desiredX: CGFloat = outgoing
-            ? (anchorRect.maxX - pillWidth)
-            : anchorRect.minX
-        let clampedX = max(14, min(bounds.width - pillWidth - 14, desiredX))
-        let aboveY = anchorRect.minY - pillHeight - 12
-        let pillY = aboveY >= safeTop ? aboveY : min(bounds.height - pillHeight - 90, anchorRect.maxY + 12)
+        dimScrim.frame = bounds
+        dimScrim.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        dimScrim.backgroundColor = UIColor.black.withAlphaComponent(dark ? 0.36 : 0.14)
+        dimScrim.alpha = 0
+        dimScrim.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(handleBackdropTap)))
+        addSubview(dimScrim)
 
-        pillContainer.frame = CGRect(x: clampedX, y: pillY, width: pillWidth, height: pillHeight)
+        // 2. Compute safe vertical placement so Tapback pill (above) + bubble + Action card (below) all fit!
+        let pillHeight: CGFloat = 54
+        let pillGap: CGFloat = 14
+        let menuGap: CGFloat = 12
+        let rowHeight: CGFloat = 46
+        let menuHeight: CGFloat = CGFloat(actions.count) * rowHeight
+        let safeTop = max(safeAreaInsets.top, 54) + 12
+        let safeBottom = max(safeAreaInsets.bottom, 34) + 16
+        let minBubbleY = safeTop + pillHeight + pillGap
+        let maxBubbleY = max(minBubbleY, bounds.height - safeBottom - menuHeight - menuGap - anchorRect.height)
+        let targetBubbleY = min(max(anchorRect.minY, minBubbleY), maxBubbleY)
+        liftedBubbleFrame = CGRect(x: anchorRect.minX, y: targetBubbleY, width: anchorRect.width, height: anchorRect.height)
+
+        // 3. Sharp lifted bubble snapshot
+        bubbleWrapper.frame = anchorRect
+        bubbleWrapper.backgroundColor = .clear
+        bubbleWrapper.layer.shadowColor = UIColor.black.cgColor
+        bubbleWrapper.layer.shadowOpacity = dark ? 0.45 : 0.18
+        bubbleWrapper.layer.shadowRadius = 18
+        bubbleWrapper.layer.shadowOffset = CGSize(width: 0, height: 8)
+        if let snap = bubbleSnapshot {
+            snap.frame = bubbleWrapper.bounds
+            snap.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            bubbleWrapper.addSubview(snap)
+        }
+        addSubview(bubbleWrapper)
+
+        // 4. Horizontally scrollable Tapback & Emoji Pill above the bubble
+        let pillWidth = min(bounds.width - 24, 318)
+        let desiredPillX: CGFloat = outgoing ? (liftedBubbleFrame.maxX - pillWidth) : liftedBubbleFrame.minX
+        let clampedPillX = max(12, min(bounds.width - pillWidth - 12, desiredPillX))
+        let pillY = liftedBubbleFrame.minY - pillHeight - pillGap
+
+        // Two trailing glass thought-bubble dots curving from pill toward bubble corner
+        let dotBaseX: CGFloat = outgoing
+            ? min(clampedPillX + pillWidth - 36, liftedBubbleFrame.maxX - 30)
+            : max(clampedPillX + 26, liftedBubbleFrame.minX + 24)
+        configureThoughtDot(thoughtDotLarge, size: 11.5, dark: dark)
+        thoughtDotLarge.center = CGPoint(x: dotBaseX, y: pillY + pillHeight + 4.5)
+        thoughtDotLarge.alpha = 0
+        addSubview(thoughtDotLarge)
+
+        configureThoughtDot(thoughtDotSmall, size: 6.5, dark: dark)
+        thoughtDotSmall.center = CGPoint(x: dotBaseX + (outgoing ? 7.5 : -7.5), y: pillY + pillHeight + 11.5)
+        thoughtDotSmall.alpha = 0
+        addSubview(thoughtDotSmall)
+
+        pillContainer.frame = CGRect(x: clampedPillX, y: pillY, width: pillWidth, height: pillHeight)
         pillContainer.layer.cornerRadius = pillHeight / 2
         pillContainer.layer.shadowColor = UIColor.black.cgColor
-        pillContainer.layer.shadowOpacity = dark ? 0.45 : 0.18
-        pillContainer.layer.shadowRadius = 18
+        pillContainer.layer.shadowOpacity = dark ? 0.50 : 0.18
+        pillContainer.layer.shadowRadius = 20
         pillContainer.layer.shadowOffset = CGSize(width: 0, height: 8)
         pillContainer.alpha = 0
         addSubview(pillContainer)
 
-        blurView.frame = pillContainer.bounds
-        blurView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        blurView.layer.cornerRadius = pillHeight / 2
-        blurView.clipsToBounds = true
-        blurView.layer.borderWidth = 0.8
-        blurView.layer.borderColor = (dark ? UIColor.white.withAlphaComponent(0.24)
+        pillBlur.frame = pillContainer.bounds
+        pillBlur.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        pillBlur.layer.cornerRadius = pillHeight / 2
+        pillBlur.clipsToBounds = true
+        pillBlur.layer.borderWidth = 0.8
+        pillBlur.layer.borderColor = (dark ? UIColor.white.withAlphaComponent(0.22)
                                            : UIColor.black.withAlphaComponent(0.08)).cgColor
-        pillContainer.addSubview(blurView)
+        pillContainer.addSubview(pillBlur)
 
-        stackView.axis = .horizontal
-        stackView.distribution = .fillEqually
-        stackView.alignment = .center
-        stackView.spacing = 2
-        stackView.frame = blurView.contentView.bounds.insetBy(dx: 8, dy: 4)
-        stackView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        blurView.contentView.addSubview(stackView)
+        pillScroll.frame = pillBlur.contentView.bounds
+        pillScroll.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        pillScroll.showsHorizontalScrollIndicator = false
+        pillScroll.alwaysBounceHorizontal = true
+        pillScroll.contentInset = UIEdgeInsets(top: 0, left: 8, bottom: 0, right: 8)
+        pillBlur.contentView.addSubview(pillScroll)
 
-        for (idx, reaction) in SMSTapbackReaction.allCases.enumerated() {
-            let button = UIButton(type: .system)
-            button.tag = idx
-            button.translatesAutoresizingMaskIntoConstraints = false
-            NSLayoutConstraint.activate([
-                button.widthAnchor.constraint(equalToConstant: 40),
-                button.heightAnchor.constraint(equalToConstant: 40)
-            ])
-            let isSelected = (reaction == currentReaction)
-            button.layer.cornerRadius = 20
-            button.backgroundColor = isSelected
-                ? UIColor(red: 0.19, green: 0.82, blue: 0.35, alpha: 1.0)
-                : .clear
-            if let emoji = reaction.emojiGlyph {
-                button.setTitle(emoji, for: .normal)
-                button.titleLabel?.font = UIFont.systemFont(ofSize: 22)
-            } else if let symbol = reaction.symbolName {
-                let weight: UIImage.SymbolWeight = (reaction == .emphasize || reaction == .question) ? .heavy : .bold
-                let config = UIImage.SymbolConfiguration(pointSize: 18, weight: weight)
-                button.setImage(UIImage(systemName: symbol, withConfiguration: config), for: .normal)
-                button.tintColor = isSelected ? reaction.badgeGlyphColor : reaction.pickerTintColor
+        pillStack.axis = .horizontal
+        pillStack.alignment = .center
+        pillStack.spacing = 4
+        pillStack.translatesAutoresizingMaskIntoConstraints = false
+        pillScroll.addSubview(pillStack)
+        NSLayoutConstraint.activate([
+            pillStack.topAnchor.constraint(equalTo: pillScroll.contentLayoutGuide.topAnchor),
+            pillStack.bottomAnchor.constraint(equalTo: pillScroll.contentLayoutGuide.bottomAnchor),
+            pillStack.leadingAnchor.constraint(equalTo: pillScroll.contentLayoutGuide.leadingAnchor),
+            pillStack.trailingAnchor.constraint(equalTo: pillScroll.contentLayoutGuide.trailingAnchor),
+            pillStack.heightAnchor.constraint(equalTo: pillScroll.frameLayoutGuide.heightAnchor)
+        ])
+
+        // Build all 6 iOS 18/26 full-color Tapbacks + scrollable extra emojis
+        for std in SMSTapbackReaction.allCases {
+            addReactionButton(value: .standard(std), dark: dark)
+        }
+        for emoji in Self.extraEmojis {
+            addReactionButton(value: .customEmoji(emoji), dark: dark)
+        }
+
+        // 5. Frosted Glass Action Menu Card below the bubble
+        let menuWidth: CGFloat = min(bounds.width - 32, 248)
+        let desiredMenuX: CGFloat = outgoing ? (liftedBubbleFrame.maxX - menuWidth) : liftedBubbleFrame.minX
+        let clampedMenuX = max(16, min(bounds.width - menuWidth - 16, desiredMenuX))
+        let menuY = liftedBubbleFrame.maxY + menuGap
+
+        menuContainer.frame = CGRect(x: clampedMenuX, y: menuY, width: menuWidth, height: menuHeight)
+        menuContainer.layer.cornerRadius = 16
+        menuContainer.layer.shadowColor = UIColor.black.cgColor
+        menuContainer.layer.shadowOpacity = dark ? 0.50 : 0.16
+        menuContainer.layer.shadowRadius = 22
+        menuContainer.layer.shadowOffset = CGSize(width: 0, height: 10)
+        menuContainer.alpha = 0
+        addSubview(menuContainer)
+
+        menuBlur.frame = menuContainer.bounds
+        menuBlur.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        menuBlur.layer.cornerRadius = 16
+        menuBlur.clipsToBounds = true
+        menuBlur.layer.borderWidth = 0.7
+        menuBlur.layer.borderColor = (dark ? UIColor.white.withAlphaComponent(0.18)
+                                           : UIColor.black.withAlphaComponent(0.08)).cgColor
+        menuContainer.addSubview(menuBlur)
+
+        menuStack.axis = .vertical
+        menuStack.distribution = .fill
+        menuStack.frame = menuBlur.contentView.bounds
+        menuStack.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        menuBlur.contentView.addSubview(menuStack)
+
+        for (idx, action) in actions.enumerated() {
+            let row = makeActionRow(action: action, index: idx, height: rowHeight, dark: dark)
+            menuStack.addArrangedSubview(row)
+            if idx < actions.count - 1 {
+                let sep = UIView()
+                sep.backgroundColor = dark ? UIColor.white.withAlphaComponent(0.12) : UIColor.black.withAlphaComponent(0.08)
+                sep.translatesAutoresizingMaskIntoConstraints = false
+                sep.heightAnchor.constraint(equalToConstant: 0.5).isActive = true
+                menuStack.addArrangedSubview(sep)
             }
-            button.accessibilityLabel = reaction.menuTitle
-            button.addTarget(self, action: #selector(handleReactionTap(_:)), for: .touchUpInside)
-            stackView.addArrangedSubview(button)
-            reactionButtons.append(button)
         }
     }
 
+    private func configureThoughtDot(_ dot: UIVisualEffectView, size: CGFloat, dark: Bool) {
+        dot.frame = CGRect(x: 0, y: 0, width: size, height: size)
+        dot.layer.cornerRadius = size / 2
+        dot.clipsToBounds = true
+        dot.layer.borderWidth = 0.6
+        dot.layer.borderColor = (dark ? UIColor.white.withAlphaComponent(0.22)
+                                      : UIColor.black.withAlphaComponent(0.08)).cgColor
+    }
+
+    private func addReactionButton(value: SMSTapbackValue, dark: Bool) {
+        let idx = reactionValues.count
+        reactionValues.append(value)
+        let btn = UIButton(type: .custom)
+        btn.tag = idx
+        btn.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            btn.widthAnchor.constraint(equalToConstant: 42),
+            btn.heightAnchor.constraint(equalToConstant: 42)
+        ])
+        let isSelected = (currentSelection == value)
+        btn.layer.cornerRadius = 21
+        btn.backgroundColor = isSelected
+            ? (dark ? UIColor(red: 0.18, green: 0.55, blue: 1.0, alpha: 0.35)
+                    : UIColor(red: 0.04, green: 0.52, blue: 1.0, alpha: 0.18))
+            : .clear
+
+        switch value {
+        case let .customEmoji(emoji):
+            btn.setTitle(emoji, for: .normal)
+            btn.titleLabel?.font = UIFont.systemFont(ofSize: 24)
+        case let .standard(std):
+            switch std {
+            case .love:
+                let config = UIImage.SymbolConfiguration(pointSize: 22, weight: .bold)
+                let img = UIImage(systemName: "heart.fill", withConfiguration: config)?
+                    .withTintColor(UIColor(red: 1.0, green: 0.30, blue: 0.54, alpha: 1.0), renderingMode: .alwaysOriginal)
+                btn.setImage(img, for: .normal)
+            case .like:
+                btn.setTitle("👍", for: .normal)
+                btn.titleLabel?.font = UIFont.systemFont(ofSize: 24)
+            case .dislike:
+                btn.setTitle("👎", for: .normal)
+                btn.titleLabel?.font = UIFont.systemFont(ofSize: 24)
+            case .laugh:
+                let para = NSMutableParagraphStyle()
+                para.alignment = .center
+                para.maximumLineHeight = 12
+                let attr = NSAttributedString(
+                    string: "HA\nHA",
+                    attributes: [
+                        .font: UIFont.systemFont(ofSize: 12.5, weight: .black),
+                        .foregroundColor: UIColor(red: 0.16, green: 0.71, blue: 1.0, alpha: 1.0),
+                        .paragraphStyle: para
+                    ]
+                )
+                btn.setAttributedTitle(attr, for: .normal)
+                btn.titleLabel?.numberOfLines = 2
+            case .emphasize:
+                let config = UIImage.SymbolConfiguration(pointSize: 21, weight: .heavy)
+                let img = UIImage(systemName: "exclamationmark.2", withConfiguration: config)?
+                    .withTintColor(UIColor(red: 1.0, green: 0.23, blue: 0.19, alpha: 1.0), renderingMode: .alwaysOriginal)
+                btn.setImage(img, for: .normal)
+            case .question:
+                let config = UIImage.SymbolConfiguration(pointSize: 21, weight: .heavy)
+                let img = UIImage(systemName: "questionmark", withConfiguration: config)?
+                    .withTintColor(UIColor(red: 0.62, green: 0.51, blue: 1.0, alpha: 1.0), renderingMode: .alwaysOriginal)
+                btn.setImage(img, for: .normal)
+            }
+        }
+
+        btn.addTarget(self, action: #selector(handleReactionTouchDown(_:)), for: .touchDown)
+        btn.addTarget(self, action: #selector(handleReactionTouchCancel(_:)), for: [.touchUpOutside, .touchCancel])
+        btn.addTarget(self, action: #selector(handleReactionTap(_:)), for: .touchUpInside)
+        pillStack.addArrangedSubview(btn)
+        reactionButtons.append(btn)
+    }
+
+    private func makeActionRow(action: SMSLongPressMenuAction, index: Int, height: CGFloat, dark: Bool) -> UIControl {
+        let row = UIControl()
+        row.tag = index
+        row.translatesAutoresizingMaskIntoConstraints = false
+        row.heightAnchor.constraint(equalToConstant: height).isActive = true
+
+        let icon = UIImageView()
+        let config = UIImage.SymbolConfiguration(pointSize: 17, weight: .regular)
+        icon.image = UIImage(systemName: action.symbol, withConfiguration: config)
+        icon.tintColor = .label
+        icon.contentMode = .scaleAspectFit
+        icon.isUserInteractionEnabled = false
+        icon.translatesAutoresizingMaskIntoConstraints = false
+
+        let lbl = UILabel()
+        lbl.text = action.title
+        lbl.font = UIFont.systemFont(ofSize: 16.5, weight: .regular)
+        lbl.textColor = .label
+        lbl.isUserInteractionEnabled = false
+        lbl.translatesAutoresizingMaskIntoConstraints = false
+
+        row.addSubview(icon)
+        row.addSubview(lbl)
+        NSLayoutConstraint.activate([
+            icon.leadingAnchor.constraint(equalTo: row.leadingAnchor, constant: 16),
+            icon.centerYAnchor.constraint(equalTo: row.centerYAnchor),
+            icon.widthAnchor.constraint(equalToConstant: 24),
+            icon.heightAnchor.constraint(equalToConstant: 24),
+            lbl.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 12),
+            lbl.trailingAnchor.constraint(equalTo: row.trailingAnchor, constant: -16),
+            lbl.centerYAnchor.constraint(equalTo: row.centerYAnchor)
+        ])
+
+        row.addTarget(self, action: #selector(handleActionTouchDown(_:)), for: .touchDown)
+        row.addTarget(self, action: #selector(handleActionTouchUp(_:)), for: [.touchUpOutside, .touchCancel])
+        row.addTarget(self, action: #selector(handleActionTap(_:)), for: .touchUpInside)
+        return row
+    }
+
     func presentAnimated() {
-        let reduced = UIAccessibility.isReduceMotionEnabled
-        if reduced {
-            dimView.alpha = 1
+        let dark = traitCollection.userInterfaceStyle == .dark
+        let blurEffect = UIBlurEffect(style: dark ? .systemUltraThinMaterialDark : .systemUltraThinMaterialLight)
+        if UIAccessibility.isReduceMotionEnabled {
+            blurBackdrop.effect = blurEffect
+            dimScrim.alpha = 1
+            bubbleWrapper.frame = liftedBubbleFrame
             pillContainer.alpha = 1
+            thoughtDotLarge.alpha = 1
+            thoughtDotSmall.alpha = 1
+            menuContainer.alpha = 1
             return
         }
-        pillContainer.transform = CGAffineTransform(scaleX: 0.72, y: 0.72).translatedBy(x: 0, y: 12)
-        for btn in reactionButtons {
+
+        pillContainer.transform = CGAffineTransform(scaleX: 0.72, y: 0.72).translatedBy(x: 0, y: 16)
+        thoughtDotLarge.transform = CGAffineTransform(scaleX: 0.2, y: 0.2)
+        thoughtDotSmall.transform = CGAffineTransform(scaleX: 0.2, y: 0.2)
+        menuContainer.transform = CGAffineTransform(scaleX: 0.80, y: 0.80).translatedBy(x: 0, y: -14)
+        bubbleWrapper.transform = CGAffineTransform(scaleX: 0.96, y: 0.96)
+        for btn in reactionButtons.prefix(8) {
             btn.transform = CGAffineTransform(scaleX: 0.25, y: 0.25)
             btn.alpha = 0
         }
-        UIView.animate(withDuration: 0.28, delay: 0, usingSpringWithDamping: 0.76,
-                       initialSpringVelocity: 0.5, options: [.allowUserInteraction]) {
-            self.dimView.alpha = 1
+
+        UIView.animate(withDuration: 0.34, delay: 0, usingSpringWithDamping: 0.78,
+                       initialSpringVelocity: 0.55, options: [.allowUserInteraction]) {
+            self.blurBackdrop.effect = blurEffect
+            self.dimScrim.alpha = 1
+            self.bubbleWrapper.frame = self.liftedBubbleFrame
+            self.bubbleWrapper.transform = .identity
             self.pillContainer.alpha = 1
             self.pillContainer.transform = .identity
+            self.thoughtDotLarge.alpha = 1
+            self.thoughtDotLarge.transform = .identity
+            self.thoughtDotSmall.alpha = 1
+            self.thoughtDotSmall.transform = .identity
+            self.menuContainer.alpha = 1
+            self.menuContainer.transform = .identity
         }
-        for (idx, btn) in reactionButtons.enumerated() {
-            UIView.animate(withDuration: 0.36, delay: 0.025 * Double(idx),
-                           usingSpringWithDamping: 0.64, initialSpringVelocity: 0.65,
+
+        for (idx, btn) in reactionButtons.prefix(8).enumerated() {
+            UIView.animate(withDuration: 0.38, delay: 0.022 * Double(idx),
+                           usingSpringWithDamping: 0.62, initialSpringVelocity: 0.72,
                            options: [.allowUserInteraction]) {
                 btn.transform = .identity
                 btn.alpha = 1
@@ -1727,21 +2469,29 @@ private final class SMSTapbackPickerOverlay: UIView {
         }
     }
 
-    func dismiss(animated: Bool) {
+    func dismiss(animated: Bool, completion: (() -> Void)? = nil) {
         guard !dismissing else { return }
         dismissing = true
         let finish = {
             self.removeFromSuperview()
             self.onDismiss?()
+            completion?()
         }
         guard animated, !UIAccessibility.isReduceMotionEnabled else {
             finish()
             return
         }
-        UIView.animate(withDuration: 0.16, delay: 0, options: [.curveEaseIn]) {
-            self.dimView.alpha = 0
+        UIView.animate(withDuration: 0.20, delay: 0, options: [.curveEaseInOut]) {
+            self.blurBackdrop.effect = nil
+            self.dimScrim.alpha = 0
+            self.bubbleWrapper.frame = self.anchorRect
+            self.bubbleWrapper.transform = .identity
             self.pillContainer.alpha = 0
-            self.pillContainer.transform = CGAffineTransform(scaleX: 0.82, y: 0.82)
+            self.pillContainer.transform = CGAffineTransform(scaleX: 0.78, y: 0.78).translatedBy(x: 0, y: 10)
+            self.thoughtDotLarge.alpha = 0
+            self.thoughtDotSmall.alpha = 0
+            self.menuContainer.alpha = 0
+            self.menuContainer.transform = CGAffineTransform(scaleX: 0.84, y: 0.84).translatedBy(x: 0, y: -10)
         } completion: { _ in
             finish()
         }
@@ -1751,15 +2501,47 @@ private final class SMSTapbackPickerOverlay: UIView {
         dismiss(animated: true)
     }
 
+    @objc private func handleReactionTouchDown(_ sender: UIButton) {
+        UIImpactFeedbackGenerator(style: .soft).impactOccurred(intensity: 0.5)
+        UIView.animate(withDuration: 0.14, delay: 0, usingSpringWithDamping: 0.65, initialSpringVelocity: 0.6) {
+            sender.transform = CGAffineTransform(scaleX: 1.26, y: 1.26)
+        }
+    }
+
+    @objc private func handleReactionTouchCancel(_ sender: UIButton) {
+        UIView.animate(withDuration: 0.16) {
+            sender.transform = .identity
+        }
+    }
+
     @objc private func handleReactionTap(_ sender: UIButton) {
-        let all = SMSTapbackReaction.allCases
-        guard all.indices.contains(sender.tag) else { return }
-        let chosen = all[sender.tag]
-        onSelect?(chosen)
+        guard reactionValues.indices.contains(sender.tag) else { return }
+        let chosen = reactionValues[sender.tag]
+        UIView.animate(withDuration: 0.12) {
+            sender.transform = CGAffineTransform(scaleX: 1.32, y: 1.32)
+        }
+        onSelectReaction?(chosen)
         dismiss(animated: true)
     }
-}
 
+    @objc private func handleActionTouchDown(_ sender: UIControl) {
+        let dark = traitCollection.userInterfaceStyle == .dark
+        sender.backgroundColor = dark ? UIColor.white.withAlphaComponent(0.10) : UIColor.black.withAlphaComponent(0.06)
+    }
+
+    @objc private func handleActionTouchUp(_ sender: UIControl) {
+        sender.backgroundColor = .clear
+    }
+
+    @objc private func handleActionTap(_ sender: UIControl) {
+        sender.backgroundColor = .clear
+        guard actions.indices.contains(sender.tag) else { return }
+        let chosen = actions[sender.tag]
+        dismiss(animated: true) {
+            chosen.handler()
+        }
+    }
+}
 
 /// Floating circular Liquid Glass "Scroll to Bottom" (↓) button shown when scrolled up in a chat.
 private final class SMSScrollToBottomButton: UIControl {

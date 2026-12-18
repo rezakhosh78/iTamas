@@ -666,9 +666,19 @@ public final class ItamasBridgeManager {
         throw new IllegalStateException("Android mobile data command failed");
     }
 
+    private static boolean isLocalPcmBridgeListening() {
+        try (java.net.Socket probe = new java.net.Socket()) {
+            probe.connect(new java.net.InetSocketAddress("127.0.0.1", 17580), 200);
+            return true;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
     /** Ensure localhost DirectBridgeMain and its PCM listener (port 17580) are alive before a call. */
     public static boolean ensureAudioBridgeReady(Context context) {
-        ItamasBridgeManager manager = instance;
+        if (isLocalPcmBridgeListening()) return true;
+        ItamasBridgeManager manager = instance != null ? instance : (context != null ? get(context) : null);
         if (manager == null) return false;
         RootBridgeTransport active = manager.rootTransport;
         if (active == null && manager.channel == PrivilegeChannelPreference.Channel.ADB) {

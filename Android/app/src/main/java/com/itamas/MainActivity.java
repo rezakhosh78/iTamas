@@ -1412,27 +1412,6 @@ public final class MainActivity extends Activity {
         animateButton(homeAudioSetupButton);
         hero.addView(homeAudioSetupButton, matchWithTop(9));
 
-        TextView disconnect = secondaryButton(AppLocalization.t("Disconnect"));
-        disconnect.setMinHeight(dp(46));
-        disconnect.setTextColor(DANGER);
-        disconnect.setBackground(rounded(
-                darkMode ? Color.argb(38, 244, 63, 94) : Color.argb(22, 244, 63, 94),
-                16, Color.argb(darkMode ? 95 : 70, 244, 63, 94), 1));
-        disconnect.setOnClickListener(ignored -> {
-            boolean bleOrWlan = BridgeConnectionState.wlanConnected()
-                    || com.itamas.voble.VoBLEGatewayService.isAuthenticated();
-            RemoteRelayClient relay = RemoteRelayClient.get(this);
-            if (bleOrWlan) {
-                BridgeConnectionState.disconnect(this);
-            }
-            if (relay.isEnabled() || relay.isConnected()) {
-                relay.disconnect();
-            }
-            connectingUntil = 0;
-            renderConnectionState();
-        });
-        animateButton(disconnect);
-        hero.addView(disconnect, matchWithTop(9));
         root.addView(hero, matchWithTop(12));
         LinearLayout lines = row();
         for (int slot = 0; slot < 2; slot++) {
@@ -3163,7 +3142,7 @@ public final class MainActivity extends Activity {
 
             TextView urlLbl = label(fa ? "آدرس سرور (wss:// یا ws://):" : "Server URL (wss:// or ws://):", 12, MUTED, Gravity.START);
             cfgCard.addView(urlLbl, matchWithTop(14));
-            EditText urlInput = input("wss://itamas.sufenta.ir", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+            EditText urlInput = input("wss://relay.yourdomain.com", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
             urlInput.setTextDirection(View.TEXT_DIRECTION_LTR);
             urlInput.setText(relay.serverUrl());
             cfgCard.addView(urlInput, matchWithTop(6));
@@ -3188,6 +3167,17 @@ public final class MainActivity extends Activity {
             tokInput.setTextDirection(View.TEXT_DIRECTION_LTR);
             tokInput.setText(relay.authToken());
             cfgCard.addView(tokInput, matchWithTop(6));
+
+            bypassVpnSwitch.setOnCheckedChangeListener((btn, checked) -> {
+                String u = urlInput.getText() == null ? relay.serverUrl() : urlInput.getText().toString().trim();
+                String r = roomInput.getText() == null ? relay.roomId() : roomInput.getText().toString().trim();
+                String s = secInput.getText() == null ? relay.secret() : secInput.getText().toString().trim();
+                String tok = tokInput.getText() == null ? relay.authToken() : tokInput.getText().toString().trim();
+                relay.saveConfig(relaySwitch.isChecked(), u, r, s, tok, checked);
+                Toast.makeText(this, checked
+                        ? (fa ? "عبور مستقیم بدون VPN فعال شد" : "Bypass VPN enabled")
+                        : (fa ? "اتصال از مسیر پیش‌فرض سیستم (VPN)" : "Using system network (VPN)"), Toast.LENGTH_SHORT).show();
+            });
 
             TextView saveRelayBtn = primaryButton(fa ? "ذخیره و اتصال به سرور" : "Save & Connect", PRIMARY);
             saveRelayBtn.setOnClickListener(v -> {
@@ -4331,6 +4321,30 @@ public final class MainActivity extends Activity {
         });
         animateButton(restart);
         root.addView(restart, matchWithTop(16));
+
+        TextView disconnect = secondaryButton(AppLocalization.t("Disconnect"));
+        disconnect.setMinHeight(dp(46));
+        disconnect.setTextColor(DANGER);
+        disconnect.setBackground(rounded(
+                darkMode ? Color.argb(38, 244, 63, 94) : Color.argb(22, 244, 63, 94),
+                16, Color.argb(darkMode ? 95 : 70, 244, 63, 94), 1));
+        disconnect.setOnClickListener(ignored -> {
+            boolean bleOrWlan = BridgeConnectionState.wlanConnected()
+                    || com.itamas.voble.VoBLEGatewayService.isAuthenticated();
+            RemoteRelayClient relay = RemoteRelayClient.get(this);
+            if (bleOrWlan) {
+                BridgeConnectionState.disconnect(this);
+            }
+            if (relay.isEnabled() || relay.isConnected()) {
+                relay.disconnect();
+            }
+            connectingUntil = 0;
+            renderConnectionState();
+            renderVoBLEAuthenticationStatus();
+            toast(AppLocalization.isPersian() ? "اتصال قطع شد" : "Disconnected");
+        });
+        animateButton(disconnect);
+        root.addView(disconnect, matchWithTop(10));
 
         voBLEClearCredentialButton = secondaryButton(AppLocalization.isPersian()
                 ? "حذف جفت‌سازی آیفون" : "Unpair iPhone");

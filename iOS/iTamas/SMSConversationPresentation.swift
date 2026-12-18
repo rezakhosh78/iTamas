@@ -126,7 +126,7 @@ private final class SMSConversationTimestampFormatters: @unchecked Sendable {
                 formatter.calendar = calendar
                 formatter.timeZone = calendar.timeZone
             }
-            time.locale = Locale(identifier: "en_GB")
+            time.locale = Locale(identifier: "en_US_POSIX")
             time.dateFormat = "HH:mm"
             weekday.setLocalizedDateFormatFromTemplate("EEEE")
             monthDay.setLocalizedDateFormatFromTemplate("MMMd")
