@@ -266,6 +266,55 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
     static let audioUplinkUUID = CBUUID(string: "7e57a005-7a17-4d9f-9a3c-41a17b1e0001")
     static let audioDownlinkUUID = CBUUID(string: "7e57a006-7a17-4d9f-9a3c-41a17b1e0001")
     static let diagnosticsUUID = CBUUID(string: "7e57a007-7a17-4d9f-9a3c-41a17b1e0001")
+    static let epochInfoUUID = CBUUID(string: "7e57a008-7a17-4d9f-9a3c-41a17b1e0001")
+
+    static func epochServiceUUID(_ epoch: UInt16) -> CBUUID {
+        CBUUID(string: String(format: "7e57a100-%04x-4d9f-9a3c-41a17b1e0001", epoch))
+    }
+
+    static func parseEpoch(from uuid: CBUUID) -> UInt16? {
+        let s = uuid.uuidString.lowercased()
+        guard s.count == 36, s.hasPrefix("7e57a100-"), s.hasSuffix("-4d9f-9a3c-41a17b1e0001") else { return nil }
+        let start = s.index(s.startIndex, offsetBy: 9)
+        let end = s.index(start, offsetBy: 4)
+        guard let val = UInt16(s[start..<end], radix: 16), val > 0 else { return nil }
+        return val
+    }
+
+    static func nextEpoch(_ base: UInt16, by offset: Int) -> UInt16 {
+        let zeroBased = max(0, Int(base) - 1)
+        let wrapped = (zeroBased + offset) % 65534
+        return UInt16(wrapped + 1)
+    }
+
+    static func isNewerEpoch(_ candidate: UInt16, than current: UInt16) -> Bool {
+        guard candidate != current else { return false }
+        let diff = (Int(candidate) - Int(current) + 65534) % 65534
+        return diff > 0 && diff < 32767
+    }
+
+    static func parseAdvertisedEpoch(from advertisementData: [String: Any]) -> UInt16? {
+        guard let mfg = advertisementData[CBAdvertisementDataManufacturerDataKey] as? Data,
+              mfg.count >= 5,
+              mfg[0] == 0x57, mfg[1] == 0x7E, mfg[2] == 0x02 else { return nil }
+        let epoch = (UInt16(mfg[3]) << 8) | UInt16(mfg[4])
+        return epoch > 0 ? epoch : nil
+    }
+
+    private static func epochCacheKey(for peripheralID: UUID) -> String {
+        "itamas.voble.last-epoch.\(peripheralID.uuidString)"
+    }
+
+    static func saveLastKnownEpoch(_ epoch: UInt16, for peripheralID: UUID) {
+        guard epoch > 0 else { return }
+        UserDefaults.standard.set(Int(epoch), forKey: epochCacheKey(for: peripheralID))
+    }
+
+    static func loadLastKnownEpoch(for peripheralID: UUID) -> UInt16? {
+        let raw = UserDefaults.standard.integer(forKey: epochCacheKey(for: peripheralID))
+        guard raw > 0 && raw <= 65534 else { return nil }
+        return UInt16(raw)
+    }
 
     @Published private(set) var state: VoBLEConnectionState = .stopped
     @Published private(set) var discoveredPeers: [VoBLEDiscoveredPeer] = []
@@ -326,6 +375,10 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
     private var bondSubscribeRetries = 0
     private var audioSubscribeRetries = 0
     private var currentService: CBService?
+    private var activeServiceEpoch: UInt16?
+    private var staleEpochsThisConnection: Set<UInt16> = []
+    private var epochInfoCharacteristic: CBCharacteristic?
+    private var epochWindowAttempts = 0
     private var serviceDiscoveryRetries = 0
     private var discoveredRequiredCharacteristics = false
     private var pairingSubscribed = false
@@ -840,8 +893,8 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
         if let peripheral, peripheral.state == .connected || peripheral.state == .connecting || systemReconnecting {
             if peripheral.state == .connected, state == .connecting {
                 serviceDiscoveryRetries = 0
-        apply(.connected)
-                peripheral.discoverServices([Self.serviceUUID])
+                apply(.connected)
+                discoverVoBLEServices(for: peripheral)
             }
             return
         }
@@ -896,7 +949,7 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
         lastConnectAttemptAt = Date()
         if value.state == .connected {
             apply(.connected)
-            value.discoverServices([Self.serviceUUID])
+            discoverVoBLEServices(for: value)
         } else {
             // Keep OS-level CBConnectPeripheralOptionEnableAutoReconnect armed even after a
             // weak-signal out-of-range drop so returning 15+ minutes later auto-reconnects in background!
@@ -1040,7 +1093,51 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
         sessionID.removeAll(); pairingReassembler = VoBLEMessageReassembler()
         controlReassembler = VoBLEMessageReassembler(); replayWindow = VoBLEReplayWindow()
         writeBatches.removeAll(); if !keepingPeripheral { peripheral = nil }
-        discoveryRetries = 0; currentService = nil; discoveredRequiredCharacteristics = false
+        discoveryRetries = 0; currentService = nil; epochInfoCharacteristic = nil
+        discoveredRequiredCharacteristics = false
+        if !keepingPeripheral {
+            staleEpochsThisConnection.removeAll()
+            epochWindowAttempts = 0
+        }
+    }
+
+    /// Cache-proof GATT service discovery using Android's dynamic 16-bit Epoch Service UUIDs.
+    /// Every Android Bluetooth toggle allocates a brand-new 128-bit UUID (`7e57a100-XXXX-...`)
+    /// so iOS `bluetoothd` NEVER serves stale pre-toggle ATT handles from its SQLite cache!
+    private func discoverVoBLEServices(for peripheral: CBPeripheral) {
+        let pid = peripheral.identifier
+        // Path 1: Freshly advertised epoch from Manufacturer Data -> guaranteed 100% cache miss!
+        if radio.hasFreshAdvertisedEpoch(for: pid),
+           let advEpoch = radio.advertisedEpoch(for: pid),
+           !staleEpochsThisConnection.contains(advEpoch) {
+            traceConnectionEvent(phase: "epoch_discover_direct", title: "Discovering fresh VoBLE epoch service",
+                fields: ["epoch": String(advEpoch)])
+            peripheral.discoverServices([Self.epochServiceUUID(advEpoch)])
+            return
+        }
+        // Path 2: Background AutoReconnect / willRestoreState without a fresh ad ->
+        // probe an uncached 8-epoch lookahead window + anchor service (and current epoch on attempt 0).
+        if let base = activeServiceEpoch ?? radio.advertisedEpoch(for: pid) ?? Self.loadLastKnownEpoch(for: pid) {
+            let startOffset = 1 + epochWindowAttempts * 8
+            var uuids: [CBUUID] = []
+            uuids.reserveCapacity(10)
+            for offset in startOffset..<(startOffset + 8) {
+                let candidate = Self.nextEpoch(base, by: offset)
+                if !staleEpochsThisConnection.contains(candidate) {
+                    uuids.append(Self.epochServiceUUID(candidate))
+                }
+            }
+            if epochWindowAttempts == 0 && !staleEpochsThisConnection.contains(base) {
+                uuids.append(Self.epochServiceUUID(base))
+            }
+            uuids.append(Self.serviceUUID)
+            traceConnectionEvent(phase: "epoch_discover_window", title: "Probing VoBLE epoch services",
+                fields: ["base": String(base), "window": String(epochWindowAttempts)])
+            peripheral.discoverServices(uuids)
+            return
+        }
+        // Path 3: Brand-new pairing or legacy Android APK -> wildcard discovery finds either epoch or legacy service.
+        peripheral.discoverServices(nil)
     }
 
     private func invalidateServices() {
@@ -1377,13 +1474,15 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
         if let peripheral {
             staleNotifiableCharacteristics.removeAll { $0.0 == peripheral.identifier }
         }
-        // Keep the live BLE link open across 3 retries (~3.4s total) so Android's 1,200ms
-        // synchronous Service Changed (0x2A05) ALWAYS arrives and triggers didModifyServices!
+        // If the write failed on a stale epoch service, immediately blacklist that epoch on this
+        // connection and probe the fresh uncached next epochs (+1..+8) & anchor EPOCH_INFO on the
+        // VERY SAME live BLE link — zero disconnect needed!
+        if let failedEpoch = activeServiceEpoch {
+            staleEpochsThisConnection.insert(failedEpoch)
+        }
         guard retry <= 3, let peripheral else {
             writeBatches.removeAll()
-            // Hold a real 2.5s cooldown after disconnecting so the physical BLE ACL link
-            // terminates cleanly instead of re-attaching in 5ms to the same stale GATT cache!
-            connectCooldownUntil = Date().addingTimeInterval(2.5)
+            connectCooldownUntil = Date().addingTimeInterval(1.5)
             let failingID = peripheral?.identifier
             cancelCurrentConnection()
             resetConnection()
@@ -1400,19 +1499,21 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
         }
         invalidateServices()
         if let peripheral = self.peripheral {
-            // Never queue already-invalid handles back into RECONNECT_CCCD_RESET!
             staleNotifiableCharacteristics.removeAll { $0.0 == peripheral.identifier }
         }
         discoveryRetries = retry
         let retryRev = connectionRevision
-        let delayMs = retry == 1 ? 650 : (retry == 2 ? 1_250 : 1_500)
+        let delayMs = retry == 1 ? 80 : (retry == 2 ? 350 : 750)
         DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(delayMs)) { [weak self, weak peripheral] in
             guard let self, let peripheral,
                   self.connectionRevision == retryRev,
                   self.acceptsCallback(from: peripheral),
                   peripheral.state == .connected else { return }
-            // Probe Generic Attribute (0x1801) alongside SERVICE_UUID / wildcard nil to nudge cache sync.
-            peripheral.discoverServices(retry >= 2 ? nil : [Self.serviceUUID, CBUUID(string: "1801")])
+            if retry >= 3 {
+                peripheral.discoverServices(nil)
+            } else {
+                self.discoverVoBLEServices(for: peripheral)
+            }
         }
     }
 
@@ -1503,7 +1604,7 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
             } else if envelope.command == "peer_disconnecting" {
                 radio.extendBackgroundWake(seconds: 5.0)
                 traceConnectionEvent(phase: "peer_disconnecting", title: "Android Bluetooth turning off")
-                connectCooldownUntil = Date().addingTimeInterval(2.4)
+                connectCooldownUntil = Date().addingTimeInterval(1.0)
                 onPeerDisconnecting?()
                 recoverFromStaleReadyConnection(reason: "Android Bluetooth turned off. Waiting to reconnect…")
                 // Clear AFTER recoverFromStaleReadyConnection() -> resetConnection() so dead pre-toggle
@@ -1622,6 +1723,9 @@ extension VoBLECentralController: @preconcurrency CBCentralManagerDelegate {
                 recordRSSI(rssiValue)
             }
         }
+        if let epoch = Self.parseAdvertisedEpoch(from: advertisementData) {
+            radio.recordAdvertisedEpoch(epoch, for: peripheral.identifier)
+        }
         let peer = VoBLEDiscoveredPeer(id: peripheral.identifier,
             name: (advertisementData[CBAdvertisementDataLocalNameKey] as? String) ?? peripheral.name ?? "iTamas Android",
             signal: rssiValue)
@@ -1647,12 +1751,21 @@ extension VoBLECentralController: @preconcurrency CBCentralManagerDelegate {
         systemReconnecting = false
         traceConnectionEvent(phase: "connected", title: "VoBLE is connected")
         apply(.connected)
+        staleEpochsThisConnection.removeAll()
+        epochWindowAttempts = 0
         let staleSubscriptions = staleNotifiableCharacteristics
             .filter { $0.0 == peripheral.identifier }
             .map { $0.1 }
         staleNotifiableCharacteristics.removeAll { $0.0 == peripheral.identifier }
-        if staleSubscriptions.isEmpty {
-            peripheral.discoverServices([Self.serviceUUID])
+        let hasNewAdvertisedEpoch: Bool = {
+            guard radio.hasFreshAdvertisedEpoch(for: peripheral.identifier),
+                  let adv = radio.advertisedEpoch(for: peripheral.identifier) else { return false }
+            return adv != activeServiceEpoch
+        }()
+        // Skip stale CCCD unsubscription whenever connecting to a fresh Epoch Service UUID
+        // (brand-new UUID has zero pre-existing subscriptions in iOS CoreBluetooth!).
+        if staleSubscriptions.isEmpty || hasNewAdvertisedEpoch {
+            discoverVoBLEServices(for: peripheral)
             return
         }
         // After Android Bluetooth is toggled, iOS may believe the old CCCDs
@@ -1691,7 +1804,7 @@ extension VoBLECentralController: @preconcurrency CBCentralManagerDelegate {
               acceptsCallback(from: peripheral) else { return }
         staleUnsubscriptionTimeout?.cancel(); staleUnsubscriptionTimeout = nil
         staleUnsubscriptionPeripheralID = nil
-        peripheral.discoverServices([Self.serviceUUID])
+        discoverVoBLEServices(for: peripheral)
     }
     func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
         if reconnectBarrier.finish(peripheral.identifier) { continueAfterCancellation(); return }
@@ -1816,7 +1929,7 @@ extension VoBLECentralController: @preconcurrency CBPeripheralDelegate {
                   self.connectionRevision == refreshRev,
                   self.acceptsCallback(from: peripheral),
                   peripheral.state == .connected else { return }
-            peripheral.discoverServices([Self.serviceUUID])
+            self.discoverVoBLEServices(for: peripheral)
         }
     }
 
@@ -1837,33 +1950,66 @@ extension VoBLECentralController: @preconcurrency CBPeripheralDelegate {
                           self.connectionRevision == retryRev,
                           self.acceptsCallback(from: peripheral),
                           peripheral.state == .connected else { return }
-                    peripheral.discoverServices([Self.serviceUUID])
+                    self.discoverVoBLEServices(for: peripheral)
                 }
                 return
             }
             apply(.authenticationFailed(error.localizedDescription)); return
         }
-        guard let service = peripheral.services?.first(where: { $0.uuid == Self.serviceUUID }) else {
-            // When Android Bluetooth toggles back ON, iOS can reconnect ~50-200ms before
-            // Android finishes registering the GATT service. Retry discovery instead of
-            // tearing down the link in an infinite reconnect loop.
-            if enabled && !BridgeUserConnection.paused {
-                serviceDiscoveryRetries += 1
-                let delayMs = min(600, 200 + serviceDiscoveryRetries * 100)
-                Task { @MainActor [weak self, weak peripheral] in
-                    try? await Task.sleep(for: .milliseconds(delayMs))
-                    guard let self, let peripheral, self.enabled, !BridgeUserConnection.paused,
-                          self.acceptsCallback(from: peripheral),
-                          peripheral.state == .connected else { return }
-                    peripheral.discoverServices([Self.serviceUUID])
+        let services = peripheral.services ?? []
+        // 1. Prefer the newest non-stale dynamic Epoch Transport Service (`7e57a100-XXXX-...`).
+        var bestEpochService: (epoch: UInt16, service: CBService)?
+        for svc in services {
+            guard let epoch = Self.parseEpoch(from: svc.uuid),
+                  !staleEpochsThisConnection.contains(epoch) else { continue }
+            if let existing = bestEpochService {
+                if Self.isNewerEpoch(epoch, than: existing.epoch) {
+                    bestEpochService = (epoch, svc)
                 }
-                return
+            } else {
+                bestEpochService = (epoch, svc)
             }
-            apply(.authenticationFailed("No iTamas Bluetooth service found")); return
         }
-        serviceDiscoveryRetries = 0
-        currentService = service
-        peripheral.discoverCharacteristics(nil, for: service)
+        if let match = bestEpochService {
+            serviceDiscoveryRetries = 0
+            epochWindowAttempts = 0
+            activeServiceEpoch = match.epoch
+            Self.saveLastKnownEpoch(match.epoch, for: peripheral.identifier)
+            currentService = match.service
+            peripheral.discoverCharacteristics(nil, for: match.service)
+            return
+        }
+        // 2. Fall back to Anchor/Legacy `SERVICE_UUID` (`7e57a000-...`):
+        //    - New Android exposes `EPOCH_INFO_UUID` ("epoch=N") so we can jump straight to epoch N!
+        //    - Legacy Android exposes all 7 VoBLE characteristics directly here.
+        if let anchor = services.first(where: { $0.uuid == Self.serviceUUID }) {
+            serviceDiscoveryRetries = 0
+            currentService = anchor
+            peripheral.discoverCharacteristics(nil, for: anchor)
+            return
+        }
+        // 3. Not registered yet or epoch jumped beyond lookahead window -> retry cleanly.
+        if enabled && !BridgeUserConnection.paused {
+            serviceDiscoveryRetries += 1
+            epochWindowAttempts = min(3, epochWindowAttempts + 1)
+            let delayMs = min(600, 180 + serviceDiscoveryRetries * 100)
+            let useWildcard = serviceDiscoveryRetries >= 2
+            let retryRev = connectionRevision
+            Task { @MainActor [weak self, weak peripheral] in
+                try? await Task.sleep(for: .milliseconds(delayMs))
+                guard let self, let peripheral, self.enabled, !BridgeUserConnection.paused,
+                      self.connectionRevision == retryRev,
+                      self.acceptsCallback(from: peripheral),
+                      peripheral.state == .connected else { return }
+                if useWildcard {
+                    peripheral.discoverServices(nil)
+                } else {
+                    self.discoverVoBLEServices(for: peripheral)
+                }
+            }
+            return
+        }
+        apply(.authenticationFailed("No iTamas Bluetooth service found"))
     }
     func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
         guard acceptsCallback(from: peripheral), currentService === service else { return }
@@ -1887,6 +2033,16 @@ extension VoBLECentralController: @preconcurrency CBPeripheralDelegate {
             }
             apply(.authenticationFailed(error.localizedDescription)); return
         }
+        let values = service.characteristics ?? []
+        // Anchor service path: if `SERVICE_UUID` carries `EPOCH_INFO_UUID` (and not legacy `PAIRING_UUID`),
+        // read the live epoch string `"epoch=<N>"` and immediately discover `7e57a100-XXXX-...`!
+        if service.uuid == Self.serviceUUID,
+           let epochChar = values.first(where: { $0.uuid == Self.epochInfoUUID }),
+           !values.contains(where: { $0.uuid == Self.pairingUUID }) {
+            epochInfoCharacteristic = epochChar
+            peripheral.readValue(for: epochChar)
+            return
+        }
         pairing = nil; controlRX = nil; controlTX = nil; audioUplink = nil; audioDownlink = nil
         let required: [(CBUUID, CBCharacteristicProperties, String)] = [
             (Self.pairingUUID, [.write, .indicate], "Pair"),
@@ -1895,7 +2051,6 @@ extension VoBLECentralController: @preconcurrency CBPeripheralDelegate {
             (Self.audioUplinkUUID, .writeWithoutResponse, "Audio upside"),
             (Self.audioDownlinkUUID, .notify, "Audio Downside")
         ]
-        let values = service.characteristics ?? []
         let missing = required.compactMap { uuid, properties, name in
             values.contains(where: { $0.uuid == uuid && $0.properties.contains(properties) }) ? nil : name
         }
@@ -2079,6 +2234,27 @@ extension VoBLECentralController: @preconcurrency CBPeripheralDelegate {
     func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
         guard acceptsCallback(from: peripheral) else { return }
         guard error == nil, let value = characteristic.value else { return }
+        if characteristic === epochInfoCharacteristic {
+            if let text = String(data: value, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               text.hasPrefix("epoch="),
+               let parsed = UInt16(text.dropFirst(6)), parsed > 0,
+               !staleEpochsThisConnection.contains(parsed) {
+                traceConnectionEvent(phase: "epoch_read_anchor", title: "Resolved VoBLE epoch from anchor",
+                    fields: ["epoch": String(parsed)])
+                activeServiceEpoch = parsed
+                Self.saveLastKnownEpoch(parsed, for: peripheral.identifier)
+                radio.recordAdvertisedEpoch(parsed, for: peripheral.identifier)
+                currentService = nil
+                epochInfoCharacteristic = nil
+                peripheral.discoverServices([Self.epochServiceUUID(parsed)])
+                return
+            }
+            // Fallback to wildcard discovery if epoch text was unreadable
+            currentService = nil
+            epochInfoCharacteristic = nil
+            peripheral.discoverServices(nil)
+            return
+        }
         do {
             if characteristic === pairing, let message = try pairingReassembler.append(value) {
                 guard message.type == .pairing else { throw VoBLECentralError.invalidResponse }; enqueuePairingMessage(message.payload)

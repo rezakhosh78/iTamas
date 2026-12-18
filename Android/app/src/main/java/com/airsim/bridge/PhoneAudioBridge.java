@@ -123,7 +123,7 @@ public final class PhoneAudioBridge {
         long deadline = SystemClock.elapsedRealtime() + timeoutMillis;
         do {
             if (recorder.getRecordingState() == AudioRecord.RECORDSTATE_RECORDING) return true;
-            Thread.sleep(25);
+            Thread.sleep(10);
         } while (SystemClock.elapsedRealtime() < deadline);
         return recorder.getRecordingState() == AudioRecord.RECORDSTATE_RECORDING;
     }
@@ -133,7 +133,7 @@ public final class PhoneAudioBridge {
         long deadline = SystemClock.elapsedRealtime() + timeoutMillis;
         do {
             if (track.getPlayState() == AudioTrack.PLAYSTATE_PLAYING) return true;
-            Thread.sleep(25);
+            Thread.sleep(10);
         } while (SystemClock.elapsedRealtime() < deadline);
         return track.getPlayState() == AudioTrack.PLAYSTATE_PLAYING;
     }
@@ -396,7 +396,7 @@ public final class PhoneAudioBridge {
             // carrier/VoLTE transitions or early-media teardown can briefly delay mode readiness,
             // and falling back to legacy VOICE_DOWNLINK on Android 13+ produces silent downlink.
             if (!"no".equals(probe.get("pstn_interceptable")) && !"unsupported".equals(probe.get("pstn_interceptable"))) {
-                long[] retryDelays = {150L, 300L, 450L, 600L};
+                long[] retryDelays = {60L, 120L, 200L, 300L};
                 for (long delayMs : retryDelays) {
                     try { Thread.sleep(delayMs); }
                     catch (InterruptedException interrupted) {

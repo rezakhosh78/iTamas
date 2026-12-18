@@ -60,17 +60,23 @@ final class VoBLEAudioEngine: ObservableObject {
         }
         self.receiveOnly = receiveOnly
         if !receiveOnly {
-        let granted: Bool
-        if #available(iOS 17.0, *) {
-            granted = await AVAudioApplication.requestRecordPermission()
-        } else {
-            granted = await withCheckedContinuation { continuation in
-                AVAudioSession.sharedInstance().requestRecordPermission {
-                    continuation.resume(returning: $0)
+            let granted: Bool
+            if #available(iOS 17.0, *) {
+                if AVAudioApplication.shared.recordPermission == .granted {
+                    granted = true
+                } else {
+                    granted = await AVAudioApplication.requestRecordPermission()
+                }
+            } else if AVAudioSession.sharedInstance().recordPermission == .granted {
+                granted = true
+            } else {
+                granted = await withCheckedContinuation { continuation in
+                    AVAudioSession.sharedInstance().requestRecordPermission {
+                        continuation.resume(returning: $0)
+                    }
                 }
             }
-        }
-        guard granted else { throw VoiceAudioError.microphoneUnavailable }
+            guard granted else { throw VoiceAudioError.microphoneUnavailable }
         }
         gate.callKitAudioActive = callKitAudioActive
         if !managedByCallKit {

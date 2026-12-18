@@ -146,11 +146,14 @@ final class PstnAudioEndpoints implements AutoCloseable {
             throw new UnsupportedOperationException("PSTN redirection not supported by device");
 
         int initialMode = manager.getMode();
-        long waitMs = receiveOnly ? 1600L : 1800L;
+        // For an answered full-duplex call (!receiveOnly), Telecom already confirmed STATE_ACTIVE;
+        // never burn 1.8s waiting for MODE_RINGTONE/MODE_NORMAL to settle before calling setMode(MODE_CALL_REDIRECT)!
+        long waitMs = receiveOnly ? 1200L : 120L;
+        long pollMs = receiveOnly ? 25L : 15L;
         long modeWaitDeadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(waitMs);
         while (initialMode != 2 && initialMode != 4 && initialMode != 5
                 && System.nanoTime() < modeWaitDeadline) {
-            try { Thread.sleep(50L); }
+            try { Thread.sleep(pollMs); }
             catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
                 break;

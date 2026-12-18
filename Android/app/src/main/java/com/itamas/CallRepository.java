@@ -347,7 +347,7 @@ public final class CallRepository {
                         || call.getState() == Call.STATE_DISCONNECTING || !IDS.containsKey(call))) {
                     return ActionResult.failure("call ended before answer was confirmed");
                 }
-                Thread.sleep(50);
+                Thread.sleep(15);
             }
             // A few OEM Telecom implementations accept Call.disconnect() but
             // never deliver the terminal callback. Ask Telecom to end the same

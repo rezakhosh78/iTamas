@@ -222,7 +222,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                         startAdvertisingWithRetry();
                     }
                 };
-                mainHandler.postDelayed(pendingBluetoothRestart, 1_100L);
+                mainHandler.postDelayed(pendingBluetoothRestart, 350L);
             } else if (state == BluetoothAdapter.STATE_TURNING_OFF || state == BluetoothAdapter.STATE_OFF) {
                 if (state == BluetoothAdapter.STATE_TURNING_OFF) {
                     notifyPeerDisconnectingBeforeClose();
@@ -816,6 +816,11 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                             }
                         }
                         com.itamas.iTamasInCallService.reassertAudioSilence();
+                        // Pre-warm the PCM audio bridge in parallel while Telecom finishes answering.
+                        networkQueue.execute(() -> {
+                            try { com.itamas.ItamasBridgeManager.ensureAudioBridgeReady(VoBLEGatewayService.this); }
+                            catch (Throwable ignored) { }
+                        });
                     }
                 }
                 if ("dial".equals(action) && calls.releaseOrphanedCallIfIdle(
@@ -983,6 +988,29 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                 sendControl(target.deviceId, target.sessionId, callId, generation, "call_state", callBody);
             } catch (Exception error) {
                 BridgeLog.error("voble_call_state_failed", error);
+            }
+            // Immediately pre-start full-duplex VoBLE media in parallel with `call_state=active`
+            // traveling over BLE so audio is already open when iPhone's `start_media` arrives!
+            if ("active".equals(state)
+                    && !CallRepository.isLocallyOwnedOnAndroid(callId)
+                    && calls.ownsCall(callId, generation)
+                    && !remoteRelayMediaRunning) {
+                String peerIdentity = peerIdentities.get(target.deviceId);
+                VoBLEMediaSession.Identity activeIdentity = new VoBLEMediaSession.Identity(callId, generation);
+                VoBLEMediaSession existing = media;
+                boolean alreadyLive = existing != null && !existing.receiveOnly()
+                        && existing.matches(activeIdentity) && existing.ready();
+                if (peerIdentity != null && !alreadyLive) {
+                    BridgeLog.info("voble_media_prestart_on_active generation=" + generation);
+                    VoBLEProtocol.ControlEnvelope preEnvelope = new VoBLEProtocol.ControlEnvelope(
+                            target.sessionId, "start_media", callId, generation,
+                            new byte[0], new byte[0], new byte[0]);
+                    try {
+                        startMedia(target.deviceId, peerIdentity, preEnvelope, new JSONObject());
+                    } catch (Throwable preErr) {
+                        BridgeLog.info("voble_media_prestart_deferred reason=" + preErr.getClass().getSimpleName());
+                    }
+                }
             }
         }
         if (terminal) callGenerations.remove(callId);
@@ -1783,6 +1811,14 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                 mediaKey = derived;
             }
             try {
+                VoBLEMediaSession.Identity targetIdentity = new VoBLEMediaSession.Identity(
+                        envelope.callId(), envelope.generation());
+                VoBLEMediaSession existing = media;
+                if (!early && existing != null && !existing.receiveOnly()
+                        && existing.matches(targetIdentity) && existing.ready()) {
+                    BridgeLog.info("voble_media_prestarted_hit call_generation=" + envelope.generation());
+                    return VoBLECallController.Result.success("media_ready");
+                }
                 stopRemoteRelayMedia();
                 com.itamas.RemoteRelayBridge.stopMedia(this);
                 stopMedia("", 0);
@@ -1867,7 +1903,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                 } catch (java.io.IOException handoffBusy) {
                     // Brief retry when an early-media session is still releasing the PCM gate.
                     BridgeLog.info("voble_media_handoff_retry reason=" + handoffBusy.getClass().getSimpleName());
-                    try { Thread.sleep(200); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
+                    try { Thread.sleep(80); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
                     next.start(identity, mediaKey);
                 }
                 synchronized (mediaLifecycleLock) {

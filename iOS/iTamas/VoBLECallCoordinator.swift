@@ -446,6 +446,7 @@ final class VoBLECallCoordinator {
             }
             return
         }
+        var preArmedFullDuplex = false
         do {
             let context = audioSessionContext()
             try await audio.prepareForCall(
@@ -458,10 +459,27 @@ final class VoBLECallCoordinator {
             // Permission prompts can yield while CallKit activates its session.
             audio.setCallKitAudioActive(audioSessionContext().active)
             central.ensureAudioSubscribed()
+            // Parallel full-duplex startup: arm deterministic mediaKey + VoiceProcessingIO AVAudioEngine
+            // BEFORE awaiting BLE `start_media` so iOS audio engine boot (~450ms) overlaps Android's
+            // pre-started PCM bridge and zero initial voice frames are lost!
+            if !receiveOnly {
+                let preKey = try central.mediaKey(callID: identity.callID, generation: identity.generation)
+                try media.start(identity: identity.mediaIdentity,
+                                mediaKey: preKey,
+                                receiveOnly: false, earlyKeepalive: false)
+                audio.setMediaReady(true)
+                preArmedFullDuplex = true
+            }
             let response = try await central.send(
                 command: receiveOnly ? "start_early_media" : "start_media", callID: identity.callID,
                 generation: identity.generation, number: receiveOnly ? nonce : "")
-            guard mediaRequestVersion == version, reducer.current == identity, reducer.mediaRequested != receiveOnly else { return }
+            guard mediaRequestVersion == version, reducer.current == identity, reducer.mediaRequested != receiveOnly else {
+                if preArmedFullDuplex {
+                    audio.setMediaReady(false)
+                    media.stop(identity: identity.mediaIdentity)
+                }
+                return
+            }
             if receiveOnly, !response.success, response.code == "early_media_not_ready" {
                 await retryEarlyMedia(identity, version: version, attempt: earlyRetry)
                 return
@@ -475,11 +493,13 @@ final class VoBLECallCoordinator {
                 throw VoBLECentralError.bluetooth(
                     response.detail.isEmpty ? response.code : response.detail)
             }
-            let key = try central.mediaKey(callID: identity.callID, generation: identity.generation)
-            try media.start(identity: identity.mediaIdentity,
-                            mediaKey: receiveOnly ? VoBLEGATTMediaTransport.earlyMediaKey(key, nonce: nonce) : key,
-                            receiveOnly: receiveOnly, earlyKeepalive: earlyKeepalive)
-            audio.setMediaReady(true)
+            if !preArmedFullDuplex {
+                let key = try central.mediaKey(callID: identity.callID, generation: identity.generation)
+                try media.start(identity: identity.mediaIdentity,
+                                mediaKey: receiveOnly ? VoBLEGATTMediaTransport.earlyMediaKey(key, nonce: nonce) : key,
+                                receiveOnly: receiveOnly, earlyKeepalive: earlyKeepalive)
+                audio.setMediaReady(true)
+            }
             if receiveOnly {
                 earlyDeadlineTask = Task { [weak self] in
                     try? await Task.sleep(for: .seconds(120))
@@ -489,6 +509,10 @@ final class VoBLECallCoordinator {
             }
             mediaStartAttempts = 0
         } catch {
+            if preArmedFullDuplex {
+                audio.setMediaReady(false)
+                media.stop(identity: identity.mediaIdentity)
+            }
             guard mediaRequestVersion == version, reducer.current == identity else { return }
             if receiveOnly {
                 // Old agents reject the optional command. Keep waiting for Telecom;
@@ -520,7 +544,7 @@ final class VoBLECallCoordinator {
             guard retryable, mediaStartAttempts < 3,
                   reducer.current == identity, mediaPermission(identity) else { return }
             mediaStartAttempts += 1
-            try? await Task.sleep(for: .milliseconds(750))
+            try? await Task.sleep(for: .milliseconds(300))
             guard !Task.isCancelled, reducer.current == identity else { return }
             await startMedia(for: identity)
         }
