@@ -705,14 +705,14 @@ struct DashboardIcon: View {
 
 // MARK: - Android-Synced Aurora Glass Dual-Phone Hero Card
 
-private enum AndroidBridgeVisualMode: Equatable {
+enum AndroidBridgeVisualMode: Equatable {
     case connected
     case connecting
     case bluetoothOff
     case offline
 }
 
-private enum AndroidBridgeVisualTransport: Equatable {
+enum AndroidBridgeVisualTransport: Equatable {
     case none
     case bluetooth
     case remote
@@ -721,7 +721,7 @@ private enum AndroidBridgeVisualTransport: Equatable {
     case remoteWaiting
 }
 
-private struct AndroidSyncedBridgeHeroCard: View {
+struct AndroidSyncedBridgeHeroCard: View {
     let mode: AndroidBridgeVisualMode
     let transport: AndroidBridgeVisualTransport
     let statusTitle: String

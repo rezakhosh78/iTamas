@@ -676,6 +676,14 @@ struct iTamasSettingsView: View {
     var body: some View {
         NavigationStack(path: $path) {
             settingsForm(.home)
+                .background(
+                    SettingsFullScreenPopInstaller(isRTL: L10n.effectiveLanguage == .fa) { remainingCount in
+                        let expectedPathCount = max(0, remainingCount - 1)
+                        if path.count > expectedPathCount {
+                            path.removeLast(path.count - expectedPathCount)
+                        }
+                    }
+                )
                 .navigationDestination(for: iTamasSettingsPage.self) { page in
                     destination(page)
                 }

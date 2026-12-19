@@ -377,7 +377,7 @@ struct DialPadLayoutMetrics {
         let compactHeight = availableHeight < 700
         let desiredKeySize: CGFloat = compactWidth ? 84 : 90
         let desiredKeySpacing: CGFloat = compactWidth ? 28 : 34
-        let reservedHeight: CGFloat = twoColumns ? 64 : (compactHeight ? 205 : 220)
+        let reservedHeight: CGFloat = twoColumns ? 64 : (compactHeight ? 218 : 234)
         let verticalKeySize = (availableHeight - reservedHeight) / 5
         let contentWidth = min(520, max(0, availableWidth - 32))
         let horizontalKeySize = (contentWidth - desiredKeySpacing * 2) / 3
@@ -391,8 +391,8 @@ struct DialPadLayoutMetrics {
         sectionSpacing = compactHeight ? 8 : (compactWidth ? 12 : 16)
         verticalPadding = compactHeight ? 6 : 10
         numberFontSize = compactHeight ? 32 : (compactWidth ? 36 : 42)
-        numberHeight = compactHeight ? 40 : 46
-        contactHeight = compactHeight ? 18 : 20
+        numberHeight = compactHeight ? 44 : 50
+        contactHeight = compactHeight ? 30 : 34
     }
 }
 
@@ -471,26 +471,27 @@ struct DialPadView: View {
                     twoColumns: twoColumns
                 )
 
-                ScrollView {
-                    layout {
-                        VStack(spacing: metrics.sectionSpacing) {
-                            VStack(spacing: 2) {
-                                Text(model.numberInput)
-                                    .environment(\.layoutDirection, .leftToRight)
-                                    .font(
-                                        .system(
-                                            size: metrics.numberFontSize,
-                                            weight: .light,
-                                            design: .rounded
-                                        )
+                layout {
+                    VStack(spacing: metrics.sectionSpacing) {
+                        VStack(spacing: 4) {
+                            Text(model.numberInput.isEmpty ? " " : model.numberInput)
+                                .environment(\.layoutDirection, .leftToRight)
+                                .font(
+                                    .system(
+                                        size: metrics.numberFontSize,
+                                        weight: .light,
+                                        design: .rounded
                                     )
-                                    .monospacedDigit()
-                                    .foregroundStyle(model.numberInput.isEmpty ? .secondary : .primary)
-                                    .lineLimit(1)
-                                    .minimumScaleFactor(0.45)
-                                    .frame(minHeight: metrics.numberHeight)
-                                    .accessibilityIdentifier("dialpad.number")
+                                )
+                                .monospacedDigit()
+                                .foregroundStyle(model.numberInput.isEmpty ? .secondary : .primary)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.45)
+                                .frame(maxWidth: .infinity, height: metrics.numberHeight, alignment: .center)
+                                .transaction { $0.animation = nil }
+                                .accessibilityIdentifier("dialpad.number")
 
+                            ZStack {
                                 if let suggestion = closestContactSuggestion {
                                     Button {
                                         model.numberInput = DialPadPasteSanitizer.sanitize(suggestion.number)
@@ -516,46 +517,39 @@ struct DialPadView: View {
                                         .background(Color(.secondarySystemGroupedBackground), in: Capsule())
                                     }
                                     .buttonStyle(.plain)
-                                    .frame(minHeight: metrics.contactHeight)
-                                } else {
-                                    Text(" ")
-                                        .font(.subheadline.weight(.medium))
-                                        .frame(minHeight: metrics.contactHeight)
-                                }
-
-                            }
-                            .padding(.horizontal, 12)
-                            .contextMenu {
-                                Button {
-                                    UIPasteboard.general.string = model.numberInput
-                                } label: {
-                                    Label(L10n.t("Copy the number"), systemImage: "doc.on.doc")
-                                }
-                                .disabled(model.numberInput.isEmpty)
-                                Button {
-                                    guard let raw = UIPasteboard.general.string else { return }
-                                    model.numberInput = DialPadPasteSanitizer.sanitize(raw)
-                                } label: {
-                                    Label(L10n.t("Paste the number"), systemImage: "doc.on.clipboard")
                                 }
                             }
-
-
+                            .frame(maxWidth: .infinity, height: metrics.contactHeight, alignment: .center)
+                            .clipped()
+                            .transaction { $0.animation = nil }
                         }
-                        .frame(maxWidth: twoColumns ? 420 : 520)
-
-                        VStack(spacing: metrics.sectionSpacing) {
-                            dialKeyGrid(metrics: metrics)
-                            dialActions(metrics: metrics)
+                        .padding(.horizontal, 12)
+                        .contextMenu {
+                            Button {
+                                UIPasteboard.general.string = model.numberInput
+                            } label: {
+                                Label(L10n.t("Copy the number"), systemImage: "doc.on.doc")
+                            }
+                            .disabled(model.numberInput.isEmpty)
+                            Button {
+                                guard let raw = UIPasteboard.general.string else { return }
+                                model.numberInput = DialPadPasteSanitizer.sanitize(raw)
+                            } label: {
+                                Label(L10n.t("Paste the number"), systemImage: "doc.on.clipboard")
+                            }
                         }
                     }
-                    .frame(maxWidth: twoColumns ? 1000 : 520)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, metrics.verticalPadding)
-                    .frame(maxWidth: .infinity, minHeight: proxy.size.height)
+                    .frame(maxWidth: twoColumns ? 420 : 520)
+
+                    VStack(spacing: metrics.sectionSpacing) {
+                        dialKeyGrid(metrics: metrics)
+                        dialActions(metrics: metrics)
+                    }
                 }
-                .scrollDisabled(true)
-                .scrollIndicators(.hidden)
+                .frame(maxWidth: twoColumns ? 1000 : 520)
+                .padding(.horizontal, 16)
+                .padding(.vertical, metrics.verticalPadding)
+                .frame(width: proxy.size.width, height: proxy.size.height, alignment: .center)
             }
             .background(Color(uiColor: .systemBackground))
 
@@ -3040,9 +3034,9 @@ struct MessageThreadView: View {
     }
 }
 
-/// Full-screen swipe-back gesture for MessageThreadView that works from anywhere on screen:
-/// Left-to-Right in English (LTR) and Right-to-Left in Persian (RTL), with live slide tracking
-/// and zero conflict with vertical scrolling, text selection, multi-select, or tapback overlays.
+/// Real UIKit interactive pop transition driven by a full-screen swipe gesture from anywhere on screen.
+/// Left-to-Right in English (LTR) and Right-to-Left in Persian (RTL), revealing the live Messages
+/// screen underneath with authentic iOS parallax, subtle dimming scrim, and edge shadow — zero black screen.
 private struct ChatInteractivePopRestorer: UIViewControllerRepresentable {
     let isEnabled: Bool
     let isRTL: Bool
@@ -3067,9 +3061,14 @@ private struct ChatInteractivePopRestorer: UIViewControllerRepresentable {
         var isRTLDirection = false
         var onDismiss: (() -> Void)?
 
-        private weak var attachedHostView: UIView?
+        private weak var attachedNavController: UINavigationController?
+        private weak var ownerTopViewController: UIViewController?
         private var fullScreenPan: UIPanGestureRecognizer?
-        private var edgeShadowApplied = false
+
+        private var interactionController: UIPercentDrivenInteractiveTransition?
+        private var delegateProxy: ChatPopNavigationDelegateProxy?
+        private weak var savedOriginalDelegate: UINavigationControllerDelegate?
+
         private var didCrossHapticThreshold = false
         private let thresholdHaptic = UIImpactFeedbackGenerator(style: .light)
 
@@ -3078,44 +3077,59 @@ private struct ChatInteractivePopRestorer: UIViewControllerRepresentable {
             installFullScreenSwipeBackIfNeeded()
         }
 
-        override func viewWillDisappear(_ animated: Bool) {
-            super.viewWillDisappear(animated)
-            resetHostTransform(animated: false)
+        override func viewDidDisappear(_ animated: Bool) {
+            super.viewDidDisappear(animated)
+            // Only restore built-in navigation gestures when this chat screen actually leaves the stack
+            if interactionController == nil,
+               let nav = attachedNavController,
+               let owner = ownerTopViewController,
+               !nav.viewControllers.contains(owner) {
+                setBuiltInPopGestures(on: nav, enabled: true)
+                removeFullScreenSwipeBack()
+            }
         }
 
         deinit {
+            if let nav = attachedNavController {
+                if let proxy = delegateProxy, nav.delegate === proxy {
+                    nav.delegate = savedOriginalDelegate
+                }
+                setBuiltInPopGestures(on: nav, enabled: true)
+            }
             removeFullScreenSwipeBack()
         }
 
-        private func resolveHostView() -> UIView? {
-            if let topView = navigationController?.topViewController?.view {
-                return topView
+        private func setBuiltInPopGestures(on nav: UINavigationController, enabled: Bool) {
+            nav.interactivePopGestureRecognizer?.isEnabled = enabled
+            if #available(iOS 26.0, *) {
+                let contentPop: UIGestureRecognizer? = nav.interactiveContentPopGestureRecognizer
+                contentPop?.isEnabled = enabled
             }
-            return parent?.view ?? view.superview
         }
 
         private func installFullScreenSwipeBackIfNeeded() {
-            // Disable the edge-only system recognizer while our full-screen directional recognizer
-            // handles both edges AND mid-screen swipes consistently in LTR and Persian RTL.
-            navigationController?.interactivePopGestureRecognizer?.isEnabled = false
-            guard let hostView = resolveHostView() else { return }
-            if attachedHostView === hostView, fullScreenPan != nil { return }
+            guard let nav = navigationController else { return }
+            ownerTopViewController = nav.topViewController
+            setBuiltInPopGestures(on: nav, enabled: false)
+
+            if attachedNavController === nav, fullScreenPan != nil { return }
             removeFullScreenSwipeBack()
+
             let pan = UIPanGestureRecognizer(target: self, action: #selector(handleFullScreenSwipeBack(_:)))
             pan.delegate = self
             pan.maximumNumberOfTouches = 1
             pan.cancelsTouchesInView = true
-            hostView.addGestureRecognizer(pan)
-            attachedHostView = hostView
+            nav.view.addGestureRecognizer(pan)
+            attachedNavController = nav
             fullScreenPan = pan
         }
 
         private func removeFullScreenSwipeBack() {
-            if let pan = fullScreenPan, let hostView = attachedHostView {
-                hostView.removeGestureRecognizer(pan)
+            if let pan = fullScreenPan, let nav = attachedNavController {
+                nav.view.removeGestureRecognizer(pan)
             }
             fullScreenPan = nil
-            attachedHostView = nil
+            attachedNavController = nil
         }
 
         private func hasActiveBlockingOverlay(in root: UIView) -> Bool {
@@ -3133,18 +3147,33 @@ private struct ChatInteractivePopRestorer: UIViewControllerRepresentable {
             return false
         }
 
+        private func isTouchingActiveTextInput(at point: CGPoint, in container: UIView) -> Bool {
+            guard var hit = container.hitTest(point, with: nil) else { return false }
+            while true {
+                if (hit is UITextView || hit is UITextField), hit.isFirstResponder {
+                    return true
+                }
+                guard let next = hit.superview, next !== container else { break }
+                hit = next
+            }
+            return false
+        }
+
         func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
             guard isSwipeBackEnabled,
+                  interactionController == nil,
                   let pan = gestureRecognizer as? UIPanGestureRecognizer,
-                  let hostView = attachedHostView else { return false }
-            if let nav = navigationController, nav.viewControllers.count <= 1 {
-                return false
-            }
-            if hasActiveBlockingOverlay(in: hostView) {
-                return false
-            }
-            let velocity = pan.velocity(in: hostView)
-            // Require clear horizontal intent so vertical chat scrolling stays completely smooth
+                  let nav = attachedNavController,
+                  let navView = nav.view else { return false }
+            guard nav.viewControllers.count > 1,
+                  nav.topViewController === ownerTopViewController else { return false }
+            if hasActiveBlockingOverlay(in: navView) { return false }
+
+            let location = pan.location(in: navView)
+            if isTouchingActiveTextInput(at: location, in: navView) { return false }
+
+            let velocity = pan.velocity(in: navView)
+            // Require clear horizontal intent so vertical chat scrolling remains 100% smooth
             guard abs(velocity.x) > abs(velocity.y) * 1.25 else { return false }
             if isRTLDirection {
                 // Persian (RTL): Right-to-Left swipe goes back
@@ -3166,100 +3195,495 @@ private struct ChatInteractivePopRestorer: UIViewControllerRepresentable {
             _ gestureRecognizer: UIGestureRecognizer,
             shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer
         ) -> Bool {
-            // Prevent vertical UIScrollView / UICollectionView from scrolling during a horizontal back-swipe
             return otherGestureRecognizer is UIPanGestureRecognizer
                 && otherGestureRecognizer !== gestureRecognizer
         }
 
         @objc private func handleFullScreenSwipeBack(_ pan: UIPanGestureRecognizer) {
-            guard let hostView = attachedHostView else { return }
-            let width = max(1, hostView.bounds.width)
-            let rawX = pan.translation(in: hostView).x
-            let rawVx = pan.velocity(in: hostView).x
+            guard let nav = attachedNavController, let navView = nav.view else { return }
+            let width = max(1, navView.bounds.width)
+            let rawX = pan.translation(in: navView).x
+            let rawVx = pan.velocity(in: navView).x
 
-            // Positive progress in the active back-swipe direction
             let directionalDist = isRTLDirection ? max(0, -rawX) : max(0, rawX)
             let directionalVel = isRTLDirection ? -rawVx : rawVx
-            let clampedX = isRTLDirection ? -directionalDist : directionalDist
-            let progress = min(1, directionalDist / width)
+            let progress = min(0.999, max(0.001, directionalDist / width))
 
             switch pan.state {
             case .began:
-                hostView.endEditing(true)
+                navView.endEditing(true)
                 didCrossHapticThreshold = false
                 thresholdHaptic.prepare()
-                applyEdgeShadow(to: hostView)
+
+                let originalDelegate = (nav.delegate === delegateProxy) ? savedOriginalDelegate : nav.delegate
+                savedOriginalDelegate = originalDelegate
+
+                let interaction = UIPercentDrivenInteractiveTransition()
+                interaction.completionCurve = .easeOut
+                let isDark = nav.traitCollection.userInterfaceStyle == .dark
+                let proxy = ChatPopNavigationDelegateProxy(
+                    originalDelegate: originalDelegate,
+                    isRTL: isRTLDirection,
+                    isDark: isDark
+                )
+                proxy.activeInteraction = interaction
+                proxy.onTransitionFinished = { [weak self, weak nav, weak proxy] completed in
+                    guard let self else { return }
+                    if let nav, let proxy, nav.delegate === proxy {
+                        nav.delegate = self.savedOriginalDelegate
+                    }
+                    self.interactionController = nil
+                    self.delegateProxy = nil
+                    if completed {
+                        if let nav {
+                            self.setBuiltInPopGestures(on: nav, enabled: true)
+                        }
+                        self.removeFullScreenSwipeBack()
+                        DispatchQueue.main.async {
+                            self.onDismiss?()
+                        }
+                    }
+                }
+
+                interactionController = interaction
+                delegateProxy = proxy
+                nav.delegate = proxy
+                nav.popViewController(animated: true)
+
+                if !proxy.didBeginInteractiveTransition {
+                    if nav.delegate === proxy {
+                        nav.delegate = savedOriginalDelegate
+                    }
+                    interactionController = nil
+                    delegateProxy = nil
+                }
+
             case .changed:
-                hostView.transform = CGAffineTransform(translationX: clampedX, y: 0)
-                if progress >= 0.24 && !didCrossHapticThreshold {
+                guard let interaction = interactionController else { return }
+                interaction.update(progress)
+                if progress >= 0.28 && !didCrossHapticThreshold {
                     didCrossHapticThreshold = true
                     thresholdHaptic.impactOccurred(intensity: 0.55)
                 }
+
             case .ended:
-                let shouldPop = progress >= 0.24 || (directionalDist >= 32 && directionalVel >= 480)
+                guard let interaction = interactionController else { return }
+                let shouldPop = progress >= 0.28 || (directionalDist >= 28 && directionalVel >= 420)
                 if shouldPop {
-                    let offscreenX = isRTLDirection ? -width : width
-                    UIView.animate(
-                        withDuration: 0.18,
-                        delay: 0,
-                        options: [.curveEaseOut, .beginFromCurrentState]
-                    ) {
-                        hostView.transform = CGAffineTransform(translationX: offscreenX, y: 0)
-                    } completion: { [weak self] _ in
-                        guard let self else { return }
-                        self.clearEdgeShadow(from: hostView)
-                        self.onDismiss?()
-                        if let nav = self.navigationController, nav.viewControllers.count > 1,
-                           nav.topViewController === self.parent || nav.topViewController?.view === hostView {
-                            nav.popViewController(animated: false)
-                        }
-                        hostView.transform = .identity
-                    }
+                    interaction.completionCurve = .easeOut
+                    interaction.completionSpeed = max(1.0, min(2.2, (directionalVel / width) + 0.85))
+                    interaction.finish()
                 } else {
-                    resetHostTransform(animated: true)
+                    interaction.completionCurve = .easeOut
+                    interaction.completionSpeed = 1.25
+                    interaction.cancel()
                 }
+
             case .cancelled, .failed:
-                resetHostTransform(animated: true)
+                if let interaction = interactionController {
+                    interaction.completionCurve = .easeOut
+                    interaction.completionSpeed = 1.25
+                    interaction.cancel()
+                }
+
             default:
                 break
             }
         }
+    }
+}
 
-        private func applyEdgeShadow(to hostView: UIView) {
-            guard !edgeShadowApplied else { return }
-            edgeShadowApplied = true
-            hostView.layer.shadowColor = UIColor.black.cgColor
-            hostView.layer.shadowOpacity = 0.20
-            hostView.layer.shadowRadius = 14
-            hostView.layer.shadowOffset = CGSize(width: isRTLDirection ? 4 : -4, height: 0)
+/// Forwards all standard and internal SwiftUI UINavigationControllerDelegate messages to SwiftUI's
+/// original coordinator while supplying our interactive pop animator strictly during the swipe gesture.
+private final class ChatPopNavigationDelegateProxy: NSObject, UINavigationControllerDelegate {
+    weak var originalDelegate: UINavigationControllerDelegate?
+    weak var activeInteraction: UIPercentDrivenInteractiveTransition?
+    let isRTL: Bool
+    let isDark: Bool
+    var didBeginInteractiveTransition = false
+    var onTransitionFinished: ((Bool) -> Void)?
+
+    init(originalDelegate: UINavigationControllerDelegate?, isRTL: Bool, isDark: Bool) {
+        self.originalDelegate = originalDelegate
+        self.isRTL = isRTL
+        self.isDark = isDark
+        super.init()
+    }
+
+    override func responds(to aSelector: Selector!) -> Bool {
+        if super.responds(to: aSelector) { return true }
+        return originalDelegate?.responds(to: aSelector) ?? false
+    }
+
+    override func forwardingTarget(for aSelector: Selector!) -> Any? {
+        if let originalDelegate, originalDelegate.responds(to: aSelector) {
+            return originalDelegate
         }
+        return super.forwardingTarget(for: aSelector)
+    }
 
-        private func clearEdgeShadow(from hostView: UIView) {
-            guard edgeShadowApplied else { return }
-            edgeShadowApplied = false
-            hostView.layer.shadowOpacity = 0
-            hostView.layer.shadowRadius = 0
-        }
+    func navigationController(
+        _ navigationController: UINavigationController,
+        willShow viewController: UIViewController,
+        animated: Bool
+    ) {
+        originalDelegate?.navigationController?(navigationController, willShow: viewController, animated: animated)
+    }
 
-        private func resetHostTransform(animated: Bool) {
-            guard let hostView = attachedHostView else { return }
-            let restore = {
-                hostView.transform = .identity
+    func navigationController(
+        _ navigationController: UINavigationController,
+        didShow viewController: UIViewController,
+        animated: Bool
+    ) {
+        originalDelegate?.navigationController?(navigationController, didShow: viewController, animated: animated)
+    }
+
+    func navigationController(
+        _ navigationController: UINavigationController,
+        animationControllerFor operation: UINavigationController.Operation,
+        from fromVC: UIViewController,
+        to toVC: UIViewController
+    ) -> UIViewControllerAnimatedTransitioning? {
+        if operation == .pop, activeInteraction != nil {
+            didBeginInteractiveTransition = true
+            return ChatInteractivePopAnimator(isRTL: isRTL, isDark: isDark) { [weak self] completed in
+                self?.onTransitionFinished?(completed)
             }
-            if animated {
-                UIView.animate(
-                    withDuration: 0.26,
-                    delay: 0,
-                    usingSpringWithDamping: 0.86,
-                    initialSpringVelocity: 0.3,
-                    options: [.beginFromCurrentState, .allowUserInteraction],
-                    animations: restore
-                ) { [weak self] _ in
-                    self?.clearEdgeShadow(from: hostView)
-                }
+        }
+        return originalDelegate?.navigationController?(
+            navigationController,
+            animationControllerFor: operation,
+            from: fromVC,
+            to: toVC
+        )
+    }
+
+    func navigationController(
+        _ navigationController: UINavigationController,
+        interactionControllerFor animationController: UIViewControllerAnimatedTransitioning
+    ) -> UIViewControllerInteractiveTransitioning? {
+        if animationController is ChatInteractivePopAnimator, let interaction = activeInteraction {
+            return interaction
+        }
+        return originalDelegate?.navigationController?(
+            navigationController,
+            interactionControllerFor: animationController
+        )
+    }
+}
+
+/// Native iOS-style interactive pop animator: keeps the live Messages list directly underneath
+/// with 30% parallax glide, subtle dimming scrim, and 120fps edge shadow on the outgoing chat.
+private final class ChatInteractivePopAnimator: NSObject, UIViewControllerAnimatedTransitioning {
+    let isRTL: Bool
+    let isDark: Bool
+    let onFinished: (Bool) -> Void
+
+    init(isRTL: Bool, isDark: Bool, onFinished: @escaping (Bool) -> Void) {
+        self.isRTL = isRTL
+        self.isDark = isDark
+        self.onFinished = onFinished
+        super.init()
+    }
+
+    func transitionDuration(using transitionContext: UIViewControllerContextTransitioning?) -> TimeInterval {
+        0.32
+    }
+
+    func animateTransition(using transitionContext: UIViewControllerContextTransitioning) {
+        guard let fromVC = transitionContext.viewController(forKey: .from),
+              let toVC = transitionContext.viewController(forKey: .to),
+              let fromView = transitionContext.view(forKey: .from) ?? fromVC.view,
+              let toView = transitionContext.view(forKey: .to) ?? toVC.view else {
+            transitionContext.completeTransition(false)
+            onFinished(false)
+            return
+        }
+
+        let container = transitionContext.containerView
+        let width = max(1, container.bounds.width)
+        let rawFromFrame = transitionContext.initialFrame(for: fromVC)
+        let rawToFrame = transitionContext.finalFrame(for: toVC)
+        let resolvedFromFrame = rawFromFrame.isEmpty ? container.bounds : rawFromFrame
+        let resolvedToFrame = rawToFrame.isEmpty ? container.bounds : rawToFrame
+
+        // Place the real live Messages view underneath the chat view with native iOS parallax offset
+        toView.frame = resolvedToFrame
+        toView.layoutIfNeeded()
+        container.insertSubview(toView, belowSubview: fromView)
+        let parallaxOffset: CGFloat = isRTL ? (width * 0.30) : -(width * 0.30)
+        toView.frame.origin.x = resolvedToFrame.origin.x + parallaxOffset
+
+        // Subtle dimming scrim over Messages that fades smoothly to 0 as the chat slides away
+        let dimmingView = UIView(frame: resolvedToFrame)
+        dimmingView.backgroundColor = .black
+        dimmingView.alpha = isDark ? 0.24 : 0.11
+        dimmingView.isUserInteractionEnabled = false
+        container.insertSubview(dimmingView, aboveSubview: toView)
+
+        // Crisp ProMotion-friendly edge shadow on the sliding chat screen
+        fromView.frame = resolvedFromFrame
+        fromView.layer.shadowColor = UIColor.black.cgColor
+        fromView.layer.shadowOpacity = isDark ? 0.34 : 0.16
+        fromView.layer.shadowRadius = 14
+        fromView.layer.shadowOffset = CGSize(width: isRTL ? 4 : -4, height: 0)
+        fromView.layer.shadowPath = UIBezierPath(rect: fromView.bounds).cgPath
+
+        let targetFromX = resolvedFromFrame.origin.x + (isRTL ? -width : width)
+
+        UIView.animate(
+            withDuration: transitionDuration(using: transitionContext),
+            delay: 0,
+            options: [.curveLinear]
+        ) {
+            fromView.frame.origin.x = targetFromX
+            toView.frame = resolvedToFrame
+            dimmingView.alpha = 0
+        } completion: { _ in
+            let cancelled = transitionContext.transitionWasCancelled
+            dimmingView.removeFromSuperview()
+            fromView.layer.shadowOpacity = 0
+            fromView.layer.shadowRadius = 0
+            fromView.layer.shadowPath = nil
+
+            if cancelled {
+                fromView.frame = resolvedFromFrame
+                toView.frame = resolvedToFrame
             } else {
-                restore()
-                clearEdgeShadow(from: hostView)
+                toView.frame = resolvedToFrame
+            }
+
+            transitionContext.completeTransition(!cancelled)
+            self.onFinished(!cancelled)
+        }
+    }
+}
+
+/// Installs the same real UIKit full-screen interactive swipe-back gesture with live previous-screen
+/// parallax across ALL pushed subpages of a NavigationStack (used by iTamasSettingsView).
+struct SettingsFullScreenPopInstaller: UIViewControllerRepresentable {
+    let isRTL: Bool
+    let onPopped: (Int) -> Void
+
+    func makeUIViewController(context: Context) -> Controller {
+        let controller = Controller()
+        controller.isRTLDirection = isRTL
+        controller.onPopped = onPopped
+        return controller
+    }
+
+    func updateUIViewController(_ uiViewController: Controller, context: Context) {
+        uiViewController.isRTLDirection = isRTL
+        uiViewController.onPopped = onPopped
+        uiViewController.ensureInstalled()
+    }
+
+    final class Controller: UIViewController, UIGestureRecognizerDelegate {
+        var isRTLDirection = false
+        var onPopped: ((Int) -> Void)?
+
+        private weak var attachedNavController: UINavigationController?
+        private var fullScreenPan: UIPanGestureRecognizer?
+        private var interactionController: UIPercentDrivenInteractiveTransition?
+        private var delegateProxy: ChatPopNavigationDelegateProxy?
+        private weak var savedOriginalDelegate: UINavigationControllerDelegate?
+        private var didCrossHapticThreshold = false
+        private let thresholdHaptic = UIImpactFeedbackGenerator(style: .light)
+
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            ensureInstalled()
+        }
+
+        deinit {
+            if let nav = attachedNavController {
+                if let proxy = delegateProxy, nav.delegate === proxy {
+                    nav.delegate = savedOriginalDelegate
+                }
+                setBuiltInPopGestures(on: nav, enabled: true)
+                if let pan = fullScreenPan {
+                    nav.view.removeGestureRecognizer(pan)
+                }
+            }
+            fullScreenPan = nil
+            attachedNavController = nil
+        }
+
+        private func setBuiltInPopGestures(on nav: UINavigationController, enabled: Bool) {
+            nav.interactivePopGestureRecognizer?.isEnabled = enabled
+            if #available(iOS 26.0, *) {
+                let contentPop: UIGestureRecognizer? = nav.interactiveContentPopGestureRecognizer
+                contentPop?.isEnabled = enabled
+            }
+        }
+
+        func ensureInstalled() {
+            guard let nav = navigationController else { return }
+            setBuiltInPopGestures(on: nav, enabled: false)
+            if attachedNavController === nav, fullScreenPan != nil { return }
+            if let oldPan = fullScreenPan, let oldNav = attachedNavController {
+                oldNav.view.removeGestureRecognizer(oldPan)
+            }
+            let pan = UIPanGestureRecognizer(target: self, action: #selector(handleFullScreenSwipeBack(_:)))
+            pan.delegate = self
+            pan.maximumNumberOfTouches = 1
+            pan.cancelsTouchesInView = true
+            nav.view.addGestureRecognizer(pan)
+            attachedNavController = nav
+            fullScreenPan = pan
+        }
+
+        private func isTouchingInteractiveControl(at point: CGPoint, in container: UIView, velocityX: CGFloat) -> Bool {
+            guard var hit = container.hitTest(point, with: nil) else { return false }
+            while true {
+                if hit is UISlider || hit is UISwitch || hit is UISegmentedControl {
+                    return true
+                }
+                if (hit is UITextView || hit is UITextField), hit.isFirstResponder {
+                    return true
+                }
+                if let scroll = hit as? UIScrollView,
+                   scroll.isScrollEnabled,
+                   scroll.contentSize.width > scroll.bounds.width + 2 {
+                    let minX = -scroll.adjustedContentInset.left
+                    let maxX = scroll.contentSize.width - scroll.bounds.width + scroll.adjustedContentInset.right
+                    let canScrollLeft = scroll.contentOffset.x < maxX - 2
+                    let canScrollRight = scroll.contentOffset.x > minX + 2
+                    if (velocityX < 0 && canScrollLeft) || (velocityX > 0 && canScrollRight) {
+                        return true
+                    }
+                }
+                guard let next = hit.superview, next !== container else { break }
+                hit = next
+            }
+            return false
+        }
+
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard interactionController == nil,
+                  let pan = gestureRecognizer as? UIPanGestureRecognizer,
+                  let nav = attachedNavController,
+                  let navView = nav.view else { return false }
+            // Only active on pushed Settings subpages (never on the root Settings screen)
+            guard nav.viewControllers.count > 1 else { return false }
+            guard presentedViewController == nil,
+                  nav.presentedViewController == nil,
+                  nav.topViewController?.presentedViewController == nil else { return false }
+
+            let velocity = pan.velocity(in: navView)
+            // Require clear horizontal intent so vertical Form/List scrolling stays completely smooth
+            guard abs(velocity.x) > abs(velocity.y) * 1.25 else { return false }
+            let matchesDirection = isRTLDirection ? (velocity.x < -25) : (velocity.x > 25)
+            guard matchesDirection else { return false }
+
+            let location = pan.location(in: navView)
+            if isTouchingInteractiveControl(at: location, in: navView, velocityX: velocity.x) {
+                return false
+            }
+            return true
+        }
+
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+        ) -> Bool {
+            false
+        }
+
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer
+        ) -> Bool {
+            return otherGestureRecognizer is UIPanGestureRecognizer
+                && otherGestureRecognizer !== gestureRecognizer
+        }
+
+        @objc private func handleFullScreenSwipeBack(_ pan: UIPanGestureRecognizer) {
+            guard let nav = attachedNavController, let navView = nav.view else { return }
+            let width = max(1, navView.bounds.width)
+            let rawX = pan.translation(in: navView).x
+            let rawVx = pan.velocity(in: navView).x
+
+            let directionalDist = isRTLDirection ? max(0, -rawX) : max(0, rawX)
+            let directionalVel = isRTLDirection ? -rawVx : rawVx
+            let progress = min(0.999, max(0.001, directionalDist / width))
+
+            switch pan.state {
+            case .began:
+                navView.endEditing(true)
+                didCrossHapticThreshold = false
+                thresholdHaptic.prepare()
+
+                let originalDelegate = (nav.delegate === delegateProxy) ? savedOriginalDelegate : nav.delegate
+                savedOriginalDelegate = originalDelegate
+
+                let interaction = UIPercentDrivenInteractiveTransition()
+                interaction.completionCurve = .easeOut
+                let isDark = nav.traitCollection.userInterfaceStyle == .dark
+                let proxy = ChatPopNavigationDelegateProxy(
+                    originalDelegate: originalDelegate,
+                    isRTL: isRTLDirection,
+                    isDark: isDark
+                )
+                proxy.activeInteraction = interaction
+                proxy.onTransitionFinished = { [weak self, weak nav, weak proxy] completed in
+                    guard let self else { return }
+                    if let nav, let proxy, nav.delegate === proxy {
+                        nav.delegate = self.savedOriginalDelegate
+                    }
+                    self.interactionController = nil
+                    self.delegateProxy = nil
+                    if completed, let nav {
+                        let remainingCount = nav.viewControllers.count
+                        DispatchQueue.main.async {
+                            self.onPopped?(remainingCount)
+                        }
+                    }
+                }
+
+                interactionController = interaction
+                delegateProxy = proxy
+                nav.delegate = proxy
+                nav.popViewController(animated: true)
+
+                if !proxy.didBeginInteractiveTransition {
+                    if nav.delegate === proxy {
+                        nav.delegate = savedOriginalDelegate
+                    }
+                    interactionController = nil
+                    delegateProxy = nil
+                }
+
+            case .changed:
+                guard let interaction = interactionController else { return }
+                interaction.update(progress)
+                if progress >= 0.28 && !didCrossHapticThreshold {
+                    didCrossHapticThreshold = true
+                    thresholdHaptic.impactOccurred(intensity: 0.55)
+                }
+
+            case .ended:
+                guard let interaction = interactionController else { return }
+                let shouldPop = progress >= 0.28 || (directionalDist >= 28 && directionalVel >= 420)
+                if shouldPop {
+                    interaction.completionCurve = .easeOut
+                    interaction.completionSpeed = max(1.0, min(2.2, (directionalVel / width) + 0.85))
+                    interaction.finish()
+                } else {
+                    interaction.completionCurve = .easeOut
+                    interaction.completionSpeed = 1.25
+                    interaction.cancel()
+                }
+
+            case .cancelled, .failed:
+                if let interaction = interactionController {
+                    interaction.completionCurve = .easeOut
+                    interaction.completionSpeed = 1.25
+                    interaction.cancel()
+                }
+
+            default:
+                break
             }
         }
     }

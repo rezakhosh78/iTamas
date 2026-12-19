@@ -844,38 +844,48 @@ struct iTamasLiveActivityWidget: Widget {
         }
     }
 
+    private func resolvedSignalAssetName(_ state: iTamasCallActivityAttributes.ContentState) -> String {
+        let sims = state.cellularSIMs ?? []
+        let levels = state.cellLevels ?? []
+        let isDual = sims.count >= 2 || levels.count >= 2
+        if state.phase == .offline {
+            return isDual ? "signal_dual_top-0_bottom-0" : "signal_single_0"
+        }
+        let topRaw: Int = sims.first?.level ?? levels.first ?? 0
+        let topLevel = min(4, max(0, topRaw))
+        if isDual {
+            let bottomRaw: Int = (sims.count >= 2 ? sims[1].level : nil)
+                ?? (levels.count >= 2 ? levels[1] : nil)
+                ?? 0
+            let bottomLevel = min(4, max(0, bottomRaw))
+            return "signal_dual_top-\(topLevel)_bottom-\(bottomLevel)"
+        }
+        return "signal_single_\(topLevel)"
+    }
+
     @ViewBuilder
     private func compactSignalView(_ state: iTamasCallActivityAttributes.ContentState) -> some View {
-        let isDual = (state.cellularSIMs?.count ?? 0) >= 2
-        let topLevel = state.phase == .offline ? 0 : min(4, max(0, state.cellularSIMs?.first?.level ?? 0))
-        let secondLevel: Int? = isDual
-            ? (state.phase == .offline ? 0 : min(4, max(0, state.cellularSIMs?.dropFirst().first?.level ?? 0)))
-            : nil
-        let assetName = secondLevel.map { "signal_dual_top-\(topLevel)_bottom-\($0)" }
-            ?? "signal_single_\(topLevel)"
+        let assetName = resolvedSignalAssetName(state)
         Image(assetName)
             .interpolation(.high)
             .resizable()
             .scaledToFit()
-            .frame(width: 22, height: 22)
+            .frame(width: 22, height: 18)
             .environment(\.layoutDirection, .leftToRight)
             .accessibilityLabel(PresentationLocalizer.t(state.phase == .offline ? "Offline" : "Cellular signal"))
     }
 
+    /// Minimal circular bubble shown when another Dynamic Island app (Music, Timer, Maps, etc.)
+    /// occupies the main island: displays ONLY the cellular antenna bars cleanly centered.
     @ViewBuilder
     private func minimalSignalView(_ state: iTamasCallActivityAttributes.ContentState) -> some View {
-        let isDual = (state.cellularSIMs?.count ?? 0) >= 2
-        let topLevel = state.phase == .offline ? 0 : min(4, max(0, state.cellularSIMs?.first?.level ?? 0))
-        let secondLevel: Int? = isDual
-            ? (state.phase == .offline ? 0 : min(4, max(0, state.cellularSIMs?.dropFirst().first?.level ?? 0)))
-            : nil
-        let assetName = secondLevel.map { "signal_dual_top-\(topLevel)_bottom-\($0)" }
-            ?? "signal_single_\(topLevel)"
+        let assetName = resolvedSignalAssetName(state)
         Image(assetName)
             .interpolation(.high)
             .resizable()
             .scaledToFit()
-            .frame(width: 17, height: 17)
+            .frame(width: 18, height: 15)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
             .opacity(state.phase == .offline ? 0.55 : 1.0)
             .environment(\.layoutDirection, .leftToRight)
             .accessibilityLabel(PresentationLocalizer.t(state.phase == .offline ? "Offline" : "Cellular signal"))

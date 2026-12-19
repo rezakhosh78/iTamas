@@ -20,20 +20,19 @@ struct VoBLEPairingView: View {
         let _ = presentationLocale
         List {
             Section {
-                VStack(spacing: 16) {
-                    VoBLEPairingHeroGraphic(state: model.vobleHub.pairingState)
-                        .padding(.top, 6)
+                VStack(spacing: 14) {
+                    VoBLEPairingHeroGraphic(
+                        state: model.vobleHub.pairingState,
+                        bluetoothPoweredOn: model.vobleHub.radio.poweredOn,
+                        statusTitle: dashboardText(stateTitleEN, stateTitleFA)
+                    )
 
-                    VStack(spacing: 6) {
-                        Text(dashboardText(stateTitleEN, stateTitleFA))
-                            .font(.title3.weight(.bold))
-                            .multilineTextAlignment(.center)
-                        Text(dashboardText(stateDetailEN, stateDetailFA))
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.center)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
+                    Text(dashboardText(stateDetailEN, stateDetailFA))
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 12)
 
                     if model.vobleHub.pairingState != .ready {
                         let hasKnownGateway = !PairedAndroidDeviceStore.records().isEmpty
@@ -101,8 +100,10 @@ struct VoBLEPairingView: View {
                     }
                 }
                 .frame(maxWidth: .infinity)
-                .padding(.vertical, 10)
+                .padding(.vertical, 4)
             }
+            .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0))
+            .listRowBackground(Color.clear)
 
             if model.vobleHub.pairingState != .ready && model.voble.pendingSAS == nil {
                 Section(dashboardText("How to Connect", "مسیر اتصال")) {
@@ -644,139 +645,59 @@ struct VoBLEPairingView: View {
 
 private struct VoBLEPairingHeroGraphic: View {
     let state: VoBLEConnectionState
+    let bluetoothPoweredOn: Bool
+    let statusTitle: String
+
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var isConnected: Bool { state == .ready }
-    private var isConnecting: Bool {
+    private var visualMode: AndroidBridgeVisualMode {
         switch state {
-        case .scanning, .connecting, .connected, .authenticating: return true
-        default: return false
+        case .ready:
+            return .connected
+        case .scanning, .connecting, .connected, .authenticating:
+            return .connecting
+        case .bluetoothUnavailable:
+            return .bluetoothOff
+        case .stopped, .failed:
+            return bluetoothPoweredOn ? .offline : .bluetoothOff
         }
     }
-    private var badgeColor: Color {
-        if isConnected { return .green }
-        if isConnecting { return .orange }
-        return .red
+
+    private var visualTransport: AndroidBridgeVisualTransport {
+        switch visualMode {
+        case .connected, .connecting:
+            return .bluetooth
+        case .bluetoothOff, .offline:
+            return .none
+        }
     }
-    private var badgeSymbol: String {
-        if isConnected { return "checkmark" }
-        if isConnecting { return "dot.radiowaves.left.and.right" }
-        return "xmark"
+
+    private var statusTint: Color {
+        switch visualMode {
+        case .connected:
+            return Color(red: 16 / 255, green: 185 / 255, blue: 129 / 255)
+        case .connecting:
+            return Color(red: 245 / 255, green: 158 / 255, blue: 11 / 255)
+        case .bluetoothOff:
+            return Color(red: 244 / 255, green: 63 / 255, blue: 94 / 255)
+        case .offline:
+            if case .failed = state {
+                return Color(red: 244 / 255, green: 63 / 255, blue: 94 / 255)
+            }
+            return Color(red: 148 / 255, green: 163 / 255, blue: 184 / 255)
+        }
     }
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: reduceMotion ? 1.0 : 1.0 / 24.0)) { timeline in
-            let progress = reduceMotion ? 0.35 : timeline.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 2.0) / 2.0
-            HStack(alignment: .center, spacing: 6) {
-                phoneTile(image: "BridgeAndroid", label: "Android", tint: isConnected ? .green : (isConnecting ? .orange : .secondary), progress: progress, isLeft: true)
-                Canvas { context, size in
-                    let midY = size.height / 2
-                    let startX: CGFloat = 4
-                    let endX = size.width - 4
-                    let midX = size.width / 2
-                    if isConnected {
-                        for dir in [CGFloat(-1), CGFloat(1)] {
-                            let path = Path { p in
-                                p.move(to: CGPoint(x: startX, y: midY))
-                                p.addQuadCurve(to: CGPoint(x: endX, y: midY), control: CGPoint(x: midX, y: midY + dir * 18))
-                            }
-                            let color: Color = dir < 0 ? .green : .blue
-                            context.stroke(path, with: .color(color.opacity(0.65)),
-                                           style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
-                            if !reduceMotion {
-                                for i in 0..<3 {
-                                    let phase = (progress + Double(i) / 3.0).truncatingRemainder(dividingBy: 1.0)
-                                    let t = CGFloat(dir < 0 ? phase : 1.0 - phase)
-                                    let inv = 1 - t
-                                    let px = inv * inv * startX + 2 * inv * t * midX + t * t * endX
-                                    let py = inv * inv * midY + 2 * inv * t * (midY + dir * 18) + t * t * midY
-                                    context.fill(Path(ellipseIn: CGRect(x: px - 6, y: py - 6, width: 12, height: 12)),
-                                                 with: .color(color.opacity(0.22)))
-                                    context.fill(Path(ellipseIn: CGRect(x: px - 3, y: py - 3, width: 6, height: 6)),
-                                                 with: .color(color))
-                                }
-                            }
-                        }
-                    } else if isConnecting {
-                        let dots = 7
-                        for i in 0..<dots {
-                            let frac = Double(i) / Double(dots - 1)
-                            let dx = startX + (endX - startX) * CGFloat(frac)
-                            var dist = abs(progress - frac)
-                            if dist > 0.5 { dist = 1.0 - dist }
-                            let glow = max(0.0, 1.0 - dist * 3.5)
-                            let r = CGFloat(2.2 + glow * 2.6)
-                            let color: Color = i % 2 == 0 ? .orange : .blue
-                            context.fill(Path(ellipseIn: CGRect(x: dx - r, y: midY - r, width: r * 2, height: r * 2)),
-                                         with: .color(color.opacity(0.3 + glow * 0.7)))
-                        }
-                    } else {
-                        let gap: CGFloat = 18 + CGFloat(sin(progress * .pi * 2)) * 3
-                        let leftSeg = Path { p in
-                            p.move(to: CGPoint(x: startX, y: midY))
-                            p.addLine(to: CGPoint(x: midX - gap, y: midY))
-                        }
-                        let rightSeg = Path { p in
-                            p.move(to: CGPoint(x: midX + gap, y: midY))
-                            p.addLine(to: CGPoint(x: endX, y: midY))
-                        }
-                        let style = StrokeStyle(lineWidth: 2, lineCap: .round, dash: [4, 4])
-                        context.stroke(leftSeg, with: .color(.red.opacity(0.55)), style: style)
-                        context.stroke(rightSeg, with: .color(.red.opacity(0.55)), style: style)
-                    }
-                }
-                .frame(height: 64)
-                .overlay {
-                    ZStack {
-                        Circle()
-                            .fill(badgeColor.opacity(0.20))
-                            .frame(width: 40, height: 40)
-                            .scaleEffect(isConnecting && !reduceMotion ? (1.0 + CGFloat(sin(progress * .pi * 2)) * 0.14) : 1.0)
-                        Circle()
-                            .fill(badgeColor)
-                            .frame(width: 30, height: 30)
-                        Image(systemName: badgeSymbol)
-                            .font(.system(size: 13, weight: .bold))
-                            .foregroundStyle(.white)
-                    }
-                }
-                .drawingGroup()
-                phoneTile(image: "BridgeiPhone", label: "iPhone", tint: isConnected ? .blue : (isConnecting ? .indigo : .secondary), progress: progress, isLeft: false)
-            }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 10)
-            .background(
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .fill(badgeColor.opacity(0.06))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 20, style: .continuous)
-                            .stroke(badgeColor.opacity(0.18), lineWidth: 1)
-                    )
-            )
-        }
-    }
-
-    private func phoneTile(image: String, label: String, tint: Color, progress: Double, isLeft: Bool) -> some View {
-        VStack(spacing: 5) {
-            ZStack {
-                if isConnecting && !reduceMotion {
-                    let wave = (progress + (isLeft ? 0.0 : 0.5)).truncatingRemainder(dividingBy: 1.0)
-                    Circle()
-                        .stroke(tint.opacity((1.0 - wave) * 0.55), lineWidth: 2)
-                        .frame(width: 48 + CGFloat(wave) * 28, height: 48 + CGFloat(wave) * 28)
-                }
-                Circle()
-                    .fill(tint.opacity(0.12))
-                    .frame(width: 62, height: 62)
-                Image(image)
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: 40, height: 64)
-            }
-            .frame(width: 70, height: 70)
-            Text(label)
-                .font(.caption2.bold())
-                .foregroundStyle(.secondary)
-        }
+        AndroidSyncedBridgeHeroCard(
+            mode: visualMode,
+            transport: visualTransport,
+            statusTitle: statusTitle,
+            statusTint: statusTint,
+            isPersian: L10n.effectiveLanguage == .fa,
+            darkMode: colorScheme == .dark,
+            reduceMotion: reduceMotion
+        )
     }
 }

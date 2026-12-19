@@ -1,4 +1,5 @@
 import ActivityKit
+import AVFoundation
 import UIKit
 
 enum LiveActivityCreationPolicy {
@@ -372,11 +373,12 @@ final class SystemLiveActivityStore: LiveActivityStore {
         case .incoming, .active, .held:
             return 100.0
         case .standby, .cloudStandby:
-            // Relevance 0.0 lets any active Dynamic Island app (Music, Timer, Navigation, etc.)
-            // take the main pill while iOS shows iTamas in the detached minimal mini circle (antenna only).
-            return 0.0
+            // Strictly below ActivityKit's default 0.0 so Music, Timer, Navigation, or any
+            // other Dynamic Island app takes the main pill while iOS places iTamas in the
+            // detached circular minimal bubble (antenna only).
+            return -100.0
         case .offline:
-            return 0.0
+            return -100.0
         }
     }
 
@@ -560,7 +562,7 @@ final class LiveActivityController {
                         await activity.update(ActivityContent(
                             state: current,
                             staleDate: nil,
-                            relevanceScore: 0.0
+                            relevanceScore: -100.0
                         ))
                     }
                 } else if current.phase != .offline {
@@ -596,7 +598,7 @@ final class LiveActivityController {
                     await activity.update(ActivityContent(
                         state: offline,
                         staleDate: nil,
-                        relevanceScore: 0.0
+                        relevanceScore: -100.0
                     ))
                 }
             }
@@ -644,7 +646,12 @@ final class LiveActivityController {
                 // from an older build), seamlessly rotate it to reset the 8-hour clock.
                 if coalesceUpdates, request.appIsActive, store.available {
                     let age = store.createdAt(for: selected.id).map { Date().timeIntervalSince($0) } ?? .infinity
-                    if age >= 3_600 {
+                    // Avoid recreating the Live Activity frequently (especially while Music or other
+                    // media is active in Dynamic Island), because creating a new Live Activity can
+                    // temporarily promote iTamas into the main pill ahead of other apps.
+                    let otherAudioPlaying = AVAudioSession.sharedInstance().isOtherAudioPlaying
+                    let rotationThreshold: TimeInterval = otherAudioPlaying ? 26_100 : 21_600
+                    if age >= rotationThreshold {
                         do {
                             let replacementID = try store.create(request.state)
                             selectedID = replacementID
@@ -658,10 +665,12 @@ final class LiveActivityController {
                         }
                     }
                 }
-                // Compare actual ActivityKit content, not a cache of our last write:
-                // allow explicit `force` refreshes (e.g. after background BLE restore or foreground return).
+                // Compare actual ActivityKit content, not a cache of our last write.
+                // Never fire redundant identical IPC updates on foreground return (`force` only
+                // bypasses coalescing when the content actually changed or is stale), so iTamas
+                // does not bump its recency above Music / Timer / other Dynamic Island apps.
                 let stateChanged = selected.state != request.state
-                if request.force || selected.isStale || stateChanged {
+                if selected.isStale || stateChanged {
                     if coalesceUpdates, !selected.isStale {
                         let now = Date()
                         let elapsed = now.timeIntervalSince(lastUpdateAt)
@@ -680,9 +689,10 @@ final class LiveActivityController {
                             || selected.state.latestSMSName != request.state.latestSMSName
                             || selected.state.lastEvent != request.state.lastEvent
                             || selected.state.agentPage != request.state.agentPage
+                        // Keep cellular signal and battery updates responsive while ignoring noisy
+                        // BLE RSSI / bar micro-fluctuations that would repeatedly ping SpringBoard.
                         let meaningfulMetricChange =
                             selected.state.agentBatteryPercent != request.state.agentBatteryPercent
-                            || selected.state.bluetoothSignalLevel != request.state.bluetoothSignalLevel
                             || selected.state.cellLevels != request.state.cellLevels
                             || selected.state.cellularSIMs?.map(\.mode) != request.state.cellularSIMs?.map(\.mode)
                             || selected.state.cellularSIMs?.map(\.name) != request.state.cellularSIMs?.map(\.name)
@@ -691,10 +701,9 @@ final class LiveActivityController {
                             continue
                         }
                         // Instant (0s) for online/offline/charging/SMS/missed-call/initial-hydration;
-                        // SpringBoard-safe 0.8s (foreground) / 1.2s (background) coalescing for signal/battery
-                        // so iOS never rate-limits or drops Live Activity updates!
+                        // smooth coalescing for cellular signal/battery; slow 15s throttle for RSSI-only updates.
                         let minInterval: TimeInterval = criticalChange ? 0.0
-                            : (meaningfulMetricChange ? (request.appIsActive ? 0.25 : 0.5) : 2.0)
+                            : (meaningfulMetricChange ? (request.appIsActive ? 0.4 : 1.0) : 15.0)
                         if minInterval > 0 && elapsed < minInterval {
                             let wait = minInterval - elapsed
                             deferredSyncTask?.cancel()
