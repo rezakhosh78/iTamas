@@ -374,7 +374,7 @@ final class RemoteRelayController: ObservableObject {
     var onMetricsUpdated: (() -> Void)?
     var onConnectionChanged: (() -> Void)?
 
-    private final class SocketDelegate: NSObject, URLSessionWebSocketDelegate {
+    private final class SocketDelegate: NSObject, URLSessionWebSocketDelegate, @unchecked Sendable {
         var onOpen: ((URLSessionWebSocketTask) -> Void)?
         var onClose: ((URLSessionWebSocketTask, URLSessionWebSocketTask.CloseCode, Data?) -> Void)?
         var onComplete: ((URLSessionTask, Error?) -> Void)?

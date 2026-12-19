@@ -67,16 +67,22 @@ final class RelayEgressGate: @unchecked Sendable {
         return Lease(gate: self, id: id, epoch: epoch)
     }
 
+    private func operationsIsEmptyLocked() -> Bool {
+        lock.withLock { operations.isEmpty }
+    }
+
     func disableAndDrain(timeoutNanoseconds: UInt64 = 5_000_000_000) async -> Bool {
-        lock.lock(); if !blocked { blocked = true; epoch &+= 1 }; let cancellations = Array(operations.values); lock.unlock()
+        let cancellations: [@Sendable () -> Void] = lock.withLock {
+            if !blocked { blocked = true; epoch &+= 1 }
+            return Array(operations.values)
+        }
         cancellations.forEach { $0() }
         let deadline = DispatchTime.now().uptimeNanoseconds &+ timeoutNanoseconds
         while DispatchTime.now().uptimeNanoseconds < deadline {
-            lock.lock(); let empty = operations.isEmpty; lock.unlock()
-            if empty { return true }
+            if operationsIsEmptyLocked() { return true }
             try? await Task.sleep(nanoseconds: 2_000_000)
         }
-        lock.lock(); let empty = operations.isEmpty; lock.unlock(); return empty
+        return operationsIsEmptyLocked()
     }
 
     func enableAfterRestore() throws {
