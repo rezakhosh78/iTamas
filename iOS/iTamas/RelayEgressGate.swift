@@ -50,9 +50,12 @@ final class RelayEgressGate: @unchecked Sendable {
             return epoch
         }
         let operation = Task { try await transport(request) }
+        let cancelOperation: (@Sendable () -> Void)? = { operation.cancel() }
         let shouldCancel: Bool = lock.withLock {
             guard !blocked, epoch == admittedEpoch else { return true }
-            operations[id] = { operation.cancel() }
+            if let cancelOperation {
+                operations[id] = cancelOperation
+            }
             return false
         }
         if shouldCancel {

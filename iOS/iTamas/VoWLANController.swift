@@ -888,7 +888,7 @@ final class VoWLANController: ObservableObject {
         for record in VoWLANPairingRecordStore.records() where PairedAndroidDeviceStore.permits(record.agentID) {
             if routes.contains(where: { $0.agentID == record.agentID }) { continue }
             if let endpoint = record.endpoints.compactMap({ $0.endpoint }).last(where: { !$0.usesTLS }),
-               let cached = try? VoWLANManualRoute(agentID: record.agentID, host: endpoint.host,
+               let cached = VoWLANManualRoute(agentID: record.agentID, host: endpoint.host,
                     controlPort: endpoint.controlPort, pcmPort: endpoint.pcmPort) { routes.append(cached) }
         }
         discoveredAgents = VoWLANRouteCandidates.merge(
