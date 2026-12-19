@@ -1065,15 +1065,16 @@ struct RecentsView: View {
         }
     }
     var body: some View {
+        let displayedGroups = groups
         NavigationStack(path: $notificationPath) {
             List {
-                if groups.isEmpty {
+                if displayedGroups.isEmpty {
                     EmptyStateView(title: searchText.isEmpty ? (missedOnly ? L10n.t("No incoming calls yet") : L10n.t("No Recents")) : L10n.t("No match number found"),
                                    systemImage: searchText.isEmpty ? (missedOnly ? "phone.badge.checkmark" : "phone.arrow.up.right") : "magnifyingglass")
                         .listRowBackground(Color.clear)
                         .listRowSeparator(.hidden)
                 }
-                ForEach(groups) { group in
+                ForEach(displayedGroups) { group in
                     recentRow(group)
                 }
             }
@@ -1108,7 +1109,7 @@ struct RecentsView: View {
             }
             .searchable(text: $searchText, placement: .navigationBarDrawer(displayMode: .always), prompt: L10n.t("Search contacts or numbers"))
             .animation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.82), value: missedOnly)
-            .animation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.82), value: groups.map(\.id))
+            .animation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.82), value: displayedGroups.map(\.id))
             .toolbar {
                 phoneMorphingToolbarItem(placement: .topBarLeading, id: "recents-edit") {
                     Button { editing.toggle() } label: {
@@ -1228,28 +1229,72 @@ struct RecentsView: View {
             .tint(.blue)
         }
     }
+    private struct RecentCallRowContent: View, Equatable {
+        let displayName: String
+        let photoData: Data?
+        let fallbackContent: AvatarFallbackContent
+        let isMissed: Bool
+        let directionSymbol: String
+        let sourceLabel: String
+        let count: Int
+
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.displayName == rhs.displayName
+                && lhs.photoData == rhs.photoData
+                && lhs.fallbackContent == rhs.fallbackContent
+                && lhs.isMissed == rhs.isMissed
+                && lhs.directionSymbol == rhs.directionSymbol
+                && lhs.sourceLabel == rhs.sourceLabel
+                && lhs.count == rhs.count
+        }
+
+        var body: some View {
+            HStack(spacing: PhoneListMetrics.avatarSpacing) {
+                InitialAvatar(
+                    name: displayName,
+                    photoData: photoData,
+                    fallbackContent: fallbackContent,
+                    size: PhoneListMetrics.avatarSize
+                )
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(displayName)
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(isMissed ? Color.red : Color.primary)
+                        .lineLimit(1)
+                    HStack(spacing: 6) {
+                        Image(systemName: directionSymbol)
+                        Text(sourceLabel)
+                        if count > 1 {
+                            Text("(\(count))")
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .foregroundStyle(.secondary)
+                    .font(.subheadline)
+                    .lineLimit(1)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .frame(minHeight: 72)
+            .contentShape(Rectangle())
+        }
+    }
+
     private func recentButtonLabel(_ group: RecentCallGroup) -> some View {
         let number = group.latest.number
         let contact = number.flatMap { contacts.contact(for: $0) }
-        return HStack(spacing: PhoneListMetrics.avatarSpacing) {
-            InitialAvatar(name: contacts.displayName(for: number),
-                          photoData: contact?.photoData,
-                          fallbackContent: RecentAvatarPolicy.content(contactName: contact?.name),
-                          size: PhoneListMetrics.avatarSize)
-            VStack(alignment: .leading, spacing: 3) {
-                recentHeader(group)
-                recentStatus(group)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .frame(minHeight: 72)
-        .contentShape(Rectangle())
-    }
-    private func recentHeader(_ group: RecentCallGroup) -> some View {
-        Text(contacts.displayName(for: group.latest.number))
-            .font(.body.weight(.semibold))
-            .foregroundStyle(group.latest.missed ? Color.red : Color.primary)
-            .lineLimit(1)
+        let displayName = contact?.name ?? contacts.displayName(for: number)
+        let source = recentSIMLabel(for: group.latest) ?? L10n.t("Phone")
+        return RecentCallRowContent(
+            displayName: displayName,
+            photoData: contact?.photoData,
+            fallbackContent: RecentAvatarPolicy.content(contactName: contact?.name),
+            isMissed: group.latest.missed,
+            directionSymbol: group.latest.direction == "incoming" ? "arrow.down.left" : "arrow.up.right",
+            sourceLabel: source,
+            count: group.records.count
+        ).equatable()
     }
     private func recentTime(_ date: Date) -> String {
         let calendar = Calendar.current
@@ -1901,30 +1946,62 @@ struct MessagesView: View {
         let sender: String
         let messages: [SMSMessage]
         let isPinned: Bool
+        let displayName: String
+        let photoData: Data?
+        let fallbackContent: AvatarFallbackContent
+        let previewText: String
+        let timeText: String
+        let unreadCount: Int
+        let latestTimestamp: Date
+        let latestMessageID: String
         var id: String { key }
-        var latestTimestamp: Date { messages.last?.timestamp ?? .distantPast }
-        var latestMessageID: String { messages.last?.id ?? "" }
     }
 
     private func buildConversations() -> [ConversationSummary] {
-        Dictionary(grouping: model.messages, by: { SMSConversationPresentation.conversationKey($0.sender) })
-            .map { key, values -> ConversationSummary in
+        let unreadIDs = model.unreadMessageIDs
+        let query = state.searchText
+        let hasQuery = !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return Dictionary(grouping: model.messages, by: { SMSConversationPresentation.conversationKey($0.sender) })
+            .compactMap { key, values -> ConversationSummary? in
                 let ordered = values.sorted { $0.timestamp == $1.timestamp ? $0.id < $1.id : $0.timestamp < $1.timestamp }
                 let sender = ordered.last?.sender ?? key
-                let isPinned = state.pinnedSenders.contains(key)
-                return ConversationSummary(key: key, sender: sender, messages: ordered, isPinned: isPinned)
-            }
-            .filter { item in
-                let matchedContact = contacts.contact(for: item.sender)
+                let matchedContact = contacts.contact(for: sender)
                 if filterUnknownSenders {
                     switch state.activeFilter {
                     case .all: break
-                    case .known: if matchedContact == nil { return false }
-                    case .unknown: if matchedContact != nil { return false }
+                    case .known: if matchedContact == nil { return nil }
+                    case .unknown: if matchedContact != nil { return nil }
                     }
                 }
-                return PhoneContentSearch.smsMatches(sender: item.sender, contactName: matchedContact?.name,
-                    messages: item.messages, query: state.searchText)
+                if hasQuery && !PhoneContentSearch.smsMatches(sender: sender, contactName: matchedContact?.name,
+                    messages: ordered, query: query) {
+                    return nil
+                }
+                let isPinned = state.pinnedSenders.contains(key)
+                let previewMessage = hasQuery
+                    ? (ordered.last(where: { SMSConversationSearch.contains($0.content, query: query) }) ?? ordered.last)
+                    : ordered.last
+                let displayName = matchedContact?.name ?? contacts.displayName(for: sender)
+                let fallback: AvatarFallbackContent = matchedContact == nil
+                    ? .person
+                    : RecentAvatarPolicy.content(contactName: matchedContact?.name)
+                let unreadCount = ordered.reduce(0) { $0 + (unreadIDs.contains($1.id) ? 1 : 0) }
+                let latestTimestamp = ordered.last?.timestamp ?? .distantPast
+                let latestMessageID = ordered.last?.id ?? ""
+                return ConversationSummary(
+                    key: key,
+                    sender: sender,
+                    messages: ordered,
+                    isPinned: isPinned,
+                    displayName: displayName,
+                    photoData: matchedContact?.photoData,
+                    fallbackContent: fallback,
+                    previewText: previewMessage?.content ?? "",
+                    timeText: iTamasTime24H.timeString(previewMessage?.timestamp ?? .now),
+                    unreadCount: unreadCount,
+                    latestTimestamp: latestTimestamp,
+                    latestMessageID: latestMessageID
+                )
             }
             .sorted { lhs, rhs in
                 if lhs.isPinned != rhs.isPinned { return lhs.isPinned }
@@ -2005,9 +2082,16 @@ struct MessagesView: View {
                     ForEach(listConversations) { conversation in
                         Group {
                             if state.editMode.isEditing {
-                                MessageConversationRow(sender: conversation.sender, messages: conversation.messages,
-                                    searchQuery: state.searchText,
-                                    isPinned: conversation.isPinned)
+                                MessageConversationRow(
+                                    sender: conversation.sender,
+                                    displayName: conversation.displayName,
+                                    photoData: conversation.photoData,
+                                    fallbackContent: conversation.fallbackContent,
+                                    previewText: conversation.previewText,
+                                    timeText: conversation.timeText,
+                                    unreadCount: conversation.unreadCount,
+                                    isPinned: conversation.isPinned
+                                ).equatable()
                             } else {
                                 Button {
                                     dismissSearchKeyboard()
@@ -2015,9 +2099,16 @@ struct MessagesView: View {
                                     openConversation(conversation.sender)
                                 } label: {
                                     HStack(spacing: 8) {
-                                        MessageConversationRow(sender: conversation.sender, messages: conversation.messages,
-                                            searchQuery: state.searchText,
-                                            isPinned: conversation.isPinned)
+                                        MessageConversationRow(
+                                            sender: conversation.sender,
+                                            displayName: conversation.displayName,
+                                            photoData: conversation.photoData,
+                                            fallbackContent: conversation.fallbackContent,
+                                            previewText: conversation.previewText,
+                                            timeText: conversation.timeText,
+                                            unreadCount: conversation.unreadCount,
+                                            isPinned: conversation.isPinned
+                                        ).equatable()
                                         Image(systemName: "chevron.right")
                                             .font(.footnote.weight(.semibold))
                                             .foregroundStyle(.tertiary)
@@ -2255,42 +2346,33 @@ struct MessagesView: View {
         }
     }
 
-    private struct MessageConversationRow: View {
-    @Environment(\.locale) private var presentationLocale
-
-        @EnvironmentObject private var model: AppModel
-        @EnvironmentObject private var contacts: ContactStore
+    private struct MessageConversationRow: View, Equatable {
         let sender: String
-        let messages: [SMSMessage]
-        let searchQuery: String
+        let displayName: String
+        let photoData: Data?
+        let fallbackContent: AvatarFallbackContent
+        let previewText: String
+        let timeText: String
+        let unreadCount: Int
         let isPinned: Bool
 
-        private var previewMessage: SMSMessage? {
-            messages.last(where: { SMSConversationSearch.contains($0.content, query: searchQuery) }) ?? messages.last
-        }
-
-        private var contact: ContactStore.Contact? {
-            contacts.contact(for: sender)
-        }
-
-        private var displayName: String {
-            contact?.name ?? contacts.displayName(for: sender)
-        }
-
-        private var unreadCount: Int {
-            messages.filter { model.unreadMessageIDs.contains($0.id) }.count
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.sender == rhs.sender
+                && lhs.displayName == rhs.displayName
+                && lhs.photoData == rhs.photoData
+                && lhs.fallbackContent == rhs.fallbackContent
+                && lhs.previewText == rhs.previewText
+                && lhs.timeText == rhs.timeText
+                && lhs.unreadCount == rhs.unreadCount
+                && lhs.isPinned == rhs.isPinned
         }
 
         var body: some View {
-        let _ = presentationLocale
-
             HStack(spacing: PhoneListMetrics.avatarSpacing) {
                 InitialAvatar(
                     name: displayName,
-                    photoData: contact?.photoData,
-                    fallbackContent: contact == nil
-                        ? .person
-                        : RecentAvatarPolicy.content(contactName: contact?.name),
+                    photoData: photoData,
+                    fallbackContent: fallbackContent,
                     size: PhoneListMetrics.avatarSize,
                     style: .messages
                 )
@@ -2305,7 +2387,7 @@ struct MessagesView: View {
                                 .foregroundStyle(.secondary)
                         }
                         Spacer(minLength: 4)
-                        Text(iTamasTime24H.timeString(previewMessage?.timestamp ?? .now))
+                        Text(timeText)
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                         if unreadCount > 0 {
@@ -2314,7 +2396,7 @@ struct MessagesView: View {
                                 .accessibilityIdentifier("smsConversation.unread.\(sender)")
                         }
                     }
-                    Text(previewMessage?.content ?? "")
+                    Text(previewText)
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                         .lineLimit(2)
@@ -3400,7 +3482,7 @@ private final class ChatInteractivePopAnimator: NSObject, UIViewControllerAnimat
     }
 
     func transitionDuration(using transitionContext: UIViewControllerContextTransitioning?) -> TimeInterval {
-        0.32
+        0.26
     }
 
     func animateTransition(using transitionContext: UIViewControllerContextTransitioning) {
@@ -3420,51 +3502,61 @@ private final class ChatInteractivePopAnimator: NSObject, UIViewControllerAnimat
         let resolvedFromFrame = rawFromFrame.isEmpty ? container.bounds : rawFromFrame
         let resolvedToFrame = rawToFrame.isEmpty ? container.bounds : rawToFrame
 
-        // Place the real live Messages view underneath the chat view with native iOS parallax offset
-        toView.frame = resolvedToFrame
-        toView.layoutIfNeeded()
+        // Place the real live Messages view underneath using pure GPU transform (zero layoutSubviews during drag!)
+        toView.transform = .identity
+        if toView.frame != resolvedToFrame {
+            toView.frame = resolvedToFrame
+        }
         container.insertSubview(toView, belowSubview: fromView)
-        let parallaxOffset: CGFloat = isRTL ? (width * 0.30) : -(width * 0.30)
-        toView.frame.origin.x = resolvedToFrame.origin.x + parallaxOffset
+        let parallaxOffset: CGFloat = isRTL ? (width * 0.28) : -(width * 0.28)
+        toView.transform = CGAffineTransform(translationX: parallaxOffset, y: 0)
 
         // Subtle dimming scrim over Messages that fades smoothly to 0 as the chat slides away
         let dimmingView = UIView(frame: resolvedToFrame)
         dimmingView.backgroundColor = .black
-        dimmingView.alpha = isDark ? 0.24 : 0.11
+        dimmingView.alpha = isDark ? 0.22 : 0.10
         dimmingView.isUserInteractionEnabled = false
         container.insertSubview(dimmingView, aboveSubview: toView)
 
-        // Crisp ProMotion-friendly edge shadow on the sliding chat screen
-        fromView.frame = resolvedFromFrame
-        fromView.layer.shadowColor = UIColor.black.cgColor
-        fromView.layer.shadowOpacity = isDark ? 0.34 : 0.16
-        fromView.layer.shadowRadius = 14
-        fromView.layer.shadowOffset = CGSize(width: isRTL ? 4 : -4, height: 0)
-        fromView.layer.shadowPath = UIBezierPath(rect: fromView.bounds).cgPath
+        // Lightweight GPU-composited edge shadow strip (avoids expensive offscreen CALayer shadow blur on Liquid Glass!)
+        let shadowW: CGFloat = 18
+        let edgeShadow = UIView(frame: CGRect(
+            x: isRTL ? resolvedFromFrame.maxX : (resolvedFromFrame.minX - shadowW),
+            y: resolvedFromFrame.minY,
+            width: shadowW,
+            height: resolvedFromFrame.height
+        ))
+        edgeShadow.isUserInteractionEnabled = false
+        let grad = CAGradientLayer()
+        grad.frame = edgeShadow.bounds
+        let maxShadowAlpha: CGFloat = isDark ? 0.30 : 0.14
+        grad.colors = isRTL
+            ? [UIColor.black.withAlphaComponent(maxShadowAlpha).cgColor, UIColor.clear.cgColor]
+            : [UIColor.clear.cgColor, UIColor.black.withAlphaComponent(maxShadowAlpha).cgColor]
+        grad.startPoint = CGPoint(x: 0, y: 0.5)
+        grad.endPoint = CGPoint(x: 1, y: 0.5)
+        edgeShadow.layer.addSublayer(grad)
+        container.insertSubview(edgeShadow, belowSubview: fromView)
 
-        let targetFromX = resolvedFromFrame.origin.x + (isRTL ? -width : width)
+        fromView.transform = .identity
+        let targetTx: CGFloat = isRTL ? -width : width
 
         UIView.animate(
             withDuration: transitionDuration(using: transitionContext),
             delay: 0,
-            options: [.curveLinear]
+            options: [.curveLinear, .allowUserInteraction]
         ) {
-            fromView.frame.origin.x = targetFromX
-            toView.frame = resolvedToFrame
+            fromView.transform = CGAffineTransform(translationX: targetTx, y: 0)
+            edgeShadow.transform = CGAffineTransform(translationX: targetTx, y: 0)
+            toView.transform = .identity
             dimmingView.alpha = 0
         } completion: { _ in
             let cancelled = transitionContext.transitionWasCancelled
             dimmingView.removeFromSuperview()
-            fromView.layer.shadowOpacity = 0
-            fromView.layer.shadowRadius = 0
-            fromView.layer.shadowPath = nil
-
-            if cancelled {
-                fromView.frame = resolvedFromFrame
-                toView.frame = resolvedToFrame
-            } else {
-                toView.frame = resolvedToFrame
-            }
+            edgeShadow.removeFromSuperview()
+            fromView.transform = .identity
+            toView.transform = .identity
+            toView.frame = resolvedToFrame
 
             transitionContext.completeTransition(!cancelled)
             self.onFinished(!cancelled)
@@ -4233,31 +4325,26 @@ struct ContactsView: View {
                                 Task { await model.contacts.requestAccessAndLoad() }
                             }
                         }
-                    } else if filtered.isEmpty {
-                        EmptyStateView(title: L10n.t("No contacts"), systemImage: "person.2")
                     } else {
+                        let displayedSections = sections
+                        if displayedSections.isEmpty {
+                            EmptyStateView(title: L10n.t("No contacts"), systemImage: "person.2")
+                        } else {
                         ScrollViewReader { proxy in
                             ZStack(alignment: .trailing) {
                                 List {
-                                    ForEach(sections) { section in
+                                    ForEach(displayedSections) { section in
                                         Section {
                                             ForEach(section.contacts) { contact in
                                                 Button {
                                                     dismissSearchKeyboard()
                                                     openedContact = contact
                                                 } label: {
-                                                    HStack(spacing: 14) {
-                                                        contactRowAvatar(contact)
-                                                        Text(contact.name)
-                                                            .font(.body.weight(.semibold))
-                                                            .foregroundStyle(.primary)
-                                                            .frame(maxWidth: .infinity, alignment: .leading)
-                                                        Image(systemName: "chevron.right")
-                                                            .font(.footnote.weight(.semibold))
-                                                            .foregroundStyle(.tertiary)
-                                                    }
-                                                    .frame(minHeight: 54)
-                                                    .contentShape(Rectangle())
+                                                    ContactListRowContent(
+                                                        name: contact.name,
+                                                        photoData: contact.photoData,
+                                                        avatarTint: avatarTint
+                                                    ).equatable()
                                                 }
                                                 .buttonStyle(.plain)
                                                 .contextMenu {
@@ -4343,7 +4430,7 @@ struct ContactsView: View {
 
                                 // A-Z quick index rail
                                 VStack(spacing: 1.5) {
-                                    ForEach(sections.map(\.title), id: \.self) { letter in
+                                    ForEach(displayedSections.map(\.title), id: \.self) { letter in
                                         Button {
                                             withAnimation(.easeOut(duration: 0.15)) {
                                                 proxy.scrollTo(letter, anchor: .top)
@@ -4359,6 +4446,7 @@ struct ContactsView: View {
                                 }
                                 .padding(.trailing, 3)
                             }
+                        }
                         }
                     }
                 }
@@ -4505,22 +4593,46 @@ struct ContactsView: View {
     }
 
     @ViewBuilder
-    private func contactRowAvatar(_ contact: ContactStore.Contact) -> some View {
-        if let data = contact.photoData, let image = UIImage(data: data) {
-            Image(uiImage: image)
-                .resizable()
-                .scaledToFill()
-                .frame(width: 40, height: 40)
-                .clipShape(Circle())
-        } else {
-            let initial = String(contact.name.trimmingCharacters(in: .whitespacesAndNewlines).first ?? "#").uppercased()
-            ZStack {
-                Circle().fill(avatarTint)
-                Text(initial)
-                    .font(.system(size: 18, weight: .semibold, design: .rounded))
-                    .foregroundStyle(.white)
+    private struct ContactListRowContent: View, Equatable {
+        let name: String
+        let photoData: Data?
+        let avatarTint: Color
+
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.name == rhs.name
+                && lhs.photoData == rhs.photoData
+                && lhs.avatarTint == rhs.avatarTint
+        }
+
+        var body: some View {
+            HStack(spacing: 14) {
+                if let data = photoData, let image = AvatarImageCache.shared.image(for: data, keyHint: name) {
+                    Image(uiImage: image)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: 40, height: 40)
+                        .clipShape(Circle())
+                } else {
+                    let initial = String(name.trimmingCharacters(in: .whitespacesAndNewlines).first ?? "#").uppercased()
+                    ZStack {
+                        Circle().fill(avatarTint)
+                        Text(initial)
+                            .font(.system(size: 18, weight: .semibold, design: .rounded))
+                            .foregroundStyle(.white)
+                    }
+                    .frame(width: 40, height: 40)
+                }
+                Text(name)
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Image(systemName: "chevron.right")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.tertiary)
             }
-            .frame(width: 40, height: 40)
+            .frame(minHeight: 54)
+            .contentShape(Rectangle())
         }
     }
 }
@@ -5264,6 +5376,23 @@ enum AvatarVisualStyle: Equatable {
     case messages
 }
 
+private final class AvatarImageCache {
+    static let shared = AvatarImageCache()
+    private let cache: NSCache<NSString, UIImage> = {
+        let c = NSCache<NSString, UIImage>()
+        c.countLimit = 250
+        return c
+    }()
+
+    func image(for data: Data, keyHint: String) -> UIImage? {
+        let key = "\(keyHint)#\(data.count)#\(data.prefix(8).hashValue)" as NSString
+        if let cached = cache.object(forKey: key) { return cached }
+        guard let decoded = UIImage(data: data) else { return nil }
+        cache.setObject(decoded, forKey: key)
+        return decoded
+    }
+}
+
 struct InitialAvatar: View {
     @Environment(\.locale) private var presentationLocale
     @Environment(\.colorScheme) private var colorScheme
@@ -5283,7 +5412,7 @@ struct InitialAvatar: View {
         let _ = presentationLocale
 
         Group {
-            if let photoData, let image = UIImage(data: photoData) {
+            if let photoData, let image = AvatarImageCache.shared.image(for: photoData, keyHint: name) {
                 Image(uiImage: image).resizable().scaledToFill()
             } else if style == .messages {
                 messagesAvatarFallback
