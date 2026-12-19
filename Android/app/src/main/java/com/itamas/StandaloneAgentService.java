@@ -95,10 +95,11 @@ public final class StandaloneAgentService extends Service {
     private long lastRemoteMetricsAtMs = 0L;
 
     private void loop() {
-        update("Local bridge ready");
+        BridgeNotification.refreshPinnedWidgetForced(this);
         int ticks = 0;
         while (running) {
             try {
+                BridgeNotification.refreshPinnedWidget(this);
                 if (ticks % 5 == 0) {
                     SMSInboxScanner.scanIfDue(this);
                 }
@@ -136,7 +137,7 @@ public final class StandaloneAgentService extends Service {
                 BridgeLog.error("standalone_local_cycle_failed", error);
             }
             ticks++;
-            long sleepMs = RemoteRelayClient.get(this).isPartnerOnline() ? 3_000L : 15_000L;
+            long sleepMs = (RemoteRelayClient.get(this).isPartnerOnline() || com.itamas.voble.VoBLEGatewayService.isAuthenticated()) ? 3_000L : 6_000L;
             try { Thread.sleep(sleepMs); }
             catch (InterruptedException stopped) { Thread.currentThread().interrupt(); return; }
         }

@@ -30,6 +30,14 @@ public final class CallNotificationActionReceiver extends BroadcastReceiver {
                 PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
     }
 
+    static PendingIntent refreshWidgetIntent(Context context) {
+        Intent intent = new Intent(context, CallNotificationActionReceiver.class)
+                .setAction(ACTION_PREFIX + "refresh_widget")
+                .setData(Uri.parse("airsim-call://action/refresh_widget"));
+        return PendingIntent.getBroadcast(context, 3, intent,
+                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+    }
+
     static Intent actionIntent(Context context, String callId, String action) {
         return new Intent(context, CallNotificationActionReceiver.class)
                 .setAction(ACTION_PREFIX + action)
@@ -42,6 +50,15 @@ public final class CallNotificationActionReceiver extends BroadcastReceiver {
                 ? rawAction.substring(ACTION_PREFIX.length()) : "";
         if ("switch_sim".equals(action)) {
             switchDefaultAccount(context);
+            return;
+        }
+        if ("refresh_widget".equals(action)) {
+            Context app = context.getApplicationContext();
+            try { ItamasBridgeManager.get(app).refreshBridgeStatus(); } catch (Throwable ignored) { }
+            try { RemoteRelayClient.get(app).requestLivePingNow(); } catch (Throwable ignored) { }
+            BridgeNotification.refreshPinnedWidgetForced(app);
+            new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(
+                    () -> BridgeNotification.refreshPinnedWidgetForced(app), 600L);
             return;
         }
         if (!"answer".equals(action) && !"reject".equals(action) && !"end".equals(action)) return;

@@ -1,7 +1,9 @@
 package com.itamas;
 
+import android.animation.ValueAnimator;
 import android.content.Context;
 import android.graphics.Canvas;
+import android.view.animation.LinearInterpolator;
 import android.graphics.Color;
 import android.graphics.LinearGradient;
 import android.graphics.Paint;
@@ -14,8 +16,9 @@ import android.view.View;
 public final class SettingsCategoryIcon extends View {
     private static final String[] DESCRIPTIONS = {
             "Connections", "Calls and Audio", "Messages",
-            "Agent and Permissions", "App and Support",
-            "System health", "Diagnostics", "Setup guide", "App updates"
+            "Agent and Permissions", "Remote Server",
+            "System health", "Diagnostics", "Setup guide", "App updates",
+            "Donate", "Support", "About", "GitHub", "Website"
     };
 
     private static final int[][] GRADIENTS = {
@@ -23,11 +26,16 @@ public final class SettingsCategoryIcon extends View {
             {Color.rgb(52, 211, 153), Color.rgb(5, 150, 105)},   // 1: Calls & Audio (Mint -> Emerald)
             {Color.rgb(251, 113, 133), Color.rgb(225, 29, 72)},  // 2: Messages (Coral -> Rose)
             {Color.rgb(167, 139, 250), Color.rgb(109, 40, 217)}, // 3: Agent & Permissions (Lavender -> Violet)
-            {Color.rgb(34, 211, 238), Color.rgb(2, 132, 199)},   // 4: App & Support (Cyan -> Ocean)
+            {Color.rgb(34, 211, 238), Color.rgb(37, 99, 235)},   // 4: Remote Server (Cyan -> Cobalt)
             {Color.rgb(251, 191, 36), Color.rgb(234, 88, 12)},   // 5: System Health (Amber -> Sunset Orange)
             {Color.rgb(96, 165, 250), Color.rgb(79, 70, 229)},   // 6: Diagnostics (Periwinkle -> Indigo)
             {Color.rgb(45, 212, 191), Color.rgb(13, 148, 136)},  // 7: Setup Guide (Aqua -> Deep Teal)
-            {Color.rgb(56, 189, 248), Color.rgb(79, 70, 229)}    // 8: App Updates (Sky -> Royal Indigo)
+            {Color.rgb(56, 189, 248), Color.rgb(79, 70, 229)},   // 8: App Updates (Sky -> Royal Indigo)
+            {Color.rgb(251, 113, 133), Color.rgb(219, 39, 119)}, // 9: Donate (Coral -> Magenta Rose)
+            {Color.rgb(56, 189, 248), Color.rgb(2, 132, 199)},   // 10: Telegram Support (Sky -> Deep Azure)
+            {Color.rgb(129, 140, 248), Color.rgb(79, 70, 229)},  // 11: About (Indigo Glow -> Royal)
+            {Color.rgb(71, 85, 105), Color.rgb(30, 41, 59)},     // 12: GitHub (Slate -> Obsidian)
+            {Color.rgb(45, 212, 191), Color.rgb(2, 132, 199)}    // 13: Website (Aqua -> Ocean)
     };
 
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -39,8 +47,12 @@ public final class SettingsCategoryIcon extends View {
     private final int category;
     private final int startColor;
     private final int endColor;
+    private final Paint shimmerPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Path clipTilePath = new Path();
     private LinearGradient tileGradient;
     private LinearGradient sheenGradient;
+    private ValueAnimator animator;
+    private float phase;
 
     public SettingsCategoryIcon(Context context, int category, int color) {
         super(context);
@@ -56,7 +68,27 @@ public final class SettingsCategoryIcon extends View {
         }
         borderPaint.setStyle(Paint.Style.STROKE);
         borderPaint.setStrokeWidth(1.1f);
-        borderPaint.setColor(Color.argb(62, 255, 255, 255));
+        borderPaint.setColor(Color.argb(72, 255, 255, 255));
+    }
+
+    @Override protected void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        if (!ValueAnimator.areAnimatorsEnabled()) return;
+        if (animator != null) animator.cancel();
+        animator = ValueAnimator.ofFloat(0f, 1f);
+        animator.setDuration(4200);
+        animator.setInterpolator(new LinearInterpolator());
+        animator.setRepeatCount(ValueAnimator.INFINITE);
+        animator.addUpdateListener(a -> {
+            phase = (float) a.getAnimatedValue();
+            invalidate();
+        });
+        animator.start();
+    }
+
+    @Override protected void onDetachedFromWindow() {
+        if (animator != null) { animator.cancel(); animator = null; }
+        super.onDetachedFromWindow();
     }
 
     @Override protected void onDraw(Canvas canvas) {
@@ -82,13 +114,44 @@ public final class SettingsCategoryIcon extends View {
         canvas.drawRoundRect(tileRect, 14.5f, 14.5f, paint);
         paint.setShader(null);
 
-        // 2. Subtle top specular glass sheen + crisp inner highlight border
+        // 2. Subtle top specular glass sheen + diagonal light shimmer sweep + crisp border
+        float localPhase = (phase + (category * 0.13f)) % 1f;
         sheenPaint.setStyle(Paint.Style.FILL);
         sheenPaint.setShader(sheenGradient);
         canvas.drawRoundRect(tileRect, 14.5f, 14.5f, sheenPaint);
+
+        if (localPhase < 0.34f) {
+            float t = localPhase / 0.34f;
+            float sx = -18f + 84f * t;
+            int shSave = canvas.save();
+            clipTilePath.reset();
+            clipTilePath.addRoundRect(tileRect, 14.5f, 14.5f, Path.Direction.CW);
+            canvas.clipPath(clipTilePath);
+            shimmerPaint.setStyle(Paint.Style.FILL);
+            shimmerPaint.setShader(new LinearGradient(sx, 0f, sx + 18f, 48f,
+                    new int[]{Color.TRANSPARENT, Color.argb(66, 255, 255, 255), Color.TRANSPARENT},
+                    new float[]{0f, 0.5f, 1f}, Shader.TileMode.CLAMP));
+            canvas.drawRect(tileRect, shimmerPaint);
+            shimmerPaint.setShader(null);
+            canvas.restoreToCount(shSave);
+        }
         canvas.drawRoundRect(tileRect, 14.5f, 14.5f, borderPaint);
 
-        // 3. Modern white vector glyph per section
+        // 3. Organic breathing white vector glyph per section
+        double breathWave = Math.sin(localPhase * Math.PI * 2.0);
+        float glyphScale = 1.0f + (float) breathWave * 0.032f;
+        float glyphFloatY = (float) Math.cos(localPhase * Math.PI * 2.0) * 0.55f;
+
+        // Subtle luminous halo behind glyph
+        paint.reset();
+        paint.setAntiAlias(true);
+        paint.setStyle(Paint.Style.FILL);
+        paint.setColor(Color.argb((int) (26 + 18 * (0.5 + 0.5 * breathWave)), 255, 255, 255));
+        canvas.drawCircle(24f, 24f, 13.5f, paint);
+
+        canvas.save();
+        canvas.translate(0f, glyphFloatY);
+        canvas.scale(glyphScale, glyphScale, 24f, 24f);
         paint.setColor(Color.WHITE);
         paint.setStrokeCap(Paint.Cap.ROUND);
         paint.setStrokeJoin(Paint.Join.ROUND);
@@ -114,6 +177,7 @@ public final class SettingsCategoryIcon extends View {
                 canvas.drawCircle(24f, 24f, 8.5f, paint);
             }
         }
+        canvas.restore();
         canvas.restore();
     }
 

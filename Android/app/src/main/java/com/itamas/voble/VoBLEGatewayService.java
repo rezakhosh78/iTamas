@@ -68,9 +68,37 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
         return VoBLEDiagnostics.summary(diagnostics);
     }
 
+    public record LiveLinkTelemetry(
+            boolean connected, int latencyMs, int mtu, int qualityLevel, long lastActivityAgeMs) {}
+
     public static boolean isAuthenticated() {
         VoBLEGatewayService active = instance;
         return active != null && !active.destroyed && active.channel.hasReadyOwner();
+    }
+
+    public static LiveLinkTelemetry liveLinkTelemetry() {
+        VoBLEGatewayService active = instance;
+        if (active == null || active.destroyed || !active.channel.hasReadyOwner()) {
+            return new LiveLinkTelemetry(false, -1, 23, 0, -1L);
+        }
+        SessionContext ctx = active.session;
+        String devId = ctx != null ? ctx.deviceId : null;
+        VoBLEGattServer g = active.gatt;
+        int mtu = (g != null && devId != null) ? g.negotiatedMtu(devId) : 23;
+        int latency = (g != null && devId != null) ? g.lastLinkLatencyMs(devId) : -1;
+        long ageMs = (g != null && devId != null) ? g.lastActivityAgeMs(devId) : -1L;
+        int quality;
+        if (ageMs > 18_000L) {
+            quality = 1;
+        } else if (latency >= 0) {
+            if (latency <= 55) quality = 4;
+            else if (latency <= 125) quality = 3;
+            else if (latency <= 240) quality = 2;
+            else quality = 1;
+        } else {
+            quality = mtu >= 185 ? 4 : 3;
+        }
+        return new LiveLinkTelemetry(true, latency, mtu, quality, ageMs);
     }
 
     public static String pendingPairingCode() {
@@ -887,6 +915,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
             pendingPairingCode = "";
             diagnostics = VoBLEDiagnostics.idle(RuntimeMode.agentLabel(this));
             publishDiagnostics();
+            com.itamas.BridgeNotification.refreshPinnedWidgetForced(this);
             mainHandler.postDelayed(() -> {
                 if (!destroyed && gatt != null) gatt.refreshAdvertisingIfIdle();
             }, 350L);
@@ -2107,10 +2136,17 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
         pendingPairingCode = sas == null ? "" : sas;
         NotificationManager manager = getSystemService(NotificationManager.class);
         if (manager == null) return;
+        boolean fa = com.itamas.AppLocalization.isPersian();
+        String formattedCode = com.itamas.MainScreenPresentation.formatLocalizedPairingCode(pendingPairingCode);
+        String codeText = "--- ---".equals(formattedCode)
+                ? com.itamas.AppLocalization.localizedDigits(pendingPairingCode)
+                : formattedCode;
         manager.notify(NOTIFICATION_ID, new Notification.Builder(this, CHANNEL_ID)
                 .setSmallIcon(getResources().getIdentifier("itamas_notification", "drawable", getPackageName()))
-                .setContentTitle("iTamas Bluetooth Pairing")
-                .setContentText("Security Code " + sas + " Please check with iPhone")
+                .setContentTitle(fa ? "جفت‌سازی بلوتوث آی‌تماس" : "iTamas Bluetooth Pairing")
+                .setContentText(fa
+                        ? ("کد امنیتی: \u2066" + codeText + "\u2069 · در آیفون وارد کنید")
+                        : ("Security Code: " + codeText + " · Enter on iPhone"))
                 .setGroup(com.itamas.BridgeNotification.GROUP)
                 .setOnlyAlertOnce(true)
                 .setOngoing(true).build());
@@ -2118,6 +2154,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
 
     private void showReadyNotification() {
         pendingPairingCode = "";
+        com.itamas.BridgeNotification.refreshPinnedWidgetForced(this);
         NotificationManager manager = getSystemService(NotificationManager.class);
         if (manager == null) return;
         manager.notify(NOTIFICATION_ID, new Notification.Builder(this, CHANNEL_ID)

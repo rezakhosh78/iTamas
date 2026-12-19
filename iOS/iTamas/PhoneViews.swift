@@ -2937,7 +2937,18 @@ struct MessageThreadView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(chatCanvasColor.ignoresSafeArea())
-        .background(ChatInteractivePopRestorer())
+        .background(
+            ChatInteractivePopRestorer(
+                isEnabled: !selection.isSelecting && !showingProfile && horizontalSizeClass != .regular,
+                isRTL: L10n.effectiveLanguage == .fa,
+                onDismiss: {
+                    composerFocused = false
+                    var tx = Transaction()
+                    tx.disablesAnimations = true
+                    withTransaction(tx) { dismiss() }
+                }
+            )
+        )
         .overlay(alignment: .top) {
             floatingChatHeader
         }
@@ -3029,16 +3040,227 @@ struct MessageThreadView: View {
     }
 }
 
-/// Keeps the native iOS edge-swipe-back gesture enabled while the custom Liquid Glass chat header hides the system navigation bar.
+/// Full-screen swipe-back gesture for MessageThreadView that works from anywhere on screen:
+/// Left-to-Right in English (LTR) and Right-to-Left in Persian (RTL), with live slide tracking
+/// and zero conflict with vertical scrolling, text selection, multi-select, or tapback overlays.
 private struct ChatInteractivePopRestorer: UIViewControllerRepresentable {
-    func makeUIViewController(context: Context) -> Controller { Controller() }
-    func updateUIViewController(_ uiViewController: Controller, context: Context) {}
+    let isEnabled: Bool
+    let isRTL: Bool
+    let onDismiss: () -> Void
 
-    final class Controller: UIViewController {
+    func makeUIViewController(context: Context) -> Controller {
+        let controller = Controller()
+        controller.isSwipeBackEnabled = isEnabled
+        controller.isRTLDirection = isRTL
+        controller.onDismiss = onDismiss
+        return controller
+    }
+
+    func updateUIViewController(_ uiViewController: Controller, context: Context) {
+        uiViewController.isSwipeBackEnabled = isEnabled
+        uiViewController.isRTLDirection = isRTL
+        uiViewController.onDismiss = onDismiss
+    }
+
+    final class Controller: UIViewController, UIGestureRecognizerDelegate {
+        var isSwipeBackEnabled = true
+        var isRTLDirection = false
+        var onDismiss: (() -> Void)?
+
+        private weak var attachedHostView: UIView?
+        private var fullScreenPan: UIPanGestureRecognizer?
+        private var edgeShadowApplied = false
+        private var didCrossHapticThreshold = false
+        private let thresholdHaptic = UIImpactFeedbackGenerator(style: .light)
+
         override func viewDidAppear(_ animated: Bool) {
             super.viewDidAppear(animated)
-            navigationController?.interactivePopGestureRecognizer?.delegate = nil
-            navigationController?.interactivePopGestureRecognizer?.isEnabled = true
+            installFullScreenSwipeBackIfNeeded()
+        }
+
+        override func viewWillDisappear(_ animated: Bool) {
+            super.viewWillDisappear(animated)
+            resetHostTransform(animated: false)
+        }
+
+        deinit {
+            removeFullScreenSwipeBack()
+        }
+
+        private func resolveHostView() -> UIView? {
+            if let topView = navigationController?.topViewController?.view {
+                return topView
+            }
+            return parent?.view ?? view.superview
+        }
+
+        private func installFullScreenSwipeBackIfNeeded() {
+            // Disable the edge-only system recognizer while our full-screen directional recognizer
+            // handles both edges AND mid-screen swipes consistently in LTR and Persian RTL.
+            navigationController?.interactivePopGestureRecognizer?.isEnabled = false
+            guard let hostView = resolveHostView() else { return }
+            if attachedHostView === hostView, fullScreenPan != nil { return }
+            removeFullScreenSwipeBack()
+            let pan = UIPanGestureRecognizer(target: self, action: #selector(handleFullScreenSwipeBack(_:)))
+            pan.delegate = self
+            pan.maximumNumberOfTouches = 1
+            pan.cancelsTouchesInView = true
+            hostView.addGestureRecognizer(pan)
+            attachedHostView = hostView
+            fullScreenPan = pan
+        }
+
+        private func removeFullScreenSwipeBack() {
+            if let pan = fullScreenPan, let hostView = attachedHostView {
+                hostView.removeGestureRecognizer(pan)
+            }
+            fullScreenPan = nil
+            attachedHostView = nil
+        }
+
+        private func hasActiveBlockingOverlay(in root: UIView) -> Bool {
+            if presentedViewController != nil || navigationController?.presentedViewController != nil {
+                return true
+            }
+            if let window = root.window {
+                for subview in window.subviews {
+                    let typeName = String(describing: type(of: subview))
+                    if typeName.contains("LongPressOverlay") || typeName.contains("Tapback") {
+                        return true
+                    }
+                }
+            }
+            return false
+        }
+
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard isSwipeBackEnabled,
+                  let pan = gestureRecognizer as? UIPanGestureRecognizer,
+                  let hostView = attachedHostView else { return false }
+            if let nav = navigationController, nav.viewControllers.count <= 1 {
+                return false
+            }
+            if hasActiveBlockingOverlay(in: hostView) {
+                return false
+            }
+            let velocity = pan.velocity(in: hostView)
+            // Require clear horizontal intent so vertical chat scrolling stays completely smooth
+            guard abs(velocity.x) > abs(velocity.y) * 1.25 else { return false }
+            if isRTLDirection {
+                // Persian (RTL): Right-to-Left swipe goes back
+                return velocity.x < -25
+            } else {
+                // English (LTR): Left-to-Right swipe goes back
+                return velocity.x > 25
+            }
+        }
+
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+        ) -> Bool {
+            false
+        }
+
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer
+        ) -> Bool {
+            // Prevent vertical UIScrollView / UICollectionView from scrolling during a horizontal back-swipe
+            return otherGestureRecognizer is UIPanGestureRecognizer
+                && otherGestureRecognizer !== gestureRecognizer
+        }
+
+        @objc private func handleFullScreenSwipeBack(_ pan: UIPanGestureRecognizer) {
+            guard let hostView = attachedHostView else { return }
+            let width = max(1, hostView.bounds.width)
+            let rawX = pan.translation(in: hostView).x
+            let rawVx = pan.velocity(in: hostView).x
+
+            // Positive progress in the active back-swipe direction
+            let directionalDist = isRTLDirection ? max(0, -rawX) : max(0, rawX)
+            let directionalVel = isRTLDirection ? -rawVx : rawVx
+            let clampedX = isRTLDirection ? -directionalDist : directionalDist
+            let progress = min(1, directionalDist / width)
+
+            switch pan.state {
+            case .began:
+                hostView.endEditing(true)
+                didCrossHapticThreshold = false
+                thresholdHaptic.prepare()
+                applyEdgeShadow(to: hostView)
+            case .changed:
+                hostView.transform = CGAffineTransform(translationX: clampedX, y: 0)
+                if progress >= 0.24 && !didCrossHapticThreshold {
+                    didCrossHapticThreshold = true
+                    thresholdHaptic.impactOccurred(intensity: 0.55)
+                }
+            case .ended:
+                let shouldPop = progress >= 0.24 || (directionalDist >= 32 && directionalVel >= 480)
+                if shouldPop {
+                    let offscreenX = isRTLDirection ? -width : width
+                    UIView.animate(
+                        withDuration: 0.18,
+                        delay: 0,
+                        options: [.curveEaseOut, .beginFromCurrentState]
+                    ) {
+                        hostView.transform = CGAffineTransform(translationX: offscreenX, y: 0)
+                    } completion: { [weak self] _ in
+                        guard let self else { return }
+                        self.clearEdgeShadow(from: hostView)
+                        self.onDismiss?()
+                        if let nav = self.navigationController, nav.viewControllers.count > 1,
+                           nav.topViewController === self.parent || nav.topViewController?.view === hostView {
+                            nav.popViewController(animated: false)
+                        }
+                        hostView.transform = .identity
+                    }
+                } else {
+                    resetHostTransform(animated: true)
+                }
+            case .cancelled, .failed:
+                resetHostTransform(animated: true)
+            default:
+                break
+            }
+        }
+
+        private func applyEdgeShadow(to hostView: UIView) {
+            guard !edgeShadowApplied else { return }
+            edgeShadowApplied = true
+            hostView.layer.shadowColor = UIColor.black.cgColor
+            hostView.layer.shadowOpacity = 0.20
+            hostView.layer.shadowRadius = 14
+            hostView.layer.shadowOffset = CGSize(width: isRTLDirection ? 4 : -4, height: 0)
+        }
+
+        private func clearEdgeShadow(from hostView: UIView) {
+            guard edgeShadowApplied else { return }
+            edgeShadowApplied = false
+            hostView.layer.shadowOpacity = 0
+            hostView.layer.shadowRadius = 0
+        }
+
+        private func resetHostTransform(animated: Bool) {
+            guard let hostView = attachedHostView else { return }
+            let restore = {
+                hostView.transform = .identity
+            }
+            if animated {
+                UIView.animate(
+                    withDuration: 0.26,
+                    delay: 0,
+                    usingSpringWithDamping: 0.86,
+                    initialSpringVelocity: 0.3,
+                    options: [.beginFromCurrentState, .allowUserInteraction],
+                    animations: restore
+                ) { [weak self] _ in
+                    self?.clearEdgeShadow(from: hostView)
+                }
+            } else {
+                restore()
+                clearEdgeShadow(from: hostView)
+            }
         }
     }
 }

@@ -9,6 +9,7 @@ struct BridgeDashboardView: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.dismiss) private var dismiss
     @Environment(\.locale) private var locale
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage(SMSVerificationCodeClipboard.enabledKey) private var autoCopySMSCode = true
     @State private var copiedMessageID: String?
@@ -103,58 +104,75 @@ struct BridgeDashboardView: View {
         }
     }
 
+    private var heroVisualMode: AndroidBridgeVisualMode {
+        let remoteUp = model.remoteRelay.enabled && model.remoteRelay.isConnected && !model.remoteRelay.isReadyForCommands
+        if online { return .connected }
+        if connecting || remoteUp { return .connecting }
+        if !model.vobleHub.radio.poweredOn { return .bluetoothOff }
+        return .offline
+    }
+
+    private var heroVisualTransport: AndroidBridgeVisualTransport {
+        let bleReady = (model.voble.state == .ready) && !BridgeUserConnection.paused
+        let remoteReady = model.remoteRelay.isReadyForCommands
+        let remoteUp = model.remoteRelay.enabled && model.remoteRelay.isConnected && !remoteReady
+        let wifiReady = (route?.transport == .vowlan) && !BridgeUserConnection.paused
+        if bleReady && remoteReady { return .dual }
+        if remoteReady { return .remote }
+        if bleReady { return .bluetooth }
+        if wifiReady { return .wifi }
+        if remoteUp { return .remoteWaiting }
+        return .none
+    }
+
     private var bridgeCard: some View {
-        let statusTint: Color = online ? .green : (connecting ? .orange : .red)
-        let statusTitle: String = online
-            ? (route.map { dashboardText("Connected · \($0.title)", "متصل · \($0.title)") } ?? dashboardText("Connected", "متصل"))
-            : (connecting
-                ? dashboardText("Connecting…", "در حال اتصال…")
-                : dashboardText("Disconnected", "اتصال برقرار نیست"))
-
-        return VStack(spacing: 12) {
-            HStack(spacing: 6) {
-                Circle()
-                    .fill(statusTint)
-                    .frame(width: 8, height: 8)
-                Text(statusTitle)
-                    .font(.caption.weight(.bold))
-                    .foregroundStyle(statusTint)
-                    .lineLimit(1)
+        let mode = heroVisualMode
+        let transport = heroVisualTransport
+        let statusTint: Color = {
+            switch mode {
+            case .connected:
+                switch transport {
+                case .remote: return Color(red: 59 / 255, green: 130 / 255, blue: 246 / 255)
+                case .wifi: return Color(red: 6 / 255, green: 182 / 255, blue: 212 / 255)
+                default: return Color(red: 16 / 255, green: 185 / 255, blue: 129 / 255)
+                }
+            case .connecting:
+                return Color(red: 245 / 255, green: 158 / 255, blue: 11 / 255)
+            case .bluetoothOff:
+                return Color(red: 244 / 255, green: 63 / 255, blue: 94 / 255)
+            case .offline:
+                return Color(red: 148 / 255, green: 163 / 255, blue: 184 / 255)
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 5)
-            .background(statusTint.opacity(0.12), in: Capsule())
-
-            HStack(alignment: .center, spacing: 4) {
-                modernPhoneTile(image: "BridgeAndroid", title: androidDeviceName,
-                                tint: online ? .green : (connecting ? .orange : .secondary), isLeft: true)
-                bridgeAnimation
-                modernPhoneTile(image: "BridgeiPhone", title: "iPhone",
-                                tint: online ? .blue : (connecting ? .indigo : .secondary), isLeft: false)
+        }()
+        let statusTitle: String = {
+            switch mode {
+            case .connected:
+                if let route {
+                    return dashboardText("Connected · \(route.title)", "متصل · \(route.title)")
+                }
+                return dashboardText("Connected to Android", "متصل به اندروید")
+            case .connecting:
+                if transport == .remoteWaiting {
+                    return dashboardText("Remote Server · Waiting for Android", "سرور ریموت · در انتظار اندروید")
+                }
+                return dashboardText("Connecting…", "در حال اتصال…")
+            case .bluetoothOff:
+                return dashboardText("Bluetooth is Off", "بلوتوث خاموش است")
+            case .offline:
+                return dashboardText("Not Connected", "اتصال برقرار نیست")
             }
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 14)
-        .padding(.horizontal, 12)
-        .background(
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .fill(Color(uiColor: .secondarySystemGroupedBackground))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 22, style: .continuous)
-                        .fill(
-                            LinearGradient(
-                                colors: [statusTint.opacity(0.09), .clear],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            )
-                        )
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 22, style: .continuous)
-                        .stroke(statusTint.opacity(0.22), lineWidth: 1)
-                )
+        }()
+
+        return AndroidSyncedBridgeHeroCard(
+            mode: mode,
+            transport: transport,
+            statusTitle: statusTitle,
+            statusTint: statusTint,
+            isPersian: L10n.effectiveLanguage == .fa,
+            darkMode: colorScheme == .dark,
+            reduceMotion: reduceMotion
         )
-        .contentShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .contentShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
         .onTapGesture {
             if !online { onBluetoothPairing() }
         }
@@ -682,6 +700,763 @@ struct DashboardIcon: View {
             .frame(width: 30, height: 30)
             .background(color.opacity(0.13), in: RoundedRectangle(cornerRadius: 9))
             .accessibilityHidden(true)
+    }
+}
+
+// MARK: - Android-Synced Aurora Glass Dual-Phone Hero Card
+
+private enum AndroidBridgeVisualMode: Equatable {
+    case connected
+    case connecting
+    case bluetoothOff
+    case offline
+}
+
+private enum AndroidBridgeVisualTransport: Equatable {
+    case none
+    case bluetooth
+    case remote
+    case dual
+    case wifi
+    case remoteWaiting
+}
+
+private struct AndroidSyncedBridgeHeroCard: View {
+    let mode: AndroidBridgeVisualMode
+    let transport: AndroidBridgeVisualTransport
+    let statusTitle: String
+    let statusTint: Color
+    let isPersian: Bool
+    let darkMode: Bool
+    let reduceMotion: Bool
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: reduceMotion ? 1.0 : 1.0 / 30.0)) { timeline in
+            let t = reduceMotion ? 0.25 : timeline.date.timeIntervalSinceReferenceDate
+            let auroraPhase = (t.truncatingRemainder(dividingBy: 9.0)) / 9.0
+            let linkPhase = (t.truncatingRemainder(dividingBy: 2.6)) / 2.6
+
+            ZStack {
+                auroraBackdropCanvas(phase: auroraPhase)
+
+                VStack(spacing: 8) {
+                    dualPhoneStageCanvas(phase: linkPhase)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 142)
+                        .environment(\.layoutDirection, .leftToRight)
+
+                    HStack(spacing: 7) {
+                        ZStack {
+                            if mode == .connected || mode == .connecting {
+                                Circle()
+                                    .fill(statusTint.opacity(0.28 + 0.16 * sin(linkPhase * .pi * 2)))
+                                    .frame(width: 13, height: 13)
+                            }
+                            Circle()
+                                .fill(statusTint)
+                                .frame(width: 7.5, height: 7.5)
+                        }
+                        Text(statusTitle)
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(darkMode ? Color(red: 239 / 255, green: 244 / 255, blue: 255 / 255) : Color(red: 24 / 255, green: 34 / 255, blue: 58 / 255))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 6)
+                    .background(
+                        Capsule(style: .continuous)
+                            .fill(darkMode ? Color(red: 11 / 255, green: 16 / 255, blue: 28 / 255).opacity(0.55) : Color.white.opacity(0.80))
+                            .overlay(
+                                Capsule(style: .continuous)
+                                    .stroke(statusTint.opacity(darkMode ? 0.42 : 0.34), lineWidth: 1)
+                            )
+                    )
+                }
+                .padding(.horizontal, 14)
+                .padding(.top, 10)
+                .padding(.bottom, 12)
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 26, style: .continuous)
+                    .strokeBorder(
+                        LinearGradient(
+                            colors: [
+                                palette.c1.opacity(darkMode ? 0.48 : 0.56),
+                                palette.c2.opacity(darkMode ? 0.34 : 0.42)
+                            ],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        ),
+                        lineWidth: 1.15
+                    )
+            )
+            .shadow(color: darkMode ? Color.black.opacity(0.28) : palette.c1.opacity(0.10), radius: 10, x: 0, y: 4)
+        }
+    }
+
+    private var palette: (c1: Color, c2: Color, c3: Color) {
+        switch mode {
+        case .connected:
+            switch transport {
+            case .remote:
+                return (Color(red: 59 / 255, green: 130 / 255, blue: 246 / 255),
+                        Color(red: 139 / 255, green: 92 / 255, blue: 246 / 255),
+                        Color(red: 14 / 255, green: 165 / 255, blue: 233 / 255))
+            case .dual:
+                return (Color(red: 16 / 255, green: 185 / 255, blue: 129 / 255),
+                        Color(red: 59 / 255, green: 130 / 255, blue: 246 / 255),
+                        Color(red: 139 / 255, green: 92 / 255, blue: 246 / 255))
+            case .wifi:
+                return (Color(red: 6 / 255, green: 182 / 255, blue: 212 / 255),
+                        Color(red: 16 / 255, green: 185 / 255, blue: 129 / 255),
+                        Color(red: 56 / 255, green: 189 / 255, blue: 248 / 255))
+            default:
+                return (Color(red: 16 / 255, green: 185 / 255, blue: 129 / 255),
+                        Color(red: 6 / 255, green: 182 / 255, blue: 212 / 255),
+                        Color(red: 56 / 255, green: 189 / 255, blue: 248 / 255))
+            }
+        case .connecting:
+            return (Color(red: 245 / 255, green: 158 / 255, blue: 11 / 255),
+                    Color(red: 99 / 255, green: 102 / 255, blue: 241 / 255),
+                    Color(red: 56 / 255, green: 189 / 255, blue: 248 / 255))
+        case .bluetoothOff:
+            return (Color(red: 244 / 255, green: 63 / 255, blue: 94 / 255),
+                    Color(red: 249 / 255, green: 115 / 255, blue: 22 / 255),
+                    Color(red: 139 / 255, green: 92 / 255, blue: 246 / 255))
+        case .offline:
+            return (Color(red: 56 / 255, green: 189 / 255, blue: 248 / 255),
+                    Color(red: 99 / 255, green: 102 / 255, blue: 241 / 255),
+                    Color(red: 20 / 255, green: 184 / 255, blue: 166 / 255))
+        }
+    }
+
+    private func auroraBackdropCanvas(phase: Double) -> some View {
+        let pal = palette
+        return Canvas { ctx, size in
+            let w = size.width
+            let h = size.height
+            let rect = CGRect(origin: .zero, size: size)
+
+            // Base sleek gradient surface (exact match to Android AuroraHeroContainer)
+            let bgTop = darkMode ? Color(red: 18 / 255, green: 24 / 255, blue: 38 / 255) : Color.white
+            let bgBot = darkMode ? Color(red: 11 / 255, green: 15 / 255, blue: 25 / 255) : Color(red: 240 / 255, green: 247 / 255, blue: 255 / 255)
+            ctx.fill(Path(rect), with: .linearGradient(
+                Gradient(colors: [bgTop, bgBot]),
+                startPoint: .zero,
+                endPoint: CGPoint(x: w, y: h)
+            ))
+
+            let ang = phase * .pi * 2.0
+            let ox1 = w * (0.18 + 0.14 * cos(ang))
+            let oy1 = h * (0.20 + 0.10 * sin(ang))
+            let ox2 = w * (0.82 + 0.12 * sin(ang + 1.3))
+            let oy2 = h * (0.28 + 0.14 * cos(ang + 1.3))
+            let ox3 = w * (0.50 + 0.16 * cos(ang * 0.5 + 2.4))
+            let oy3 = h * (0.86 + 0.08 * sin(ang))
+
+            let a1 = darkMode ? (mode == .connected ? 0.30 : 0.21) : (mode == .connected ? 0.17 : 0.11)
+            let a2 = darkMode ? (mode == .connected ? 0.26 : 0.19) : (mode == .connected ? 0.15 : 0.10)
+            let a3 = darkMode ? 0.17 : 0.10
+
+            drawRadialOrb(ctx: &ctx, center: CGPoint(x: ox1, y: oy1), radius: w * 0.46, color: pal.c1, alpha: a1)
+            drawRadialOrb(ctx: &ctx, center: CGPoint(x: ox2, y: oy2), radius: w * 0.44, color: pal.c2, alpha: a2)
+            drawRadialOrb(ctx: &ctx, center: CGPoint(x: ox3, y: oy3), radius: w * 0.48, color: pal.c3, alpha: a3)
+
+            // Subtle dot-matrix texture in top atmospheric band
+            let dotColor = darkMode ? Color.white.opacity(0.07) : Color(red: 15 / 255, green: 23 / 255, blue: 42 / 255).opacity(0.07)
+            var gx: CGFloat = 18
+            while gx < w - 10 {
+                var gy: CGFloat = 14
+                while gy < h * 0.55 {
+                    ctx.fill(Path(ellipseIn: CGRect(x: gx - 0.9, y: gy - 0.9, width: 1.8, height: 1.8)), with: .color(dotColor))
+                    gy += 18
+                }
+                gx += 18
+            }
+
+            // Soft top glass sheen reflection
+            let sheenTop = darkMode ? Color.white.opacity(0.11) : Color.white.opacity(0.55)
+            ctx.fill(Path(CGRect(x: 0, y: 0, width: w, height: h * 0.28)), with: .linearGradient(
+                Gradient(colors: [sheenTop, .clear]),
+                startPoint: .zero,
+                endPoint: CGPoint(x: 0, y: h * 0.28)
+            ))
+        }
+    }
+
+    private func dualPhoneStageCanvas(phase: Double) -> some View {
+        let pal = palette
+        let accentA = pal.c1
+        let accentB = pal.c2
+        let pulse = CGFloat(0.5 + 0.5 * sin(phase * .pi * 2.0))
+
+        return Canvas { ctx, size in
+            let w = size.width
+            let h = size.height
+            let cy = h * 0.46
+            let phoneW = min(46, max(36, w * 0.135))
+            let phoneH = phoneW * 1.94
+            let leftX = w * 0.175
+            let rightX = w * 0.825
+            let midX = w * 0.5
+
+            let floatA: CGFloat = (mode == .connected || mode == .connecting)
+                ? CGFloat(sin(phase * .pi * 2.0)) * 2.4 : 0
+            let floatB: CGFloat = (mode == .connected || mode == .connecting)
+                ? CGFloat(sin(phase * .pi * 2.0 + .pi)) * 2.4 : 0
+
+            // 1. Subtle floating sparkles when connected or connecting
+            if mode == .connected || mode == .connecting {
+                for s in 0..<7 {
+                    let seed = Double(s) * 1.73
+                    let sx = w * (0.28 + 0.44 * CGFloat(((seed * 0.618).truncatingRemainder(dividingBy: 1.0))))
+                    let sy = cy + CGFloat(sin(phase * .pi * 2.0 + seed * 2.0)) * (h * 0.26)
+                    let twinkle = 0.25 + 0.75 * (0.5 + 0.5 * sin(phase * .pi * 4.0 + seed * 3.1))
+                    let r: CGFloat = 1.3 + CGFloat(twinkle) * 1.1
+                    let spColor = (s % 2 == 0) ? accentA : accentB
+                    ctx.fill(Path(ellipseIn: CGRect(x: sx - r, y: sy - r, width: r * 2, height: r * 2)),
+                             with: .color(spColor.opacity(twinkle * (darkMode ? 0.58 : 0.42))))
+                }
+            }
+
+            // 2. Ambient radial auras behind both phones
+            let auraR = phoneH * 0.72
+            let auraAlpha = darkMode
+                ? (mode == .connected ? 0.24 : 0.14)
+                : (mode == .connected ? 0.13 : 0.08)
+            drawRadialOrb(ctx: &ctx, center: CGPoint(x: leftX, y: cy + floatA), radius: auraR, color: accentA, alpha: auraAlpha)
+            drawRadialOrb(ctx: &ctx, center: CGPoint(x: rightX, y: cy + floatB), radius: auraR, color: accentB, alpha: auraAlpha)
+
+            // 3. Transport-specific & Disconnection-specific bridge animation
+            let linkStart = leftX + phoneW * 0.56
+            let linkEnd = rightX - phoneW * 0.56
+            switch mode {
+            case .connected:
+                switch transport {
+                case .remote:
+                    drawRemoteConnected(ctx: &ctx, x1: linkStart, x2: linkEnd, midX: midX, cy: cy, phase: phase, c1: accentA, c2: accentB)
+                case .dual:
+                    drawDualConnected(ctx: &ctx, x1: linkStart, x2: linkEnd, midX: midX, cy: cy, phase: phase)
+                case .wifi:
+                    drawWifiConnected(ctx: &ctx, x1: linkStart, x2: linkEnd, midX: midX, cy: cy, phase: phase, c1: accentA, c2: accentB)
+                default:
+                    drawBluetoothConnected(ctx: &ctx, x1: linkStart, x2: linkEnd, midX: midX, cy: cy, phase: phase, c1: accentA, c2: accentB)
+                }
+            case .connecting:
+                drawConnectingRadar(ctx: &ctx, x1: linkStart, x2: linkEnd, midX: midX, cy: cy, leftX: leftX, rightX: rightX, phoneH: phoneH, phase: phase, c1: accentA, c2: accentB)
+            case .bluetoothOff:
+                drawBluetoothOff(ctx: &ctx, x1: linkStart, x2: linkEnd, midX: midX, cy: cy, pulse: pulse, c1: accentA)
+            case .offline:
+                drawOfflineMagnetic(ctx: &ctx, x1: linkStart, x2: linkEnd, midX: midX, cy: cy, pulse: pulse)
+            }
+
+            // 4. Sculpted Flagship Smartphones (Android Left, iPhone Right)
+            drawModernPhone(ctx: &ctx, cx: leftX, cy: cy + floatA, pw: phoneW, ph: phoneH, isAndroid: true, primary: accentA, secondary: accentB, phase: phase)
+            drawModernPhone(ctx: &ctx, cx: rightX, cy: cy + floatB, pw: phoneW, ph: phoneH, isAndroid: false, primary: accentB, secondary: accentA, phase: phase)
+
+            // 5. Center Luminous Hub Orb with Transport/Status Glyph
+            drawCenterHub(ctx: &ctx, cx: midX, cy: cy, phase: phase, pulse: pulse, c1: accentA, c2: accentB)
+
+            // 6. Localized Device Captions underneath each phone (اندروید / آیفون in Persian)
+            let androidLabel = isPersian ? "اندروید" : "Android"
+            let iphoneLabel = isPersian ? "آیفون" : "iPhone"
+            drawDeviceCaption(ctx: &ctx, text: androidLabel, cx: leftX, y: h - 10, accent: accentA, active: mode == .connected)
+            drawDeviceCaption(ctx: &ctx, text: iphoneLabel, cx: rightX, y: h - 10, accent: accentB, active: mode == .connected)
+        }
+    }
+
+    private func drawRadialOrb(ctx: inout GraphicsContext, center: CGPoint, radius: CGFloat, color: Color, alpha: Double) {
+        let r = max(1, radius)
+        let rect = CGRect(x: center.x - r, y: center.y - r, width: r * 2, height: r * 2)
+        ctx.fill(Path(ellipseIn: rect), with: .radialGradient(
+            Gradient(colors: [color.opacity(alpha), .clear]),
+            center: center,
+            startRadius: 0,
+            endRadius: r
+        ))
+    }
+
+    // --- 1A. Connected via Bluetooth (VoBLE): Intertwined Harmonic Sine Waves ---
+    private func drawBluetoothConnected(ctx: inout GraphicsContext, x1: CGFloat, x2: CGFloat, midX: CGFloat, cy: CGFloat, phase: Double, c1: Color, c2: Color) {
+        let span = max(1, x2 - x1)
+        let amp: CGFloat = 11
+        let steps = 44
+        for wIdx in 0..<2 {
+            var path = Path()
+            let dir: Double = (wIdx == 0) ? 1.0 : -1.0
+            let pShift: Double = (wIdx == 0) ? 0.0 : .pi
+            for i in 0...steps {
+                let t = CGFloat(i) / CGFloat(steps)
+                let x = x1 + span * t
+                let env = sin(Double(t) * .pi)
+                let y = cy + CGFloat(sin(Double(t) * .pi * 2.2 - phase * .pi * 2.0 * dir + pShift) * env) * amp
+                if i == 0 { path.move(to: CGPoint(x: x, y: y)) }
+                else { path.addLine(to: CGPoint(x: x, y: y)) }
+            }
+            let grad = GraphicsContext.Shading.linearGradient(
+                Gradient(colors: wIdx == 0 ? [c1, c2] : [c2, c1]),
+                startPoint: CGPoint(x: x1, y: cy),
+                endPoint: CGPoint(x: x2, y: cy)
+            )
+            ctx.stroke(path, with: grad, style: StrokeStyle(lineWidth: 2.0, lineCap: .round))
+        }
+
+        // 4 glowing energy packets gliding both ways
+        for i in 0..<4 {
+            let forward = (i % 2 == 0)
+            let p = (phase + Double(i) * 0.25).truncatingRemainder(dividingBy: 1.0)
+            let t = CGFloat(forward ? p : (1.0 - p))
+            let px = x1 + span * t
+            let env = sin(Double(t) * .pi)
+            let py = cy + CGFloat(sin(Double(t) * .pi * 2.2 - phase * .pi * 2.0 * (forward ? 1.0 : -1.0) + (forward ? 0.0 : .pi)) * env) * amp
+            let clr = forward ? c1 : c2
+            drawRadialOrb(ctx: &ctx, center: CGPoint(x: px, y: py), radius: 8.5, color: clr, alpha: darkMode ? 0.72 : 0.45)
+            ctx.fill(Path(ellipseIn: CGRect(x: px - 2.6, y: py - 2.6, width: 5.2, height: 5.2)), with: .color(.white))
+        }
+    }
+
+    // --- 1B. Connected via Remote Server: Optical Arcs + Orbiting Satellite Ring ---
+    private func drawRemoteConnected(ctx: inout GraphicsContext, x1: CGFloat, x2: CGFloat, midX: CGFloat, cy: CGFloat, phase: Double, c1: Color, c2: Color) {
+        let arcH: CGFloat = 24
+        for s in [-1.0, 1.0] {
+            let sign = CGFloat(s)
+            var path = Path()
+            path.move(to: CGPoint(x: x1, y: cy))
+            path.addQuadCurve(to: CGPoint(x: x2, y: cy), control: CGPoint(x: midX, y: cy + sign * arcH))
+            let grad = GraphicsContext.Shading.linearGradient(
+                Gradient(colors: sign < 0 ? [c1, c2] : [c2, c1]),
+                startPoint: CGPoint(x: x1, y: cy),
+                endPoint: CGPoint(x: x2, y: cy)
+            )
+            ctx.stroke(path, with: grad, style: StrokeStyle(lineWidth: 2.0, lineCap: .round))
+        }
+
+        // Orbiting tilted satellite ring around center hub
+        ctx.drawLayer { layer in
+            layer.translateBy(x: midX, y: cy)
+            layer.rotate(by: .degrees(-18 + phase * 360.0))
+            let orbitRect = CGRect(x: -24, y: -11, width: 48, height: 22)
+            layer.stroke(Path(ellipseIn: orbitRect), with: .color(c2.opacity(darkMode ? 0.42 : 0.32)), lineWidth: 1.1)
+            layer.fill(Path(ellipseIn: CGRect(x: 24 - 2.3, y: -2.3, width: 4.6, height: 4.6)), with: .color(c1))
+        }
+
+        // 4 comet-tailed photon packets
+        for i in 0..<4 {
+            let upper = (i % 2 == 0)
+            let p = (phase + Double(i) * 0.25).truncatingRemainder(dividingBy: 1.0)
+            let t = CGFloat(upper ? p : (1.0 - p))
+            let ctrlY = cy + (upper ? -arcH : arcH)
+            let clr = upper ? c1 : c2
+            for tail in stride(from: 3, through: 0, by: -1) {
+                let tt = max(0, min(1, t - (upper ? 1 : -1) * CGFloat(tail) * 0.032))
+                let inv = 1 - tt
+                let px = inv * inv * x1 + 2 * inv * tt * midX + tt * tt * x2
+                let py = inv * inv * cy + 2 * inv * tt * ctrlY + tt * tt * cy
+                let tr: CGFloat = 2.8 - CGFloat(tail) * 0.55
+                if tail == 0 {
+                    drawRadialOrb(ctx: &ctx, center: CGPoint(x: px, y: py), radius: 8.5, color: clr, alpha: darkMode ? 0.72 : 0.45)
+                    ctx.fill(Path(ellipseIn: CGRect(x: px - tr, y: py - tr, width: tr * 2, height: tr * 2)), with: .color(.white))
+                } else {
+                    ctx.fill(Path(ellipseIn: CGRect(x: px - tr, y: py - tr, width: tr * 2, height: tr * 2)), with: .color(clr.opacity(0.45 - Double(tail) * 0.12)))
+                }
+            }
+        }
+    }
+
+    // --- 1C. Connected Dual (Bluetooth + Remote): Two Parallel Channels ---
+    private func drawDualConnected(ctx: inout GraphicsContext, x1: CGFloat, x2: CGFloat, midX: CGFloat, cy: CGFloat, phase: Double) {
+        let btColor = Color(red: 16 / 255, green: 185 / 255, blue: 129 / 255)
+        let btCyan = Color(red: 6 / 255, green: 182 / 255, blue: 212 / 255)
+        let remBlue = Color(red: 59 / 255, green: 130 / 255, blue: 246 / 255)
+        let remViolet = Color(red: 139 / 255, green: 92 / 255, blue: 246 / 255)
+
+        var upperPath = Path()
+        upperPath.move(to: CGPoint(x: x1, y: cy - 3))
+        upperPath.addQuadCurve(to: CGPoint(x: x2, y: cy - 3), control: CGPoint(x: midX, y: cy - 28))
+        ctx.stroke(upperPath, with: .linearGradient(Gradient(colors: [remBlue, remViolet]), startPoint: CGPoint(x: x1, y: cy), endPoint: CGPoint(x: x2, y: cy)), style: StrokeStyle(lineWidth: 2.0, lineCap: .round))
+
+        var lowerPath = Path()
+        lowerPath.move(to: CGPoint(x: x1, y: cy + 3))
+        lowerPath.addQuadCurve(to: CGPoint(x: x2, y: cy + 3), control: CGPoint(x: midX, y: cy + 28))
+        ctx.stroke(lowerPath, with: .linearGradient(Gradient(colors: [btColor, btCyan]), startPoint: CGPoint(x: x1, y: cy), endPoint: CGPoint(x: x2, y: cy)), style: StrokeStyle(lineWidth: 2.0, lineCap: .round))
+
+        for i in 0..<2 {
+            let tUp = CGFloat((phase + Double(i) * 0.5).truncatingRemainder(dividingBy: 1.0))
+            let invU = 1 - tUp
+            let ux = invU * invU * x1 + 2 * invU * tUp * midX + tUp * tUp * x2
+            let uy = invU * invU * (cy - 3) + 2 * invU * tUp * (cy - 28) + tUp * tUp * (cy - 3)
+            drawRadialOrb(ctx: &ctx, center: CGPoint(x: ux, y: uy), radius: 7.5, color: remBlue, alpha: 0.65)
+            ctx.fill(Path(ellipseIn: CGRect(x: ux - 2.3, y: uy - 2.3, width: 4.6, height: 4.6)), with: .color(.white))
+
+            let tDn = CGFloat(1.0 - (phase + Double(i) * 0.5 + 0.25).truncatingRemainder(dividingBy: 1.0))
+            let invD = 1 - tDn
+            let dx = invD * invD * x1 + 2 * invD * tDn * midX + tDn * tDn * x2
+            let dy = invD * invD * (cy + 3) + 2 * invD * tDn * (cy + 28) + tDn * tDn * (cy + 3)
+            drawRadialOrb(ctx: &ctx, center: CGPoint(x: dx, y: dy), radius: 7.5, color: btColor, alpha: 0.65)
+            ctx.fill(Path(ellipseIn: CGRect(x: dx - 2.3, y: dy - 2.3, width: 4.6, height: 4.6)), with: .color(.white))
+        }
+    }
+
+    // --- 1D. Connected via Local Wi-Fi ---
+    private func drawWifiConnected(ctx: inout GraphicsContext, x1: CGFloat, x2: CGFloat, midX: CGFloat, cy: CGFloat, phase: Double, c1: Color, c2: Color) {
+        var line = Path()
+        line.move(to: CGPoint(x: x1, y: cy))
+        line.addLine(to: CGPoint(x: x2, y: cy))
+        ctx.stroke(line, with: .linearGradient(Gradient(colors: [c1, c2]), startPoint: CGPoint(x: x1, y: cy), endPoint: CGPoint(x: x2, y: cy)), style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
+
+        for i in 0..<3 {
+            let p = (phase + Double(i) / 3.0).truncatingRemainder(dividingBy: 1.0)
+            let rad = CGFloat(18 + p * 22)
+            let alpha = (1.0 - p) * (darkMode ? 0.50 : 0.36)
+            var arc = Path()
+            arc.addArc(center: CGPoint(x: midX, y: cy), radius: rad, startAngle: .degrees(-135), endAngle: .degrees(-45), clockwise: false)
+            ctx.stroke(arc, with: .color(c1.opacity(alpha)), style: StrokeStyle(lineWidth: 1.6, lineCap: .round))
+        }
+
+        for i in 0..<3 {
+            let p = (phase + Double(i) / 3.0).truncatingRemainder(dividingBy: 1.0)
+            let t = CGFloat(i % 2 == 0 ? p : (1.0 - p))
+            let px = x1 + (x2 - x1) * t
+            drawRadialOrb(ctx: &ctx, center: CGPoint(x: px, y: cy), radius: 7.5, color: c1, alpha: 0.68)
+            ctx.fill(Path(ellipseIn: CGRect(x: px - 2.4, y: cy - 2.4, width: 4.8, height: 4.8)), with: .color(.white))
+        }
+    }
+
+    // --- 2. Connecting / Searching Radar ---
+    private func drawConnectingRadar(ctx: inout GraphicsContext, x1: CGFloat, x2: CGFloat, midX: CGFloat, cy: CGFloat, leftX: CGFloat, rightX: CGFloat, phoneH: CGFloat, phase: Double, c1: Color, c2: Color) {
+        for i in 0..<3 {
+            let rp = (phase + Double(i) / 3.0).truncatingRemainder(dividingBy: 1.0)
+            let rad = phoneH * 0.34 + CGFloat(rp) * phoneH * 0.42
+            let alpha = (1.0 - rp) * (darkMode ? 0.55 : 0.38)
+            ctx.stroke(Path(ellipseIn: CGRect(x: leftX - rad, y: cy - rad, width: rad * 2, height: rad * 2)), with: .color(c1.opacity(alpha)), lineWidth: 1.4)
+            ctx.stroke(Path(ellipseIn: CGRect(x: rightX - rad, y: cy - rad, width: rad * 2, height: rad * 2)), with: .color(c2.opacity(alpha)), lineWidth: 1.4)
+        }
+
+        var dash = Path()
+        dash.move(to: CGPoint(x: x1, y: cy))
+        dash.addLine(to: CGPoint(x: x2, y: cy))
+        ctx.stroke(dash, with: .color(c1.opacity(darkMode ? 0.48 : 0.38)), style: StrokeStyle(lineWidth: 1.7, lineCap: .round, dash: [5, 5], dashPhase: CGFloat(-phase * 20)))
+
+        let sweep = CGFloat(0.5 - 0.5 * cos(phase * .pi * 2.0))
+        let sx = x1 + (x2 - x1) * sweep
+        drawRadialOrb(ctx: &ctx, center: CGPoint(x: sx, y: cy), radius: 10, color: c1, alpha: 0.72)
+        ctx.fill(Path(ellipseIn: CGRect(x: sx - 3.0, y: cy - 3.0, width: 6.0, height: 6.0)), with: .color(.white))
+    }
+
+    // --- 3. Bluetooth Off ---
+    private func drawBluetoothOff(ctx: inout GraphicsContext, x1: CGFloat, x2: CGFloat, midX: CGFloat, cy: CGFloat, pulse: CGFloat, c1: Color) {
+        let gap: CGFloat = 24
+        var left = Path()
+        left.move(to: CGPoint(x: x1, y: cy))
+        left.addLine(to: CGPoint(x: midX - gap, y: cy))
+        var right = Path()
+        right.move(to: CGPoint(x: midX + gap, y: cy))
+        right.addLine(to: CGPoint(x: x2, y: cy))
+        let style = StrokeStyle(lineWidth: 1.8, lineCap: .round, dash: [4, 5])
+        ctx.stroke(left, with: .color(c1.opacity(0.42)), style: style)
+        ctx.stroke(right, with: .color(c1.opacity(0.42)), style: style)
+
+        let wr = 20 + pulse * 6
+        ctx.stroke(Path(ellipseIn: CGRect(x: midX - wr, y: cy - wr, width: wr * 2, height: wr * 2)),
+                   with: .color(c1.opacity(0.18 + Double(pulse) * 0.28)), lineWidth: 1.5)
+    }
+
+    // --- 4. Offline Magnetic Standby ---
+    private func drawOfflineMagnetic(ctx: inout GraphicsContext, x1: CGFloat, x2: CGFloat, midX: CGFloat, cy: CGFloat, pulse: CGFloat) {
+        let slate = darkMode ? Color(red: 148 / 255, green: 163 / 255, blue: 184 / 255) : Color(red: 100 / 255, green: 116 / 255, blue: 139 / 255)
+        let gap = 24 + pulse * 3.5
+        var left = Path()
+        left.move(to: CGPoint(x: x1, y: cy))
+        left.addLine(to: CGPoint(x: midX - gap, y: cy))
+        var right = Path()
+        right.move(to: CGPoint(x: midX + gap, y: cy))
+        right.addLine(to: CGPoint(x: x2, y: cy))
+        let style = StrokeStyle(lineWidth: 1.7, lineCap: .round, dash: [4, 5])
+        ctx.stroke(left, with: .color(slate.opacity(darkMode ? 0.42 : 0.34)), style: style)
+        ctx.stroke(right, with: .color(slate.opacity(darkMode ? 0.42 : 0.34)), style: style)
+
+        ctx.fill(Path(ellipseIn: CGRect(x: midX - gap - 2.3, y: cy - 2.3, width: 4.6, height: 4.6)), with: .color(slate.opacity(0.65)))
+        ctx.fill(Path(ellipseIn: CGRect(x: midX + gap - 2.3, y: cy - 2.3, width: 4.6, height: 4.6)), with: .color(slate.opacity(0.65)))
+
+        let sr = 21 + pulse * 3
+        ctx.stroke(Path(ellipseIn: CGRect(x: midX - sr, y: cy - sr, width: sr * 2, height: sr * 2)),
+                   with: .color(slate.opacity(0.14 + Double(pulse) * 0.14)), lineWidth: 1.2)
+    }
+
+    // --- 5. Center Glass Hub Orb with Exact Transport / Status Vector Glyph ---
+    private func drawCenterHub(ctx: inout GraphicsContext, cx: CGFloat, cy: CGFloat, phase: Double, pulse: CGFloat, c1: Color, c2: Color) {
+        let r: CGFloat = 17.5
+
+        if mode == .connected {
+            for s in 0..<2 {
+                let sp = (phase + Double(s) * 0.5).truncatingRemainder(dividingBy: 1.0)
+                let sr = r + 3 + CGFloat(sp) * 16
+                ctx.stroke(Path(ellipseIn: CGRect(x: cx - sr, y: cy - sr, width: sr * 2, height: sr * 2)),
+                           with: .color(c1.opacity((1.0 - sp) * (darkMode ? 0.48 : 0.34))), lineWidth: 1.3)
+            }
+        }
+
+        drawRadialOrb(ctx: &ctx, center: CGPoint(x: cx, y: cy), radius: r * 1.9, color: c1, alpha: darkMode ? 0.36 : 0.22)
+
+        // Outer glass bezel ring
+        let outerR = r + 2.2
+        ctx.fill(Path(ellipseIn: CGRect(x: cx - outerR, y: cy - outerR, width: outerR * 2, height: outerR * 2)),
+                 with: .color(darkMode ? Color(red: 15 / 255, green: 23 / 255, blue: 42 / 255).opacity(0.82) : Color.white.opacity(0.92)))
+
+        // Inner vibrant gradient orb
+        let orbRect = CGRect(x: cx - r, y: cy - r, width: r * 2, height: r * 2)
+        ctx.fill(Path(ellipseIn: orbRect), with: .linearGradient(
+            Gradient(colors: [c1, c2]),
+            startPoint: CGPoint(x: cx - r, y: cy - r),
+            endPoint: CGPoint(x: cx + r, y: cy + r)
+        ))
+
+        // Glossy top crescent sheen
+        let sheenRect = CGRect(x: cx - r * 0.72, y: cy - r * 0.86, width: r * 1.44, height: r * 0.78)
+        ctx.fill(Path(ellipseIn: sheenRect), with: .linearGradient(
+            Gradient(colors: [Color.white.opacity(0.36), .clear]),
+            startPoint: CGPoint(x: cx, y: cy - r),
+            endPoint: CGPoint(x: cx, y: cy)
+        ))
+
+        // Vector glyph inside hub
+        let whiteStroke = StrokeStyle(lineWidth: 1.9, lineCap: .round, lineJoin: .round)
+        if mode == .connected {
+            switch transport {
+            case .remote:
+                drawCloudGlyph(ctx: &ctx, cx: cx, cy: cy)
+            case .dual:
+                drawDualLinkGlyph(ctx: &ctx, cx: cx, cy: cy, style: whiteStroke)
+            case .wifi:
+                drawWifiGlyph(ctx: &ctx, cx: cx, cy: cy, style: whiteStroke)
+            default:
+                drawBluetoothGlyph(ctx: &ctx, cx: cx, cy: cy, slash: false)
+            }
+        } else if mode == .connecting {
+            let spR: CGFloat = 7.5
+            let baseDeg = phase * 360.0
+            var arc1 = Path()
+            arc1.addArc(center: CGPoint(x: cx, y: cy), radius: spR, startAngle: .degrees(baseDeg), endAngle: .degrees(baseDeg + 115), clockwise: false)
+            var arc2 = Path()
+            arc2.addArc(center: CGPoint(x: cx, y: cy), radius: spR, startAngle: .degrees(baseDeg + 180), endAngle: .degrees(baseDeg + 295), clockwise: false)
+            ctx.stroke(arc1, with: .color(.white), style: whiteStroke)
+            ctx.stroke(arc2, with: .color(.white), style: whiteStroke)
+            let cr = 2.0 + pulse * 0.8
+            ctx.fill(Path(ellipseIn: CGRect(x: cx - cr, y: cy - cr, width: cr * 2, height: cr * 2)), with: .color(.white))
+        } else if mode == .bluetoothOff {
+            drawBluetoothGlyph(ctx: &ctx, cx: cx, cy: cy, slash: true)
+        } else {
+            drawBrokenLinkGlyph(ctx: &ctx, cx: cx, cy: cy, pulse: pulse)
+        }
+    }
+
+    private func drawBluetoothGlyph(ctx: inout GraphicsContext, cx: CGFloat, cy: CGFloat, slash: Bool) {
+        let s: CGFloat = 4.6
+        var bt = Path()
+        bt.move(to: CGPoint(x: cx - s * 0.72, y: cy - s * 0.55))
+        bt.addLine(to: CGPoint(x: cx + s * 0.72, y: cy + s * 0.58))
+        bt.addLine(to: CGPoint(x: cx, y: cy + s * 1.28))
+        bt.addLine(to: CGPoint(x: cx, y: cy - s * 1.28))
+        bt.addLine(to: CGPoint(x: cx + s * 0.72, y: cy - s * 0.58))
+        bt.addLine(to: CGPoint(x: cx - s * 0.72, y: cy + s * 0.55))
+        ctx.stroke(bt, with: .color(.white), style: StrokeStyle(lineWidth: 1.75, lineCap: .round, lineJoin: .round))
+        if slash {
+            var sl = Path()
+            sl.move(to: CGPoint(x: cx - 7.2, y: cy - 7.2))
+            sl.addLine(to: CGPoint(x: cx + 7.2, y: cy + 7.2))
+            ctx.stroke(sl, with: .color(.white), style: StrokeStyle(lineWidth: 2.1, lineCap: .round))
+        }
+    }
+
+    private func drawCloudGlyph(ctx: inout GraphicsContext, cx: CGFloat, cy: CGFloat) {
+        var cloud = Path()
+        cloud.addRoundedRect(in: CGRect(x: cx - 7.5, y: cy - 1.0, width: 15, height: 6.2), cornerSize: CGSize(width: 3.1, height: 3.1))
+        cloud.addEllipse(in: CGRect(x: cx - 6.8, y: cy - 4.4, width: 7.4, height: 7.4))
+        cloud.addEllipse(in: CGRect(x: cx - 1.8, y: cy - 6.8, width: 8.6, height: 8.6))
+        cloud.addEllipse(in: CGRect(x: cx + 2.0, y: cy - 3.6, width: 5.8, height: 5.8))
+        ctx.fill(cloud, with: .color(.white))
+    }
+
+    private func drawWifiGlyph(ctx: inout GraphicsContext, cx: CGFloat, cy: CGFloat, style: StrokeStyle) {
+        let baseY = cy + 4.8
+        ctx.fill(Path(ellipseIn: CGRect(x: cx - 1.6, y: baseY - 1.6, width: 3.2, height: 3.2)), with: .color(.white))
+        for r in [CGFloat(5.2), CGFloat(9.2)] {
+            var arc = Path()
+            arc.addArc(center: CGPoint(x: cx, y: baseY), radius: r, startAngle: .degrees(-135), endAngle: .degrees(-45), clockwise: false)
+            ctx.stroke(arc, with: .color(.white), style: style)
+        }
+    }
+
+    private func drawDualLinkGlyph(ctx: inout GraphicsContext, cx: CGFloat, cy: CGFloat, style: StrokeStyle) {
+        ctx.drawLayer { layer in
+            layer.translateBy(x: cx, y: cy)
+            layer.rotate(by: .degrees(-35))
+            layer.stroke(Path(roundedRect: CGRect(x: -7.5, y: -3.2, width: 9.0, height: 6.4), cornerRadius: 3.2), with: .color(.white), style: style)
+            layer.stroke(Path(roundedRect: CGRect(x: -1.5, y: -3.2, width: 9.0, height: 6.4), cornerRadius: 3.2), with: .color(.white), style: style)
+        }
+    }
+
+    private func drawBrokenLinkGlyph(ctx: inout GraphicsContext, cx: CGFloat, cy: CGFloat, pulse: CGFloat) {
+        let sep = 1.6 + pulse * 0.9
+        let style = StrokeStyle(lineWidth: 1.9, lineCap: .round, lineJoin: .round)
+        ctx.drawLayer { layer in
+            layer.translateBy(x: cx, y: cy)
+            layer.rotate(by: .degrees(-35))
+            var l = Path()
+            l.move(to: CGPoint(x: -sep - 1.5, y: -3.1))
+            l.addLine(to: CGPoint(x: -sep - 5.2, y: -3.1))
+            l.addArc(center: CGPoint(x: -sep - 5.2, y: 0), radius: 3.1, startAngle: .degrees(-90), endAngle: .degrees(90), clockwise: true)
+            l.addLine(to: CGPoint(x: -sep - 1.5, y: 3.1))
+            layer.stroke(l, with: .color(.white), style: style)
+
+            var r = Path()
+            r.move(to: CGPoint(x: sep + 1.5, y: -3.1))
+            r.addLine(to: CGPoint(x: sep + 5.2, y: -3.1))
+            r.addArc(center: CGPoint(x: sep + 5.2, y: 0), radius: 3.1, startAngle: .degrees(-90), endAngle: .degrees(90), clockwise: false)
+            r.addLine(to: CGPoint(x: sep + 1.5, y: 3.1))
+            layer.stroke(r, with: .color(.white), style: style)
+
+            var s1 = Path()
+            s1.move(to: CGPoint(x: 0, y: -6.8))
+            s1.addLine(to: CGPoint(x: 0, y: -4.2))
+            var s2 = Path()
+            s2.move(to: CGPoint(x: 0, y: 4.2))
+            s2.addLine(to: CGPoint(x: 0, y: 6.8))
+            layer.stroke(s1, with: .color(.white.opacity(0.85)), style: StrokeStyle(lineWidth: 1.4, lineCap: .round))
+            layer.stroke(s2, with: .color(.white.opacity(0.85)), style: StrokeStyle(lineWidth: 1.4, lineCap: .round))
+        }
+    }
+
+    // --- 6. Sculpted Flagship Smartphone (Android & iPhone) ---
+    private func drawModernPhone(ctx: inout GraphicsContext, cx: CGFloat, cy: CGFloat, pw: CGFloat, ph: CGFloat, isAndroid: Bool, primary: Color, secondary: Color, phase: Double) {
+        let left = cx - pw / 2
+        let top = cy - ph / 2
+        let bodyRect = CGRect(x: left, y: top, width: pw, height: ph)
+        let cornerR = pw * 0.24
+
+        // Floating ground shadow
+        let shadowRect = CGRect(x: cx - pw * 0.42, y: top + ph + 3, width: pw * 0.84, height: 5.5)
+        ctx.fill(Path(ellipseIn: shadowRect), with: .color(Color.black.opacity(darkMode ? 0.34 : 0.13)))
+
+        // Metallic titanium outer chassis
+        let frameTop = darkMode ? Color(red: 71 / 255, green: 85 / 255, blue: 105 / 255) : Color(red: 51 / 255, green: 65 / 255, blue: 85 / 255)
+        let frameBot = darkMode ? Color(red: 30 / 255, green: 41 / 255, blue: 59 / 255) : Color(red: 15 / 255, green: 23 / 255, blue: 42 / 255)
+        ctx.fill(Path(roundedRect: bodyRect, cornerRadius: cornerR), with: .linearGradient(
+            Gradient(colors: [frameTop, frameBot]),
+            startPoint: CGPoint(x: left, y: top),
+            endPoint: CGPoint(x: left + pw, y: top + ph)
+        ))
+        ctx.stroke(Path(roundedRect: bodyRect, cornerRadius: cornerR),
+                   with: .color(mode == .connected ? primary.opacity(0.55) : Color.white.opacity(darkMode ? 0.22 : 0.32)),
+                   lineWidth: 1.1)
+
+        // Recessed OLED glass screen
+        let bezel = pw * 0.085
+        let scrRect = bodyRect.insetBy(dx: bezel, dy: bezel)
+        let scrR = max(2, cornerR - bezel * 0.7)
+        let scrTop = mode == .connected
+            ? Color(red: 15 / 255, green: 25 / 255, blue: 44 / 255)
+            : Color(red: 15 / 255, green: 23 / 255, blue: 38 / 255)
+        let scrBot = Color(red: 9 / 255, green: 13 / 255, blue: 24 / 255)
+        ctx.fill(Path(roundedRect: scrRect, cornerRadius: scrR), with: .linearGradient(
+            Gradient(colors: [scrTop, scrBot]),
+            startPoint: CGPoint(x: scrRect.minX, y: scrRect.minY),
+            endPoint: CGPoint(x: scrRect.maxX, y: scrRect.maxY)
+        ))
+
+        // Inner screen content clipped to OLED
+        ctx.drawLayer { scr in
+            scr.clip(to: Path(roundedRect: scrRect, cornerRadius: scrR))
+
+            // Diagonal glossy glass glare
+            var glare = Path()
+            glare.move(to: CGPoint(x: scrRect.minX, y: scrRect.minY))
+            glare.addLine(to: CGPoint(x: scrRect.maxX, y: scrRect.minY))
+            glare.addLine(to: CGPoint(x: scrRect.minX, y: scrRect.minY + scrRect.height * 0.52))
+            glare.closeSubpath()
+            scr.fill(glare, with: .linearGradient(
+                Gradient(colors: [Color.white.opacity(0.14), .clear]),
+                startPoint: CGPoint(x: scrRect.minX, y: scrRect.minY),
+                endPoint: CGPoint(x: scrRect.maxX, y: scrRect.midY)
+            ))
+
+            if mode == .connected {
+                // Live 4-bar equalizer animation
+                let barCount = 4
+                let barW = scrRect.width * 0.115
+                let gap = scrRect.width * 0.065
+                let totalW = CGFloat(barCount) * barW + CGFloat(barCount - 1) * gap
+                let bx0 = scrRect.midX - totalW / 2
+                let bBase = scrRect.midY + scrRect.height * 0.14
+                for b in 0..<barCount {
+                    let wave = 0.25 + 0.75 * (0.5 + 0.5 * sin(phase * .pi * 4.0 + Double(b) * 1.15 + (isAndroid ? 0.0 : 1.5)))
+                    let bh = scrRect.height * (0.09 + 0.18 * CGFloat(wave))
+                    let bx = bx0 + CGFloat(b) * (barW + gap)
+                    scr.fill(Path(roundedRect: CGRect(x: bx, y: bBase - bh, width: barW, height: bh), cornerRadius: barW / 2),
+                             with: .color(b % 2 == 0 ? primary : secondary))
+                }
+            } else if mode == .connecting {
+                let scanY = scrRect.minY + scrRect.height * (0.24 + 0.52 * CGFloat(0.5 - 0.5 * cos(phase * .pi * 2.0)))
+                scr.fill(Path(CGRect(x: scrRect.minX, y: scanY - 7, width: scrRect.width, height: 14)),
+                         with: .linearGradient(Gradient(colors: [.clear, primary.opacity(0.45), .clear]),
+                                               startPoint: CGPoint(x: scrRect.midX, y: scanY - 7),
+                                               endPoint: CGPoint(x: scrRect.midX, y: scanY + 7)))
+                var sl = Path()
+                sl.move(to: CGPoint(x: scrRect.minX + 3, y: scanY))
+                sl.addLine(to: CGPoint(x: scrRect.maxX - 3, y: scanY))
+                scr.stroke(sl, with: .color(primary), lineWidth: 1.5)
+            } else {
+                let standbyClr = Color(red: 148 / 255, green: 163 / 255, blue: 184 / 255)
+                let w1 = scrRect.width * 0.54
+                let w2 = scrRect.width * 0.36
+                scr.fill(Path(roundedRect: CGRect(x: scrRect.midX - w1 / 2, y: scrRect.midY - 5, width: w1, height: 2.8), cornerRadius: 1.4), with: .color(standbyClr.opacity(0.32)))
+                scr.fill(Path(roundedRect: CGRect(x: scrRect.midX - w2 / 2, y: scrRect.midY + 2, width: w2, height: 2.8), cornerRadius: 1.4), with: .color(standbyClr.opacity(0.22)))
+            }
+
+            // Top bezel signature: punch-hole for Android, Dynamic Island (with active glow!) for iPhone
+            if isAndroid {
+                let camR = pw * 0.048
+                scr.fill(Path(ellipseIn: CGRect(x: scrRect.midX - camR, y: scrRect.minY + 3.2, width: camR * 2, height: camR * 2)),
+                         with: .color(Color(red: 15 / 255, green: 23 / 255, blue: 42 / 255)))
+                scr.fill(Path(ellipseIn: CGRect(x: scrRect.midX - camR * 0.45, y: scrRect.minY + 3.2 + camR * 0.55, width: camR * 0.9, height: camR * 0.9)),
+                         with: .color(Color(red: 56 / 255, green: 189 / 255, blue: 248 / 255).opacity(0.55)))
+            } else {
+                let diW = scrRect.width * 0.36
+                let diH = max(3.6, scrRect.height * 0.055)
+                let diRect = CGRect(x: scrRect.midX - diW / 2, y: scrRect.minY + 3.2, width: diW, height: diH)
+                scr.fill(Path(roundedRect: diRect, cornerRadius: diH / 2), with: .color(.black))
+                if mode == .connected || mode == .connecting {
+                    let dotR = diH * 0.28
+                    let dotA = 0.65 + 0.35 * sin(phase * .pi * 4.0)
+                    scr.fill(Path(ellipseIn: CGRect(x: diRect.maxX - diH * 0.5 - dotR, y: diRect.midY - dotR, width: dotR * 2, height: dotR * 2)),
+                             with: .color(primary.opacity(dotA)))
+                }
+            }
+
+            // Bottom gesture pill
+            let hbW = scrRect.width * 0.38
+            scr.fill(Path(roundedRect: CGRect(x: scrRect.midX - hbW / 2, y: scrRect.maxY - 5, width: hbW, height: 1.8), cornerRadius: 0.9),
+                     with: .color(Color.white.opacity(0.32)))
+        }
+    }
+
+    private func drawDeviceCaption(ctx: inout GraphicsContext, text: String, cx: CGFloat, y: CGFloat, accent: Color, active: Bool) {
+        let textColor = darkMode
+            ? Color(red: 226 / 255, green: 232 / 255, blue: 240 / 255)
+            : Color(red: 51 / 255, green: 65 / 255, blue: 85 / 255)
+        let font: Font = isPersian
+            ? .custom("Vazirmatn-Bold", size: 11.5)
+            : .system(size: 11, weight: .bold)
+        let resolved = ctx.resolve(Text(text).font(font).foregroundColor(textColor))
+        let sz = resolved.measure(in: CGSize(width: 120, height: 24))
+        let offsetX: CGFloat = active ? (isPersian ? -4 : 4) : 0
+        ctx.draw(resolved, at: CGPoint(x: cx + offsetX, y: y), anchor: .center)
+        if active {
+            let dotX = isPersian ? (cx + offsetX + sz.width / 2 + 5.5) : (cx + offsetX - sz.width / 2 - 5.5)
+            ctx.fill(Path(ellipseIn: CGRect(x: dotX - 2.4, y: y - 2.4, width: 4.8, height: 4.8)), with: .color(accent))
+        }
     }
 }
 

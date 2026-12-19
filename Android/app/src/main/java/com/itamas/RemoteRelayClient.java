@@ -126,6 +126,10 @@ public final class RemoteRelayClient {
     private volatile String statusText = "Disconnected";
     private volatile String lastError = "";
     private volatile String activeRouteLabel = "";
+    private volatile int lastPingMs = -1;
+    private volatile long lastPingAtMs = 0L;
+    private volatile long pendingPingSentAtNanos = 0L;
+    private volatile long lastManualPingReqAtMs = 0L;
     private volatile CommandHandler commandHandler;
     private final Set<Network> trackedNonVpnNetworks = ConcurrentHashMap.newKeySet();
     private final AtomicBoolean directNetworkCallbackRegistered = new AtomicBoolean(false);
@@ -190,6 +194,33 @@ public final class RemoteRelayClient {
     public String statusText() { return statusText; }
     public String lastError() { return lastError; }
     public String activeRouteLabel() { return activeRouteLabel; }
+    public int lastPingMs() { return connected ? lastPingMs : -1; }
+    public long lastPingAgeMs() {
+        return (connected && lastPingAtMs > 0L)
+                ? Math.max(0L, android.os.SystemClock.elapsedRealtime() - lastPingAtMs) : -1L;
+    }
+    public int pingQualityLevel() {
+        if (!connected) return 0;
+        int ms = lastPingMs;
+        if (ms < 0) return 3;
+        if (ms <= 90) return 4;
+        if (ms <= 190) return 3;
+        if (ms <= 340) return 2;
+        return 1;
+    }
+    public void requestLivePingNow() {
+        if (!connected) return;
+        long now = android.os.SystemClock.elapsedRealtime();
+        if (now - lastManualPingReqAtMs < 1_200L) return;
+        lastManualPingReqAtMs = now;
+        sendQueue.execute(() -> {
+            if (!connected) return;
+            try {
+                pendingPingSentAtNanos = System.nanoTime();
+                sendWsFrame(0x9, "hb".getBytes(StandardCharsets.UTF_8));
+            } catch (Exception ignored) { }
+        });
+    }
 
     public void setStatusListener(StatusListener listener) {
         this.statusListener = listener;
@@ -200,6 +231,7 @@ public final class RemoteRelayClient {
         if (l != null) {
             try { l.onStatusChanged(); } catch (Throwable ignored) { }
         }
+        try { BridgeNotification.refreshPinnedWidget(app); } catch (Throwable ignored) { }
     }
 
     public String buildShareURI() {
@@ -352,6 +384,9 @@ public final class RemoteRelayClient {
         partnerOnline = false;
         statusText = "Disconnected";
         activeRouteLabel = "";
+        lastPingMs = -1;
+        lastPingAtMs = 0L;
+        pendingPingSentAtNanos = 0L;
         audioOutQueue.clear();
         closeActiveSocketAsync();
         Thread at = audioSendThread;
@@ -574,6 +609,9 @@ public final class RemoteRelayClient {
                 if (loopGeneration.get() == myGen) {
                     connected = false;
                     partnerOnline = false;
+                    lastPingMs = -1;
+                    lastPingAtMs = 0L;
+                    pendingPingSentAtNanos = 0L;
                     closeActiveSocketSync();
                     notifyStatusChanged();
                 }
@@ -672,10 +710,13 @@ public final class RemoteRelayClient {
 
         final Socket boundSocket = socket;
         Thread pinger = new Thread(() -> {
+            boolean firstPing = true;
             while (running.get() && connected && activeSocket == boundSocket) {
                 try {
-                    Thread.sleep(20_000L);
+                    Thread.sleep(firstPing ? 200L : 5_000L);
+                    firstPing = false;
                     if (running.get() && connected && activeSocket == boundSocket) {
+                        pendingPingSentAtNanos = System.nanoTime();
                         sendWsFrame(0x9, "hb".getBytes(StandardCharsets.UTF_8));
                     }
                 } catch (InterruptedException ignored) {
@@ -722,7 +763,19 @@ public final class RemoteRelayClient {
                 sendWsFrame(0xA, payload);
                 continue;
             }
-            if (opcode == 0xA) continue;
+            if (opcode == 0xA) {
+                long sentAt = pendingPingSentAtNanos;
+                if (sentAt > 0L) {
+                    long rtt = Math.max(1L, (System.nanoTime() - sentAt) / 1_000_000L);
+                    if (rtt < 15_000L) {
+                        lastPingMs = (int) rtt;
+                        lastPingAtMs = android.os.SystemClock.elapsedRealtime();
+                        notifyStatusChanged();
+                    }
+                    pendingPingSentAtNanos = 0L;
+                }
+                continue;
+            }
             if (opcode == 0x0) {
                 fragBuf.write(payload);
                 if (fin) {
@@ -784,7 +837,19 @@ public final class RemoteRelayClient {
                 }
                 return;
             }
-            if (wrapper.has("relay_pong")) return;
+            if (wrapper.has("relay_pong")) {
+                long sentAt = pendingPingSentAtNanos;
+                if (sentAt > 0L) {
+                    long rtt = Math.max(1L, (System.nanoTime() - sentAt) / 1_000_000L);
+                    if (rtt < 15_000L) {
+                        lastPingMs = (int) rtt;
+                        lastPingAtMs = android.os.SystemClock.elapsedRealtime();
+                        notifyStatusChanged();
+                    }
+                    pendingPingSentAtNanos = 0L;
+                }
+                return;
+            }
             if (!"e2ee".equals(wrapper.optString("v", ""))) return;
             JSONObject envelope = decryptJson(wrapper.optString("iv", ""), wrapper.optString("ct", ""));
             if (!"request".equals(envelope.optString("type", ""))) return;

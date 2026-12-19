@@ -37,6 +37,7 @@ public final class AppLocalization {
         context.getSharedPreferences("airsim.language", Context.MODE_PRIVATE).edit().putString("language", language).apply();
     }
     public static String asciiDigits(String text) {
+        if (text == null) return "";
         StringBuilder result = new StringBuilder(text.length());
         for (int i = 0; i < text.length(); i++) {
             char c = text.charAt(i);
@@ -45,6 +46,22 @@ public final class AppLocalization {
             result.append(c);
         }
         return result.toString();
+    }
+
+    public static String persianDigits(String text) {
+        if (text == null) return "";
+        StringBuilder result = new StringBuilder(text.length());
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c >= '0' && c <= '9') c = (char) (0x06F0 + (c - '0'));
+            else if (c >= 0x0660 && c <= 0x0669) c = (char) (0x06F0 + (c - 0x0660));
+            result.append(c);
+        }
+        return result.toString();
+    }
+
+    public static String localizedDigits(String text) {
+        return isPersian() ? persianDigits(text) : asciiDigits(text);
     }
     public static String t(String key) {
         if (key == null) return "";

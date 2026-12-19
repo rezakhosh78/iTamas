@@ -33,9 +33,14 @@ public final class MainScreenPresentation {
 
     public static String formatPairingCode(String code) {
         if (code == null) return "--- ---";
-        String digits = code.replaceAll("[^0-9]", "");
+        String digits = AppLocalization.asciiDigits(code).replaceAll("[^0-9]", "");
         if (digits.length() != 6) return "--- ---";
         return digits.substring(0, 3) + " " + digits.substring(3);
+    }
+
+    public static String formatLocalizedPairingCode(String code) {
+        String formatted = formatPairingCode(code);
+        return "--- ---".equals(formatted) ? formatted : AppLocalization.localizedDigits(formatted);
     }
 
     public static String voBLEAuthenticationStatus(

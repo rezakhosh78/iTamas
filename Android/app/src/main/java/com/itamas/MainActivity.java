@@ -136,9 +136,15 @@ public final class MainActivity extends Activity {
     private ContactsListAdapter contactsAdapter;
     private RecentsListAdapter recentsAdapter;
     private TextView contactsEmptyView;
+    private TextView contactsCountBadge;
     private TextView recentsEmptyView;
+    private TextView recentsSummarySub;
+    private TextView recentsFilterAllBtn, recentsFilterMissedBtn;
+    private boolean recentsMissedOnly = false;
     private TextView dialMatchedContact;
     private TextView dialSimPill;
+    private HomeVisuals.LiveStatusOrbView dialSimOrb;
+    private HomeVisuals.ShimmerCallCircleView dialShimmerCall;
     private View dialEraseBtn;
     private final java.util.concurrent.ConcurrentHashMap<Integer, String> settingsPreferredModes =
             new java.util.concurrent.ConcurrentHashMap<>();
@@ -188,9 +194,41 @@ public final class MainActivity extends Activity {
     private final int[] networkDisplayTypes = {0, 0};
     private TextView bluetoothHeroButton;
     private TextView homeAudioSetupButton;
-    private TextView callsFeatureStatus, messagesFeatureStatus, audioFeatureStatus;
+    private HomeVisuals.AuroraHeroContainer homeAuroraHero;
+    private HomeVisuals.LiveStatusOrbView homeHeroOrb;
+    private HomeVisuals.ShimmerActionButton homeConnectButton;
+    private View homeTelemetryDivider;
+    private LinearLayout homeTelemetryRow;
+    private LinearLayout homeBleTelemetryChip, homeRemoteTelemetryChip;
+    private HomeVisuals.LinkQualityBarsView homeBleQualityBars, homeRemoteQualityBars;
+    private TextView homeBleTelemetryText, homeRemoteTelemetryText;
+    private HomeServiceRow callsFeatureRow, messagesFeatureRow, audioFeatureRow, privilegeFeatureRow;
+    private TextView callsFeatureStatus, messagesFeatureStatus, audioFeatureStatus, privilegeFeatureStatus;
+    private static final class HomeServiceRow {
+        final LinearLayout container;
+        final HomeVisuals.HomeVectorBadgeView icon;
+        final HomeVisuals.LiveStatusOrbView orb;
+        final LinearLayout pill;
+        final TextView state;
+        final int baseAccent;
+        HomeServiceRow(LinearLayout container, HomeVisuals.HomeVectorBadgeView icon,
+                       HomeVisuals.LiveStatusOrbView orb, LinearLayout pill, TextView state, int baseAccent) {
+            this.container = container;
+            this.icon = icon;
+            this.orb = orb;
+            this.pill = pill;
+            this.state = state;
+            this.baseAccent = baseAccent;
+        }
+    }
     private long connectingUntil;
     private TextView blePairingInstruction, blePairingSubtitle;
+    private HomeVisuals.AuroraHeroContainer pairingAuroraHero;
+    private HomeVisuals.AuroraAccentBanner pairingCodeAuroraCard;
+    private HomeVisuals.LiveStatusOrbView pairingBadgeOrb;
+    private LinearLayout pairingBadgePill;
+    private TextView pairingBadgeText;
+    private HomeVisuals.ShimmerActionButton pairingPrimaryAction;
     private String lastBLEQR = "";
     private final Runnable connectionRefresh = new Runnable() {
         @Override public void run() {
@@ -628,6 +666,9 @@ public final class MainActivity extends Activity {
         handler.removeCallbacks(voBLEAuthenticationRefresh);
         voBLEPairingCodeView = null;
         blePairingInstruction = null; blePairingSubtitle = null;
+        pairingAuroraHero = null; pairingCodeAuroraCard = null;
+        pairingBadgeOrb = null; pairingBadgePill = null; pairingBadgeText = null;
+        pairingPrimaryAction = null;
         voBLEClearCredentialButton = null;
         pcmHealthTile = null;
         privilegeHealthTile = null;
@@ -638,17 +679,29 @@ public final class MainActivity extends Activity {
 
         contactsRows = null; contactsSearch = null;
         contactsAdapter = null; recentsAdapter = null;
-        contactsEmptyView = null; recentsEmptyView = null;
-        dialMatchedContact = null; dialSimPill = null; dialEraseBtn = null;
+        contactsEmptyView = null; contactsCountBadge = null;
+        recentsEmptyView = null; recentsSummarySub = null;
+        recentsFilterAllBtn = null; recentsFilterMissedBtn = null;
+        dialMatchedContact = null; dialSimPill = null; dialSimOrb = null;
+        dialShimmerCall = null; dialEraseBtn = null;
         java.util.Arrays.fill(guideChecks, null);
         java.util.Arrays.fill(guideActions, null);
         if (page != Page.CONTACTS) selectedContactId = -1;
         wlanConnectionState = null; bleConnectionState = null;
         wlanConnectionDot = null; bleConnectionDot = null;
         bridgeAnimation = null;
+        homeAuroraHero = null;
+        homeHeroOrb = null;
+        homeConnectButton = null;
+        homeTelemetryDivider = null;
+        homeTelemetryRow = null;
+        homeBleTelemetryChip = null; homeRemoteTelemetryChip = null;
+        homeBleQualityBars = null; homeRemoteQualityBars = null;
+        homeBleTelemetryText = null; homeRemoteTelemetryText = null;
         pairingAnimation = null; pairingConnectionHint = null;
         heroStatus = null; heroHint = null; heroTransportBadge = null;
-        callsFeatureStatus = null; messagesFeatureStatus = null; audioFeatureStatus = null;
+        callsFeatureRow = null; messagesFeatureRow = null; audioFeatureRow = null; privilegeFeatureRow = null;
+        callsFeatureStatus = null; messagesFeatureStatus = null; audioFeatureStatus = null; privilegeFeatureStatus = null;
         currentPage = page;
         int pageBackground = BG;
         if (shellRoot != null) shellRoot.setBackgroundColor(pageBackground);
@@ -724,11 +777,58 @@ public final class MainActivity extends Activity {
             return root;
         }
 
+        boolean fa = AppLocalization.isPersian();
+        // Live Aurora Contacts Header Banner
+        HomeVisuals.AuroraAccentBanner contactsBanner = new HomeVisuals.AuroraAccentBanner(
+                this, darkMode, Color.rgb(14, 165, 233), Color.rgb(99, 102, 241));
+        contactsBanner.setCornerDp(22f);
+        contactsBanner.setElevation(dp(4));
+
+        LinearLayout cbBody = row();
+        cbBody.setGravity(Gravity.CENTER_VERTICAL);
+        cbBody.setPadding(dp(14), dp(12), dp(14), dp(12));
+        HomeVisuals.HomeVectorBadgeView cbIcon = new HomeVisuals.HomeVectorBadgeView(
+                this, HomeVisuals.HomeVectorBadgeView.ICON_SMS, Color.rgb(14, 165, 233), darkMode);
+        cbIcon.setActiveState(true, Color.rgb(14, 165, 233));
+        cbBody.addView(cbIcon, new LinearLayout.LayoutParams(dp(40), dp(40)));
+
+        LinearLayout cbCopy = column(0);
+        TextView cbTitle = label(fa ? "دفترچه مخاطبان" : "Phone Directory", 15, TEXT, Gravity.START);
+        cbTitle.setTypeface(uiTypeface(true));
+        cbCopy.addView(cbTitle);
+        TextView cbSub = label(fa ? "جست‌وجوی سریع و تماس مستقیم با یک لمس" : "Instant search & one-tap calling", 11, MUTED, Gravity.START);
+        cbCopy.addView(cbSub, matchWithTop(2));
+        LinearLayout.LayoutParams cbLp = weighted();
+        cbLp.setMarginStart(dp(11));
+        cbBody.addView(cbCopy, cbLp);
+
+        contactsCountBadge = label(uniqueContacts.isEmpty() ? "—"
+                : (uniqueContacts.size() + (fa ? " مخاطب" : " saved")), 11, BLUE, Gravity.CENTER);
+        contactsCountBadge.setTypeface(uiTypeface(true));
+        contactsCountBadge.setPadding(dp(10), dp(5), dp(10), dp(5));
+        contactsCountBadge.setBackground(rounded(
+                Color.argb(darkMode ? 44 : 24, Color.red(BLUE), Color.green(BLUE), Color.blue(BLUE)),
+                12,
+                Color.argb(darkMode ? 95 : 65, Color.red(BLUE), Color.green(BLUE), Color.blue(BLUE)), 1));
+        cbBody.addView(contactsCountBadge, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        contactsBanner.addView(cbBody, new FrameLayout.LayoutParams(-1, -2));
+        root.addView(contactsBanner, matchWithTop(10));
+
+        // Sleek Frosted Glass Search Capsule with clear button
         LinearLayout searchBox = row();
         searchBox.setGravity(Gravity.CENTER_VERTICAL);
-        searchBox.setPadding(dp(14), dp(4), dp(14), dp(4));
-        searchBox.setBackground(rounded(SURFACE, 20, BORDER, 1));
-        ImageView searchIcon = icon(android.R.drawable.ic_menu_search, MUTED, 20);
+        searchBox.setPadding(dp(14), dp(3), dp(10), dp(3));
+        android.graphics.drawable.GradientDrawable searchBg = new android.graphics.drawable.GradientDrawable(
+                android.graphics.drawable.GradientDrawable.Orientation.TL_BR,
+                darkMode ? new int[]{Color.rgb(22, 28, 42), Color.rgb(15, 20, 32)}
+                         : new int[]{Color.WHITE, Color.rgb(244, 248, 255)});
+        searchBg.setCornerRadius(dp(20));
+        searchBg.setStroke(dp(1), darkMode ? Color.argb(65, 148, 163, 184) : Color.argb(150, 203, 213, 225));
+        searchBox.setBackground(searchBg);
+        searchBox.setElevation(dp(2));
+
+        ImageView searchIcon = icon(android.R.drawable.ic_menu_search, BLUE, 20);
         searchBox.addView(searchIcon, new LinearLayout.LayoutParams(dp(20), dp(20)));
         contactsSearch = new EditText(this);
         contactsSearch.setInputType(InputType.TYPE_CLASS_TEXT);
@@ -738,17 +838,33 @@ public final class MainActivity extends Activity {
         contactsSearch.setHintTextColor(MUTED);
         contactsSearch.setTextSize(15);
         contactsSearch.setTypeface(uiTypeface(false));
-        contactsSearch.setPadding(dp(10), dp(10), dp(10), dp(10));
+        contactsSearch.setPadding(dp(10), dp(10), dp(8), dp(10));
         contactsSearch.setHint(AppLocalization.t("Search contacts"));
         searchBox.addView(contactsSearch, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        root.addView(searchBox, matchWithTop(12));
+
+        TextView clearSearchBtn = label("✕", 13, MUTED, Gravity.CENTER);
+        clearSearchBtn.setTypeface(uiTypeface(true));
+        clearSearchBtn.setBackground(rounded(
+                darkMode ? Color.argb(40, 148, 163, 184) : Color.argb(30, 100, 116, 139), 14, 0, 0));
+        clearSearchBtn.setVisibility(View.GONE);
+        clearSearchBtn.setOnClickListener(v -> contactsSearch.setText(""));
+        animateButton(clearSearchBtn);
+        searchBox.addView(clearSearchBtn, new LinearLayout.LayoutParams(dp(28), dp(28)));
+        root.addView(searchBox, matchWithTop(10));
+
+        if (android.animation.ValueAnimator.areAnimatorsEnabled()) {
+            contactsBanner.setAlpha(0f); contactsBanner.setTranslationY(dp(10));
+            contactsBanner.animate().alpha(1f).translationY(0f).setDuration(260).start();
+            searchBox.setAlpha(0f); searchBox.setTranslationY(dp(10));
+            searchBox.animate().alpha(1f).translationY(0f).setStartDelay(55L).setDuration(260).start();
+        }
 
         FrameLayout listHost = new FrameLayout(this);
         android.widget.ListView listView = new android.widget.ListView(this);
         listView.setDivider(null);
         listView.setDividerHeight(0);
         listView.setSelector(android.R.color.transparent);
-        listView.setPadding(0, dp(6), 0, dp(104));
+        listView.setPadding(0, dp(8), 0, dp(104));
         listView.setClipToPadding(false);
         listView.setOverScrollMode(View.OVER_SCROLL_NEVER);
         listView.setFastScrollEnabled(true);
@@ -756,7 +872,7 @@ public final class MainActivity extends Activity {
         listView.setAdapter(contactsAdapter);
         listHost.addView(listView, new FrameLayout.LayoutParams(-1, -1));
 
-        contactsEmptyView = description(AppLocalization.isPersian() ? "در حال بارگذاری مخاطبان…" : "Loading contacts…");
+        contactsEmptyView = description(fa ? "در حال بارگذاری مخاطبان…" : "Loading contacts…");
         contactsEmptyView.setGravity(Gravity.CENTER);
         contactsEmptyView.setPadding(dp(16), dp(36), dp(16), dp(16));
         listHost.addView(contactsEmptyView, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP | Gravity.CENTER_HORIZONTAL));
@@ -765,6 +881,7 @@ public final class MainActivity extends Activity {
         contactsSearch.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
             @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
+                clearSearchBtn.setVisibility(s.length() > 0 ? View.VISIBLE : View.GONE);
                 renderContacts(s.toString());
             }
             @Override public void afterTextChanged(Editable s) {}
@@ -843,29 +960,88 @@ public final class MainActivity extends Activity {
             return root;
         }
 
+        boolean fa = AppLocalization.isPersian();
+        // Live Aurora Call History Summary Card + All/Missed Glass Filter Pills
+        HomeVisuals.AuroraAccentBanner recentsBanner = new HomeVisuals.AuroraAccentBanner(
+                this, darkMode, Color.rgb(16, 185, 129), Color.rgb(14, 165, 233));
+        recentsBanner.setCornerDp(22f);
+        recentsBanner.setElevation(dp(4));
+
+        LinearLayout rbBody = new LinearLayout(this);
+        rbBody.setOrientation(LinearLayout.VERTICAL);
+        rbBody.setPadding(dp(14), dp(12), dp(14), dp(12));
+
+        LinearLayout rbTop = row();
+        rbTop.setGravity(Gravity.CENTER_VERTICAL);
+        HomeVisuals.HomeVectorBadgeView rbIcon = new HomeVisuals.HomeVectorBadgeView(
+                this, HomeVisuals.HomeVectorBadgeView.ICON_CALL, Color.rgb(16, 185, 129), darkMode);
+        rbIcon.setActiveState(true, Color.rgb(16, 185, 129));
+        rbTop.addView(rbIcon, new LinearLayout.LayoutParams(dp(40), dp(40)));
+
+        LinearLayout rbCopy = column(0);
+        TextView rbTitle = label(fa ? "تاریخچه تماس‌های اخیر" : "Recent Call History", 15, TEXT, Gravity.START);
+        rbTitle.setTypeface(uiTypeface(true));
+        rbCopy.addView(rbTitle);
+        recentsSummarySub = label(fa ? "به‌روزرسانی زنده تماس‌ها" : "Live call log synced", 11, MUTED, Gravity.START);
+        rbCopy.addView(recentsSummarySub, matchWithTop(2));
+        LinearLayout.LayoutParams rbLp = weighted();
+        rbLp.setMarginStart(dp(11));
+        rbTop.addView(rbCopy, rbLp);
+        rbBody.addView(rbTop);
+
+        LinearLayout filterRow = row();
+        filterRow.setGravity(Gravity.CENTER_VERTICAL);
+        recentsFilterAllBtn = label(fa ? "همه تماس‌ها" : "All Calls", 12, TEXT, Gravity.CENTER);
+        recentsFilterAllBtn.setTypeface(uiTypeface(true));
+        recentsFilterAllBtn.setPadding(dp(10), dp(7), dp(10), dp(7));
+        recentsFilterAllBtn.setOnClickListener(v -> {
+            if (!recentsMissedOnly) return;
+            recentsMissedOnly = false;
+            applyRecentsFilterAndSummary();
+        });
+        animateButton(recentsFilterAllBtn);
+
+        recentsFilterMissedBtn = label(fa ? "تماس‌های بی‌پاسخ" : "Missed", 12, TEXT, Gravity.CENTER);
+        recentsFilterMissedBtn.setTypeface(uiTypeface(true));
+        recentsFilterMissedBtn.setPadding(dp(10), dp(7), dp(10), dp(7));
+        recentsFilterMissedBtn.setOnClickListener(v -> {
+            if (recentsMissedOnly) return;
+            recentsMissedOnly = true;
+            applyRecentsFilterAndSummary();
+        });
+        animateButton(recentsFilterMissedBtn);
+
+        filterRow.addView(recentsFilterAllBtn, weightedWithEnd(4));
+        filterRow.addView(recentsFilterMissedBtn, weightedWithStart(4));
+        rbBody.addView(filterRow, matchWithTop(10));
+
+        recentsBanner.addView(rbBody, new FrameLayout.LayoutParams(-1, -2));
+        root.addView(recentsBanner, matchWithTop(10));
+        if (android.animation.ValueAnimator.areAnimatorsEnabled()) {
+            recentsBanner.setAlpha(0f); recentsBanner.setTranslationY(dp(10));
+            recentsBanner.animate().alpha(1f).translationY(0f).setDuration(260).start();
+        }
+
         FrameLayout listHost = new FrameLayout(this);
         android.widget.ListView listView = new android.widget.ListView(this);
         listView.setDivider(null);
         listView.setDividerHeight(0);
         listView.setSelector(android.R.color.transparent);
-        listView.setPadding(0, dp(6), 0, dp(104));
+        listView.setPadding(0, dp(8), 0, dp(104));
         listView.setClipToPadding(false);
         listView.setOverScrollMode(View.OVER_SCROLL_NEVER);
         recentsAdapter = new RecentsListAdapter();
         listView.setAdapter(recentsAdapter);
         listHost.addView(listView, new FrameLayout.LayoutParams(-1, -1));
 
-        recentsEmptyView = description(AppLocalization.isPersian() ? "در حال بارگذاری تماس‌ها…" : "Loading recent calls…");
+        recentsEmptyView = description(fa ? "در حال بارگذاری تماس‌ها…" : "Loading recent calls…");
         recentsEmptyView.setGravity(Gravity.CENTER);
         recentsEmptyView.setPadding(dp(16), dp(36), dp(16), dp(16));
         listHost.addView(recentsEmptyView, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP | Gravity.CENTER_HORIZONTAL));
         root.addView(listHost, new LinearLayout.LayoutParams(-1, 0, 1));
 
         // Display cached recent calls IMMEDIATELY (0ms UI freeze), then refresh in background!
-        if (!cachedRecents.isEmpty()) {
-            recentsAdapter.setItems(cachedRecents);
-            recentsEmptyView.setVisibility(View.GONE);
-        }
+        applyRecentsFilterAndSummary();
         long age = android.os.SystemClock.elapsedRealtime() - recentsLoadedAtMs;
         if (cachedRecents.isEmpty() || age > 8_000L) {
             loadRecentsAsync(false);
@@ -999,15 +1175,7 @@ public final class MainActivity extends Activity {
                 cachedRecents.addAll(loaded);
                 recentsLoadedAtMs = android.os.SystemClock.elapsedRealtime();
                 if (!silent && currentPage == Page.RECENTS && recentsAdapter != null) {
-                    recentsAdapter.setItems(cachedRecents);
-                    if (recentsEmptyView != null) {
-                        if (cachedRecents.isEmpty()) {
-                            recentsEmptyView.setText(fa ? "تماس اخیری ثبت نشده است" : "No recent calls");
-                            recentsEmptyView.setVisibility(View.VISIBLE);
-                        } else {
-                            recentsEmptyView.setVisibility(View.GONE);
-                        }
-                    }
+                    applyRecentsFilterAndSummary();
                 }
             });
         });
@@ -1020,6 +1188,58 @@ public final class MainActivity extends Activity {
         };
         int hash = name == null ? 0 : Math.abs(name.hashCode());
         return palette[hash % palette.length];
+    }
+
+    private void applyRecentsFilterAndSummary() {
+        boolean fa = AppLocalization.isPersian();
+        int totalCount = cachedRecents.size();
+        int missedCount = 0;
+        List<RecentCallRow> filtered = new ArrayList<>(totalCount);
+        for (RecentCallRow r : cachedRecents) {
+            if (r.missed) missedCount++;
+            if (!recentsMissedOnly || r.missed) filtered.add(r);
+        }
+        if (recentsSummarySub != null) {
+            if (totalCount == 0) {
+                recentsSummarySub.setText(fa ? "هنوز تماسی ثبت نشده است" : "No calls recorded yet");
+            } else {
+                recentsSummarySub.setText(fa
+                        ? (totalCount + " تماس اخیر · " + missedCount + " بی‌پاسخ")
+                        : (totalCount + " recent · " + missedCount + " missed"));
+            }
+        }
+        if (recentsFilterAllBtn != null) {
+            int allClr = !recentsMissedOnly ? PRIMARY : MUTED;
+            recentsFilterAllBtn.setTextColor(!recentsMissedOnly ? Color.WHITE : MUTED);
+            recentsFilterAllBtn.setBackground(!recentsMissedOnly
+                    ? rounded(PRIMARY, 14, 0, 0)
+                    : rounded(darkMode ? Color.argb(38, 148, 163, 184) : Color.argb(24, 15, 23, 42), 14, 0, 0));
+        }
+        if (recentsFilterMissedBtn != null) {
+            String mLabel = (fa ? "بی‌پاسخ" : "Missed") + (missedCount > 0 ? " (" + missedCount + ")" : "");
+            recentsFilterMissedBtn.setText(mLabel);
+            recentsFilterMissedBtn.setTextColor(recentsMissedOnly ? Color.WHITE : (missedCount > 0 ? DANGER : MUTED));
+            recentsFilterMissedBtn.setBackground(recentsMissedOnly
+                    ? rounded(DANGER, 14, 0, 0)
+                    : rounded(darkMode ? Color.argb(38, 148, 163, 184) : Color.argb(24, 15, 23, 42), 14, 0, 0));
+        }
+        if (recentsAdapter != null) {
+            recentsAdapter.setItems(filtered);
+        }
+        if (recentsEmptyView != null) {
+            if (filtered.isEmpty()) {
+                if (recentsLoading && totalCount == 0) {
+                    recentsEmptyView.setText(fa ? "در حال بارگذاری تماس‌ها…" : "Loading recent calls…");
+                } else {
+                    recentsEmptyView.setText(recentsMissedOnly
+                            ? (fa ? "تماس بی‌پاسخی وجود ندارد" : "No missed calls")
+                            : (fa ? "تماس اخیری ثبت نشده است" : "No recent calls"));
+                }
+                recentsEmptyView.setVisibility(View.VISIBLE);
+            } else {
+                recentsEmptyView.setVisibility(View.GONE);
+            }
+        }
     }
 
     private void renderContacts(String query) {
@@ -1044,6 +1264,10 @@ public final class MainActivity extends Activity {
             }
         }
         contactsAdapter.setItems(filtered);
+        if (contactsCountBadge != null) {
+            boolean faBadge = AppLocalization.isPersian();
+            contactsCountBadge.setText(filtered.size() + (faBadge ? " مخاطب" : " saved"));
+        }
         if (contactsEmptyView != null) {
             if (filtered.isEmpty()) {
                 contactsEmptyView.setText(AppLocalization.t(
@@ -1057,10 +1281,12 @@ public final class MainActivity extends Activity {
 
     private final class ContactsListAdapter extends android.widget.BaseAdapter {
         private List<ContactPhone> items = new ArrayList<>();
+        private int lastAnimatedPos = -1;
         private final int callIconRes = getResources().getIdentifier("line_sym_action_call", "drawable", getPackageName());
 
         void setItems(List<ContactPhone> next) {
             items = new ArrayList<>(next);
+            lastAnimatedPos = -1;
             notifyDataSetChanged();
         }
 
@@ -1081,12 +1307,20 @@ public final class MainActivity extends Activity {
             if (convertView == null) {
                 FrameLayout wrapper = new FrameLayout(MainActivity.this);
                 wrapper.setPadding(0, dp(4), 0, dp(4));
-                LinearLayout cardRow = card(SURFACE, 18);
+                LinearLayout cardRow = new LinearLayout(MainActivity.this);
                 cardRow.setOrientation(LinearLayout.HORIZONTAL);
                 cardRow.setGravity(Gravity.CENTER_VERTICAL);
-                cardRow.setPadding(dp(12), dp(10), dp(12), dp(10));
+                cardRow.setPadding(dp(12), dp(11), dp(12), dp(11));
+                android.graphics.drawable.GradientDrawable rowBg = new android.graphics.drawable.GradientDrawable(
+                        android.graphics.drawable.GradientDrawable.Orientation.TL_BR,
+                        darkMode ? new int[]{Color.rgb(22, 28, 42), Color.rgb(15, 20, 31)}
+                                 : new int[]{Color.WHITE, Color.rgb(246, 250, 255)});
+                rowBg.setCornerRadius(dp(20));
+                rowBg.setStroke(dp(1), darkMode ? Color.argb(52, 148, 163, 184) : Color.argb(135, 203, 213, 225));
+                cardRow.setBackground(rowBg);
+                cardRow.setElevation(dp(2));
 
-                TextView avatar = label("", 17, PRIMARY, Gravity.CENTER);
+                TextView avatar = label("", 17, Color.WHITE, Gravity.CENTER);
                 avatar.setTypeface(uiTypeface(true));
                 cardRow.addView(avatar, new LinearLayout.LayoutParams(dp(44), dp(44)));
 
@@ -1108,10 +1342,13 @@ public final class MainActivity extends Activity {
                 info.addView(numView, matchWithTop(2));
                 cardRow.addView(info, ip);
 
-                ImageView callBtn = icon(callIconRes, PRIMARY, 36);
-                callBtn.setPadding(dp(8), dp(8), dp(8), dp(8));
-                callBtn.setBackground(rounded(Color.argb(darkMode ? 45 : 26, Color.red(PRIMARY), Color.green(PRIMARY), Color.blue(PRIMARY)), 18, 0, 0));
-                cardRow.addView(callBtn, new LinearLayout.LayoutParams(dp(36), dp(36)));
+                ImageView callBtn = icon(callIconRes, PRIMARY, 38);
+                callBtn.setPadding(dp(9), dp(9), dp(9), dp(9));
+                callBtn.setBackground(rounded(
+                        Color.argb(darkMode ? 48 : 26, Color.red(PRIMARY), Color.green(PRIMARY), Color.blue(PRIMARY)),
+                        19, Color.argb(darkMode ? 95 : 65, Color.red(PRIMARY), Color.green(PRIMARY), Color.blue(PRIMARY)), 1));
+                animateButton(callBtn);
+                cardRow.addView(callBtn, new LinearLayout.LayoutParams(dp(38), dp(38)));
 
                 wrapper.addView(cardRow, new FrameLayout.LayoutParams(-1, -2));
                 h = new Holder();
@@ -1131,6 +1368,7 @@ public final class MainActivity extends Activity {
                     selectedContactId = h.bound.id;
                     showPage(Page.CONTACTS);
                 });
+                animateButton(cardRow);
                 wrapper.setTag(h);
                 rowContainer = wrapper;
             } else {
@@ -1143,19 +1381,36 @@ public final class MainActivity extends Activity {
             String initial = entry.name.isEmpty() ? "#" : entry.name.substring(0, 1).toUpperCase(java.util.Locale.ROOT);
             h.avatar.setText(initial);
             h.avatar.setTextColor(accent);
-            h.avatar.setBackground(rounded(Color.argb(darkMode ? 48 : 28, Color.red(accent), Color.green(accent), Color.blue(accent)), 22, 0, 0));
+            android.graphics.drawable.GradientDrawable avBg = new android.graphics.drawable.GradientDrawable(
+                    android.graphics.drawable.GradientDrawable.Orientation.TL_BR,
+                    new int[]{
+                            Color.argb(darkMode ? 68 : 38, Color.red(accent), Color.green(accent), Color.blue(accent)),
+                            Color.argb(darkMode ? 32 : 16, Color.red(accent), Color.green(accent), Color.blue(accent))
+                    });
+            avBg.setShape(android.graphics.drawable.GradientDrawable.OVAL);
+            avBg.setStroke(dp(1), Color.argb(darkMode ? 110 : 75, Color.red(accent), Color.green(accent), Color.blue(accent)));
+            h.avatar.setBackground(avBg);
             h.nameView.setText(entry.name);
             h.numView.setText(entry.number);
+            if (position > lastAnimatedPos && position < 10 && android.animation.ValueAnimator.areAnimatorsEnabled()) {
+                lastAnimatedPos = position;
+                rowContainer.setAlpha(0f);
+                rowContainer.setTranslationY(dp(10));
+                rowContainer.animate().alpha(1f).translationY(0f)
+                        .setStartDelay(Math.min(position, 6) * 28L).setDuration(220L).start();
+            }
             return rowContainer;
         }
     }
 
     private final class RecentsListAdapter extends android.widget.BaseAdapter {
         private List<RecentCallRow> items = new ArrayList<>();
+        private int lastAnimatedPos = -1;
         private final int callIconRes = getResources().getIdentifier("line_sym_action_call", "drawable", getPackageName());
 
         void setItems(List<RecentCallRow> next) {
             items = new ArrayList<>(next);
+            lastAnimatedPos = -1;
             notifyDataSetChanged();
         }
 
@@ -1176,10 +1431,18 @@ public final class MainActivity extends Activity {
             if (convertView == null) {
                 FrameLayout wrapper = new FrameLayout(MainActivity.this);
                 wrapper.setPadding(0, dp(4), 0, dp(4));
-                LinearLayout cardRow = card(SURFACE, 18);
+                LinearLayout cardRow = new LinearLayout(MainActivity.this);
                 cardRow.setOrientation(LinearLayout.HORIZONTAL);
                 cardRow.setGravity(Gravity.CENTER_VERTICAL);
-                cardRow.setPadding(dp(12), dp(10), dp(12), dp(10));
+                cardRow.setPadding(dp(12), dp(11), dp(12), dp(11));
+                android.graphics.drawable.GradientDrawable rowBg = new android.graphics.drawable.GradientDrawable(
+                        android.graphics.drawable.GradientDrawable.Orientation.TL_BR,
+                        darkMode ? new int[]{Color.rgb(22, 28, 42), Color.rgb(15, 20, 31)}
+                                 : new int[]{Color.WHITE, Color.rgb(246, 250, 255)});
+                rowBg.setCornerRadius(dp(20));
+                rowBg.setStroke(dp(1), darkMode ? Color.argb(52, 148, 163, 184) : Color.argb(135, 203, 213, 225));
+                cardRow.setBackground(rowBg);
+                cardRow.setElevation(dp(2));
 
                 TextView avatar = label("", 17, PRIMARY, Gravity.CENTER);
                 avatar.setTypeface(uiTypeface(true));
@@ -1201,15 +1464,25 @@ public final class MainActivity extends Activity {
                 info.addView(subView, matchWithTop(2));
                 cardRow.addView(info, ip);
 
-                TextView timeView = label("", 12, MUTED, Gravity.END | Gravity.CENTER_VERTICAL);
-                timeView.setTypeface(uiTypeface(false));
-                timeView.setPadding(dp(6), 0, dp(8), 0);
-                cardRow.addView(timeView);
+                TextView timeView = label("", 11, MUTED, Gravity.CENTER);
+                timeView.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+                timeView.setTextDirection(View.TEXT_DIRECTION_LTR);
+                timeView.setPadding(dp(8), dp(4), dp(8), dp(4));
+                timeView.setBackground(rounded(
+                        darkMode ? Color.argb(35, 148, 163, 184) : Color.argb(22, 15, 23, 42), 10, 0, 0));
+                LinearLayout.LayoutParams timeLp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                timeLp.setMarginStart(dp(6));
+                timeLp.setMarginEnd(dp(8));
+                cardRow.addView(timeView, timeLp);
 
-                ImageView callBtn = icon(callIconRes, PRIMARY, 34);
-                callBtn.setPadding(dp(7), dp(7), dp(7), dp(7));
-                callBtn.setBackground(rounded(Color.argb(darkMode ? 45 : 26, Color.red(PRIMARY), Color.green(PRIMARY), Color.blue(PRIMARY)), 17, 0, 0));
-                cardRow.addView(callBtn, new LinearLayout.LayoutParams(dp(34), dp(34)));
+                ImageView callBtn = icon(callIconRes, PRIMARY, 36);
+                callBtn.setPadding(dp(8), dp(8), dp(8), dp(8));
+                callBtn.setBackground(rounded(
+                        Color.argb(darkMode ? 48 : 26, Color.red(PRIMARY), Color.green(PRIMARY), Color.blue(PRIMARY)),
+                        18, Color.argb(darkMode ? 95 : 65, Color.red(PRIMARY), Color.green(PRIMARY), Color.blue(PRIMARY)), 1));
+                animateButton(callBtn);
+                cardRow.addView(callBtn, new LinearLayout.LayoutParams(dp(36), dp(36)));
 
                 wrapper.addView(cardRow, new FrameLayout.LayoutParams(-1, -2));
                 h = new Holder();
@@ -1230,6 +1503,7 @@ public final class MainActivity extends Activity {
                     if (number != null) number.setText(h.bound.dial);
                     placeSystemCall();
                 });
+                animateButton(cardRow);
                 wrapper.setTag(h);
                 rowContainer = wrapper;
             } else {
@@ -1240,11 +1514,27 @@ public final class MainActivity extends Activity {
             h.bound = entry;
             h.avatar.setText(entry.initial);
             h.avatar.setTextColor(entry.accent);
-            h.avatar.setBackground(rounded(Color.argb(darkMode ? 45 : 28, Color.red(entry.accent), Color.green(entry.accent), Color.blue(entry.accent)), 22, 0, 0));
+            android.graphics.drawable.GradientDrawable avBg = new android.graphics.drawable.GradientDrawable(
+                    android.graphics.drawable.GradientDrawable.Orientation.TL_BR,
+                    new int[]{
+                            Color.argb(darkMode ? 68 : 38, Color.red(entry.accent), Color.green(entry.accent), Color.blue(entry.accent)),
+                            Color.argb(darkMode ? 30 : 16, Color.red(entry.accent), Color.green(entry.accent), Color.blue(entry.accent))
+                    });
+            avBg.setShape(android.graphics.drawable.GradientDrawable.OVAL);
+            avBg.setStroke(dp(1), Color.argb(darkMode ? 115 : 75, Color.red(entry.accent), Color.green(entry.accent), Color.blue(entry.accent)));
+            h.avatar.setBackground(avBg);
             h.titleView.setText(entry.display);
             h.titleView.setTextColor(entry.missed ? DANGER : TEXT);
             h.subView.setText(entry.subText);
+            h.subView.setTextColor(entry.missed ? Color.argb(215, Color.red(DANGER), Color.green(DANGER), Color.blue(DANGER)) : MUTED);
             h.timeView.setText(entry.timeText);
+            if (position > lastAnimatedPos && position < 10 && android.animation.ValueAnimator.areAnimatorsEnabled()) {
+                lastAnimatedPos = position;
+                rowContainer.setAlpha(0f);
+                rowContainer.setTranslationY(dp(10));
+                rowContainer.animate().alpha(1f).translationY(0f)
+                        .setStartDelay(Math.min(position, 6) * 28L).setDuration(220L).start();
+            }
             return rowContainer;
         }
     }
@@ -1262,52 +1552,91 @@ public final class MainActivity extends Activity {
         int accent = contactAvatarColor(selected.name);
         String initial = selected.name.isEmpty() ? "#" : selected.name.substring(0, 1).toUpperCase(java.util.Locale.ROOT);
 
+        boolean fa = AppLocalization.isPersian();
+        HomeVisuals.AuroraAccentBanner heroAurora = new HomeVisuals.AuroraAccentBanner(this, darkMode, accent, BLUE);
+        heroAurora.setCornerDp(26f);
+        heroAurora.setElevation(dp(5));
+
         LinearLayout heroCard = new LinearLayout(this);
         heroCard.setOrientation(LinearLayout.VERTICAL);
         heroCard.setGravity(Gravity.CENTER_HORIZONTAL);
-        heroCard.setPadding(dp(20), dp(22), dp(20), dp(22));
-        android.graphics.drawable.GradientDrawable heroBg = new android.graphics.drawable.GradientDrawable(
-                android.graphics.drawable.GradientDrawable.Orientation.TL_BR,
-                darkMode ? new int[]{Color.rgb(24, 32, 48), Color.rgb(17, 23, 36)}
-                         : new int[]{Color.WHITE, Color.rgb(241, 247, 254)});
-        heroBg.setCornerRadius(dp(24));
-        heroBg.setStroke(dp(1), darkMode ? Color.argb(55, 148, 163, 184) : Color.argb(140, 203, 213, 225));
-        heroCard.setBackground(heroBg);
+        heroCard.setPadding(dp(20), dp(24), dp(20), dp(24));
 
-        TextView bigAvatar = label(initial, 30, Color.WHITE, Gravity.CENTER);
+        TextView bigAvatar = label(initial, 32, Color.WHITE, Gravity.CENTER);
         bigAvatar.setTypeface(uiTypeface(true));
         android.graphics.drawable.GradientDrawable avBg = new android.graphics.drawable.GradientDrawable(
                 android.graphics.drawable.GradientDrawable.Orientation.TL_BR,
                 new int[]{accent, BLUE});
         avBg.setShape(android.graphics.drawable.GradientDrawable.OVAL);
+        avBg.setStroke(dp(2), Color.argb(120, 255, 255, 255));
         bigAvatar.setBackground(avBg);
-        heroCard.addView(bigAvatar, new LinearLayout.LayoutParams(dp(74), dp(74)));
+        bigAvatar.setElevation(dp(4));
+        heroCard.addView(bigAvatar, new LinearLayout.LayoutParams(dp(80), dp(80)));
 
         TextView heading = label(selected.name, 22, TEXT, Gravity.CENTER);
         heading.setTypeface(uiTypeface(true));
-        heroCard.addView(heading, matchWithTop(12));
-        contactsRows.addView(heroCard, matchWithTop(10));
+        heroCard.addView(heading, matchWithTop(14));
+
+        heroAurora.addView(heroCard, new FrameLayout.LayoutParams(-1, -2));
+        contactsRows.addView(heroAurora, matchWithTop(10));
+        if (android.animation.ValueAnimator.areAnimatorsEnabled()) {
+            heroAurora.setAlpha(0f); heroAurora.setTranslationY(dp(12));
+            heroAurora.animate().alpha(1f).translationY(0f).setDuration(280).start();
+        }
 
         java.util.HashSet<String> numbers = new java.util.HashSet<>();
+        int rowIdx = 0;
         for (ContactPhone entry : contactPhones) {
             if (entry.id != selectedContactId || !numbers.add(AppLocalization.asciiDigits(entry.number)
                     .replaceAll("[\\s()\\-]", ""))) continue;
-            LinearLayout phone = card(SURFACE, 18);
+            LinearLayout phone = new LinearLayout(this);
             phone.setOrientation(LinearLayout.HORIZONTAL);
             phone.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
             phone.setGravity(Gravity.CENTER_VERTICAL);
-            phone.setPadding(dp(16), dp(10), dp(12), dp(10));
+            phone.setPadding(dp(16), dp(12), dp(12), dp(12));
+            android.graphics.drawable.GradientDrawable phBg = new android.graphics.drawable.GradientDrawable(
+                    android.graphics.drawable.GradientDrawable.Orientation.TL_BR,
+                    darkMode ? new int[]{Color.rgb(22, 28, 42), Color.rgb(15, 20, 31)}
+                             : new int[]{Color.WHITE, Color.rgb(246, 250, 255)});
+            phBg.setCornerRadius(dp(20));
+            phBg.setStroke(dp(1), darkMode ? Color.argb(55, 148, 163, 184) : Color.argb(135, 203, 213, 225));
+            phone.setBackground(phBg);
+            phone.setElevation(dp(2));
+
             TextView numberLabel = label(entry.number, 16, TEXT, Gravity.LEFT | Gravity.CENTER_VERTICAL);
-            numberLabel.setTypeface(uiTypeface(true));
+            numberLabel.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
             numberLabel.setTextDirection(View.TEXT_DIRECTION_LTR);
             numberLabel.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
             numberLabel.setSingleLine(true);
             numberLabel.setEllipsize(TextUtils.TruncateAt.END);
             numberLabel.setPadding(0, 0, dp(10), 0);
-            phone.addView(numberLabel, new LinearLayout.LayoutParams(0, dp(48), 1));
-            ImageView dial = icon(getResources().getIdentifier("line_sym_action_call", "drawable", getPackageName()), Color.WHITE, 42);
-            dial.setPadding(dp(10), dp(10), dp(10), dp(10));
-            dial.setBackground(rounded(PRIMARY, 21, 0, 0));
+            phone.addView(numberLabel, new LinearLayout.LayoutParams(0, dp(46), 1));
+
+            TextView copyBtn = label(fa ? "کپی" : "Copy", 12, BLUE, Gravity.CENTER);
+            copyBtn.setTypeface(uiTypeface(true));
+            copyBtn.setPadding(dp(11), dp(8), dp(11), dp(8));
+            copyBtn.setBackground(rounded(
+                    Color.argb(darkMode ? 42 : 22, Color.red(BLUE), Color.green(BLUE), Color.blue(BLUE)),
+                    14, Color.argb(darkMode ? 90 : 60, Color.red(BLUE), Color.green(BLUE), Color.blue(BLUE)), 1));
+            copyBtn.setOnClickListener(v -> {
+                ClipboardManager cm = getSystemService(ClipboardManager.class);
+                if (cm != null) {
+                    cm.setPrimaryClip(android.content.ClipData.newPlainText("Phone", entry.number));
+                    toast(fa ? "شماره کپی شد" : "Number copied");
+                }
+            });
+            animateButton(copyBtn);
+            phone.addView(copyBtn, new LinearLayout.LayoutParams(-2, -2));
+
+            ImageView dial = icon(getResources().getIdentifier("line_sym_action_call", "drawable", getPackageName()), Color.WHITE, 44);
+            dial.setPadding(dp(11), dp(11), dp(11), dp(11));
+            android.graphics.drawable.GradientDrawable callGrad = new android.graphics.drawable.GradientDrawable(
+                    android.graphics.drawable.GradientDrawable.Orientation.TL_BR,
+                    new int[]{Color.rgb(52, 211, 102), Color.rgb(16, 185, 129)});
+            callGrad.setShape(android.graphics.drawable.GradientDrawable.OVAL);
+            callGrad.setStroke(dp(1), Color.argb(95, 255, 255, 255));
+            dial.setBackground(callGrad);
+            dial.setElevation(dp(4));
             dial.setContentDescription(AppLocalization.t("Call") + " " + entry.number);
             dial.setOnClickListener(v -> {
                 showPage(Page.CALLS);
@@ -1315,17 +1644,24 @@ public final class MainActivity extends Activity {
                 placeSystemCall();
             });
             animateButton(dial);
-            LinearLayout.LayoutParams dialLp = new LinearLayout.LayoutParams(dp(42), dp(42));
+            LinearLayout.LayoutParams dialLp = new LinearLayout.LayoutParams(dp(44), dp(44));
             dialLp.leftMargin = dp(8);
             phone.addView(dial, dialLp);
             contactsRows.addView(phone, matchWithTop(10));
+            if (android.animation.ValueAnimator.areAnimatorsEnabled()) {
+                phone.setAlpha(0f); phone.setTranslationY(dp(10));
+                phone.animate().alpha(1f).translationY(0f)
+                        .setStartDelay(70L + rowIdx * 45L).setDuration(240L).start();
+            }
+            rowIdx++;
         }
     }
 
     private void updateNavigation() {
+        Page activeDockPage = (currentPage == Page.DEBUG) ? Page.SETTINGS : currentPage;
         TextView selectedItem = null;
         for (TextView item : navigationItems) {
-            boolean selected = item.getTag() == currentPage;
+            boolean selected = item.getTag() == activeDockPage;
             int color = selected ? Color.rgb(0, 136, 245) : darkMode ? Color.WHITE : Color.BLACK;
             item.setTextColor(color);
             item.setTypeface(uiTypeface(selected));
@@ -1352,86 +1688,195 @@ public final class MainActivity extends Activity {
     }
 
     private View statusPage() {
+        boolean fa = AppLocalization.isPersian();
         LinearLayout root = pageRoot();
         root.addView(homeWordmarkHeader());
+
+        // 1. Live Animated Aurora Glass Hero Card
+        homeAuroraHero = new HomeVisuals.AuroraHeroContainer(this, darkMode);
+        homeAuroraHero.setElevation(dp(6));
 
         LinearLayout hero = new LinearLayout(this);
         hero.setOrientation(LinearLayout.VERTICAL);
         hero.setGravity(Gravity.CENTER_HORIZONTAL);
-        hero.setPadding(dp(16), dp(16), dp(16), dp(18));
-        android.graphics.drawable.GradientDrawable heroBg = new android.graphics.drawable.GradientDrawable(
-                android.graphics.drawable.GradientDrawable.Orientation.TL_BR,
-                darkMode ? new int[]{Color.rgb(24, 32, 48), Color.rgb(17, 23, 36)}
-                         : new int[]{Color.WHITE, Color.rgb(241, 247, 254)});
-        heroBg.setCornerRadius(dp(26));
-        heroBg.setStroke(dp(1), darkMode ? Color.argb(55, 148, 163, 184) : Color.argb(140, 203, 213, 225));
-        hero.setBackground(heroBg);
-        hero.setElevation(dp(4));
+        hero.setPadding(dp(14), dp(10), dp(14), dp(13));
 
         bridgeAnimation = new BridgeAnimationView(this, darkMode);
+        bridgeAnimation.setOnClickListener(v -> triggerHeroTelemetryInspect());
         hero.addView(bridgeAnimation, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(144)));
-        heroStatus = label("", 20, TEXT, Gravity.CENTER);
-        heroStatus.setTypeface(uiTypeface(true));
-        hero.addView(heroStatus, matchWithTop(6));
-        heroHint = label("", 12, MUTED, Gravity.CENTER);
-        hero.addView(heroHint, matchWithTop(4));
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(128)));
 
-        heroTransportBadge = label("", 11, PRIMARY, Gravity.CENTER);
-        heroTransportBadge.setTypeface(uiTypeface(true));
-        heroTransportBadge.setPadding(dp(12), dp(5), dp(12), dp(5));
-        heroTransportBadge.setVisibility(View.GONE);
-        LinearLayout.LayoutParams badgeLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        badgeLp.topMargin = dp(8);
-        hero.addView(heroTransportBadge, badgeLp);
+        // Unified Compact Frosted Glass Status & Control Panel (zero redundancy!)
+        LinearLayout heroDock = new LinearLayout(this);
+        heroDock.setOrientation(LinearLayout.VERTICAL);
+        heroDock.setPadding(dp(12), dp(9), dp(12), dp(9));
+        heroDock.setBackground(rounded(
+                darkMode ? Color.argb(122, 11, 16, 28) : Color.argb(195, 255, 255, 255),
+                18,
+                darkMode ? Color.argb(56, 148, 163, 184) : Color.argb(135, 203, 213, 225),
+                1));
+
+        // Row 1: Live Status Orb + Title (Start) opposite Compact Manage/Connect Pill (End)
+        LinearLayout statusActionRow = row();
+        statusActionRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        LinearLayout statusCol = column(0);
+        LinearLayout statusHead = row();
+        statusHead.setGravity(Gravity.CENTER_VERTICAL);
+
+        homeHeroOrb = new HomeVisuals.LiveStatusOrbView(this);
+        LinearLayout.LayoutParams heroOrbLp = new LinearLayout.LayoutParams(dp(12), dp(12));
+        heroOrbLp.setMarginEnd(dp(6));
+        statusHead.addView(homeHeroOrb, heroOrbLp);
+
+        heroStatus = label("", 15, TEXT, Gravity.START | Gravity.CENTER_VERTICAL);
+        heroStatus.setTypeface(uiTypeface(true));
+        heroStatus.setMaxLines(1);
+        heroStatus.setEllipsize(TextUtils.TruncateAt.END);
+        statusHead.addView(heroStatus, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        statusCol.addView(statusHead);
+
+        heroHint = label("", 11, MUTED, Gravity.START);
+        heroHint.setMaxLines(1);
+        heroHint.setEllipsize(TextUtils.TruncateAt.END);
+        heroHint.setVisibility(View.GONE);
+        statusCol.addView(heroHint, matchWithTop(1));
+
+        LinearLayout.LayoutParams stColLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
+        stColLp.setMarginEnd(dp(8));
+        statusActionRow.addView(statusCol, stColLp);
+
+        homeConnectButton = new HomeVisuals.ShimmerActionButton(this);
+        homeConnectButton.setText(AppLocalization.t("Connect To iPhone"));
+        homeConnectButton.setTextSize(12);
+        homeConnectButton.setTextColor(Color.WHITE);
+        homeConnectButton.setTypeface(uiTypeface(true));
+        homeConnectButton.setGravity(Gravity.CENTER);
+        homeConnectButton.setMaxLines(1);
+        homeConnectButton.setEllipsize(TextUtils.TruncateAt.END);
+        homeConnectButton.setShowActionBadge(true);
+        homeConnectButton.setMinHeight(dp(40));
+        homeConnectButton.setPaddingRelative(dp(14), dp(8), dp(34), dp(8));
+        homeConnectButton.setElevation(0f);
+        homeConnectButton.setOnClickListener(ignored -> openConnectionPage(true));
+        animateButton(homeConnectButton);
+        statusActionRow.addView(homeConnectButton, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        heroDock.addView(statusActionRow);
+
+        // Subtle divider between Status Row and Live Channel/Quality Strip
+        homeTelemetryDivider = new View(this);
+        homeTelemetryDivider.setBackgroundColor(darkMode ? Color.argb(44, 148, 163, 184) : Color.argb(95, 203, 213, 225));
+        homeTelemetryDivider.setVisibility(View.GONE);
+        LinearLayout.LayoutParams tdLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1));
+        tdLp.topMargin = dp(8);
+        tdLp.bottomMargin = dp(8);
+        heroDock.addView(homeTelemetryDivider, tdLp);
+
+        // Row 2: Merged Channel + Live Signal/Ping Quality Strip (replaces redundant heroTransportBadge!)
+        heroTransportBadge = null;
+        homeTelemetryRow = row();
+        homeTelemetryRow.setGravity(Gravity.CENTER);
+        homeTelemetryRow.setVisibility(View.GONE);
+
+        homeBleTelemetryChip = row();
+        homeBleTelemetryChip.setGravity(Gravity.CENTER);
+        homeBleTelemetryChip.setPadding(dp(10), dp(5), dp(10), dp(5));
+        homeBleQualityBars = new HomeVisuals.LinkQualityBarsView(this, darkMode);
+        LinearLayout.LayoutParams bleBarsLp = new LinearLayout.LayoutParams(dp(15), dp(11));
+        bleBarsLp.setMarginEnd(dp(6));
+        homeBleTelemetryChip.addView(homeBleQualityBars, bleBarsLp);
+        homeBleTelemetryText = label("", 11, PRIMARY, Gravity.CENTER);
+        homeBleTelemetryText.setTypeface(uiTypeface(true));
+        homeBleTelemetryText.setSingleLine(true);
+        homeBleTelemetryChip.addView(homeBleTelemetryText, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        homeBleTelemetryChip.setVisibility(View.GONE);
+        homeBleTelemetryChip.setOnClickListener(v -> triggerHeroTelemetryInspect());
+        animateButton(homeBleTelemetryChip);
+
+        homeRemoteTelemetryChip = row();
+        homeRemoteTelemetryChip.setGravity(Gravity.CENTER);
+        homeRemoteTelemetryChip.setPadding(dp(10), dp(5), dp(10), dp(5));
+        homeRemoteQualityBars = new HomeVisuals.LinkQualityBarsView(this, darkMode);
+        LinearLayout.LayoutParams remBarsLp = new LinearLayout.LayoutParams(dp(15), dp(11));
+        remBarsLp.setMarginEnd(dp(6));
+        homeRemoteTelemetryChip.addView(homeRemoteQualityBars, remBarsLp);
+        homeRemoteTelemetryText = label("", 11, BLUE, Gravity.CENTER);
+        homeRemoteTelemetryText.setTypeface(uiTypeface(true));
+        homeRemoteTelemetryText.setSingleLine(true);
+        homeRemoteTelemetryChip.addView(homeRemoteTelemetryText, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        homeRemoteTelemetryChip.setVisibility(View.GONE);
+        homeRemoteTelemetryChip.setOnClickListener(v -> {
+            RemoteRelayClient.get(this).requestLivePingNow();
+            triggerHeroTelemetryInspect();
+        });
+        animateButton(homeRemoteTelemetryChip);
+
+        LinearLayout.LayoutParams bleChipLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
+        bleChipLp.setMarginEnd(dp(3));
+        homeTelemetryRow.addView(homeBleTelemetryChip, bleChipLp);
+
+        LinearLayout.LayoutParams remChipLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
+        remChipLp.setMarginStart(dp(3));
+        homeTelemetryRow.addView(homeRemoteTelemetryChip, remChipLp);
+
+        heroDock.addView(homeTelemetryRow, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        hero.addView(heroDock, matchWithTop(6));
 
         bluetoothHeroButton = primaryButton(AppLocalization.t("Turn on Bluetooth"), DANGER);
+        bluetoothHeroButton.setMinHeight(dp(42));
         bluetoothHeroButton.setOnClickListener(v -> requestBluetoothEnable());
         animateButton(bluetoothHeroButton);
-        hero.addView(bluetoothHeroButton, matchWithTop(14));
-
-        TextView connect = primaryButton(AppLocalization.t("Connect To iPhone"), BLUE);
-        android.graphics.drawable.GradientDrawable connectGrad = new android.graphics.drawable.GradientDrawable(
-                android.graphics.drawable.GradientDrawable.Orientation.LEFT_RIGHT,
-                new int[]{Color.rgb(14, 165, 233), Color.rgb(79, 70, 229)});
-        connectGrad.setCornerRadius(dp(18));
-        connect.setBackground(connectGrad);
-        connect.setElevation(dp(3));
-        connect.setOnClickListener(ignored -> openConnectionPage(true));
-        animateButton(connect);
-        hero.addView(connect, matchWithTop(14));
+        hero.addView(bluetoothHeroButton, matchWithTop(8));
 
         homeAudioSetupButton = secondaryButton(AppLocalization.t("Audio bridge setup"));
+        homeAudioSetupButton.setMinHeight(dp(40));
         homeAudioSetupButton.setTextColor(PRIMARY);
         homeAudioSetupButton.setBackground(rounded(
-                darkMode ? Color.argb(40, 16, 185, 129) : Color.argb(24, 13, 148, 136),
-                16, Color.argb(darkMode ? 90 : 65, 16, 185, 129), 1));
+                darkMode ? Color.argb(44, 16, 185, 129) : Color.argb(26, 13, 148, 136),
+                14, Color.argb(darkMode ? 110 : 75, 16, 185, 129), 1));
         homeAudioSetupButton.setOnClickListener(ignored -> DirectSetupDialog.show(this));
         homeAudioSetupButton.setVisibility(pcmBridgeRunning() ? View.GONE : View.VISIBLE);
         animateButton(homeAudioSetupButton);
-        hero.addView(homeAudioSetupButton, matchWithTop(9));
+        hero.addView(homeAudioSetupButton, matchWithTop(8));
 
-        root.addView(hero, matchWithTop(12));
+        homeAuroraHero.addView(hero, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        root.addView(homeAuroraHero, matchWithTop(12));
+
+        // 2. Modern Dual SIM Cards with Vector SIM Chips & Signal Bars
         LinearLayout lines = row();
         for (int slot = 0; slot < 2; slot++) {
-            LinearLayout panel = card(SURFACE, 18);
+            int simAccent = slot == 0 ? PRIMARY : BLUE;
+            LinearLayout panel = new LinearLayout(this);
             panel.setOrientation(LinearLayout.VERTICAL);
-            panel.setPadding(dp(11), dp(9), dp(11), dp(9));
+            panel.setPadding(dp(12), dp(11), dp(12), dp(11));
+            android.graphics.drawable.GradientDrawable simBg = new android.graphics.drawable.GradientDrawable(
+                    android.graphics.drawable.GradientDrawable.Orientation.TL_BR,
+                    darkMode ? new int[]{Color.rgb(22, 26, 36), Color.rgb(15, 18, 26)}
+                             : new int[]{Color.WHITE, Color.rgb(245, 249, 255)});
+            simBg.setCornerRadius(dp(20));
+            simBg.setStroke(dp(1), Color.argb(darkMode ? 60 : 90, Color.red(simAccent), Color.green(simAccent), Color.blue(simAccent)));
+            panel.setBackground(simBg);
+            panel.setElevation(dp(2));
 
-            String title = AppLocalization.isPersian() ? (slot == 0 ? "سیم‌کارت ۱" : "سیم‌کارت ۲") : "SIM " + (slot + 1);
-            TextView slotBadge = label(title, 10, MUTED, Gravity.START);
+            LinearLayout slotHeader = row();
+            slotHeader.setGravity(Gravity.CENTER_VERTICAL);
+            HomeVisuals.HomeVectorBadgeView simChip = new HomeVisuals.HomeVectorBadgeView(
+                    this, HomeVisuals.HomeVectorBadgeView.ICON_SIM, simAccent, darkMode);
+            simChip.setActiveState(true, simAccent);
+            slotHeader.addView(simChip, new LinearLayout.LayoutParams(dp(22), dp(22)));
+
+            String title = fa ? (slot == 0 ? "سیم‌کارت ۱" : "سیم‌کارت ۲") : "SIM " + (slot + 1);
+            TextView slotBadge = label(title, 10, MUTED, Gravity.START | Gravity.CENTER_VERTICAL);
             slotBadge.setTypeface(uiTypeface(true));
-            panel.addView(slotBadge);
-
-            // Row 1: Operator Name opposite Signal Bars
-            LinearLayout operatorRow = row();
-            operatorRow.setGravity(Gravity.CENTER_VERTICAL);
-            simNames[slot] = label("", 14, TEXT, Gravity.START | Gravity.CENTER_VERTICAL);
-            simNames[slot].setTypeface(uiTypeface(true));
-            simNames[slot].setMaxLines(1);
-            simNames[slot].setEllipsize(TextUtils.TruncateAt.END);
-            operatorRow.addView(simNames[slot], new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+            LinearLayout.LayoutParams sbLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
+            sbLp.setMarginStart(dp(6));
+            slotHeader.addView(slotBadge, sbLp);
 
             LinearLayout bars = new LinearLayout(this);
             bars.setGravity(Gravity.BOTTOM);
@@ -1443,8 +1888,15 @@ public final class MainActivity extends Activity {
                 size.rightMargin = dp(2);
                 bars.addView(bar, size);
             }
-            operatorRow.addView(bars);
-            panel.addView(operatorRow, matchWithTop(3));
+            slotHeader.addView(bars);
+            panel.addView(slotHeader);
+
+            // Row 1: Operator Name
+            simNames[slot] = label("", 14, TEXT, Gravity.START | Gravity.CENTER_VERTICAL);
+            simNames[slot].setTypeface(uiTypeface(true));
+            simNames[slot].setMaxLines(1);
+            simNames[slot].setEllipsize(TextUtils.TruncateAt.END);
+            panel.addView(simNames[slot], matchWithTop(6));
 
             simSignals[slot] = label("", 11, MUTED, Gravity.START);
             simSignals[slot].setVisibility(View.GONE);
@@ -1453,53 +1905,325 @@ public final class MainActivity extends Activity {
             // Row 2: Network Type (e.g. LTE) opposite Change Network
             LinearLayout networkRow = row();
             networkRow.setGravity(Gravity.CENTER_VERTICAL);
-            networkLabels[slot] = label("", 11, PRIMARY, Gravity.START | Gravity.CENTER_VERTICAL);
+            networkLabels[slot] = label("", 11, simAccent, Gravity.START | Gravity.CENTER_VERTICAL);
             networkLabels[slot].setTypeface(uiTypeface(true));
-            networkLabels[slot].setPadding(dp(7), dp(3), dp(7), dp(3));
-            networkLabels[slot].setBackground(rounded(darkMode ? Color.argb(40, 16, 185, 129) : Color.argb(26, 13, 148, 136), 8, 0, 0));
+            networkLabels[slot].setPadding(dp(8), dp(3), dp(8), dp(3));
+            networkLabels[slot].setBackground(rounded(
+                    Color.argb(darkMode ? 44 : 24, Color.red(simAccent), Color.green(simAccent), Color.blue(simAccent)), 8, 0, 0));
             networkRow.addView(networkLabels[slot], new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
             View spacer = new View(this);
             networkRow.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1));
 
             final int selectedSlot = slot;
-            TextView changeNet = label(AppLocalization.isPersian() ? "تغییر شبکه ‹" : "Change ›", 11, BLUE, Gravity.END | Gravity.CENTER_VERTICAL);
+            TextView changeNet = label(fa ? "تغییر شبکه ‹" : "Change ›", 11, BLUE, Gravity.END | Gravity.CENTER_VERTICAL);
             changeNet.setTypeface(uiTypeface(true));
             networkRow.addView(changeNet, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-            panel.addView(networkRow, matchWithTop(7));
+            panel.addView(networkRow, matchWithTop(8));
 
             panel.setOnClickListener(v -> chooseNetworkType(selectedSlot));
             animateButton(panel);
-            lines.addView(panel, slot == 0 ? weightedWithEnd(4) : weightedWithStart(4));
+            lines.addView(panel, slot == 0 ? weightedWithEnd(5) : weightedWithStart(5));
         }
-        root.addView(lines, matchWithTop(10));
+        root.addView(lines, matchWithTop(12));
         refreshSimCards();
-        if (android.animation.ValueAnimator.areAnimatorsEnabled()) {
-            lines.setTranslationY(dp(8));
-            lines.setAlpha(0f);
-            lines.animate().alpha(1f).translationY(0f).setDuration(260).start();
-        }
+
+        // 3. Live System & Bridge Status Hub (Synced directly with System Health)
+        LinearLayout hubHeader = row();
+        hubHeader.setGravity(Gravity.CENTER_VERTICAL);
+        hubHeader.setPadding(dp(4), dp(2), dp(4), dp(2));
+        TextView hubTitle = label(fa ? "وضعیت زنده سرویس‌ها" : "Live System Status", 13, MUTED, Gravity.START);
+        hubTitle.setTypeface(uiTypeface(true));
+        hubHeader.addView(hubTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+
+        TextView openHealthChip = label(fa ? "سلامت سیستم ‹" : "System Health ›", 12, BLUE, Gravity.END);
+        openHealthChip.setTypeface(uiTypeface(true));
+        openHealthChip.setPadding(dp(8), dp(4), dp(8), dp(4));
+        openHealthChip.setOnClickListener(v -> {
+            settingsSection = 5;
+            showPage(Page.SETTINGS);
+        });
+        animateButton(openHealthChip);
+        hubHeader.addView(openHealthChip, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        root.addView(hubHeader, matchWithTop(14));
+
+        LinearLayout featuresBox = new LinearLayout(this);
+        featuresBox.setOrientation(LinearLayout.VERTICAL);
+        featuresBox.setPadding(dp(14), dp(8), dp(14), dp(8));
+        android.graphics.drawable.GradientDrawable hubBg = new android.graphics.drawable.GradientDrawable(
+                android.graphics.drawable.GradientDrawable.Orientation.TL_BR,
+                darkMode ? new int[]{Color.rgb(20, 24, 34), Color.rgb(14, 17, 25)}
+                         : new int[]{Color.WHITE, Color.rgb(246, 250, 255)});
+        hubBg.setCornerRadius(dp(22));
+        hubBg.setStroke(dp(1), BORDER);
+        featuresBox.setBackground(hubBg);
+        featuresBox.setElevation(dp(2));
+
+        callsFeatureRow = modernHomeServiceRow(featuresBox,
+                fa ? "تماس" : "Calls",
+                fa ? "انتقال تماس دوطرفه با آیفون" : "Two-way call forwarding",
+                HomeVisuals.HomeVectorBadgeView.ICON_CALL, PRIMARY, true, null);
+        callsFeatureStatus = callsFeatureRow.state;
+
+        messagesFeatureRow = modernHomeServiceRow(featuresBox,
+                fa ? "پیامک" : "Messages",
+                fa ? "دریافت و ارسال پیامک روی آیفون" : "Live SMS sync & reply",
+                HomeVisuals.HomeVectorBadgeView.ICON_SMS, BLUE, true, null);
+        messagesFeatureStatus = messagesFeatureRow.state;
+
+        audioFeatureRow = modernHomeServiceRow(featuresBox,
+                fa ? "پل صوتی تماس" : "Call Audio Bridge",
+                fa ? "همگام با سلامت سیستم" : "Synced with System Health",
+                HomeVisuals.HomeVectorBadgeView.ICON_AUDIO_BRIDGE, CYAN, true,
+                v -> {
+                    if (pcmBridgeRunning()) {
+                        settingsSection = 5;
+                        showPage(Page.SETTINGS);
+                    } else {
+                        DirectSetupDialog.show(this);
+                    }
+                });
+        audioFeatureStatus = audioFeatureRow.state;
+
+        privilegeFeatureRow = modernHomeServiceRow(featuresBox,
+                fa ? "دسترسی سیستمی" : "System Access",
+                fa ? "کانال دسترسی مستقیم (ADB)" : "Direct privilege channel (ADB)",
+                HomeVisuals.HomeVectorBadgeView.ICON_SYSTEM_ACCESS, Color.rgb(139, 92, 246), false,
+                v -> {
+                    if (privilegeReady()) {
+                        settingsSection = 5;
+                        showPage(Page.SETTINGS);
+                    } else {
+                        DirectSetupDialog.show(this);
+                    }
+                });
+        privilegeFeatureStatus = privilegeFeatureRow.state;
+
+        root.addView(featuresBox, matchWithTop(6));
         renderConnectionState();
 
-        LinearLayout featuresBox = card(SURFACE, 20);
-        featuresBox.setOrientation(LinearLayout.VERTICAL);
-        featuresBox.setPadding(dp(14), dp(6), dp(14), dp(6));
-        callsFeatureStatus = compactJustifiedFeatureRow(featuresBox,
-                AppLocalization.isPersian() ? "تماس" : "Call",
-                getResources().getIdentifier("line_sym_action_call", "drawable", getPackageName()), PRIMARY, true);
-        messagesFeatureStatus = compactJustifiedFeatureRow(featuresBox,
-                AppLocalization.isPersian() ? "پیامک" : "SMS",
-                getResources().getIdentifier("line_sym_action_email", "drawable", getPackageName()), BLUE, true);
-        audioFeatureStatus = compactJustifiedFeatureRow(featuresBox,
-                AppLocalization.t("Audio Bridge"),
-                getResources().getIdentifier("line_ic_btn_speak_now", "drawable", getPackageName()), CYAN, false);
-        root.addView(featuresBox, matchWithTop(12));
-        renderConnectionState();
+        // Smooth staggered entrance animations
+        if (android.animation.ValueAnimator.areAnimatorsEnabled()) {
+            View[] animatedBlocks = {homeAuroraHero, lines, featuresBox};
+            for (int i = 0; i < animatedBlocks.length; i++) {
+                View block = animatedBlocks[i];
+                block.setTranslationY(dp(14));
+                block.setAlpha(0f);
+                block.animate()
+                        .alpha(1f)
+                        .translationY(0f)
+                        .setStartDelay(i * 70L)
+                        .setDuration(320L)
+                        .setInterpolator(new android.view.animation.DecelerateInterpolator(1.8f))
+                        .start();
+            }
+        }
 
         status = label("", 12, MUTED, Gravity.START);
         status.setVisibility(View.GONE);
         root.addView(status);
         return scroll(root);
+    }
+
+    private HomeServiceRow modernHomeServiceRow(
+            LinearLayout container, String title, String subtitle,
+            int vectorKind, int accent, boolean withDivider, View.OnClickListener onClick) {
+        LinearLayout entry = row();
+        entry.setGravity(Gravity.CENTER_VERTICAL);
+        entry.setPadding(dp(2), dp(10), dp(2), dp(10));
+
+        HomeVisuals.HomeVectorBadgeView iconView = new HomeVisuals.HomeVectorBadgeView(this, vectorKind, accent, darkMode);
+        entry.addView(iconView, new LinearLayout.LayoutParams(dp(40), dp(40)));
+
+        LinearLayout textCol = column(0);
+        TextView heading = label(title, 14, TEXT, Gravity.START | Gravity.CENTER_VERTICAL);
+        heading.setTypeface(uiTypeface(true));
+        textCol.addView(heading);
+        TextView sub = label(subtitle, 11, MUTED, Gravity.START | Gravity.CENTER_VERTICAL);
+        textCol.addView(sub, matchWithTop(1));
+        LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
+        tp.setMarginStart(dp(12));
+        tp.setMarginEnd(dp(8));
+        entry.addView(textCol, tp);
+
+        LinearLayout pill = row();
+        pill.setGravity(Gravity.CENTER_VERTICAL);
+        pill.setPadding(dp(9), dp(5), dp(10), dp(5));
+
+        HomeVisuals.LiveStatusOrbView orb = new HomeVisuals.LiveStatusOrbView(this);
+        LinearLayout.LayoutParams orbLp = new LinearLayout.LayoutParams(dp(14), dp(14));
+        orbLp.setMarginEnd(dp(5));
+        pill.addView(orb, orbLp);
+
+        TextView state = label("", 12, DANGER, Gravity.CENTER);
+        state.setTypeface(uiTypeface(true));
+        pill.addView(state, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        entry.addView(pill, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        if (onClick != null) {
+            entry.setOnClickListener(onClick);
+            animateButton(entry);
+        }
+        container.addView(entry, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        if (withDivider) {
+            View div = new View(this);
+            div.setBackgroundColor(BORDER);
+            LinearLayout.LayoutParams dpDiv = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1));
+            dpDiv.setMarginStart(dp(52));
+            container.addView(div, dpDiv);
+        }
+        return new HomeServiceRow(entry, iconView, orb, pill, state, accent);
+    }
+
+    private String qualityWord(int level) {
+        boolean fa = AppLocalization.isPersian();
+        if (level >= 4) return fa ? "عالی" : "Excellent";
+        if (level == 3) return fa ? "خوب" : "Good";
+        if (level == 2) return fa ? "متوسط" : "Fair";
+        return fa ? "ضعیف" : "Weak";
+    }
+
+    private int qualityColor(int level) {
+        if (level >= 3) return PRIMARY;
+        if (level == 2) return WARNING;
+        return DANGER;
+    }
+
+    private void triggerHeroTelemetryInspect() {
+        boolean fa = AppLocalization.isPersian();
+        boolean ble = com.itamas.voble.VoBLEGatewayService.isAuthenticated();
+        RemoteRelayClient relay = RemoteRelayClient.get(this);
+        boolean remoteConn = relay.isEnabled() && relay.isConnected();
+        if (remoteConn) relay.requestLivePingNow();
+        if (!ble && !remoteConn) return;
+        StringBuilder sb = new StringBuilder();
+        if (ble) {
+            com.itamas.voble.VoBLEGatewayService.LiveLinkTelemetry t =
+                    com.itamas.voble.VoBLEGatewayService.liveLinkTelemetry();
+            sb.append(fa ? "بلوتوث: " : "Bluetooth: ");
+            if (t.latencyMs() > 0) sb.append(t.latencyMs()).append(" ms · ");
+            sb.append(qualityWord(t.qualityLevel())).append(" (MTU ").append(t.mtu()).append(")");
+        }
+        if (remoteConn) {
+            if (sb.length() > 0) sb.append("  |  ");
+            int p = relay.lastPingMs();
+            sb.append(fa ? "ریموت: " : "Remote: ");
+            if (p > 0) sb.append(p).append(" ms");
+            else sb.append(fa ? "در حال سنجش…" : "Measuring…");
+            String route = relay.activeRouteLabel();
+            if (route != null && !route.isEmpty()) sb.append(" · ").append(route);
+        }
+        toast(sb.toString());
+        handler.postDelayed(this::renderConnectionState, 450L);
+    }
+
+    private void renderHeroTelemetry(boolean ble, boolean wlan, boolean remoteOnline, boolean remoteServerUp, RemoteRelayClient relay) {
+        if (homeTelemetryRow == null) return;
+        boolean fa = AppLocalization.isPersian();
+        boolean showLocal = ble || wlan;
+        boolean showRemote = remoteOnline || remoteServerUp;
+        if (!showLocal && !showRemote) {
+            homeTelemetryRow.setVisibility(View.GONE);
+            if (homeTelemetryDivider != null) homeTelemetryDivider.setVisibility(View.GONE);
+            return;
+        }
+        homeTelemetryRow.setVisibility(View.VISIBLE);
+        if (homeTelemetryDivider != null) homeTelemetryDivider.setVisibility(View.VISIBLE);
+        boolean dual = showLocal && showRemote;
+
+        if (homeBleTelemetryChip != null) {
+            if (showLocal) {
+                int lvl;
+                int clr;
+                String text;
+                if (ble) {
+                    com.itamas.voble.VoBLEGatewayService.LiveLinkTelemetry t =
+                            com.itamas.voble.VoBLEGatewayService.liveLinkTelemetry();
+                    lvl = Math.max(1, t.qualityLevel());
+                    clr = qualityColor(lvl);
+                    if (dual) {
+                        text = t.latencyMs() > 0
+                                ? ((fa ? "بلوتوث · " : "BT · ") + t.latencyMs() + "ms")
+                                : ((fa ? "بلوتوث · " : "BT · ") + qualityWord(lvl));
+                    } else {
+                        text = t.latencyMs() > 0
+                                ? ((fa ? "بلوتوث (VoBLE) · " : "Bluetooth (VoBLE) · ") + t.latencyMs() + " ms · " + qualityWord(lvl))
+                                : ((fa ? "بلوتوث (VoBLE) · " : "Bluetooth (VoBLE) · ") + qualityWord(lvl));
+                    }
+                } else {
+                    lvl = 4;
+                    clr = CYAN;
+                    text = fa ? "Wi-Fi محلی · عالی" : "Local Wi-Fi · Excellent";
+                }
+                if (homeBleQualityBars != null) homeBleQualityBars.setQuality(lvl, clr);
+                if (homeBleTelemetryText != null) {
+                    homeBleTelemetryText.setText(text);
+                    homeBleTelemetryText.setTextColor(clr);
+                }
+                homeBleTelemetryChip.setBackground(rounded(
+                        Color.argb(darkMode ? 38 : 20, Color.red(clr), Color.green(clr), Color.blue(clr)),
+                        12,
+                        Color.argb(darkMode ? 90 : 60, Color.red(clr), Color.green(clr), Color.blue(clr)),
+                        1));
+                homeBleTelemetryChip.setVisibility(View.VISIBLE);
+            } else {
+                homeBleTelemetryChip.setVisibility(View.GONE);
+            }
+        }
+
+        if (homeRemoteTelemetryChip != null) {
+            if (showRemote) {
+                int pingMs = relay.lastPingMs();
+                int lvl = Math.max(1, relay.pingQualityLevel());
+                int clr = remoteServerUp ? WARNING : (pingMs > 0 ? qualityColor(lvl) : BLUE);
+                if (homeRemoteQualityBars != null) homeRemoteQualityBars.setQuality(lvl, clr);
+                String text;
+                if (remoteServerUp) {
+                    text = pingMs > 0
+                            ? ((fa ? "سرور ریموت آماده · " : "Relay ready · ") + pingMs + " ms")
+                            : (fa ? "سرور ریموت آماده" : "Relay ready");
+                } else if (dual) {
+                    text = pingMs > 0
+                            ? ((fa ? "ریموت · " : "Remote · ") + pingMs + "ms")
+                            : (fa ? "ریموت · آنلاین" : "Remote · Live");
+                } else {
+                    text = pingMs > 0
+                            ? ((fa ? "سرور ریموت · " : "Remote Server · ") + pingMs + " ms · " + qualityWord(lvl))
+                            : (fa ? "سرور ریموت · آنلاین" : "Remote Server · Online");
+                }
+                if (homeRemoteTelemetryText != null) {
+                    homeRemoteTelemetryText.setText(text);
+                    homeRemoteTelemetryText.setTextColor(clr);
+                }
+                homeRemoteTelemetryChip.setBackground(rounded(
+                        Color.argb(darkMode ? 38 : 20, Color.red(clr), Color.green(clr), Color.blue(clr)),
+                        12,
+                        Color.argb(darkMode ? 90 : 60, Color.red(clr), Color.green(clr), Color.blue(clr)),
+                        1));
+                homeRemoteTelemetryChip.setVisibility(View.VISIBLE);
+            } else {
+                homeRemoteTelemetryChip.setVisibility(View.GONE);
+            }
+        }
+    }
+
+    private String unifiedHealthLabel(boolean running) {
+        boolean fa = AppLocalization.isPersian();
+        return running ? (fa ? "در حال اجرا" : "Running") : (fa ? "قطع" : "Disconnected");
+    }
+
+    private void renderHomeServiceRow(HomeServiceRow row, boolean active) {
+        if (row == null) return;
+        int pillAccent = active ? PRIMARY : DANGER;
+        row.state.setText(unifiedHealthLabel(active));
+        row.state.setTextColor(pillAccent);
+        row.orb.setState(active, pillAccent);
+        row.icon.setActiveState(active, active ? row.baseAccent : MUTED);
+        row.pill.setBackground(rounded(
+                Color.argb(darkMode ? 42 : 24, Color.red(pillAccent), Color.green(pillAccent), Color.blue(pillAccent)),
+                14,
+                Color.argb(darkMode ? 95 : 65, Color.red(pillAccent), Color.green(pillAccent), Color.blue(pillAccent)),
+                1));
     }
 
     private final TextView[] simNames = new TextView[2], simSignals = new TextView[2];
@@ -1794,41 +2518,109 @@ public final class MainActivity extends Activity {
 
     private void systemHealthSection(LinearLayout root) {
         boolean fa = AppLocalization.isPersian();
-        LinearLayout container = card(SURFACE, 20);
+        boolean pcmRunning = pcmBridgeRunning();
+        boolean channelOk = pushConfigured || com.itamas.voble.VoBLEGatewayService.isAuthenticated();
+        boolean privOk = privilegeReady();
+        boolean allHealthy = agentOnline && pcmRunning && channelOk && privOk;
+        int okCount = (agentOnline ? 1 : 0) + (pcmRunning ? 1 : 0) + (channelOk ? 1 : 0) + (privOk ? 1 : 0);
+
+        // Live Aurora System Health Hero Banner
+        int hAccent1 = allHealthy ? Color.rgb(16, 185, 129) : Color.rgb(245, 158, 11);
+        int hAccent2 = allHealthy ? Color.rgb(6, 182, 212) : Color.rgb(234, 88, 12);
+        HomeVisuals.AuroraAccentBanner healthBanner = new HomeVisuals.AuroraAccentBanner(
+                this, darkMode, hAccent1, hAccent2);
+        healthBanner.setCornerDp(24f);
+        healthBanner.setElevation(dp(4));
+
+        LinearLayout hbBody = row();
+        hbBody.setGravity(Gravity.CENTER_VERTICAL);
+        hbBody.setPadding(dp(15), dp(15), dp(15), dp(15));
+        hbBody.addView(new SettingsCategoryIcon(this, 5, hAccent1),
+                new LinearLayout.LayoutParams(dp(48), dp(48)));
+
+        LinearLayout hbCopy = column(0);
+        TextView hbTitle = label(allHealthy
+                ? (fa ? "تمام سرویس‌ها در حال اجرا هستند" : "All Services Running")
+                : (fa ? ("وضعیت سلامت سیستم (" + AppLocalization.localizedDigits(okCount + "/4") + ")")
+                      : ("System Health (" + okCount + "/4 Active)")), 15, TEXT, Gravity.START);
+        hbTitle.setTypeface(uiTypeface(true));
+        hbCopy.addView(hbTitle);
+        hbCopy.addView(label(allHealthy
+                ? (fa ? "تماس صوتی، کانال ارتباطی و دسترسی سیستمی آماده است." : "Voice bridge, radio channel, and ADB access are ready.")
+                : (fa ? "بخش‌های قطع‌شده را بررسی یا پل صوتی را راه‌اندازی کنید." : "Review disconnected items or launch Audio Bridge setup."),
+                12, MUTED, Gravity.START), matchWithTop(2));
+        LinearLayout.LayoutParams hbLp = weighted();
+        hbLp.setMarginStart(dp(12));
+        hbBody.addView(hbCopy, hbLp);
+        healthBanner.addView(hbBody, new FrameLayout.LayoutParams(-1, -2));
+        root.addView(healthBanner, matchWithTop(10));
+
+        LinearLayout container = card(SURFACE, 22);
         container.setOrientation(LinearLayout.VERTICAL);
         container.setPadding(dp(14), dp(8), dp(14), dp(8));
 
         agentHealthTile = healthRowTile(
                 fa ? "سرویس برنامه" : "App Service",
-                agentOnline ? (fa ? "فعال و آماده" : "Online & Ready") : (fa ? "غیرفعال" : "Offline"),
+                unifiedHealthLabel(agentOnline),
                 getResources().getIdentifier("line_sym_action_call", "drawable", getPackageName()),
                 agentOnline, true);
         container.addView(agentHealthTile.view);
 
         pcmHealthTile = healthRowTile(
                 fa ? "پل صوتی تماس" : "Call Audio Bridge",
-                pcmBridgeRunning() ? (fa ? "در حال اجرا" : "Running") : (fa ? "متوقف" : "Stopped"),
+                unifiedHealthLabel(pcmRunning),
                 getResources().getIdentifier("line_ic_btn_speak_now", "drawable", getPackageName()),
-                pcmBridgeRunning(), true);
+                pcmRunning, true);
         container.addView(pcmHealthTile.view);
 
         pushHealthTile = healthRowTile(
                 fa ? "کانال بلوتوث / اعلان" : "Bluetooth / Push Channel",
-                pushConfigured ? (fa ? "پیکربندی‌شده" : "Configured") : (fa ? "در حالت محلی" : "Local Mode"),
+                unifiedHealthLabel(channelOk),
                 android.R.drawable.stat_sys_data_bluetooth,
-                pushConfigured || com.itamas.voble.VoBLEGatewayService.isAuthenticated(), true);
+                channelOk, true);
         container.addView(pushHealthTile.view);
 
         privilegeHealthTile = healthRowTile(
                 fa ? "دسترسی سیستمی (ADB)" : "System Privilege (ADB)",
-                privilegeReady()
-                        ? (fa ? "متصل (" + ItamasBridgeManager.get(this).activePrivilegeLabel() + ")" : ItamasBridgeManager.get(this).activePrivilegeLabel() + " Connected")
-                        : (fa ? "نیاز به اتصال" : "Not connected"),
+                unifiedHealthLabel(privOk),
                 android.R.drawable.ic_lock_idle_lock,
-                privilegeReady(), false);
+                privOk, false);
         container.addView(privilegeHealthTile.view);
 
         root.addView(container, matchWithTop(12));
+
+        // Balanced 2-button quick action row
+        LinearLayout healthActions = row();
+        TextView refreshHealthBtn = tintedButton(fa ? "↻ بروزرسانی وضعیت" : "↻ Refresh Status", BLUE);
+        refreshHealthBtn.setOnClickListener(v -> {
+            ItamasBridgeManager.get(this).refreshBridgeStatus();
+            refreshAgent(false);
+            toast(fa ? "وضعیت سرویس‌ها بررسی شد" : "Service status refreshed");
+            showPage(Page.SETTINGS);
+        });
+        healthActions.addView(refreshHealthBtn, pcmRunning ? weighted() : weightedWithEnd(5));
+        if (!pcmRunning) {
+            TextView setupAudioBtn = tintedButton(fa ? "راه‌اندازی پل صوتی" : "Setup Audio Bridge", PRIMARY);
+            setupAudioBtn.setOnClickListener(v -> DirectSetupDialog.show(this));
+            healthActions.addView(setupAudioBtn, weightedWithStart(5));
+        }
+        root.addView(healthActions, matchWithTop(12));
+    }
+
+    private void styleHealthTileState(HealthTile tile, boolean ok) {
+        if (tile == null) return;
+        int accent = ok ? PRIMARY : DANGER;
+        tile.state.setText(unifiedHealthLabel(ok));
+        tile.state.setTextColor(accent);
+        tile.state.setPadding(dp(10), dp(4), dp(10), dp(4));
+        tile.state.setBackground(rounded(
+                Color.argb(darkMode ? 42 : 24, Color.red(accent), Color.green(accent), Color.blue(accent)),
+                12,
+                Color.argb(darkMode ? 90 : 60, Color.red(accent), Color.green(accent), Color.blue(accent)),
+                1));
+        tile.icon.setImageTintList(ColorStateList.valueOf(accent));
+        tile.icon.setBackground(rounded(
+                Color.argb(darkMode ? 45 : 26, Color.red(accent), Color.green(accent), Color.blue(accent)), 11, 0, 0));
     }
 
     private HealthTile healthRowTile(String title, String value, int iconRes, boolean ok, boolean withDivider) {
@@ -1836,7 +2628,7 @@ public final class MainActivity extends Activity {
         LinearLayout rowLayout = row();
         rowLayout.setGravity(Gravity.CENTER_VERTICAL);
         rowLayout.setPadding(dp(2), dp(10), dp(2), dp(10));
-        int accent = ok ? PRIMARY : WARNING;
+        int accent = ok ? PRIMARY : DANGER;
         ImageView img = icon(iconRes, accent, 34);
         img.setPadding(dp(7), dp(7), dp(7), dp(7));
         img.setBackground(rounded(Color.argb(darkMode ? 45 : 26, Color.red(accent), Color.green(accent), Color.blue(accent)), 11, 0, 0));
@@ -1848,7 +2640,7 @@ public final class MainActivity extends Activity {
         tp.setMarginStart(dp(12));
         rowLayout.addView(titleView, tp);
 
-        TextView valueView = label(value, 12, ok ? PRIMARY : MUTED, Gravity.END | Gravity.CENTER_VERTICAL);
+        TextView valueView = label(value, 12, accent, Gravity.CENTER);
         valueView.setTypeface(uiTypeface(true));
         rowLayout.addView(valueView, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         wrapper.addView(rowLayout);
@@ -1859,7 +2651,9 @@ public final class MainActivity extends Activity {
             dpDiv.setMarginStart(dp(46));
             wrapper.addView(div, dpDiv);
         }
-        return new HealthTile(wrapper, img, valueView);
+        HealthTile tile = new HealthTile(wrapper, img, valueView);
+        styleHealthTileState(tile, ok);
+        return tile;
     }
 
     private void insertDialDigit(String value) {
@@ -1968,92 +2762,107 @@ public final class MainActivity extends Activity {
         boolean connecting = !bridgeConnected && (remoteServerUp || android.os.SystemClock.elapsedRealtime() < connectingUntil);
         boolean bluetoothOff = !bluetoothEnabled() && !bridgeConnected && !remoteServerUp;
         if (bluetoothHeroButton != null) bluetoothHeroButton.setVisibility(bluetoothOff ? View.VISIBLE : View.GONE);
-        if (bridgeAnimation != null) bridgeAnimation.setMode(bridgeConnected
+        int visualMode = bridgeConnected
                 ? BridgeAnimationView.CONNECTED : connecting
                     ? BridgeAnimationView.CONNECTING : bluetoothOff
-                        ? BridgeAnimationView.BLUETOOTH_OFF : BridgeAnimationView.OFFLINE);
+                        ? BridgeAnimationView.BLUETOOTH_OFF : BridgeAnimationView.OFFLINE;
+        int visualTransport;
+        if (ble && remoteOnline) {
+            visualTransport = BridgeAnimationView.TRANSPORT_DUAL;
+        } else if (remoteOnline) {
+            visualTransport = BridgeAnimationView.TRANSPORT_REMOTE;
+        } else if (ble) {
+            visualTransport = BridgeAnimationView.TRANSPORT_BLUETOOTH;
+        } else if (wlan) {
+            visualTransport = BridgeAnimationView.TRANSPORT_WIFI;
+        } else if (remoteServerUp) {
+            visualTransport = BridgeAnimationView.TRANSPORT_REMOTE_WAITING;
+        } else {
+            visualTransport = BridgeAnimationView.TRANSPORT_NONE;
+        }
+        if (bridgeAnimation != null) bridgeAnimation.setState(visualMode, visualTransport);
+        if (homeAuroraHero != null) homeAuroraHero.setState(visualMode, visualTransport);
+        if (homeConnectButton != null) {
+            homeConnectButton.setConnectedStyle(bridgeConnected);
+            homeConnectButton.setText(bridgeConnected
+                    ? (fa ? "مدیریت اتصال" : "Manage")
+                    : (fa ? "اتصال به آیفون" : "Connect"));
+        }
+        int heroOrbColor = bridgeConnected ? PRIMARY : (connecting ? WARNING : DANGER);
+        if (homeHeroOrb != null) {
+            homeHeroOrb.setState(bridgeConnected || connecting, heroOrbColor);
+        }
         if (heroStatus != null) {
-            heroStatus.setText(bridgeConnected
-                    ? (fa ? "متصل به آیفون" : "Connected to iPhone")
-                    : remoteServerUp
-                    ? (fa ? "سرور ریموت متصل · در انتظار آیفون" : "Remote Server · waiting for iPhone")
-                    : AppLocalization.t(connecting ? "Connecting to iPhone" : bluetoothOff ? "Bluetooth is off" : "Not connected to iPhone"));
-            heroStatus.setTextColor(bridgeConnected ? PRIMARY : connecting ? WARNING : TEXT);
             if (bridgeConnected) {
                 String iPhoneName = (wlan || ble)
                         ? BridgeConnectionState.connectedIPhoneName(wlan, ble)
-                        : "iPhone";
-                String routeText;
-                if (ble && remoteOnline) {
-                    routeText = fa ? "اتصال همزمان: بلوتوث + ریموت" : "Dual link: Bluetooth + Remote";
-                } else if (remoteOnline && !ble && !wlan) {
-                    routeText = fa ? "اتصال اینترنتی از طریق سرور ریموت" : "Connected via Remote Server";
-                } else if (ble) {
-                    routeText = (fa ? "آیفون متصل: " : "Connected iPhone: ") + iPhoneName;
-                } else {
-                    routeText = (fa ? "آیفون متصل (Wi-Fi): " : "Connected iPhone (Wi-Fi): ") + iPhoneName;
+                        : "";
+                String cleanName = iPhoneName == null ? "" : iPhoneName.trim();
+                boolean hasCustomName = !cleanName.isEmpty() && !"iPhone".equalsIgnoreCase(cleanName);
+                heroStatus.setText(fa ? "متصل به آیفون" : "Connected to iPhone");
+                heroStatus.setTextColor(PRIMARY);
+                if (heroHint != null) {
+                    if (hasCustomName) {
+                        heroHint.setText(cleanName);
+                        heroHint.setVisibility(View.VISIBLE);
+                    } else {
+                        heroHint.setVisibility(View.GONE);
+                    }
                 }
-                heroHint.setText(routeText);
             } else if (remoteServerUp) {
-                heroHint.setText(fa ? "به سرور ریموت متصل است · در انتظار آنلاین شدن آیفون" : "Connected to Remote Server · waiting for iPhone");
+                heroStatus.setText(fa ? "سرور ریموت آماده" : "Remote Server Ready");
+                heroStatus.setTextColor(WARNING);
+                if (heroHint != null) {
+                    heroHint.setText(fa ? "در انتظار آنلاین شدن آیفون" : "Waiting for iPhone");
+                    heroHint.setVisibility(View.VISIBLE);
+                }
+            } else if (connecting) {
+                heroStatus.setText(fa ? "در حال اتصال…" : "Connecting…");
+                heroStatus.setTextColor(WARNING);
+                if (heroHint != null) {
+                    heroHint.setText(AppLocalization.t("Waiting for authentication"));
+                    heroHint.setVisibility(View.VISIBLE);
+                }
+            } else if (bluetoothOff) {
+                heroStatus.setText(fa ? "بلوتوث خاموش است" : "Bluetooth is off");
+                heroStatus.setTextColor(DANGER);
+                if (heroHint != null) {
+                    heroHint.setText(fa ? "برای اتصال بلوتوث را روشن کنید" : "Turn on Bluetooth to connect");
+                    heroHint.setVisibility(View.VISIBLE);
+                }
             } else {
-                heroHint.setText(AppLocalization.t(connecting ? "Waiting for authentication"
-                        : bluetoothOff ? "Turn on Bluetooth to connect" : "Choose a connection to pair"));
+                heroStatus.setText(fa ? "متصل به آیفون نیست" : "Not connected");
+                heroStatus.setTextColor(TEXT);
+                if (heroHint != null) {
+                    heroHint.setText(fa ? "برای جفت‌سازی ضربه بزنید" : "Tap Connect to pair");
+                    heroHint.setVisibility(View.VISIBLE);
+                }
             }
         }
-        if (heroTransportBadge != null) {
-            if (ble && remoteOnline) {
-                heroTransportBadge.setText(fa ? "🔗 بلوتوث + سرور ریموت (هر دو فعال)" : "🔗 Bluetooth + Remote (Both active)");
-                heroTransportBadge.setTextColor(SUCCESS);
-                heroTransportBadge.setBackground(rounded(
-                        darkMode ? Color.argb(42, 16, 185, 129) : Color.argb(26, 16, 185, 129),
-                        14, Color.argb(darkMode ? 110 : 80, 16, 185, 129), 1));
-                heroTransportBadge.setVisibility(View.VISIBLE);
-            } else if (remoteOnline) {
-                heroTransportBadge.setText(fa ? "🌐 متصل از طریق سرور ریموت" : "🌐 Connected via Remote Server");
-                heroTransportBadge.setTextColor(BLUE);
-                heroTransportBadge.setBackground(rounded(
-                        darkMode ? Color.argb(42, 47, 128, 237) : Color.argb(24, 47, 128, 237),
-                        14, Color.argb(darkMode ? 110 : 80, 47, 128, 237), 1));
-                heroTransportBadge.setVisibility(View.VISIBLE);
-            } else if (ble) {
-                heroTransportBadge.setText(fa ? "📶 متصل از طریق بلوتوث (VoBLE)" : "📶 Connected via Bluetooth (VoBLE)");
-                heroTransportBadge.setTextColor(PRIMARY);
-                heroTransportBadge.setBackground(rounded(
-                        darkMode ? Color.argb(42, 20, 157, 111) : Color.argb(24, 20, 157, 111),
-                        14, Color.argb(darkMode ? 110 : 80, 20, 157, 111), 1));
-                heroTransportBadge.setVisibility(View.VISIBLE);
-            } else if (wlan) {
-                heroTransportBadge.setText(fa ? "📡 متصل از طریق Wi-Fi محلی" : "📡 Connected via Local Wi-Fi");
-                heroTransportBadge.setTextColor(CYAN);
-                heroTransportBadge.setBackground(rounded(
-                        darkMode ? Color.argb(42, 0, 141, 166) : Color.argb(24, 0, 141, 166),
-                        14, Color.argb(darkMode ? 110 : 80, 0, 141, 166), 1));
-                heroTransportBadge.setVisibility(View.VISIBLE);
-            } else if (remoteServerUp) {
-                heroTransportBadge.setText(fa ? "🌐 سرور ریموت آماده (در انتظار آیفون)" : "🌐 Remote Server ready (waiting)");
-                heroTransportBadge.setTextColor(WARNING);
-                heroTransportBadge.setBackground(rounded(
-                        darkMode ? Color.argb(40, 255, 194, 105) : Color.argb(24, 176, 108, 12),
-                        14, Color.argb(darkMode ? 110 : 80, 176, 108, 12), 1));
-                heroTransportBadge.setVisibility(View.VISIBLE);
-            } else {
-                heroTransportBadge.setVisibility(View.GONE);
-            }
-        }
+        renderHeroTelemetry(ble, wlan, remoteOnline, remoteServerUp, relay);
         View[] dots = {wlanConnectionDot, bleConnectionDot};
         boolean[] connected = {wlan, ble};
         for (int i = 0; i < 2; i++) {
             if (dots[i] == null) continue;
             dots[i].setBackground(rounded(connected[i] ? PRIMARY : DANGER, 6, Color.TRANSPARENT, 0));
         }
+        boolean pcmLive = pcmBridgeRunning();
+        boolean privilegeLive = privilegeReady();
         if (homeAudioSetupButton != null)
-            homeAudioSetupButton.setVisibility(pcmBridgeRunning() ? View.GONE : View.VISIBLE);
-        renderFeatureState(callsFeatureStatus, bridgeConnected
-                && checkSelfPermission(Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED);
-        renderFeatureState(messagesFeatureStatus, bridgeConnected
-                && checkSelfPermission(Manifest.permission.RECEIVE_SMS) == PackageManager.PERMISSION_GRANTED);
-        renderFeatureState(audioFeatureStatus, bridgeConnected && pcmBridgeRunning());
+            homeAudioSetupButton.setVisibility(pcmLive ? View.GONE : View.VISIBLE);
+        boolean callsOk = bridgeConnected
+                && checkSelfPermission(Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED;
+        boolean smsOk = bridgeConnected
+                && checkSelfPermission(Manifest.permission.RECEIVE_SMS) == PackageManager.PERMISSION_GRANTED;
+        if (callsFeatureRow != null) renderHomeServiceRow(callsFeatureRow, callsOk);
+        else renderFeatureState(callsFeatureStatus, callsOk);
+        if (messagesFeatureRow != null) renderHomeServiceRow(messagesFeatureRow, smsOk);
+        else renderFeatureState(messagesFeatureStatus, smsOk);
+        // Audio Bridge & System Access on Home mirror System Health directly (live state!)
+        if (audioFeatureRow != null) renderHomeServiceRow(audioFeatureRow, pcmLive);
+        else renderFeatureState(audioFeatureStatus, pcmLive);
+        if (privilegeFeatureRow != null) renderHomeServiceRow(privilegeFeatureRow, privilegeLive);
+        else renderFeatureState(privilegeFeatureStatus, privilegeLive);
     }
 
     private void chooseConnection() { openConnectionPage(true); }
@@ -2070,6 +2879,9 @@ public final class MainActivity extends Activity {
         bottomBar.setVisibility(View.GONE);
         contentHost.removeAllViews();
         pairingAnimation = null; pairingConnectionHint = null;
+        pairingAuroraHero = null; pairingCodeAuroraCard = null;
+        pairingBadgeOrb = null; pairingBadgePill = null; pairingBadgeText = null;
+        pairingPrimaryAction = null;
         contentHost.addView(voBLEAuthenticationPage(), new FrameLayout.LayoutParams(-1, -1));
         handler.post(voBLEAuthenticationRefresh);
     }
@@ -2108,8 +2920,15 @@ public final class MainActivity extends Activity {
             }
         }
         if (matchedName != null && !matchedName.isEmpty()) {
+            boolean wasHidden = dialMatchedContact.getVisibility() != View.VISIBLE;
             dialMatchedContact.setText(matchedName);
             dialMatchedContact.setVisibility(View.VISIBLE);
+            if (wasHidden && android.animation.ValueAnimator.areAnimatorsEnabled()) {
+                dialMatchedContact.setAlpha(0f);
+                dialMatchedContact.setScaleX(0.92f);
+                dialMatchedContact.setScaleY(0.92f);
+                dialMatchedContact.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(180L).start();
+            }
         } else {
             dialMatchedContact.setVisibility(View.INVISIBLE);
         }
@@ -2117,43 +2936,48 @@ public final class MainActivity extends Activity {
 
     private View callsPage() {
         FrameLayout root = new FrameLayout(this);
-        if (darkMode) {
-            // Pure AMOLED black (#000000) in dark mode
-            root.setBackgroundColor(Color.BLACK);
-        } else {
-            android.graphics.drawable.GradientDrawable dialBg = new android.graphics.drawable.GradientDrawable(
-                    android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM,
-                    new int[]{Color.rgb(246, 249, 255), Color.rgb(236, 242, 252)});
-            root.setBackground(dialBg);
-        }
-        root.setPadding(0, 0, 0, dp(88));
 
-        // Top Bar: Frosted iOS 27 Liquid Glass SIM Selector Pill + Menu
+        // 1. Live Ambient Aurora Glass Backdrop — extends edge-to-edge behind the floating bottom dock!
+        HomeVisuals.AmbientAuroraBackdrop auroraBg = new HomeVisuals.AmbientAuroraBackdrop(this, darkMode);
+        root.addView(auroraBg, new FrameLayout.LayoutParams(-1, -1));
+
+        // 2. Top Bar: Frosted Liquid Glass SIM Selector Pill with live orb + Menu
         FrameLayout topBar = new FrameLayout(this);
         topBar.setPadding(dp(16), dp(14), dp(10), dp(6));
 
-        dialSimPill = label("", 13, darkMode ? Color.argb(235, 241, 245, 249) : Color.rgb(30, 41, 59), Gravity.CENTER);
-        dialSimPill.setTypeface(uiTypeface(true));
-        dialSimPill.setPadding(dp(14), dp(7), dp(14), dp(7));
+        LinearLayout simPillBox = row();
+        simPillBox.setGravity(Gravity.CENTER_VERTICAL);
+        simPillBox.setPadding(dp(12), dp(7), dp(14), dp(7));
         android.graphics.drawable.GradientDrawable simPillBg = new android.graphics.drawable.GradientDrawable(
-                android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM,
-                darkMode ? new int[]{Color.rgb(26, 26, 28), Color.rgb(18, 18, 20)}
-                         : new int[]{Color.argb(230, 255, 255, 255), Color.argb(195, 241, 245, 252)});
+                android.graphics.drawable.GradientDrawable.Orientation.TL_BR,
+                darkMode ? new int[]{Color.argb(215, 26, 33, 48), Color.argb(215, 16, 21, 32)}
+                         : new int[]{Color.argb(235, 255, 255, 255), Color.argb(215, 240, 247, 255)});
         simPillBg.setCornerRadius(dp(999));
-        simPillBg.setStroke(dp(1), darkMode ? Color.argb(48, 255, 255, 255) : Color.argb(220, 255, 255, 255));
-        dialSimPill.setBackground(simPillBg);
-        dialSimPill.setElevation(dp(3));
-        dialSimPill.setOnClickListener(v -> {
+        simPillBg.setStroke(dp(1), darkMode ? Color.argb(65, 148, 163, 184) : Color.argb(220, 255, 255, 255));
+        simPillBox.setBackground(simPillBg);
+        simPillBox.setElevation(dp(4));
+
+        dialSimOrb = new HomeVisuals.LiveStatusOrbView(this);
+        dialSimOrb.setState(true, PRIMARY);
+        LinearLayout.LayoutParams simOrbLp = new LinearLayout.LayoutParams(dp(12), dp(12));
+        simOrbLp.setMarginEnd(dp(7));
+        simPillBox.addView(dialSimOrb, simOrbLp);
+
+        dialSimPill = label("", 13, darkMode ? Color.argb(242, 241, 245, 249) : Color.rgb(30, 41, 59), Gravity.CENTER);
+        dialSimPill.setTypeface(uiTypeface(true));
+        simPillBox.addView(dialSimPill, new LinearLayout.LayoutParams(-2, -2));
+
+        simPillBox.setOnClickListener(v -> {
             chooseDefaultCallAccount();
             handler.postDelayed(this::updateDialSimPill, 350L);
         });
-        animateButton(dialSimPill);
+        animateButton(simPillBox);
         updateDialSimPill();
-        topBar.addView(dialSimPill, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
+        topBar.addView(simPillBox, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
         topBar.addView(phonePageMenu(), new FrameLayout.LayoutParams(dp(44), dp(44), Gravity.CENTER_VERTICAL | Gravity.END));
         root.addView(topBar, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
 
-        // Main Liquid Glass Keypad Stack
+        // 3. Main Liquid Glass Keypad Stack
         LinearLayout dialCard = column(0);
         dialCard.setGravity(Gravity.CENTER_HORIZONTAL);
 
@@ -2173,13 +2997,17 @@ public final class MainActivity extends Activity {
         number.setContentDescription(AppLocalization.t("Phone Number"));
         dialCard.addView(number, new LinearLayout.LayoutParams(-1, dp(64)));
 
-        dialMatchedContact = label("", 14, BLUE, Gravity.CENTER);
+        dialMatchedContact = label("", 13, BLUE, Gravity.CENTER);
         dialMatchedContact.setTypeface(uiTypeface(true));
         dialMatchedContact.setIncludeFontPadding(false);
         dialMatchedContact.setMaxLines(1);
         dialMatchedContact.setEllipsize(TextUtils.TruncateAt.END);
+        dialMatchedContact.setPadding(dp(14), dp(4), dp(14), dp(4));
+        dialMatchedContact.setBackground(rounded(
+                Color.argb(darkMode ? 48 : 26, Color.red(BLUE), Color.green(BLUE), Color.blue(BLUE)),
+                999, Color.argb(darkMode ? 95 : 65, Color.red(BLUE), Color.green(BLUE), Color.blue(BLUE)), 1));
         dialMatchedContact.setVisibility(View.INVISIBLE);
-        LinearLayout.LayoutParams matchLp = new LinearLayout.LayoutParams(-1, dp(24));
+        LinearLayout.LayoutParams matchLp = new LinearLayout.LayoutParams(-2, dp(28));
         matchLp.bottomMargin = dp(8);
         dialCard.addView(dialMatchedContact, matchLp);
 
@@ -2209,7 +3037,7 @@ public final class MainActivity extends Activity {
                     TextView caption = new TextView(this);
                     caption.setText(letters[index]);
                     caption.setTextSize(9.5f);
-                    caption.setTextColor(darkMode ? Color.argb(165, 255, 255, 255) : Color.argb(170, 71, 85, 105));
+                    caption.setTextColor(darkMode ? Color.argb(175, 203, 213, 225) : Color.argb(175, 71, 85, 105));
                     caption.setGravity(Gravity.CENTER);
                     caption.setLetterSpacing(.16f);
                     caption.setTypeface(Typeface.DEFAULT_BOLD);
@@ -2219,13 +3047,13 @@ public final class MainActivity extends Activity {
                     key.addView(caption, capLp);
                 }
                 android.graphics.drawable.GradientDrawable keyGlass = new android.graphics.drawable.GradientDrawable(
-                        android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM,
-                        darkMode ? new int[]{Color.rgb(30, 30, 33), Color.rgb(20, 20, 22)}
-                                 : new int[]{Color.argb(245, 255, 255, 255), Color.argb(215, 235, 242, 252)});
+                        android.graphics.drawable.GradientDrawable.Orientation.TL_BR,
+                        darkMode ? new int[]{Color.argb(215, 34, 42, 60), Color.argb(215, 18, 22, 34)}
+                                 : new int[]{Color.argb(248, 255, 255, 255), Color.argb(220, 232, 241, 254)});
                 keyGlass.setShape(android.graphics.drawable.GradientDrawable.OVAL);
-                keyGlass.setStroke(dp(1), darkMode ? Color.argb(46, 255, 255, 255) : Color.argb(235, 255, 255, 255));
+                keyGlass.setStroke(dp(1), darkMode ? Color.argb(58, 255, 255, 255) : Color.argb(245, 255, 255, 255));
                 key.setBackground(keyGlass);
-                key.setElevation(darkMode ? 0f : dp(5));
+                key.setElevation(darkMode ? dp(2) : dp(5));
                 key.setContentDescription(digit);
                 key.setOnClickListener(v -> insertDialDigit(digit));
                 if ("0".equals(digit)) key.setOnLongClickListener(v -> { insertDialDigit("+"); return true; });
@@ -2233,6 +3061,13 @@ public final class MainActivity extends Activity {
                 FrameLayout.LayoutParams keyParams = new FrameLayout.LayoutParams(dp(76), dp(76), Gravity.CENTER);
                 cell.addView(key, keyParams);
                 keys.addView(cell, new LinearLayout.LayoutParams(0, dp(88), 1));
+            }
+            if (android.animation.ValueAnimator.areAnimatorsEnabled()) {
+                keys.setAlpha(0f);
+                keys.setTranslationY(dp(12));
+                keys.animate().alpha(1f).translationY(0f)
+                        .setStartDelay(rowIndex * 34L).setDuration(240L)
+                        .setInterpolator(new android.view.animation.DecelerateInterpolator(1.6f)).start();
             }
             dialCard.addView(keys);
         }
@@ -2242,17 +3077,11 @@ public final class MainActivity extends Activity {
         dialActions.setGravity(Gravity.CENTER_VERTICAL);
         dialActions.addView(new View(this), new LinearLayout.LayoutParams(0, dp(56), 1));
 
-        ImageView call = new ImageView(this);
-        call.setScaleType(ImageView.ScaleType.CENTER);
+        HomeVisuals.ShimmerCallCircleView call = new HomeVisuals.ShimmerCallCircleView(this);
         call.setPadding(0, 0, 0, 0);
         call.setImageDrawable(new ModernCallHandsetDrawable(dp(34)));
         dialAction = call;
-        android.graphics.drawable.GradientDrawable callCircle = new android.graphics.drawable.GradientDrawable(
-                android.graphics.drawable.GradientDrawable.Orientation.TL_BR,
-                new int[]{Color.rgb(52, 211, 102), Color.rgb(22, 163, 74)});
-        callCircle.setShape(android.graphics.drawable.GradientDrawable.OVAL);
-        callCircle.setStroke(dp(1), Color.argb(95, 255, 255, 255));
-        call.setBackground(callCircle);
+        dialShimmerCall = call;
         call.setElevation(dp(8));
         call.setClickable(true);
         call.setFocusable(true);
@@ -2261,15 +3090,15 @@ public final class MainActivity extends Activity {
             if (systemCallActive()) endSystemCall();
             else placeSystemCall();
         });
-        dialActions.addView(call, new LinearLayout.LayoutParams(dp(78), dp(78)));
+        dialActions.addView(call, new LinearLayout.LayoutParams(dp(80), dp(80)));
 
-        TextView erase = label("⌫", 22, darkMode ? Color.argb(230, 255, 255, 255) : Color.rgb(51, 65, 85), Gravity.CENTER);
+        TextView erase = label("⌫", 22, darkMode ? Color.argb(235, 255, 255, 255) : Color.rgb(51, 65, 85), Gravity.CENTER);
         android.graphics.drawable.GradientDrawable eraseBg = new android.graphics.drawable.GradientDrawable(
-                android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM,
-                darkMode ? new int[]{Color.rgb(28, 28, 30), Color.rgb(18, 18, 20)}
-                         : new int[]{Color.argb(225, 255, 255, 255), Color.argb(190, 232, 239, 249)});
+                android.graphics.drawable.GradientDrawable.Orientation.TL_BR,
+                darkMode ? new int[]{Color.argb(215, 32, 40, 56), Color.argb(215, 18, 22, 32)}
+                         : new int[]{Color.argb(235, 255, 255, 255), Color.argb(200, 232, 239, 251)});
         eraseBg.setShape(android.graphics.drawable.GradientDrawable.OVAL);
-        eraseBg.setStroke(dp(1), darkMode ? Color.argb(45, 255, 255, 255) : Color.argb(220, 255, 255, 255));
+        eraseBg.setStroke(dp(1), darkMode ? Color.argb(55, 255, 255, 255) : Color.argb(235, 255, 255, 255));
         erase.setBackground(eraseBg);
         erase.setContentDescription(AppLocalization.t("Delete digit"));
         erase.setVisibility(View.INVISIBLE);
@@ -2286,7 +3115,12 @@ public final class MainActivity extends Activity {
 
         FrameLayout eraseSlot = new FrameLayout(this);
         eraseSlot.addView(erase, new FrameLayout.LayoutParams(dp(54), dp(54), Gravity.CENTER));
-        dialActions.addView(eraseSlot, new LinearLayout.LayoutParams(0, dp(78), 1));
+        dialActions.addView(eraseSlot, new LinearLayout.LayoutParams(0, dp(80), 1));
+        if (android.animation.ValueAnimator.areAnimatorsEnabled()) {
+            dialActions.setAlpha(0f);
+            dialActions.setTranslationY(dp(14));
+            dialActions.animate().alpha(1f).translationY(0f).setStartDelay(135L).setDuration(260L).start();
+        }
         dialCard.addView(dialActions, matchWithTop(14));
 
         number.setVisibility(View.INVISIBLE);
@@ -2295,62 +3129,113 @@ public final class MainActivity extends Activity {
             @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
                 int len = s.length();
                 number.setVisibility(len == 0 ? View.INVISIBLE : View.VISIBLE);
-                if (dialEraseBtn != null) dialEraseBtn.setVisibility(len == 0 ? View.INVISIBLE : View.VISIBLE);
+                if (dialEraseBtn != null) {
+                    boolean wasHidden = dialEraseBtn.getVisibility() != View.VISIBLE;
+                    dialEraseBtn.setVisibility(len == 0 ? View.INVISIBLE : View.VISIBLE);
+                    if (len > 0 && wasHidden && android.animation.ValueAnimator.areAnimatorsEnabled()) {
+                        dialEraseBtn.setAlpha(0f); dialEraseBtn.setScaleX(0.75f); dialEraseBtn.setScaleY(0.75f);
+                        dialEraseBtn.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(160L).start();
+                    }
+                }
                 number.setTextSize(len > 16 ? 23f : (len > 12 ? 29f : 35f));
                 updateDialContactMatch(s.toString());
+                renderDialAction();
             }
             @Override public void afterTextChanged(Editable s) {}
         });
 
-        FrameLayout.LayoutParams padParams = new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM);
-        padParams.leftMargin = dp(28);
-        padParams.rightMargin = dp(28);
-        padParams.bottomMargin = dp(10);
-        root.addView(dialCard, padParams);
+        ScrollView keypadScroll = new ScrollView(this);
+        keypadScroll.setFillViewport(true);
+        keypadScroll.setClipToPadding(false);
+        keypadScroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        keypadScroll.setVerticalScrollBarEnabled(false);
+        keypadScroll.setPadding(dp(28), dp(64), dp(28), dp(96));
+
+        FrameLayout keypadAnchor = new FrameLayout(this);
+        keypadAnchor.addView(dialCard, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
+        keypadScroll.addView(keypadAnchor, new FrameLayout.LayoutParams(-1, -1));
+
+        // Insert keypadScroll beneath topBar (index 1, right above auroraBg) so topBar stays clickable on top
+        root.addView(keypadScroll, 1, new FrameLayout.LayoutParams(-1, -1));
         renderDialAction();
         return root;
+    }
+
+    private LinearLayout settingsSubpageHeader(String titleText) {
+        boolean fa = AppLocalization.isPersian();
+        LinearLayout headerRow = row();
+        headerRow.setTag("airsim-page-header");
+        headerRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        TextView heading = label(titleText, 24, TEXT, Gravity.START);
+        heading.setTypeface(headerTypeface());
+        heading.setMaxLines(1);
+        heading.setEllipsize(TextUtils.TruncateAt.END);
+        headerRow.addView(heading, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+
+        TextView backPill = label(fa ? "بازگشت ›" : "‹ Back", 12, BLUE, Gravity.CENTER);
+        backPill.setTypeface(uiTypeface(true));
+        backPill.setPadding(dp(12), dp(7), dp(12), dp(7));
+        backPill.setBackground(rounded(
+                Color.argb(darkMode ? 44 : 22, Color.red(BLUE), Color.green(BLUE), Color.blue(BLUE)),
+                999,
+                Color.argb(darkMode ? 95 : 65, Color.red(BLUE), Color.green(BLUE), Color.blue(BLUE)), 1));
+        backPill.setOnClickListener(v -> {
+            settingsSection = -1;
+            showPage(Page.SETTINGS);
+        });
+        animateButton(backPill);
+        LinearLayout.LayoutParams bpLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        bpLp.setMarginStart(dp(10));
+        headerRow.addView(backPill, bpLp);
+        return headerRow;
     }
 
     private View debugPage() {
         LinearLayout root = pageRoot();
         boolean fa = AppLocalization.isPersian();
-        root.addView(pageTitle(AppLocalization.t("Debug Diagnostics"), null));
+        root.addView(settingsSubpageHeader(AppLocalization.t("Debug Diagnostics")));
+
+        // 1. Live Aurora Diagnostics Hero Banner
         int diagAccent = Color.rgb(79, 70, 229);
-        LinearLayout diagBanner = new LinearLayout(this);
-        diagBanner.setOrientation(LinearLayout.HORIZONTAL);
+        HomeVisuals.AuroraAccentBanner diagAurora = new HomeVisuals.AuroraAccentBanner(
+                this, darkMode, diagAccent, Color.rgb(14, 165, 233));
+        diagAurora.setCornerDp(24f);
+        diagAurora.setElevation(dp(4));
+
+        LinearLayout diagBanner = row();
         diagBanner.setGravity(Gravity.CENTER_VERTICAL);
-        diagBanner.setPadding(dp(14), dp(14), dp(14), dp(14));
-        android.graphics.drawable.GradientDrawable dbBg = new android.graphics.drawable.GradientDrawable(
-                android.graphics.drawable.GradientDrawable.Orientation.TL_BR,
-                darkMode ? new int[]{Color.argb(65, Color.red(diagAccent), Color.green(diagAccent), Color.blue(diagAccent)), Color.rgb(20, 26, 38)}
-                         : new int[]{Color.argb(32, Color.red(diagAccent), Color.green(diagAccent), Color.blue(diagAccent)), Color.WHITE});
-        dbBg.setCornerRadius(dp(22));
-        dbBg.setStroke(dp(1), Color.argb(darkMode ? 85 : 65, Color.red(diagAccent), Color.green(diagAccent), Color.blue(diagAccent)));
-        diagBanner.setBackground(dbBg);
+        diagBanner.setPadding(dp(15), dp(15), dp(15), dp(15));
         diagBanner.addView(new SettingsCategoryIcon(this, 6, diagAccent),
                 new LinearLayout.LayoutParams(dp(48), dp(48)));
         LinearLayout dCopy = column(0);
         TextView dTitle = label(fa ? "عیب‌یابی و گزارش‌های زنده" : "Diagnostics & Live Logs", 16, TEXT, Gravity.START);
         dTitle.setTypeface(uiTypeface(true));
         dCopy.addView(dTitle);
-        dCopy.addView(label(fa ? "بررسی وضعیت اتصال بلوتوث، پل صوتی و گزارش خطاها" : "Inspect Bluetooth, Audio Bridge, and error logs", 12, MUTED, Gravity.START), matchWithTop(2));
-        LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
+        dCopy.addView(label(fa ? "بررسی اتصال بلوتوث، پل صوتی، عامل و گزارش خطاها"
+                : "Inspect Bluetooth, Audio Bridge, Agent, and error logs", 12, MUTED, Gravity.START), matchWithTop(2));
+        LinearLayout.LayoutParams dLp = weighted();
         dLp.setMarginStart(dp(12));
         diagBanner.addView(dCopy, dLp);
-        root.addView(diagBanner, matchWithTop(10));
+        diagAurora.addView(diagBanner, new FrameLayout.LayoutParams(-1, -2));
+        root.addView(diagAurora, matchWithTop(10));
 
-        LinearLayout debugModeCard = card(SURFACE, 20);
-        debugModeCard.setOrientation(LinearLayout.HORIZONTAL);
-        debugModeCard.setGravity(Gravity.CENTER_VERTICAL);
-        debugModeCard.setPadding(dp(16), dp(14), dp(12), dp(14));
+        // 2. Unified Logging Switches Glass Card (Debug Mode + Live Logs)
+        LinearLayout controlsCard = card(SURFACE, 22);
+        controlsCard.setOrientation(LinearLayout.VERTICAL);
+        controlsCard.setPadding(dp(16), dp(12), dp(14), dp(12));
+
+        LinearLayout debugModeRow = row();
+        debugModeRow.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout debugModeCopy = column(0);
-        TextView debugModeTitle = label(fa ? "حالت دیباگ (ثبت گزارش‌ها)" : "Debug Mode (Logging)", 15, TEXT, Gravity.START);
+        TextView debugModeTitle = label(fa ? "حالت دیباگ (ثبت گزارش‌ها)" : "Debug Mode (Logging)", 14, TEXT, Gravity.START);
         debugModeTitle.setTypeface(uiTypeface(true));
         debugModeCopy.addView(debugModeTitle);
         debugModeCopy.addView(label(fa
                 ? "به‌صورت پیش‌فرض خاموش است تا سرعت و مصرف باتری بهینه بماند."
-                : "Off by default for best speed and battery life.", 12, MUTED, Gravity.START), matchWithTop(2));
-        debugModeCard.addView(debugModeCopy, weighted());
+                : "Off by default for best speed and battery life.", 11, MUTED, Gravity.START), matchWithTop(2));
+        debugModeRow.addView(debugModeCopy, weighted());
         Switch debugModeSwitch = new Switch(this);
         debugModeSwitch.setChecked(AppConfig.debugEnabled(this));
         debugModeSwitch.setThumbTintList(ColorStateList.valueOf(PRIMARY));
@@ -2363,55 +3248,119 @@ public final class MainActivity extends Activity {
             toast(enabled ? AppLocalization.t("Debug logging enabled") : AppLocalization.t("Debug logging disabled"));
             refreshDebugLog();
         });
-        debugModeCard.addView(debugModeSwitch);
-        root.addView(debugModeCard, matchWithTop(12));
+        debugModeRow.addView(debugModeSwitch);
+        controlsCard.addView(debugModeRow);
 
-		if (CrashReportStore.hasReport(getFilesDir())) {
-			LinearLayout crashCard = card(Color.rgb(57, 31, 36), 22);
-			crashCard.setOrientation(LinearLayout.VERTICAL);
-			crashCard.setPadding(dp(16), dp(15), dp(16), dp(15));
-			TextView title = label(AppLocalization.t("Previous Crash Detected"), 16, DANGER, Gravity.START);
-			title.setTypeface(uiTypeface(true));
-			crashCard.addView(title);
-			crashCard.addView(label(AppLocalization.t("A redacted report is saved on this device. It leaves the device only when you tap Send."),
-					12, MUTED, Gravity.START), matchWithTop(4));
-			LinearLayout crashActions = row();
-			TextView send = secondaryButton(AppLocalization.t("Send Crash Report"));
-			send.setTextColor(PRIMARY);
-			send.setOnClickListener(ignored -> shareCrashReport());
-			TextView remove = secondaryButton(AppLocalization.t("Deleting the report"));
-			remove.setTextColor(DANGER);
-			remove.setOnClickListener(ignored -> {
-				CrashReportStore.clear(getFilesDir());
-				toast(AppLocalization.t("Crash report deleted"));
-				showPage(Page.DEBUG);
-			});
-			crashActions.addView(send, weightedWithEnd(5));
-			crashActions.addView(remove, weightedWithStart(5));
-			crashCard.addView(crashActions, matchWithTop(12));
-			root.addView(crashCard, matchWithTop(12));
-		}
+        View ctrlDiv = new View(this);
+        ctrlDiv.setBackgroundColor(BORDER);
+        LinearLayout.LayoutParams cdLp = matchWithTop(10);
+        cdLp.bottomMargin = dp(10);
+        cdLp.height = dp(1);
+        controlsCard.addView(ctrlDiv, cdLp);
+
+        LinearLayout liveRow = row();
+        liveRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout liveCopy = column(0);
+        TextView liveTitle = label(AppLocalization.t("Live Logs"), 14, TEXT, Gravity.START);
+        liveTitle.setTypeface(uiTypeface(true));
+        liveCopy.addView(liveTitle);
+        liveCopy.addView(label(AppLocalization.t("Automatically refresh the latest log information"), 11, MUTED, Gravity.START), matchWithTop(2));
+        liveRow.addView(liveCopy, weighted());
+        Switch toggle = new Switch(this);
+        toggle.setChecked(realtimeLogging);
+        toggle.setThumbTintList(ColorStateList.valueOf(PRIMARY));
+        toggle.setOnCheckedChangeListener((ignored, enabled) -> {
+            realtimeLogging = enabled;
+            handler.removeCallbacks(debugRefresh);
+            if (enabled) handler.post(debugRefresh);
+        });
+        liveRow.addView(toggle);
+        controlsCard.addView(liveRow);
+        root.addView(controlsCard, matchWithTop(12));
+
+        // 3. Previous Crash Card (if any)
+        if (CrashReportStore.hasReport(getFilesDir())) {
+            LinearLayout crashCard = card(darkMode ? Color.rgb(46, 22, 30) : Color.rgb(255, 241, 244), 22);
+            crashCard.setOrientation(LinearLayout.VERTICAL);
+            crashCard.setPadding(dp(16), dp(15), dp(16), dp(15));
+            TextView title = label(AppLocalization.t("Previous Crash Detected"), 15, DANGER, Gravity.START);
+            title.setTypeface(uiTypeface(true));
+            crashCard.addView(title);
+            crashCard.addView(label(AppLocalization.t("A redacted report is saved on this device. It leaves the device only when you tap Send."),
+                    12, MUTED, Gravity.START), matchWithTop(4));
+            LinearLayout crashActions = row();
+            TextView send = tintedButton(AppLocalization.t("Send Crash Report"), PRIMARY);
+            send.setOnClickListener(ignored -> shareCrashReport());
+            TextView remove = tintedButton(AppLocalization.t("Deleting the report"), DANGER);
+            remove.setOnClickListener(ignored -> {
+                CrashReportStore.clear(getFilesDir());
+                toast(AppLocalization.t("Crash report deleted"));
+                showPage(Page.DEBUG);
+            });
+            crashActions.addView(send, weightedWithEnd(5));
+            crashActions.addView(remove, weightedWithStart(5));
+            crashCard.addView(crashActions, matchWithTop(12));
+            root.addView(crashCard, matchWithTop(12));
+        }
+
+        // 4. Filter Pills + Log Viewer Card with Smart Non-Blocking Scroll
         root.addView(debugFilters(), matchWithTop(14));
 
         LinearLayout logCard = card(SURFACE, 22);
         logCard.setOrientation(LinearLayout.VERTICAL);
-        logCard.setPadding(dp(12), dp(4), dp(12), dp(4));
+        logCard.setPadding(dp(12), dp(8), dp(12), dp(12));
         debugRows = column(0);
         lastRenderedDebugLog = null;
         lastRenderedDebugFilter = null;
-        ScrollView logScroll = new ScrollView(this);
-        logScroll.addView(debugRows);
+
+        // Smart max-height ScrollView that NEVER hijacks outer page scrolling when not overflowing or at edges!
+        final int maxLogHeight = dp(240);
+        ScrollView logScroll = new ScrollView(this) {
+            @Override protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+                super.onMeasure(widthMeasureSpec,
+                        MeasureSpec.makeMeasureSpec(maxLogHeight, MeasureSpec.AT_MOST));
+            }
+        };
+        logScroll.setNestedScrollingEnabled(true);
+        logScroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        logScroll.addView(debugRows, new ScrollView.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        final float[] lastTouchY = {0f};
         logScroll.setOnTouchListener((view, event) -> {
-            view.getParent().requestDisallowInterceptTouchEvent(
-                    event.getAction() != android.view.MotionEvent.ACTION_UP
-                    && event.getAction() != android.view.MotionEvent.ACTION_CANCEL);
+            int action = event.getActionMasked();
+            boolean canScrollAny = view.canScrollVertically(1) || view.canScrollVertically(-1);
+            if (!canScrollAny) {
+                view.getParent().requestDisallowInterceptTouchEvent(false);
+                return false;
+            }
+            if (action == android.view.MotionEvent.ACTION_DOWN) {
+                lastTouchY[0] = event.getY();
+                view.getParent().requestDisallowInterceptTouchEvent(false);
+            } else if (action == android.view.MotionEvent.ACTION_MOVE) {
+                float dy = event.getY() - lastTouchY[0];
+                lastTouchY[0] = event.getY();
+                boolean wantsInternal = (dy < -1f && view.canScrollVertically(1))
+                        || (dy > 1f && view.canScrollVertically(-1));
+                view.getParent().requestDisallowInterceptTouchEvent(wantsInternal);
+            } else if (action == android.view.MotionEvent.ACTION_UP
+                    || action == android.view.MotionEvent.ACTION_CANCEL) {
+                view.getParent().requestDisallowInterceptTouchEvent(false);
+            }
             return false;
         });
         logCard.addView(logScroll, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(280)));
-        root.addView(logCard, matchWithTop(14));
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        TextView fullLog = secondaryButton(AppLocalization.t("Full log and problems"));
+        // Balanced 3-Button Log Action Toolbar inside log card
+        LinearLayout logToolbar = row();
+        TextView refresh = tintedButton(fa ? "↻ بروزرسانی" : "↻ Refresh", BLUE);
+        refresh.setMinHeight(dp(42));
+        refresh.setTextSize(12);
+        refresh.setOnClickListener(ignored -> refreshDebugLog());
+
+        TextView fullLog = tintedButton(fa ? "گزارش کامل" : "Full Log", PRIMARY);
+        fullLog.setMinHeight(dp(42));
+        fullLog.setTextSize(12);
         fullLog.setOnClickListener(ignored -> {
             String value = BridgeLog.read();
             StringBuilder problems = new StringBuilder();
@@ -2437,37 +3386,22 @@ public final class MainActivity extends Activity {
                     .create();
             showPersianDialog(fullLogDialog);
         });
-        root.addView(fullLog, matchWithTop(10));
 
-        LinearLayout live = card(SURFACE, 20);
-        live.setOrientation(LinearLayout.HORIZONTAL);
-        live.setGravity(Gravity.CENTER_VERTICAL);
-        live.setPadding(dp(16), dp(14), dp(12), dp(14));
-        LinearLayout liveCopy = column(0);
-        liveCopy.addView(label(AppLocalization.t("Live Logs"), 15, TEXT, Gravity.START));
-        liveCopy.addView(label(AppLocalization.t("Automatically refresh the latest log information"), 12, MUTED, Gravity.START));
-        live.addView(liveCopy, weighted());
-        Switch toggle = new Switch(this);
-        toggle.setChecked(realtimeLogging);
-        toggle.setThumbTintList(ColorStateList.valueOf(PRIMARY));
-        toggle.setOnCheckedChangeListener((ignored, enabled) -> {
-            realtimeLogging = enabled;
-            handler.removeCallbacks(debugRefresh);
-            if (enabled) handler.post(debugRefresh);
-        });
-        live.addView(toggle);
-        root.addView(live, matchWithTop(12));
-
-        LinearLayout destructive = row();
-        TextView refresh = secondaryButton(AppLocalization.t("Refresh Now"));
-        refresh.setOnClickListener(ignored -> refreshDebugLog());
-        TextView clear = secondaryButton(AppLocalization.t("Clear Logs"));
-        clear.setTextColor(DANGER);
+        TextView clear = tintedButton(fa ? "پاک کردن" : "Clear", DANGER);
+        clear.setMinHeight(dp(42));
+        clear.setTextSize(12);
         clear.setOnClickListener(ignored -> { BridgeLog.clear(); refreshDebugLog(); });
-        destructive.addView(refresh, weightedWithEnd(5));
-        destructive.addView(clear, weightedWithStart(5));
-        root.addView(destructive, matchWithTop(10));
+
+        logToolbar.addView(refresh, weightedWithEnd(4));
+        logToolbar.addView(fullLog, weightedWithBoth(4));
+        logToolbar.addView(clear, weightedWithStart(4));
+        logCard.addView(logToolbar, matchWithTop(10));
+        root.addView(logCard, matchWithTop(10));
+
+        // 5. Agent & Permissions Section at the end of Diagnostics
+        appendAgentAndPermissionsSection(root);
         refreshDebugLog();
+
         if (android.animation.ValueAnimator.areAnimatorsEnabled()) {
             for (int c = 1; c < root.getChildCount(); c++) {
                 View child = root.getChildAt(c);
@@ -2478,6 +3412,62 @@ public final class MainActivity extends Activity {
             }
         }
         return scroll(root);
+    }
+
+    private void appendAgentAndPermissionsSection(LinearLayout root) {
+        boolean fa = AppLocalization.isPersian();
+        boolean standaloneRuntime = RuntimeMode.isStandalone(this);
+        root.addView(sectionTitle(AppLocalization.t("Agent and Permissions")), matchWithTop(20));
+
+        LinearLayout agentCard = card(SURFACE, 22);
+        agentCard.setOrientation(LinearLayout.VERTICAL);
+        agentCard.setPadding(dp(16), dp(16), dp(16), dp(16));
+
+        LinearLayout agentHeader = row();
+        agentHeader.setGravity(Gravity.CENTER_VERTICAL);
+        HomeVisuals.HomeVectorBadgeView agIcon = new HomeVisuals.HomeVectorBadgeView(
+                this, HomeVisuals.HomeVectorBadgeView.ICON_SYSTEM_ACCESS, Color.rgb(124, 58, 237), darkMode);
+        agIcon.setActiveState(agentOnline, agentOnline ? Color.rgb(124, 58, 237) : MUTED);
+        agentHeader.addView(agIcon, new LinearLayout.LayoutParams(dp(38), dp(38)));
+        LinearLayout agCopy = column(0);
+        TextView agTitle = label(RuntimeMode.agentLabel(this), 14, TEXT, Gravity.START);
+        agTitle.setTypeface(uiTypeface(true));
+        agCopy.addView(agTitle);
+        agCopy.addView(label(standaloneRuntime
+                ? AppLocalization.t("Agent runs in this app's foreground service.")
+                : (fa ? "پیکربندی و اجرای سرویس عامل" : "Configure and start the agent service"),
+                11, MUTED, Gravity.START), matchWithTop(2));
+        LinearLayout.LayoutParams agLp = weighted();
+        agLp.setMarginStart(dp(11));
+        agentHeader.addView(agCopy, agLp);
+        agentCard.addView(agentHeader);
+
+        if (!standaloneRuntime) {
+            endpoint = input(AppLocalization.t("Address of Agent"), InputType.TYPE_CLASS_TEXT);
+            endpoint.setText(AppConfig.endpoint(this));
+            agentCard.addView(endpoint, matchWithTop(12));
+            token = input(AppLocalization.t("Control Token"), InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+            token.setText(AppConfig.token(this));
+            agentCard.addView(token, matchWithTop(10));
+        }
+        selectedMode = AppConfig.mode(this);
+
+        // Clean 2-button balanced action row
+        LinearLayout agentBtns = row();
+        TextView save = primaryButton(fa ? "ذخیره و اجرای عامل" : "Start Agent", BLUE);
+        save.setMinHeight(dp(44));
+        save.setTextSize(13);
+        save.setOnClickListener(ignored -> saveConfiguration());
+
+        TextView checkAgent = tintedButton(fa ? "↻ بررسی وضعیت عامل" : "↻ Refresh Agent", PRIMARY);
+        checkAgent.setMinHeight(dp(44));
+        checkAgent.setTextSize(13);
+        checkAgent.setOnClickListener(ignored -> refreshAgent(true));
+
+        agentBtns.addView(save, weightedWithEnd(5));
+        agentBtns.addView(checkAgent, weightedWithStart(5));
+        agentCard.addView(agentBtns, matchWithTop(14));
+        root.addView(agentCard, matchWithTop(10));
     }
 
     private static final String[] SETTINGS_TITLES = {"Connections", "Calls and Audio", "Messages", "Agent and Permissions", "App and Support", "System health", "Diagnostics", "Setup guide", "App updates", "Donate", "Support", "About"};
@@ -2494,6 +3484,7 @@ public final class MainActivity extends Activity {
         }
         getSharedPreferences(THEME_PREFS, MODE_PRIVATE).edit().putBoolean("dark", dark).apply();
         applyAppearance(dark);
+        BridgeNotification.refreshPinnedWidgetForced(this);
         configureWindow();
         setContentView(buildShell());
         showPage(currentPage);
@@ -2510,6 +3501,7 @@ public final class MainActivity extends Activity {
         for (int i = 0; i < fields.length; i++)
             if (fields[i] != null) drafts[i] = fields[i].getText().toString();
         AppLocalization.setLanguage(this, persian ? "fa" : "en");
+        BridgeNotification.refreshPinnedWidgetForced(this);
         getWindow().getDecorView().setLayoutDirection(persian ? View.LAYOUT_DIRECTION_RTL : View.LAYOUT_DIRECTION_LTR);
         setContentView(buildShell());
         showPage(currentPage);
@@ -2536,6 +3528,7 @@ public final class MainActivity extends Activity {
         };
         boolean fa = AppLocalization.isPersian();
         if (settingsSection == 0) settingsSection = -1;
+        if (settingsSection == 2) settingsSection = 1;
         if (settingsSection < 0) {
             LinearLayout settingsHeaderRow = row();
             settingsHeaderRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -2583,13 +3576,215 @@ public final class MainActivity extends Activity {
 
             root.addView(settingsHeaderRow, matchWithTop(2));
 
+            // Live Aurora Overview Hero Card inside Settings (matches Home screen aesthetic)
+            boolean settingsWlan = BridgeConnectionState.wlanConnected();
+            boolean settingsBle = com.itamas.voble.VoBLEGatewayService.isAuthenticated();
+            RemoteRelayClient settingsRelay = RemoteRelayClient.get(this);
+            boolean settingsRemote = settingsRelay.isEnabled() && settingsRelay.isPartnerOnline();
+            boolean settingsBridgeOk = settingsWlan || settingsBle || settingsRemote;
+            boolean settingsPcmOk = pcmBridgeRunning();
+            boolean settingsPrivOk = privilegeReady();
+
+            int ovPrimary = settingsBridgeOk ? Color.rgb(16, 185, 129) : Color.rgb(59, 130, 246);
+            int ovSecondary = settingsBridgeOk ? Color.rgb(14, 165, 233) : Color.rgb(124, 58, 237);
+            HomeVisuals.AuroraAccentBanner settingsOverview = new HomeVisuals.AuroraAccentBanner(
+                    this, darkMode, ovPrimary, ovSecondary);
+            settingsOverview.setCornerDp(24f);
+            settingsOverview.setElevation(dp(4));
+
+            LinearLayout ovBody = new LinearLayout(this);
+            ovBody.setOrientation(LinearLayout.VERTICAL);
+            ovBody.setPadding(dp(15), dp(14), dp(15), dp(14));
+
+            LinearLayout ovTopRow = row();
+            ovTopRow.setGravity(Gravity.CENTER_VERTICAL);
+            HomeVisuals.HomeVectorBadgeView ovIcon = new HomeVisuals.HomeVectorBadgeView(
+                    this,
+                    settingsBridgeOk ? HomeVisuals.HomeVectorBadgeView.ICON_CALL
+                            : HomeVisuals.HomeVectorBadgeView.ICON_SYSTEM_ACCESS,
+                    ovPrimary, darkMode);
+            ovIcon.setActiveState(settingsBridgeOk || settingsPrivOk, ovPrimary);
+            ovTopRow.addView(ovIcon, new LinearLayout.LayoutParams(dp(42), dp(42)));
+
+            LinearLayout ovCopy = column(0);
+            TextView ovTitle = label(settingsBridgeOk
+                    ? (fa ? "سیستم متصل و آماده" : "System Connected & Ready")
+                    : (fa ? "کنترل‌سنتر آی‌تماس" : "iTamas Control Center"), 15, TEXT, Gravity.START);
+            ovTitle.setTypeface(uiTypeface(true));
+            ovCopy.addView(ovTitle);
+
+            String ovSubText;
+            if (settingsBle && settingsRemote) {
+                ovSubText = fa ? "اتصال دوگانه: بلوتوث + سرور ریموت" : "Dual link: Bluetooth + Remote";
+            } else if (settingsRemote) {
+                int rPing = settingsRelay.lastPingMs();
+                ovSubText = fa
+                        ? ("متصل از طریق سرور ریموت" + (rPing > 0 ? " · " + rPing + " ms" : ""))
+                        : ("Connected via Remote" + (rPing > 0 ? " · " + rPing + " ms" : ""));
+            } else if (settingsBle) {
+                ovSubText = fa ? "متصل از طریق بلوتوث (VoBLE)" : "Connected via Bluetooth (VoBLE)";
+            } else if (settingsWlan) {
+                ovSubText = fa ? "متصل از طریق Wi-Fi محلی" : "Connected via Local Wi-Fi";
+            } else {
+                ovSubText = fa ? "مدیریت تماس، پیامک، پل صوتی و سرور ریموت" : "Manage calls, SMS, audio bridge & relay";
+            }
+            ovCopy.addView(label(ovSubText, 12, MUTED, Gravity.START), matchWithTop(2));
+            LinearLayout.LayoutParams ovCopyLp = weighted();
+            ovCopyLp.setMarginStart(dp(12));
+            ovTopRow.addView(ovCopy, ovCopyLp);
+
+            TextView verBadge = label("v" + AppInformation.version(this), 11, ovPrimary, Gravity.CENTER);
+            verBadge.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+            verBadge.setTextDirection(View.TEXT_DIRECTION_LTR);
+            verBadge.setPadding(dp(9), dp(4), dp(9), dp(4));
+            verBadge.setBackground(rounded(
+                    Color.argb(darkMode ? 44 : 24, Color.red(ovPrimary), Color.green(ovPrimary), Color.blue(ovPrimary)),
+                    12,
+                    Color.argb(darkMode ? 95 : 65, Color.red(ovPrimary), Color.green(ovPrimary), Color.blue(ovPrimary)),
+                    1));
+            ovTopRow.addView(verBadge, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            ovBody.addView(ovTopRow);
+
+            // 3 Live Quick-Status Pills (iPhone Link, Audio Bridge, System Access)
+            LinearLayout quickPillsRow = row();
+            quickPillsRow.setGravity(Gravity.CENTER_VERTICAL);
+            quickPillsRow.addView(
+                    settingsQuickStatusPill(fa ? "آیفون" : "iPhone", settingsBridgeOk, v -> openConnectionPage(true)),
+                    weightedWithEnd(4));
+            quickPillsRow.addView(
+                    settingsQuickStatusPill(fa ? "پل صوتی" : "Audio", settingsPcmOk, v -> {
+                        if (pcmBridgeRunning()) { settingsSection = 5; showPage(Page.SETTINGS); }
+                        else DirectSetupDialog.show(this);
+                    }),
+                    weightedWithBoth(4));
+            quickPillsRow.addView(
+                    settingsQuickStatusPill(fa ? "دسترسی" : "ADB", settingsPrivOk, v -> {
+                        if (privilegeReady()) { settingsSection = 5; showPage(Page.SETTINGS); }
+                        else DirectSetupDialog.show(this);
+                    }),
+                    weightedWithStart(4));
+            ovBody.addView(quickPillsRow, matchWithTop(12));
+
+            settingsOverview.addView(ovBody, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            root.addView(settingsOverview, matchWithTop(12));
+            if (android.animation.ValueAnimator.areAnimatorsEnabled()) {
+                settingsOverview.setAlpha(0f);
+                settingsOverview.setTranslationY(dp(12));
+                settingsOverview.animate().alpha(1f).translationY(0f).setDuration(280)
+                        .setInterpolator(new android.view.animation.DecelerateInterpolator(1.6f)).start();
+            }
+
+            // Pinned Notification-Bar Connection Widget Toggle + Compact Mode Card
+            LinearLayout notifWidgetCard = new LinearLayout(this);
+            notifWidgetCard.setOrientation(LinearLayout.VERTICAL);
+            notifWidgetCard.setPadding(dp(14), dp(10), dp(14), dp(10));
+            android.graphics.drawable.GradientDrawable nwBg = new android.graphics.drawable.GradientDrawable(
+                    android.graphics.drawable.GradientDrawable.Orientation.TL_BR,
+                    darkMode ? new int[]{Color.rgb(24, 31, 46), Color.rgb(18, 24, 36)}
+                             : new int[]{Color.WHITE, Color.rgb(246, 249, 254)});
+            nwBg.setCornerRadius(dp(22));
+            nwBg.setStroke(dp(1), darkMode ? Color.argb(55, 148, 163, 184) : Color.argb(145, 203, 213, 225));
+            notifWidgetCard.setBackground(nwBg);
+            notifWidgetCard.setElevation(dp(3));
+
+            boolean pinnedOnNow = AppConfig.pinnedWidgetEnabled(this);
+            boolean compactNow = AppConfig.pinnedWidgetCompact(this);
+
+            LinearLayout pinnedRow = row();
+            pinnedRow.setGravity(Gravity.CENTER_VERTICAL);
+            pinnedRow.setPadding(dp(2), dp(4), dp(2), dp(4));
+            HomeVisuals.HomeVectorBadgeView pinnedIcon = new HomeVisuals.HomeVectorBadgeView(
+                    this, HomeVisuals.HomeVectorBadgeView.ICON_AUDIO_BRIDGE, CYAN, darkMode);
+            pinnedIcon.setActiveState(pinnedOnNow, pinnedOnNow ? CYAN : MUTED);
+            pinnedRow.addView(pinnedIcon, new LinearLayout.LayoutParams(dp(38), dp(38)));
+
+            LinearLayout pinnedCopy = column(0);
+            TextView pinnedTitle = label(fa ? "ویجت ثابت نوتیفیکیشن‌بار" : "Pinned Notification Widget", 14, TEXT, Gravity.START);
+            pinnedTitle.setTypeface(uiTypeface(true));
+            pinnedCopy.addView(pinnedTitle);
+            TextView pinnedSub = label(fa
+                    ? "نمایش کامل جزئیات اتصال در نوتیفیکیشن‌بار"
+                    : "Show full connection details in notification bar", 11, MUTED, Gravity.START);
+            pinnedCopy.addView(pinnedSub, matchWithTop(2));
+            LinearLayout.LayoutParams pcLp = weighted();
+            pcLp.setMarginStart(dp(11));
+            pcLp.setMarginEnd(dp(8));
+            pinnedRow.addView(pinnedCopy, pcLp);
+
+            Switch pinnedSwitch = new Switch(this);
+            pinnedSwitch.setChecked(pinnedOnNow);
+            pinnedSwitch.setThumbTintList(ColorStateList.valueOf(PRIMARY));
+            pinnedRow.addView(pinnedSwitch);
+            notifWidgetCard.addView(pinnedRow);
+
+            View compactDivider = new View(this);
+            compactDivider.setBackgroundColor(BORDER);
+            LinearLayout.LayoutParams cdLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1));
+            cdLp.topMargin = dp(8);
+            cdLp.bottomMargin = dp(6);
+            cdLp.setMarginStart(dp(49));
+            compactDivider.setVisibility(pinnedOnNow ? View.VISIBLE : View.GONE);
+            notifWidgetCard.addView(compactDivider, cdLp);
+
+            LinearLayout compactRow = row();
+            compactRow.setGravity(Gravity.CENTER_VERTICAL);
+            compactRow.setPadding(dp(2), dp(2), dp(2), dp(2));
+            compactRow.setVisibility(pinnedOnNow ? View.VISIBLE : View.GONE);
+
+            LinearLayout compactCopy = column(0);
+            TextView compactTitle = label(fa ? "حالت جمع‌وجور ویجت" : "Compact Widget Mode", 13, TEXT, Gravity.START);
+            compactTitle.setTypeface(uiTypeface(true));
+            compactCopy.addView(compactTitle);
+            TextView compactSub = label(fa
+                    ? "نمایش فقط نوار فشرده بدون بخش بازشونده و دکمه‌ها"
+                    : "Show slim single-bar card only", 11, MUTED, Gravity.START);
+            compactCopy.addView(compactSub, matchWithTop(1));
+            LinearLayout.LayoutParams ccLp = weighted();
+            ccLp.setMarginStart(dp(49));
+            ccLp.setMarginEnd(dp(8));
+            compactRow.addView(compactCopy, ccLp);
+
+            Switch compactSwitch = new Switch(this);
+            compactSwitch.setChecked(compactNow);
+            compactSwitch.setThumbTintList(ColorStateList.valueOf(BLUE));
+            compactRow.addView(compactSwitch);
+            notifWidgetCard.addView(compactRow);
+
+            pinnedSwitch.setOnCheckedChangeListener((btn, checked) -> {
+                AppConfig.setPinnedWidgetEnabled(this, checked);
+                pinnedIcon.setActiveState(checked, checked ? CYAN : MUTED);
+                compactDivider.setVisibility(checked ? View.VISIBLE : View.GONE);
+                compactRow.setVisibility(checked ? View.VISIBLE : View.GONE);
+                BridgeNotification.refreshPinnedWidgetForced(this);
+                toast(checked
+                        ? (fa ? "ویجت ثابت نوتیفیکیشن‌بار فعال شد" : "Pinned status widget enabled")
+                        : (fa ? "ویجت نوتیفیکیشن‌بار به حالت ساده و بی‌صدا تغییر کرد" : "Switched to minimal silent notification"));
+            });
+
+            compactSwitch.setOnCheckedChangeListener((btn, checked) -> {
+                AppConfig.setPinnedWidgetCompact(this, checked);
+                BridgeNotification.refreshPinnedWidgetForced(this);
+                toast(checked
+                        ? (fa ? "ویجت نوتیفیکیشن‌بار به حالت جمع‌وجور تغییر کرد" : "Compact widget mode enabled")
+                        : (fa ? "حالت کامل ویجت نوتیفیکیشن‌بار فعال شد" : "Full expanded widget mode enabled"));
+            });
+
+            root.addView(notifWidgetCard, matchWithTop(10));
+            if (android.animation.ValueAnimator.areAnimatorsEnabled()) {
+                notifWidgetCard.setAlpha(0f);
+                notifWidgetCard.setTranslationY(dp(12));
+                notifWidgetCard.animate().alpha(1f).translationY(0f).setStartDelay(45L).setDuration(260)
+                        .setInterpolator(new android.view.animation.DecelerateInterpolator(1.6f)).start();
+            }
+
             String[] groupHeaders = fa
-                    ? new String[]{"تماس و پیامک", "سیستم و دسترسی‌ها", "بیشتر"}
-                    : new String[]{"Calls & Messages", "System & Access", "More"};
+                    ? new String[]{"اتصالات", "بیشتر"}
+                    : new String[]{"Connections", "More"};
             int[][] groupItems = {
-                    {1, 2, 4},
-                    {3, 5, 7},
-                    {6, 8, 10, 11}
+                    {1, 4},
+                    {5, 7, 6, 8, 10, 11}
             };
             int animOrder = 0;
             for (int g = 0; g < groupItems.length; g++) {
@@ -2630,7 +3825,8 @@ public final class MainActivity extends Activity {
                     name.setTypeface(uiTypeface(true));
                     copy.addView(name);
                     boolean updAvail = (section == 8 && appUpdates != null && appUpdates.hasUpdate());
-                    TextView sub = label(section == 4 ? (RemoteRelayClient.get(this).isEnabled()
+                    TextView sub = label(section == 1 ? (fa ? "تماس، صدا، پل صوتی و پیامک" : "Calling, audio bridge & SMS")
+                            : section == 4 ? (RemoteRelayClient.get(this).isEnabled()
                                 ? (RemoteRelayClient.get(this).isPartnerOnline() ? (fa ? "متصل · آیفون آنلاین" : "Connected · iPhone online")
                                     : (RemoteRelayClient.get(this).isConnected() ? (fa ? "متصل به سرور" : "Connected to server") : (fa ? "در حال اتصال…" : "Connecting…")))
                                 : (fa ? "اتصال اینترنتی جایگزین یا مکمل بلوتوث (VoBLE)" : "Internet relay instead of or alongside Bluetooth"))
@@ -2647,7 +3843,31 @@ public final class MainActivity extends Activity {
                     nameParams.setMarginStart(dp(12));
                     entry.addView(copy, nameParams);
 
-                    if (updAvail) {
+                    if (section == 4) {
+                        RemoteRelayClient rClient = RemoteRelayClient.get(this);
+                        if (rClient.isEnabled()) {
+                            boolean rOnline = rClient.isPartnerOnline();
+                            boolean rConn = rClient.isConnected();
+                            int rPing = rClient.lastPingMs();
+                            int rClr = rOnline ? PRIMARY : (rConn ? WARNING : DANGER);
+                            String rTxt = rOnline
+                                    ? (rPing > 0 ? rPing + " ms" : (fa ? "متصل" : "Live"))
+                                    : (rConn ? (fa ? "آماده" : "Ready") : (fa ? "قطع" : "Off"));
+                            LinearLayout rPill = settingsRowStatusPill(rTxt, rOnline || rConn, rClr);
+                            LinearLayout.LayoutParams rpLp = new LinearLayout.LayoutParams(
+                                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                            rpLp.setMarginEnd(dp(4));
+                            entry.addView(rPill, rpLp);
+                        }
+                    } else if (section == 5) {
+                        boolean healthAllOk = pcmBridgeRunning() && privilegeReady();
+                        LinearLayout hPill = settingsRowStatusPill(
+                                unifiedHealthLabel(healthAllOk), healthAllOk, healthAllOk ? PRIMARY : DANGER);
+                        LinearLayout.LayoutParams hpLp = new LinearLayout.LayoutParams(
+                                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                        hpLp.setMarginEnd(dp(4));
+                        entry.addView(hPill, hpLp);
+                    } else if (updAvail) {
                         TextView newTag = label(fa ? "جدید" : "NEW", 10, Color.WHITE, Gravity.CENTER);
                         newTag.setTypeface(uiTypeface(true));
                         newTag.setPadding(dp(8), dp(3), dp(8), dp(3));
@@ -2778,28 +3998,29 @@ public final class MainActivity extends Activity {
                 ? "حمایت مالی" : fa && settingsSection == 10
                 ? "پشتیبانی" : fa && settingsSection == 11
                 ? "درباره برنامه" : AppLocalization.t(SETTINGS_TITLES[settingsSection]);
-        root.addView(pageTitle(currentSecTitle, null));
-        // Modern hero banner for all subsections EXCEPT System Health (5), Setup Guide (7), App Updates (8), Support (10) and About (11)
-        if (settingsSection != 5 && settingsSection != 7 && settingsSection != 8 && settingsSection != 10 && settingsSection != 11) {
+        root.addView(settingsSubpageHeader(currentSecTitle));
+        // Modern Aurora hero banner for subsections without their own custom Aurora hero card
+        if (settingsSection != 5 && settingsSection != 7 && settingsSection != 8
+                && settingsSection != 9 && settingsSection != 10 && settingsSection != 11) {
             int secAccent = sectionColors[settingsSection % sectionColors.length];
+            int secSecondary = sectionColors[(settingsSection + 2) % sectionColors.length];
+            HomeVisuals.AuroraAccentBanner auroraBanner = new HomeVisuals.AuroraAccentBanner(
+                    this, darkMode, secAccent, secSecondary);
+            auroraBanner.setCornerDp(24f);
+            auroraBanner.setElevation(dp(4));
+
             LinearLayout banner = new LinearLayout(this);
             banner.setOrientation(LinearLayout.HORIZONTAL);
             banner.setGravity(Gravity.CENTER_VERTICAL);
-            banner.setPadding(dp(14), dp(14), dp(14), dp(14));
-            android.graphics.drawable.GradientDrawable bBg = new android.graphics.drawable.GradientDrawable(
-                    android.graphics.drawable.GradientDrawable.Orientation.TL_BR,
-                    darkMode ? new int[]{Color.argb(65, Color.red(secAccent), Color.green(secAccent), Color.blue(secAccent)), Color.rgb(20, 26, 38)}
-                             : new int[]{Color.argb(32, Color.red(secAccent), Color.green(secAccent), Color.blue(secAccent)), Color.WHITE});
-            bBg.setCornerRadius(dp(22));
-            bBg.setStroke(dp(1), Color.argb(darkMode ? 85 : 65, Color.red(secAccent), Color.green(secAccent), Color.blue(secAccent)));
-            banner.setBackground(bBg);
+            banner.setPadding(dp(15), dp(15), dp(15), dp(15));
             banner.addView(new SettingsCategoryIcon(this, settingsSection, secAccent),
-                    new LinearLayout.LayoutParams(dp(48), dp(48)));
+                    new LinearLayout.LayoutParams(dp(50), dp(50)));
             LinearLayout bCopy = column(0);
             TextView bTitle = label(currentSecTitle, 16, TEXT, Gravity.START);
             bTitle.setTypeface(uiTypeface(true));
             bCopy.addView(bTitle);
-            String secSub = settingsSection == 4 ? (fa ? "ارتباط امن اینترنتی بین اندروید و آیفون (AES-256-GCM)" : "Encrypted internet bridge between Android and iPhone")
+            String secSub = settingsSection == 1 ? (fa ? "تنظیمات تماس، پل صوتی و پیامک" : "Calling, audio bridge & SMS settings")
+                    : settingsSection == 4 ? (fa ? "ارتباط امن اینترنتی بین اندروید و آیفون (AES-256-GCM)" : "Encrypted internet bridge between Android and iPhone")
                     : settingsSection == 9 && fa ? "حمایت داوطلبانه با هر مبلغ دلخواه"
                     : settingsSection == 10 && fa ? "کانال رسمی تلگرام iTamas"
                     : settingsSection == 11 && fa ? "معرفی پروژه، گیت‌هاب و وب‌سایت رسمی"
@@ -2808,16 +4029,22 @@ public final class MainActivity extends Activity {
             LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
             bLp.setMarginStart(dp(12));
             banner.addView(bCopy, bLp);
-            root.addView(banner, matchWithTop(10));
+            auroraBanner.addView(banner, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            root.addView(auroraBanner, matchWithTop(10));
+            if (android.animation.ValueAnimator.areAnimatorsEnabled()) {
+                auroraBanner.setAlpha(0f);
+                auroraBanner.setTranslationY(dp(10));
+                auroraBanner.animate().alpha(1f).translationY(0f).setDuration(260)
+                        .setInterpolator(new android.view.animation.DecelerateInterpolator(1.6f)).start();
+            }
         }
         boolean standaloneRuntime = RuntimeMode.isStandalone(this);
         if (settingsSection == 5) systemHealthSection(root);
         if (settingsSection == 7) setupGuide(root, standaloneRuntime);
         if (settingsSection == 1) {
-        TextView systemPhone = secondaryButton(AppLocalization.t("Use system Phone as default"));
-        systemPhone.setOnClickListener(ignored -> openDefaultAppsSettings());
-        root.addView(systemPhone, matchWithTop(12));
-        root.addView(sectionTitle(AppLocalization.t("Default Calling SIM")), matchWithTop(22));
+        // Card 1: Calling SIM & Default Phone App
+        root.addView(sectionTitle(AppLocalization.t("Default Calling SIM")), matchWithTop(16));
         LinearLayout callAccountCard = card(SURFACE, 22);
         callAccountCard.setOrientation(LinearLayout.VERTICAL);
         callAccountCard.setPadding(dp(16), dp(16), dp(16), dp(16));
@@ -2825,39 +4052,72 @@ public final class MainActivity extends Activity {
         String accountKey = DefaultCallAccount.selectedKey(this);
         boolean available = accountKey.isEmpty() || accounts.accounts().stream()
                 .anyMatch(account -> account.key().equals(accountKey));
-        callAccountCard.addView(label(DefaultCallAccount.selectedLabel(this)
-                + (available ? "" : AppLocalization.t(" · Not currently available")), 14, available ? TEXT : WARNING, Gravity.START));
-        callAccountCard.addView(description(AppLocalization.t("Choose a SIM for iTamas calls. ")
-                + AppLocalization.t("Reselect it if the SIM changes.")), matchWithTop(6));
+
+        LinearLayout simHead = row();
+        simHead.setGravity(Gravity.CENTER_VERTICAL);
+        HomeVisuals.HomeVectorBadgeView simBadgeIcon = new HomeVisuals.HomeVectorBadgeView(
+                this, HomeVisuals.HomeVectorBadgeView.ICON_SIM, available ? PRIMARY : WARNING, darkMode);
+        simBadgeIcon.setActiveState(available, available ? PRIMARY : WARNING);
+        simHead.addView(simBadgeIcon, new LinearLayout.LayoutParams(dp(38), dp(38)));
+        LinearLayout simHeadCopy = column(0);
+        TextView simSelTitle = label(DefaultCallAccount.selectedLabel(this)
+                + (available ? "" : AppLocalization.t(" · Not currently available")), 14, available ? TEXT : WARNING, Gravity.START);
+        simSelTitle.setTypeface(uiTypeface(true));
+        simHeadCopy.addView(simSelTitle);
+        simHeadCopy.addView(label(AppLocalization.t("Choose a SIM for iTamas calls. "), 11, MUTED, Gravity.START), matchWithTop(2));
+        LinearLayout.LayoutParams shLp = weighted();
+        shLp.setMarginStart(dp(11));
+        simHead.addView(simHeadCopy, shLp);
+        callAccountCard.addView(simHead);
+
         if (!accounts.error().isEmpty()) {
-            callAccountCard.addView(description(accounts.error()), matchWithTop(6));
+            callAccountCard.addView(description(accounts.error()), matchWithTop(8));
         } else if (accounts.accounts().isEmpty()) {
-            callAccountCard.addView(description(AppLocalization.t("No cellular calling card enabled")), matchWithTop(6));
+            callAccountCard.addView(description(AppLocalization.t("No cellular calling card enabled")), matchWithTop(8));
         }
-        TextView chooseAccount = secondaryButton(AppLocalization.t("Select Default Calling SIM"));
+
+        // Balanced 2-button row for SIM selection & Default Phone app
+        LinearLayout simBtns = row();
+        TextView chooseAccount = tintedButton(fa ? "انتخاب سیم‌کارت" : "Select SIM", PRIMARY);
         chooseAccount.setOnClickListener(ignored -> chooseDefaultCallAccount());
-        callAccountCard.addView(chooseAccount, matchWithTop(10));
+        TextView systemPhone = tintedButton(fa ? "اپ تلفن پیش‌فرض" : "Default Phone App", BLUE);
+        systemPhone.setOnClickListener(ignored -> openDefaultAppsSettings());
+        simBtns.addView(chooseAccount, weightedWithEnd(5));
+        simBtns.addView(systemPhone, weightedWithStart(5));
+        callAccountCard.addView(simBtns, matchWithTop(12));
+
         if (checkSelfPermission(Manifest.permission.READ_PHONE_STATE) != PackageManager.PERMISSION_GRANTED) {
-            TextView grantAccountPermission = secondaryButton(AppLocalization.t("Authorize Reading Call Card"));
+            TextView grantAccountPermission = tintedButton(AppLocalization.t("Authorize Reading Call Card"), WARNING);
             grantAccountPermission.setOnClickListener(ignored -> requestPermissions(
                     new String[] {Manifest.permission.READ_PHONE_STATE}, CALL_ACCOUNT_PERMISSION_REQUEST));
-            callAccountCard.addView(grantAccountPermission, matchWithTop(10));
+            callAccountCard.addView(grantAccountPermission, matchWithTop(8));
         }
-        root.addView(callAccountCard, matchWithTop(10));
+        root.addView(callAccountCard, matchWithTop(8));
 
-        root.addView(sectionTitle(AppLocalization.t("Call audio access")), matchWithTop(22));
+        // Card 2: Call Audio Bridge Setup & Offline Port 5555
+        root.addView(sectionTitle(AppLocalization.t("Call audio access")), matchWithTop(20));
         LinearLayout itamasCard = card(SURFACE, 22);
         itamasCard.setOrientation(LinearLayout.VERTICAL);
         itamasCard.setPadding(dp(16), dp(16), dp(16), dp(16));
-        itamasStatus = label("", 13, MUTED, Gravity.START);
-        TextView directSetup = primaryButton(AppLocalization.t("Audio bridge setup"), BLUE);
-        directSetup.setOnClickListener(v -> DirectSetupDialog.show(this));
-        itamasCard.addView(directSetup, matchWithTop(4));
 
-        // Offline call audio without Wi-Fi (ADB TCP/IP port 5555)
+        itamasStatus = label("", 13, MUTED, Gravity.START);
+        itamasStatus.setTypeface(uiTypeface(true));
+        itamasCard.addView(itamasStatus);
+
+        HomeVisuals.ShimmerActionButton directSetup = shimmerCtaButton(
+                AppLocalization.t("Audio bridge setup"), pcmBridgeRunning());
+        directSetup.setOnClickListener(v -> DirectSetupDialog.show(this));
+        itamasCard.addView(directSetup, matchWithTop(12));
+
+        View audioDiv = new View(this);
+        audioDiv.setBackgroundColor(BORDER);
+        LinearLayout.LayoutParams adLp = matchWithTop(14);
+        adLp.height = dp(1);
+        itamasCard.addView(audioDiv, adLp);
+
         LinearLayout offlineRow = row();
         offlineRow.setGravity(Gravity.CENTER_VERTICAL);
-        offlineRow.setPadding(dp(4), dp(12), dp(4), dp(6));
+        offlineRow.setPadding(dp(2), dp(12), dp(2), dp(2));
         LinearLayout offlineCopy = column(0);
         TextView offlineTitle = label(fa ? "راه افتادن صدای تماس حتی بدون وای‌فای"
                 : "Start call audio even without Wi-Fi", 14, TEXT, Gravity.START);
@@ -2883,11 +4143,11 @@ public final class MainActivity extends Activity {
             }
         });
         offlineRow.addView(offlineSwitch);
-        itamasCard.addView(offlineRow, matchWithTop(8));
-        itamasCard.addView(itamasStatus, matchWithTop(6));
-        root.addView(itamasCard, matchWithTop(10));
+        itamasCard.addView(offlineRow);
+        root.addView(itamasCard, matchWithTop(8));
 
-        root.addView(sectionTitle(AppLocalization.t("Remote call volume and native sound")), matchWithTop(22));
+        // Card 3: Call Volume & Microphone Mute Policy
+        root.addView(sectionTitle(AppLocalization.t("Remote call volume and native sound")), matchWithTop(20));
         LinearLayout volumeCard = card(SURFACE, 22);
         volumeCard.setOrientation(LinearLayout.VERTICAL);
         volumeCard.setPadding(dp(16), dp(16), dp(16), dp(16));
@@ -2902,9 +4162,15 @@ public final class MainActivity extends Activity {
         String currentVolumeSelection = AppConfig.callAudioVolumeSelection(this);
         for (int index = 0; index < volumeKeys.length; index++) {
             RadioButton option = new RadioButton(this);
-            option.setId(View.generateViewId()); option.setText(volumeLabels[index]);
-            option.setTextColor(TEXT); option.setButtonTintList(ColorStateList.valueOf(PRIMARY));
-            volumeIDs.put(option.getId(), volumeKeys[index]); volumeChoices.addView(option);
+            option.setId(View.generateViewId());
+            option.setText(volumeLabels[index]);
+            option.setTextColor(TEXT);
+            option.setTextSize(13);
+            option.setTypeface(uiTypeface(false));
+            option.setPadding(dp(6), dp(8), dp(6), dp(8));
+            option.setButtonTintList(ColorStateList.valueOf(PRIMARY));
+            volumeIDs.put(option.getId(), volumeKeys[index]);
+            volumeChoices.addView(option);
             if (volumeKeys[index].equals(currentVolumeSelection)) option.setChecked(true);
         }
         TextView volumeExplanation = description(callAudioVolumeExplanation());
@@ -2918,27 +4184,29 @@ public final class MainActivity extends Activity {
         });
         volumeCard.addView(volumeChoices, matchWithTop(8));
         volumeCard.addView(volumeExplanation, matchWithTop(6));
-        root.addView(volumeCard, matchWithTop(10));
 
-        // System call microphone mute during iPhone calls
-        LinearLayout micMuteCard = card(SURFACE, 22);
-        micMuteCard.setOrientation(LinearLayout.HORIZONTAL);
-        micMuteCard.setGravity(Gravity.CENTER_VERTICAL);
-        micMuteCard.setPadding(dp(14), dp(14), dp(14), dp(14));
-        ImageView micIcon = icon(getResources().getIdentifier("line_sym_action_call", "drawable", getPackageName()),
-                Color.rgb(79, 70, 229), 42);
-        micIcon.setPadding(dp(9), dp(9), dp(9), dp(9));
-        micIcon.setBackground(rounded(Color.argb(darkMode ? 48 : 26, 79, 70, 229), 14, 0, 0));
-        micMuteCard.addView(micIcon, new LinearLayout.LayoutParams(dp(42), dp(42)));
+        View micDiv = new View(this);
+        micDiv.setBackgroundColor(BORDER);
+        LinearLayout.LayoutParams mdvLp = matchWithTop(14);
+        mdvLp.bottomMargin = dp(12);
+        mdvLp.height = dp(1);
+        volumeCard.addView(micDiv, mdvLp);
+
+        LinearLayout micMuteRow = row();
+        micMuteRow.setGravity(Gravity.CENTER_VERTICAL);
+        HomeVisuals.HomeVectorBadgeView micIcon = new HomeVisuals.HomeVectorBadgeView(
+                this, HomeVisuals.HomeVectorBadgeView.ICON_CALL, Color.rgb(99, 102, 241), darkMode);
+        micIcon.setActiveState(true, Color.rgb(99, 102, 241));
+        micMuteRow.addView(micIcon, new LinearLayout.LayoutParams(dp(40), dp(40)));
         TextView micDesc = label(fa
-                ? "در تماسی که با آیفون انجام می‌دهید، از خود سیستم تماس هم می‌خواهد میکروفن این گوشی را ساکت کند تا طرف مقابل صدای کیف شما را نشنود"
-                : "During calls handled on iPhone, asks the phone's call system to mute this Android device's microphone so the other party won't hear pocket or bag noise.",
-                13, TEXT, Gravity.START);
+                ? "در تماسی که با آیفون انجام می‌دهید، میکروفن گوشی اندروید ساکت شود تا صدای محیط به طرف مقابل نرود"
+                : "Mute this Android device's microphone during iPhone calls so pocket or room noise is not heard.",
+                12, TEXT, Gravity.START);
         micDesc.setLineSpacing(dp(3), 1f);
         LinearLayout.LayoutParams mdLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
-        mdLp.setMarginStart(dp(12));
+        mdLp.setMarginStart(dp(11));
         mdLp.setMarginEnd(dp(10));
-        micMuteCard.addView(micDesc, mdLp);
+        micMuteRow.addView(micDesc, mdLp);
         Switch micSwitch = new Switch(this);
         micSwitch.setChecked(getSharedPreferences("call_audio_prefs", MODE_PRIVATE)
                 .getBoolean("mute_android_mic_on_remote_call", true));
@@ -2948,58 +4216,57 @@ public final class MainActivity extends Activity {
                     .putBoolean("mute_android_mic_on_remote_call", enabled).apply();
             iTamasInCallService.refreshAudioPolicy();
         });
-        micMuteCard.addView(micSwitch);
-        root.addView(micMuteCard, matchWithTop(12));
+        micMuteRow.addView(micSwitch);
+        volumeCard.addView(micMuteRow);
+        root.addView(volumeCard, matchWithTop(8));
 
+        // Card 4: Unified SMS & Fallback Card (merged cleanly into Calls & Audio!)
+        root.addView(sectionTitle(AppLocalization.t("SMS Inbox Fallback")), matchWithTop(20));
+        LinearLayout smsCard = card(SURFACE, 22);
+        smsCard.setOrientation(LinearLayout.VERTICAL);
+        smsCard.setPadding(dp(16), dp(16), dp(16), dp(16));
+        boolean inboxGranted = checkSelfPermission(Manifest.permission.READ_SMS)
+                == PackageManager.PERMISSION_GRANTED;
+
+        LinearLayout smsHead = row();
+        smsHead.setGravity(Gravity.CENTER_VERTICAL);
+        HomeVisuals.HomeVectorBadgeView smsBadgeIcon = new HomeVisuals.HomeVectorBadgeView(
+                this, HomeVisuals.HomeVectorBadgeView.ICON_SMS, inboxGranted ? PRIMARY : WARNING, darkMode);
+        smsBadgeIcon.setActiveState(inboxGranted, inboxGranted ? PRIMARY : WARNING);
+        smsHead.addView(smsBadgeIcon, new LinearLayout.LayoutParams(dp(38), dp(38)));
+        LinearLayout smsHeadCopy = column(0);
+        TextView smsStatusTitle = label(inboxGranted
+                ? AppLocalization.t("Permission granted · Only scans newly received messages")
+                : AppLocalization.t("Permission not granted · Continues receiving SMS broadcasts"),
+                13, TEXT, Gravity.START);
+        smsStatusTitle.setTypeface(uiTypeface(true));
+        smsHeadCopy.addView(smsStatusTitle);
+        smsHeadCopy.addView(label(AppLocalization.t("Optional permissions; used to refill new text messages when broadcast is not delivered."),
+                11, MUTED, Gravity.START), matchWithTop(2));
+        LinearLayout.LayoutParams smsHp = weighted();
+        smsHp.setMarginStart(dp(11));
+        smsHead.addView(smsHeadCopy, smsHp);
+        smsCard.addView(smsHead);
+
+        LinearLayout smsBtns = row();
+        if (!inboxGranted) {
+            TextView permissionAction = tintedButton(AppLocalization.t("Allow SMS access"), PRIMARY);
+            permissionAction.setOnClickListener(ignored -> requestPermissions(
+                    new String[]{Manifest.permission.READ_SMS, Manifest.permission.RECEIVE_SMS, Manifest.permission.SEND_SMS},
+                    OPTIONAL_SMS_REQUEST));
+            smsBtns.addView(permissionAction, weightedWithEnd(5));
         }
-        if (settingsSection == 2) {
-		root.addView(sectionTitle(AppLocalization.t("SMS Inbox Fallback")), matchWithTop(22));
-		LinearLayout smsCard = card(SURFACE, 22);
-		smsCard.setOrientation(LinearLayout.VERTICAL);
-		smsCard.setPadding(dp(16), dp(16), dp(16), dp(16));
-		boolean inboxGranted = checkSelfPermission(Manifest.permission.READ_SMS)
-				== PackageManager.PERMISSION_GRANTED;
-		smsCard.addView(label(inboxGranted ? AppLocalization.t("Permission granted · Only scans newly received messages")
-				: AppLocalization.t("Permission not granted · Continues receiving SMS broadcasts"), 14, TEXT, Gravity.START));
-		smsCard.addView(description(AppLocalization.t("Optional permissions; used to refill new text messages when broadcast is not delivered.")), matchWithTop(6));
-		if (!inboxGranted) {
-			TextView permissionAction = secondaryButton(AppLocalization.t("Allow SMS access"));
-			permissionAction.setOnClickListener(ignored -> requestPermissions(new String[]{Manifest.permission.READ_SMS, Manifest.permission.RECEIVE_SMS, Manifest.permission.SEND_SMS}, OPTIONAL_SMS_REQUEST));
-			smsCard.addView(permissionAction, matchWithTop(10));
-		}
-		root.addView(smsCard, matchWithTop(10));
-		root.addView(smsAssistCard(), matchWithTop(14));
-
-
+        TextView smsLogsBtn = tintedButton(AppLocalization.t("SMS logs"), BLUE);
+        smsLogsBtn.setOnClickListener(ignored -> {
+            activeDebugFilter = "SMS";
+            showPage(Page.DEBUG);
+        });
+        smsBtns.addView(smsLogsBtn, inboxGranted ? weighted() : weightedWithStart(5));
+        smsCard.addView(smsBtns, matchWithTop(12));
+        root.addView(smsCard, matchWithTop(8));
         }
         if (settingsSection == 3) {
-        root.addView(sectionTitle(RuntimeMode.agentLabel(this)), matchWithTop(18));
-        LinearLayout agentCard = card(SURFACE, 22);
-        agentCard.setOrientation(LinearLayout.VERTICAL);
-        agentCard.setPadding(dp(16), dp(16), dp(16), dp(16));
-        if (standaloneRuntime) {
-            agentCard.addView(label(AppLocalization.t("Agent runs in this app's foreground service."),
-                    14, TEXT, Gravity.START));
-        } else {
-            endpoint = input(AppLocalization.t("Address of Agent"), InputType.TYPE_CLASS_TEXT);
-            endpoint.setText(AppConfig.endpoint(this));
-            agentCard.addView(endpoint);
-            token = input(AppLocalization.t("Control Token"), InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-            token.setText(AppConfig.token(this));
-            agentCard.addView(token, matchWithTop(10));
-        }
-        selectedMode = AppConfig.mode(this);
-        TextView save = primaryButton(standaloneRuntime ? AppLocalization.t("Save mode and start the built-in Agent") : AppLocalization.t("Save Configuration and Start Watchdog"), BLUE);
-        save.setOnClickListener(ignored -> saveConfiguration());
-        agentCard.addView(save, matchWithTop(12));
-        root.addView(agentCard, matchWithTop(10));
-
-
-
-        root.addView(sectionTitle(AppLocalization.t("Phone Role and Diagnosis")), matchWithTop(22));
-        TextView agent = secondaryButton(AppLocalization.t("Refresh Agent Status"));
-        agent.setOnClickListener(ignored -> refreshAgent(true));
-        root.addView(agent, matchWithTop(10));
+            appendAgentAndPermissionsSection(root);
         }
         if (settingsSection == 4) {
             RemoteRelayClient relay = RemoteRelayClient.get(this);
@@ -3007,16 +4274,23 @@ public final class MainActivity extends Activity {
             boolean relayConnected = relay.isConnected();
             boolean iphoneOnline = relay.isPartnerOnline();
 
-            // Live Status Card
+            // Live Status Card with LiveStatusOrbView
             LinearLayout statusCard = card(SURFACE, 22);
             statusCard.setOrientation(LinearLayout.VERTICAL);
             statusCard.setPadding(dp(16), dp(16), dp(16), dp(16));
+            LinearLayout stHead = row();
+            stHead.setGravity(Gravity.CENTER_VERTICAL);
+            HomeVisuals.LiveStatusOrbView stOrb = new HomeVisuals.LiveStatusOrbView(this);
+            LinearLayout.LayoutParams stOrbLp = new LinearLayout.LayoutParams(dp(14), dp(14));
+            stOrbLp.setMarginEnd(dp(8));
+            stHead.addView(stOrb, stOrbLp);
             TextView stTitle = label("", 15, MUTED, Gravity.START);
             stTitle.setTypeface(uiTypeface(true));
-            statusCard.addView(stTitle);
+            stHead.addView(stTitle, weighted());
+            statusCard.addView(stHead);
 
             TextView stRoute = label("", 12, MUTED, Gravity.START);
-            statusCard.addView(stRoute, matchWithTop(4));
+            statusCard.addView(stRoute, matchWithTop(6));
 
             TextView stErr = label("", 12, DANGER, Gravity.START);
             statusCard.addView(stErr, matchWithTop(4));
@@ -3025,7 +4299,7 @@ public final class MainActivity extends Activity {
                     ? "با فعال‌سازی سرور از راه دور، می‌توانید تماس صوتی، پیامک، آنتن و کنترل شبکه را از هر فاصله‌ای روی اینترنت بین اندروید و آیفون منتقل کنید (رمزنگاری سرتاسری AES-256-GCM)."
                     : "Enable Remote Server to bridge voice calls, SMS, live metrics, and network controls over the internet with AES-256-GCM end-to-end encryption."), matchWithTop(6));
 
-            TextView disconnectBtn = primaryButton(fa ? "قطع اتصال از سرور" : "Disconnect", DANGER);
+            TextView disconnectBtn = tintedButton(fa ? "قطع اتصال از سرور" : "Disconnect", DANGER);
             disconnectBtn.setOnClickListener(v -> {
                 relay.disconnect();
                 Toast.makeText(this, fa ? "اتصال سرور از راه دور قطع شد" : "Remote server disconnected", Toast.LENGTH_SHORT).show();
@@ -3046,6 +4320,7 @@ public final class MainActivity extends Activity {
                         ? (fa ? "متصل به سرور · در انتظار آیفون" : "Connected to server · waiting for iPhone")
                         : (fa ? "در حال اتصال به سرور…" : relay.statusText());
                 int clr = !on ? MUTED : (peer ? SUCCESS : (conn ? PRIMARY : WARNING));
+                stOrb.setState(on && (peer || conn), clr);
                 stTitle.setText(txt);
                 stTitle.setTextColor(clr);
                 String rt = relay.activeRouteLabel();
@@ -3127,8 +4402,16 @@ public final class MainActivity extends Activity {
             toggleRow.addView(toggleLbl, weighted());
             android.widget.Switch relaySwitch = new android.widget.Switch(this);
             relaySwitch.setChecked(relayOn);
+            relaySwitch.setThumbTintList(ColorStateList.valueOf(PRIMARY));
             toggleRow.addView(relaySwitch);
             cfgCard.addView(toggleRow);
+
+            View cfgDiv1 = new View(this);
+            cfgDiv1.setBackgroundColor(BORDER);
+            LinearLayout.LayoutParams cd1Lp = matchWithTop(10);
+            cd1Lp.bottomMargin = dp(10);
+            cd1Lp.height = dp(1);
+            cfgCard.addView(cfgDiv1, cd1Lp);
 
             LinearLayout vpnRow = row();
             vpnRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -3137,8 +4420,9 @@ public final class MainActivity extends Activity {
             vpnRow.addView(vpnLbl, weighted());
             android.widget.Switch bypassVpnSwitch = new android.widget.Switch(this);
             bypassVpnSwitch.setChecked(relay.isBypassVpn());
+            bypassVpnSwitch.setThumbTintList(ColorStateList.valueOf(PRIMARY));
             vpnRow.addView(bypassVpnSwitch);
-            cfgCard.addView(vpnRow, matchWithTop(10));
+            cfgCard.addView(vpnRow);
 
             TextView urlLbl = label(fa ? "آدرس سرور (wss:// یا ws://):" : "Server URL (wss:// or ws://):", 12, MUTED, Gravity.START);
             cfgCard.addView(urlLbl, matchWithTop(14));
@@ -3179,7 +4463,8 @@ public final class MainActivity extends Activity {
                         : (fa ? "اتصال از مسیر پیش‌فرض سیستم (VPN)" : "Using system network (VPN)"), Toast.LENGTH_SHORT).show();
             });
 
-            TextView saveRelayBtn = primaryButton(fa ? "ذخیره و اتصال به سرور" : "Save & Connect", PRIMARY);
+            HomeVisuals.ShimmerActionButton saveRelayBtn = shimmerCtaButton(
+                    fa ? "ذخیره و اتصال به سرور" : "Save & Connect", relayConnected);
             saveRelayBtn.setOnClickListener(v -> {
                 String u = urlInput.getText() == null ? "" : urlInput.getText().toString().trim();
                 String r = roomInput.getText() == null ? "" : roomInput.getText().toString().trim();
@@ -3195,9 +4480,11 @@ public final class MainActivity extends Activity {
                 Toast.makeText(this, fa ? "تنظیمات سرور ذخیره شد" : "Remote server settings saved", Toast.LENGTH_SHORT).show();
                 showPage(Page.SETTINGS);
             });
-            cfgCard.addView(saveRelayBtn, matchWithTop(14));
+            cfgCard.addView(saveRelayBtn, matchWithTop(16));
 
-            TextView copyPairBtn = secondaryButton(fa ? "📋 کپی لینک تنظیم سریع برای آیفون" : "📋 Copy Quick Setup Link for iPhone");
+            // Balanced 2-button secondary row (Copy Link | New Room & Key)
+            LinearLayout relaySecBtns = row();
+            TextView copyPairBtn = tintedButton(fa ? "کپی لینک سریع" : "Copy Link", BLUE);
             copyPairBtn.setOnClickListener(v -> {
                 String u = urlInput.getText() == null ? "" : urlInput.getText().toString().trim();
                 String r = roomInput.getText() == null ? "" : roomInput.getText().toString().trim();
@@ -3211,14 +4498,16 @@ public final class MainActivity extends Activity {
                     Toast.makeText(this, fa ? "لینک اتصال کپی شد — در آیفون Paste کنید" : "Setup link copied — paste in iPhone", Toast.LENGTH_LONG).show();
                 }
             });
-            cfgCard.addView(copyPairBtn, matchWithTop(10));
 
-            TextView regenBtn = secondaryButton(fa ? "🔄 ساخت کلید و اتاق جدید" : "🔄 Generate New Room & Key");
+            TextView regenBtn = tintedButton(fa ? "اتاق و کلید جدید" : "New Room & Key", WARNING);
             regenBtn.setOnClickListener(v -> {
                 relay.regenerateCredentials();
                 showPage(Page.SETTINGS);
             });
-            cfgCard.addView(regenBtn, matchWithTop(10));
+
+            relaySecBtns.addView(copyPairBtn, weightedWithEnd(5));
+            relaySecBtns.addView(regenBtn, weightedWithStart(5));
+            cfgCard.addView(relaySecBtns, matchWithTop(10));
 
             root.addView(cfgCard, matchWithTop(10));
         }
@@ -3233,22 +4522,15 @@ public final class MainActivity extends Activity {
             int heroAccent = hasNew ? PRIMARY
                     : (!errMsg.isEmpty() ? WARNING : Color.rgb(59, 130, 246));
 
-            // 1. Modern Gradient Hero Status Card
+            // 1. Live Aurora Hero Status Card
+            HomeVisuals.AuroraAccentBanner updAurora = new HomeVisuals.AuroraAccentBanner(
+                    this, darkMode, heroAccent, hasNew ? Color.rgb(14, 165, 233) : Color.rgb(99, 102, 241));
+            updAurora.setCornerDp(26f);
+            updAurora.setElevation(dp(5));
             LinearLayout updHero = new LinearLayout(this);
             updHero.setOrientation(LinearLayout.VERTICAL);
             updHero.setGravity(Gravity.CENTER_HORIZONTAL);
-            updHero.setPadding(dp(20), dp(24), dp(20), dp(22));
-            GradientDrawable heroBg = new GradientDrawable(
-                    GradientDrawable.Orientation.TL_BR,
-                    hasNew
-                            ? (darkMode ? new int[]{Color.rgb(10, 44, 42), Color.rgb(15, 28, 48), Color.rgb(10, 14, 24)}
-                                        : new int[]{Color.rgb(209, 250, 229), Color.rgb(224, 242, 254), Color.WHITE})
-                            : (darkMode ? new int[]{Color.rgb(16, 30, 56), Color.rgb(15, 23, 42), Color.rgb(10, 14, 24)}
-                                        : new int[]{Color.rgb(219, 234, 254), Color.rgb(240, 249, 255), Color.WHITE}));
-            heroBg.setCornerRadius(dp(26));
-            heroBg.setStroke(dp(1), Color.argb(darkMode ? 120 : 100, Color.red(heroAccent), Color.green(heroAccent), Color.blue(heroAccent)));
-            updHero.setBackground(heroBg);
-            updHero.setElevation(dp(4));
+            updHero.setPadding(dp(20), dp(22), dp(20), dp(20));
 
             // Glowing Cloud Icon Halo
             FrameLayout cloudHalo = new FrameLayout(this);
@@ -3347,33 +4629,21 @@ public final class MainActivity extends Activity {
                 updHero.addView(metaTxt, matchWithTop(8));
             }
 
-            // Primary CTA Button
+            // Primary Shimmer CTA Button
             if (hasNew && info != null) {
-                TextView dlBtn = primaryButton(
-                        fa ? ("⬇️ دانلود نسخه جدید (" + info.tagName + ")") : ("⬇️ Download " + info.tagName),
-                        PRIMARY);
-                GradientDrawable dlGrad = new GradientDrawable(
-                        GradientDrawable.Orientation.LEFT_RIGHT,
-                        new int[]{Color.rgb(16, 185, 129), Color.rgb(14, 165, 233)});
-                dlGrad.setCornerRadius(dp(18));
-                dlBtn.setBackground(dlGrad);
+                HomeVisuals.ShimmerActionButton dlBtn = shimmerCtaButton(
+                        fa ? ("دانلود نسخه جدید (" + info.tagName + ")") : ("Download " + info.tagName), true);
                 dlBtn.setOnClickListener(v -> openProjectURL(info.bestDownloadUrl()));
                 updHero.addView(dlBtn, matchWithTop(16));
 
-                TextView relPageBtn = secondaryButton(fa ? "مشاهده صفحه انتشار در گیت‌هاب" : "View Release on GitHub");
+                TextView relPageBtn = tintedButton(fa ? "مشاهده در گیت‌هاب" : "View Release on GitHub", BLUE);
                 relPageBtn.setOnClickListener(v -> openProjectURL(info.htmlUrl));
                 updHero.addView(relPageBtn, matchWithTop(8));
             } else {
-                TextView chkBtn = primaryButton(
+                HomeVisuals.ShimmerActionButton chkBtn = shimmerCtaButton(
                         isCheckingNow
                                 ? (fa ? "در حال بررسی…" : "Checking…")
-                                : (fa ? "↻ بررسی بروزرسانی جدید" : "↻ Check for Updates"),
-                        Color.rgb(59, 130, 246));
-                GradientDrawable chkGrad = new GradientDrawable(
-                        GradientDrawable.Orientation.LEFT_RIGHT,
-                        new int[]{Color.rgb(59, 130, 246), Color.rgb(99, 102, 241)});
-                chkGrad.setCornerRadius(dp(18));
-                chkBtn.setBackground(chkGrad);
+                                : (fa ? "بررسی بروزرسانی جدید" : "Check for Updates"), false);
                 chkBtn.setEnabled(!isCheckingNow);
                 chkBtn.setAlpha(isCheckingNow ? 0.65f : 1f);
                 chkBtn.setOnClickListener(v -> {
@@ -3381,7 +4651,8 @@ public final class MainActivity extends Activity {
                 });
                 updHero.addView(chkBtn, matchWithTop(16));
             }
-            root.addView(updHero, matchWithTop(10));
+            updAurora.addView(updHero, new FrameLayout.LayoutParams(-1, -2));
+            root.addView(updAurora, matchWithTop(10));
 
             // 2. Release Notes / Changelog Card (if notes exist)
             if (info != null && info.notes != null && !info.notes.isEmpty()) {
@@ -3437,6 +4708,7 @@ public final class MainActivity extends Activity {
 
             Switch autoSw = new Switch(this);
             autoSw.setChecked(appUpdates == null || appUpdates.isAutoCheckEnabled());
+            autoSw.setThumbTintList(ColorStateList.valueOf(PRIMARY));
             autoSw.setOnCheckedChangeListener((b, isChecked) -> {
                 if (appUpdates != null) appUpdates.setAutoCheckEnabled(isChecked);
             });
@@ -3463,12 +4735,12 @@ public final class MainActivity extends Activity {
             optsCard.addView(srcRow);
 
             LinearLayout bottomBtns = row();
-            TextView recheckBtn = secondaryButton(fa ? "↻ بررسی مجدد" : "↻ Re-check");
+            TextView recheckBtn = tintedButton(fa ? "↻ بررسی مجدد" : "↻ Re-check", BLUE);
             recheckBtn.setEnabled(!isCheckingNow);
             recheckBtn.setOnClickListener(v -> {
                 if (appUpdates != null) appUpdates.check(true);
             });
-            TextView allRelBtn = secondaryButton(fa ? "همه نسخه‌ها" : "All Releases");
+            TextView allRelBtn = tintedButton(fa ? "همه نسخه‌ها" : "All Releases", PRIMARY);
             allRelBtn.setOnClickListener(v -> openProjectURL(AppUpdatePresenter.RELEASES_WEB_URL));
             bottomBtns.addView(recheckBtn, weightedWithEnd(5));
             bottomBtns.addView(allRelBtn, weightedWithStart(5));
@@ -3477,25 +4749,23 @@ public final class MainActivity extends Activity {
             root.addView(optsCard, matchWithTop(12));
         }
         if (settingsSection == 9) {
+            HomeVisuals.AuroraAccentBanner donAurora = new HomeVisuals.AuroraAccentBanner(
+                    this, darkMode, Color.rgb(244, 63, 94), Color.rgb(139, 92, 246));
+            donAurora.setCornerDp(26f);
+            donAurora.setElevation(dp(5));
+
             LinearLayout heroDon = new LinearLayout(this);
             heroDon.setOrientation(LinearLayout.VERTICAL);
             heroDon.setGravity(Gravity.CENTER_HORIZONTAL);
-            heroDon.setPadding(dp(18), dp(18), dp(18), dp(18));
-            GradientDrawable donGrad = new GradientDrawable(
-                    GradientDrawable.Orientation.TL_BR,
-                    darkMode ? new int[]{Color.rgb(36, 18, 34), Color.rgb(15, 23, 42)}
-                             : new int[]{Color.rgb(255, 241, 245), Color.WHITE});
-            donGrad.setCornerRadius(dp(24));
-            donGrad.setStroke(dp(1), Color.argb(darkMode ? 105 : 90, 244, 63, 94));
-            heroDon.setBackground(donGrad);
+            heroDon.setPadding(dp(20), dp(22), dp(20), dp(20));
 
-            TextView heartEmoji = label("❤️", 34, Color.rgb(244, 63, 94), Gravity.CENTER);
-            heroDon.addView(heartEmoji);
+            heroDon.addView(new SettingsCategoryIcon(this, 9, Color.rgb(244, 63, 94)),
+                    new LinearLayout.LayoutParams(dp(58), dp(58)));
 
             TextView donTitle = label(fa ? "حمایت مالی از توسعه رایگان iTamas" : "Support Free iTamas Development",
                     16, TEXT, Gravity.CENTER);
             donTitle.setTypeface(uiTypeface(true));
-            heroDon.addView(donTitle, matchWithTop(6));
+            heroDon.addView(donTitle, matchWithTop(12));
 
             TextView donDesc = label(fa
                     ? "این نسخه از iTamas کاملاً رایگان و بدون نیاز به اشتراک است. اگر این برنامه برایتان مفید بوده، می‌توانید با هر مبلغ دلخواه از طریق درگاه پرداخت امن از ادامه توسعه و هزینه‌های نگهداری آن حمایت کنید."
@@ -3503,7 +4773,8 @@ public final class MainActivity extends Activity {
                     12, MUTED, Gravity.CENTER);
             donDesc.setLineSpacing(dp(3), 1f);
             heroDon.addView(donDesc, matchWithTop(8));
-            root.addView(heroDon, matchWithTop(12));
+            donAurora.addView(heroDon, new FrameLayout.LayoutParams(-1, -2));
+            root.addView(donAurora, matchWithTop(10));
 
             // Amount selection & custom input card
             LinearLayout formCard = card(SURFACE, 20);
@@ -3623,12 +4894,8 @@ public final class MainActivity extends Activity {
             donorNoteInput.setBackground(rounded(SURFACE_HIGH, 14, BORDER, 1));
             formCard.addView(donorNoteInput, matchWithTop(4));
 
-            TextView payDonateBtn = primaryButton(fa ? "⚡ پرداخت حمایت مالی آنلاین" : "⚡ Donate Online", PRIMARY);
-            GradientDrawable payGrad = new GradientDrawable(
-                    GradientDrawable.Orientation.LEFT_RIGHT,
-                    new int[]{Color.rgb(16, 185, 129), Color.rgb(14, 165, 233)});
-            payGrad.setCornerRadius(dp(18));
-            payDonateBtn.setBackground(payGrad);
+            HomeVisuals.ShimmerActionButton payDonateBtn = shimmerCtaButton(
+                    fa ? "پرداخت حمایت مالی آنلاین" : "Donate Online", true);
             payDonateBtn.setOnClickListener(v -> {
                 String rawDigits = amountInput.getText() == null ? "" : amountInput.getText().toString().replaceAll("[^0-9]", "");
                 long amount = 0L;
@@ -3640,36 +4907,32 @@ public final class MainActivity extends Activity {
                 if (donationManager != null) {
                     donationManager.startDonation(MainActivity.this, amount, dName, dNote, () -> {
                         payDonateBtn.setEnabled(true);
-                        payDonateBtn.setText(fa ? "⚡ پرداخت حمایت مالی آنلاین" : "⚡ Donate Online");
+                        payDonateBtn.setText(fa ? "پرداخت حمایت مالی آنلاین" : "Donate Online");
                     }, err -> {
                         payDonateBtn.setEnabled(true);
-                        payDonateBtn.setText(fa ? "⚡ پرداخت حمایت مالی آنلاین" : "⚡ Donate Online");
+                        payDonateBtn.setText(fa ? "پرداخت حمایت مالی آنلاین" : "Donate Online");
                         Toast.makeText(MainActivity.this, err, Toast.LENGTH_LONG).show();
                     });
                 }
             });
             formCard.addView(payDonateBtn, matchWithTop(16));
 
-            TextView openWebDonateBtn = secondaryButton(fa ? "🌐 باز کردن صفحه حمایت در سایت" : "🌐 Open Website Donation Page");
+            TextView openWebDonateBtn = tintedButton(fa ? "باز کردن صفحه حمایت در سایت" : "Open Website Donation Page", BLUE);
             openWebDonateBtn.setOnClickListener(v -> openProjectURL(DonationManager.DONATE_PAGE_URL));
             formCard.addView(openWebDonateBtn, matchWithTop(8));
 
             root.addView(formCard, matchWithTop(12));
         }
         if (settingsSection == 10) {
-            // Redesigned Official Telegram Channel Support Page
+            // Live Aurora Official Telegram Channel Support Hero
+            HomeVisuals.AuroraAccentBanner tgAurora = new HomeVisuals.AuroraAccentBanner(
+                    this, darkMode, Color.rgb(14, 165, 233), Color.rgb(99, 102, 241));
+            tgAurora.setCornerDp(26f);
+            tgAurora.setElevation(dp(5));
             LinearLayout tgHero = new LinearLayout(this);
             tgHero.setOrientation(LinearLayout.VERTICAL);
             tgHero.setGravity(Gravity.CENTER_HORIZONTAL);
             tgHero.setPadding(dp(20), dp(24), dp(20), dp(22));
-            GradientDrawable tgHeroBg = new GradientDrawable(
-                    GradientDrawable.Orientation.TL_BR,
-                    darkMode ? new int[]{Color.rgb(12, 34, 56), Color.rgb(15, 23, 42), Color.rgb(10, 14, 24)}
-                             : new int[]{Color.rgb(224, 242, 254), Color.rgb(240, 249, 255), Color.WHITE});
-            tgHeroBg.setCornerRadius(dp(26));
-            tgHeroBg.setStroke(dp(1), Color.argb(darkMode ? 115 : 100, 56, 189, 248));
-            tgHero.setBackground(tgHeroBg);
-            tgHero.setElevation(dp(4));
 
             FrameLayout tgHalo = new FrameLayout(this);
             GradientDrawable haloBg = new GradientDrawable();
@@ -3724,17 +4987,12 @@ public final class MainActivity extends Activity {
             handlePill.setOnClickListener(v -> openProjectURL(DonationManager.TELEGRAM_CHANNEL_URL));
             tgHero.addView(handlePill, matchWithTop(16));
 
-            TextView openTgBtn = primaryButton(
-                    fa ? "ارتباط در تلگرام" : "Open Telegram",
-                    Color.rgb(14, 165, 233));
-            GradientDrawable tgBtnGrad = new GradientDrawable(
-                    GradientDrawable.Orientation.LEFT_RIGHT,
-                    new int[]{Color.rgb(14, 165, 233), Color.rgb(37, 99, 235)});
-            tgBtnGrad.setCornerRadius(dp(18));
-            openTgBtn.setBackground(tgBtnGrad);
+            HomeVisuals.ShimmerActionButton openTgBtn = shimmerCtaButton(
+                    fa ? "ارتباط در تلگرام" : "Open Telegram", false);
             openTgBtn.setOnClickListener(v -> openProjectURL(DonationManager.TELEGRAM_CHANNEL_URL));
             tgHero.addView(openTgBtn, matchWithTop(14));
-            root.addView(tgHero, matchWithTop(10));
+            tgAurora.addView(tgHero, new FrameLayout.LayoutParams(-1, -2));
+            root.addView(tgAurora, matchWithTop(10));
 
             LinearLayout supInfoCard = card(SURFACE, 22);
             supInfoCard.setOrientation(LinearLayout.VERTICAL);
@@ -3753,12 +5011,9 @@ public final class MainActivity extends Activity {
                 LinearLayout pRow = row();
                 pRow.setGravity(Gravity.CENTER_VERTICAL);
                 pRow.setPadding(dp(2), dp(6), dp(2), dp(6));
-                View dot = new View(this);
-                GradientDrawable dBg = new GradientDrawable();
-                dBg.setShape(GradientDrawable.OVAL);
-                dBg.setColor(dotClrs[si]);
-                dot.setBackground(dBg);
-                LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams(dp(8), dp(8));
+                HomeVisuals.LiveStatusOrbView dot = new HomeVisuals.LiveStatusOrbView(this);
+                dot.setState(true, dotClrs[si]);
+                LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams(dp(12), dp(12));
                 dLp.setMarginEnd(dp(10));
                 pRow.addView(dot, dLp);
                 pRow.addView(label(supPoints[si], 12, TEXT, Gravity.START), weighted());
@@ -3774,19 +5029,15 @@ public final class MainActivity extends Activity {
             root.addView(supInfoCard, matchWithTop(14));
         }
         if (settingsSection == 11) {
-            // Redesigned Modern About Page with Borderless App Icon
+            // Live Aurora Modern About Hero Card with Borderless App Icon
+            HomeVisuals.AuroraAccentBanner aboutAurora = new HomeVisuals.AuroraAccentBanner(
+                    this, darkMode, Color.rgb(99, 102, 241), Color.rgb(14, 165, 233));
+            aboutAurora.setCornerDp(26f);
+            aboutAurora.setElevation(dp(5));
             LinearLayout aboutHero = new LinearLayout(this);
             aboutHero.setOrientation(LinearLayout.VERTICAL);
             aboutHero.setGravity(Gravity.CENTER_HORIZONTAL);
             aboutHero.setPadding(dp(20), dp(24), dp(20), dp(22));
-            GradientDrawable abHeroBg = new GradientDrawable(
-                    GradientDrawable.Orientation.TL_BR,
-                    darkMode ? new int[]{Color.rgb(24, 24, 52), Color.rgb(15, 23, 42), Color.rgb(10, 14, 24)}
-                             : new int[]{Color.rgb(238, 242, 255), Color.rgb(248, 250, 252), Color.WHITE});
-            abHeroBg.setCornerRadius(dp(26));
-            abHeroBg.setStroke(dp(1), Color.argb(darkMode ? 105 : 90, 99, 102, 241));
-            aboutHero.setBackground(abHeroBg);
-            aboutHero.setElevation(dp(4));
 
             ImageView appIconImg = new ImageView(this);
             int cleanIconRes = getResources().getIdentifier("itamas_icon_clean", "drawable", getPackageName());
@@ -3829,7 +5080,8 @@ public final class MainActivity extends Activity {
                     12, MUTED, Gravity.CENTER);
             abBio.setLineSpacing(dp(3), 1f);
             aboutHero.addView(abBio, matchWithTop(12));
-            root.addView(aboutHero, matchWithTop(10));
+            aboutAurora.addView(aboutHero, new FrameLayout.LayoutParams(-1, -2));
+            root.addView(aboutAurora, matchWithTop(10));
 
             // GitHub Repository Card
             LinearLayout ghCard = card(SURFACE, 22);
@@ -3855,12 +5107,7 @@ public final class MainActivity extends Activity {
             ghDesc.setLineSpacing(dp(2), 1f);
             ghCard.addView(ghDesc, matchWithTop(10));
 
-            TextView openGhBtn = primaryButton(fa ? "مشاهده در گیت‌هاب" : "View on GitHub", BLUE);
-            GradientDrawable ghBtnGrad = new GradientDrawable(
-                    GradientDrawable.Orientation.LEFT_RIGHT,
-                    new int[]{Color.rgb(59, 130, 246), Color.rgb(99, 102, 241)});
-            ghBtnGrad.setCornerRadius(dp(16));
-            openGhBtn.setBackground(ghBtnGrad);
+            TextView openGhBtn = tintedButton(fa ? "مشاهده در گیت‌هاب ‹" : "View on GitHub ›", BLUE);
             openGhBtn.setOnClickListener(v -> openProjectURL(DonationManager.GITHUB_URL));
             ghCard.addView(openGhBtn, matchWithTop(12));
             root.addView(ghCard, matchWithTop(12));
@@ -3889,12 +5136,7 @@ public final class MainActivity extends Activity {
             siteDesc.setLineSpacing(dp(2), 1f);
             siteCard.addView(siteDesc, matchWithTop(10));
 
-            TextView openSiteBtn = primaryButton(fa ? "ورود به سایت" : "Visit Website", PRIMARY);
-            GradientDrawable siteBtnGrad = new GradientDrawable(
-                    GradientDrawable.Orientation.LEFT_RIGHT,
-                    new int[]{Color.rgb(16, 185, 129), Color.rgb(14, 165, 233)});
-            siteBtnGrad.setCornerRadius(dp(16));
-            openSiteBtn.setBackground(siteBtnGrad);
+            TextView openSiteBtn = tintedButton(fa ? "ورود به سایت ‹" : "Visit Website ›", PRIMARY);
             openSiteBtn.setOnClickListener(v -> openProjectURL(DonationManager.WEBSITE_URL));
             siteCard.addView(openSiteBtn, matchWithTop(12));
             root.addView(siteCard, matchWithTop(12));
@@ -4082,9 +5324,37 @@ public final class MainActivity extends Activity {
 
     private void setupGuide(LinearLayout root, boolean standalone) {
         boolean fa = AppLocalization.isPersian();
-        TextView wizardLaunch = primaryButton(fa ? "اجرای راهنمای گام‌به‌گام" : "Start Setup Guide", PRIMARY);
+        HomeVisuals.AuroraAccentBanner guideAurora = new HomeVisuals.AuroraAccentBanner(
+                this, darkMode, Color.rgb(20, 184, 166), Color.rgb(14, 165, 233));
+        guideAurora.setCornerDp(24f);
+        guideAurora.setElevation(dp(4));
+
+        LinearLayout guideHero = new LinearLayout(this);
+        guideHero.setOrientation(LinearLayout.VERTICAL);
+        guideHero.setPadding(dp(16), dp(16), dp(16), dp(16));
+
+        LinearLayout ghTop = row();
+        ghTop.setGravity(Gravity.CENTER_VERTICAL);
+        ghTop.addView(new SettingsCategoryIcon(this, 7, Color.rgb(13, 148, 136)),
+                new LinearLayout.LayoutParams(dp(48), dp(48)));
+        LinearLayout ghCopy = column(0);
+        TextView ghTitle = label(fa ? "راه‌اندازی سریع اندروید و آیفون" : "Quick Android & iPhone Setup", 15, TEXT, Gravity.START);
+        ghTitle.setTypeface(uiTypeface(true));
+        ghCopy.addView(ghTitle);
+        ghCopy.addView(label(fa ? "مراحل زیر را به ترتیب تکمیل کنید تا تماس و پیامک فعال شود."
+                : "Complete the steps below to enable calls & SMS bridge.", 12, MUTED, Gravity.START), matchWithTop(2));
+        LinearLayout.LayoutParams ghLp = weighted();
+        ghLp.setMarginStart(dp(12));
+        ghTop.addView(ghCopy, ghLp);
+        guideHero.addView(ghTop);
+
+        HomeVisuals.ShimmerActionButton wizardLaunch = shimmerCtaButton(
+                fa ? "اجرای راهنمای گام‌به‌گام" : "Start Setup Guide", true);
         wizardLaunch.setOnClickListener(v -> showSetupWizard(true));
-        root.addView(wizardLaunch, matchWithTop(8));
+        guideHero.addView(wizardLaunch, matchWithTop(14));
+
+        guideAurora.addView(guideHero, new FrameLayout.LayoutParams(-1, -2));
+        root.addView(guideAurora, matchWithTop(10));
         String[] titles = fa ? new String[]{"۱. مجوزهای اندروید", "۲. برنامه پیش‌فرض تماس و سیم‌کارت",
                 "۳. راه‌اندازی سرویس صدا", "۴. سرویس برنامه و پیامک", "۵. آماده‌سازی آیفون", "۶. اتصال و بررسی"}
                 : new String[]{"1. Android permissions", "2. Default dialer and calling SIM",
@@ -4093,7 +5363,7 @@ public final class MainActivity extends Activity {
                 "مجوز تلفن و تماس، خواندن وضعیت سیم‌کارت، پیامک و اعلان‌ها را در درخواست‌های برنامه تأیید کنید. برای نمایش مخاطبین، دسترسی مخاطبین را از صفحه مخاطبین فعال کنید. بلوتوث را روشن بگذارید و مجوز دستگاه‌های نزدیک را بدهید.",
                 "در تنظیمات اندروید، iTamas را به‌عنوان برنامه پیش‌فرض تلفن انتخاب کنید. سپس در بخش تماس‌ها یا «تماس و صدا»، سیم‌کارت موردنظر برای تماس را انتخاب کنید.",
                 "در «تماس و صدا» وارد «راه‌اندازی پل صوتی» شوید و اتصال مستقیم (Wireless Debugging) را طبق راهنما فعال کنید. سپس وضعیت آن را در «سلامت سیستم» بررسی کنید.",
-                "در «عامل و مجوزها»، تنظیمات را ذخیره و عامل را اجرا کنید. برای همگام‌سازی پیامک، مجوزهای پیامک را در بخش «پیام‌ها» فعال کنید. برنامه را هنگام جفت‌سازی باز نگه دارید.",
+                "در بخش «عیب‌یابی» (قسمت عامل و دسترسی‌ها)، عامل را بررسی و اجرا کنید. برای همگام‌سازی پیامک، مجوز پیامک را در «تماس و صدا» فعال کنید. برنامه را هنگام جفت‌سازی باز نگه دارید.",
                 "روی آیفون برنامه iTamas را باز کنید. برای اتصال نزدیک، بلوتوث و مجوزهای درخواستی برنامه را فعال کنید. برای اتصال از طریق شبکه، هر دو دستگاه را به یک شبکه قابل‌دسترسی مشترک یا شبکه خصوصی تنظیم‌شده وصل کنید.",
                 "در اندروید روی «اتصال به آیفون» بزنید. در آیفون دستگاه اندرویدی را از بخش بلوتوث انتخاب کنید. درخواست‌های تأیید دو دستگاه را بپذیرید. پس از اتصال، وضعیت داشبورد و «سلامت سیستم» را بررسی کنید و یک تماس آزمایشی بگیرید."
         } : new String[]{
@@ -4136,10 +5406,8 @@ public final class MainActivity extends Activity {
             body.setLineSpacing(dp(3), 1f);
             card.addView(body, matchWithTop(10));
             int step = i;
-            TextView action = secondaryButton(fa ? "انجام این مرحله  ‹" : "Open this step  ›");
-            action.setTextColor(accent);
+            TextView action = tintedButton(fa ? "انجام این مرحله  ‹" : "Open this step  ›", accent);
             action.setOnClickListener(v -> openGuideStep(step));
-            animateButton(action);
             guideActions[i] = action;
             card.addView(action, matchWithTop(12));
             if (android.animation.ValueAnimator.areAnimatorsEnabled()) {
@@ -4194,8 +5462,13 @@ public final class MainActivity extends Activity {
             }
             case 2 -> { settingsSection = 1; showPage(Page.SETTINGS); }
             case 3 -> {
-                settingsSection = agentOnline ? 2 : 3;
-                showPage(Page.SETTINGS);
+                if (agentOnline) {
+                    settingsSection = 1;
+                    showPage(Page.SETTINGS);
+                } else {
+                    settingsSection = -1;
+                    showPage(Page.DEBUG);
+                }
             }
             case 4 -> {
                 new AlertDialog.Builder(this).setMessage(AppLocalization.isPersian()
@@ -4241,86 +5514,158 @@ public final class MainActivity extends Activity {
 
     private void openVoBLEAuthenticationPage() { openConnectionPage(true); }
 
+    private LinearLayout.LayoutParams weightedWithBoth(int marginDp) {
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
+        p.setMarginStart(dp(marginDp));
+        p.setMarginEnd(dp(marginDp));
+        return p;
+    }
+
+    private LinearLayout settingsQuickStatusPill(String title, boolean active, View.OnClickListener onClick) {
+        int clr = active ? PRIMARY : DANGER;
+        LinearLayout pill = row();
+        pill.setGravity(Gravity.CENTER);
+        pill.setPadding(dp(8), dp(7), dp(8), dp(7));
+        pill.setBackground(rounded(
+                Color.argb(darkMode ? 36 : 20, Color.red(clr), Color.green(clr), Color.blue(clr)),
+                14,
+                Color.argb(darkMode ? 90 : 58, Color.red(clr), Color.green(clr), Color.blue(clr)),
+                1));
+        HomeVisuals.LiveStatusOrbView orb = new HomeVisuals.LiveStatusOrbView(this);
+        orb.setState(active, clr);
+        LinearLayout.LayoutParams oLp = new LinearLayout.LayoutParams(dp(12), dp(12));
+        oLp.setMarginEnd(dp(5));
+        pill.addView(orb, oLp);
+        TextView lbl = label(title, 11, clr, Gravity.CENTER);
+        lbl.setTypeface(uiTypeface(true));
+        lbl.setSingleLine(true);
+        pill.addView(lbl, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        if (onClick != null) {
+            pill.setOnClickListener(onClick);
+            animateButton(pill);
+        }
+        return pill;
+    }
+
+    private LinearLayout settingsRowStatusPill(String text, boolean pulseActive, int color) {
+        LinearLayout pill = row();
+        pill.setGravity(Gravity.CENTER_VERTICAL);
+        pill.setPadding(dp(8), dp(4), dp(9), dp(4));
+        pill.setBackground(rounded(
+                Color.argb(darkMode ? 40 : 22, Color.red(color), Color.green(color), Color.blue(color)),
+                12,
+                Color.argb(darkMode ? 90 : 60, Color.red(color), Color.green(color), Color.blue(color)),
+                1));
+        HomeVisuals.LiveStatusOrbView orb = new HomeVisuals.LiveStatusOrbView(this);
+        orb.setState(pulseActive, color);
+        LinearLayout.LayoutParams oLp = new LinearLayout.LayoutParams(dp(11), dp(11));
+        oLp.setMarginEnd(dp(4));
+        pill.addView(orb, oLp);
+        TextView lbl = label(text, 10, color, Gravity.CENTER);
+        lbl.setTypeface(uiTypeface(true));
+        lbl.setSingleLine(true);
+        pill.addView(lbl, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        return pill;
+    }
+
     private View voBLEAuthenticationPage() {
         LinearLayout root = pageRoot();
+        boolean fa = AppLocalization.isPersian();
         boolean paired = com.itamas.voble.VoBLEGatewayService.hasStoredCredential(this);
         boolean authenticated = com.itamas.voble.VoBLEGatewayService.isAuthenticated();
 
-        TextView title = label(AppLocalization.isPersian()
-                ? "جفت‌سازی با آیفون" : "Pair with iPhone", 30, TEXT, Gravity.START);
+        TextView title = label(fa ? "جفت‌سازی با آیفون" : "Pair with iPhone", 30, TEXT, Gravity.START);
         title.setTag("airsim-page-header");
         title.setTypeface(headerTypeface());
         root.addView(title, matchWithTop(8));
 
-        blePairingSubtitle = description(AppLocalization.isPersian()
+        blePairingSubtitle = description(fa
                 ? "برنامه آی‌تماس را روی آیفون باز کنید و روی Pair Android Device بزنید."
                 : "Open iTamas on your iPhone and tap Pair Android Device.");
         root.addView(blePairingSubtitle, matchWithTop(8));
 
         addPairingAnimation(root);
 
-        // Modern gradient security-code pairing card
+        // Modern Aurora Glass security-code pairing card
+        int initPrimary = authenticated ? Color.rgb(16, 185, 129) : Color.rgb(14, 165, 233);
+        int initSecondary = authenticated ? Color.rgb(6, 182, 212) : Color.rgb(99, 102, 241);
+        pairingCodeAuroraCard = new HomeVisuals.AuroraAccentBanner(this, darkMode, initPrimary, initSecondary);
+        pairingCodeAuroraCard.setCornerDp(26f);
+        pairingCodeAuroraCard.setElevation(dp(5));
+
         LinearLayout statusCard = new LinearLayout(this);
         statusCard.setOrientation(LinearLayout.VERTICAL);
         statusCard.setGravity(Gravity.CENTER_HORIZONTAL);
         statusCard.setPadding(dp(20), dp(20), dp(20), dp(20));
-        android.graphics.drawable.GradientDrawable pairCardBg = new android.graphics.drawable.GradientDrawable(
-                android.graphics.drawable.GradientDrawable.Orientation.TL_BR,
-                darkMode ? new int[]{Color.rgb(24, 33, 50), Color.rgb(16, 23, 37)}
-                         : new int[]{Color.WHITE, Color.rgb(240, 248, 255)});
-        pairCardBg.setCornerRadius(dp(26));
-        pairCardBg.setStroke(dp(1), darkMode ? Color.argb(60, 148, 163, 184) : Color.argb(150, 203, 213, 225));
-        statusCard.setBackground(pairCardBg);
-        statusCard.setElevation(dp(4));
+
+        // Live pulsing status badge pill with LiveStatusOrbView
+        pairingBadgePill = row();
+        pairingBadgePill.setGravity(Gravity.CENTER_VERTICAL);
+        pairingBadgePill.setPadding(dp(12), dp(6), dp(14), dp(6));
+
+        pairingBadgeOrb = new HomeVisuals.LiveStatusOrbView(this);
+        LinearLayout.LayoutParams pbOrbLp = new LinearLayout.LayoutParams(dp(14), dp(14));
+        pbOrbLp.setMarginEnd(dp(6));
+        pairingBadgePill.addView(pairingBadgeOrb, pbOrbLp);
 
         int badgeColor = authenticated ? SUCCESS : PRIMARY;
-        TextView badge = label(AppLocalization.isPersian()
-                ? (authenticated ? "● متصل به آیفون" : (paired ? "● در انتظار اتصال آیفون" : "● آماده جفت‌سازی بلوتوث"))
-                : (authenticated ? "● CONNECTED TO IPHONE" : (paired ? "● WAITING FOR IPHONE" : "● READY TO PAIR")),
+        pairingBadgeText = label(fa
+                ? (authenticated ? "متصل به آیفون" : (paired ? "در انتظار اتصال آیفون" : "آماده جفت‌سازی بلوتوث"))
+                : (authenticated ? "CONNECTED TO IPHONE" : (paired ? "WAITING FOR IPHONE" : "READY TO PAIR")),
                 12, badgeColor, Gravity.CENTER);
-        badge.setTypeface(uiTypeface(true));
-        badge.setPadding(dp(14), dp(6), dp(14), dp(6));
-        badge.setBackground(rounded(Color.argb(darkMode ? 45 : 26, Color.red(badgeColor), Color.green(badgeColor), Color.blue(badgeColor)), 16, 0, 0));
-        statusCard.addView(badge, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        pairingBadgeText.setTypeface(uiTypeface(true));
+        pairingBadgePill.addView(pairingBadgeText, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        statusCard.addView(pairingBadgePill, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         voBLEPairingCodeView = label(
                 authenticated
-                    ? (AppLocalization.isPersian() ? "اتصال امن برقرار است" : "Connected Securely")
-                    : MainScreenPresentation.voBLEPairingCode(
+                    ? (fa ? "اتصال امن برقرار است" : "Connected Securely")
+                    : MainScreenPresentation.formatLocalizedPairingCode(
                         com.itamas.voble.VoBLEGatewayService.pendingPairingCode()),
-                authenticated ? 20 : 32, authenticated ? SUCCESS : PRIMARY, Gravity.CENTER);
+                authenticated ? 20 : 34, authenticated ? SUCCESS : PRIMARY, Gravity.CENTER);
         voBLEPairingCodeView.setTypeface(uiTypeface(true));
         voBLEPairingCodeView.setTextDirection(View.TEXT_DIRECTION_LTR);
         voBLEPairingCodeView.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
         voBLEPairingCodeView.setLetterSpacing(authenticated ? 0f : 0.12f);
-        voBLEPairingCodeView.setPadding(dp(18), dp(14), dp(18), dp(14));
+        voBLEPairingCodeView.setPadding(dp(20), dp(15), dp(20), dp(15));
         voBLEPairingCodeView.setBackground(rounded(
-                darkMode ? Color.argb(75, 15, 23, 42) : Color.argb(170, 238, 245, 255),
-                18, Color.argb(darkMode ? 55 : 40, Color.red(badgeColor), Color.green(badgeColor), Color.blue(badgeColor)), 1));
+                darkMode ? Color.argb(115, 11, 17, 30) : Color.argb(195, 240, 247, 255),
+                18, Color.argb(darkMode ? 95 : 70, Color.red(badgeColor), Color.green(badgeColor), Color.blue(badgeColor)), 1));
         statusCard.addView(voBLEPairingCodeView, matchWithTop(14));
 
         blePairingInstruction = label("", 13, MUTED, Gravity.CENTER);
         statusCard.addView(blePairingInstruction, matchWithTop(12));
-        root.addView(statusCard, matchWithTop(14));
+
+        pairingCodeAuroraCard.addView(statusCard, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        root.addView(pairingCodeAuroraCard, matchWithTop(14));
 
         renderVoBLEAuthenticationStatus();
 
-        TextView restart = primaryButton(AppLocalization.isPersian()
+        pairingPrimaryAction = new HomeVisuals.ShimmerActionButton(this);
+        pairingPrimaryAction.setConnectedStyle(authenticated);
+        pairingPrimaryAction.setText(fa
                 ? (authenticated ? "بررسی مجدد اتصال بلوتوث" : "آماده‌سازی برای جفت‌سازی")
-                : (authenticated ? "Refresh Bluetooth Link" : "Ready for iPhone"), PRIMARY);
-        android.graphics.drawable.GradientDrawable restartGrad = new android.graphics.drawable.GradientDrawable(
-                android.graphics.drawable.GradientDrawable.Orientation.LEFT_RIGHT,
-                new int[]{Color.rgb(13, 148, 136), Color.rgb(14, 165, 233)});
-        restartGrad.setCornerRadius(dp(18));
-        restart.setBackground(restartGrad);
-        restart.setElevation(dp(3));
-        restart.setOnClickListener(ignored -> {
+                : (authenticated ? "Refresh Bluetooth Link" : "Ready for iPhone"));
+        pairingPrimaryAction.setTextSize(15);
+        pairingPrimaryAction.setTextColor(Color.WHITE);
+        pairingPrimaryAction.setTypeface(uiTypeface(true));
+        pairingPrimaryAction.setGravity(Gravity.CENTER);
+        pairingPrimaryAction.setMaxLines(1);
+        pairingPrimaryAction.setEllipsize(TextUtils.TruncateAt.END);
+        pairingPrimaryAction.setShowActionBadge(true);
+        pairingPrimaryAction.setMinHeight(dp(50));
+        pairingPrimaryAction.setPaddingRelative(dp(22), dp(12), dp(42), dp(12));
+        pairingPrimaryAction.setElevation(0f);
+        pairingPrimaryAction.setOnClickListener(ignored -> {
             com.itamas.voble.VoBLEGatewayService.start(this);
-            toast(AppLocalization.isPersian() ? "سرویس بلوتوث آماده جفت‌سازی است" : "Bluetooth gateway ready for pairing");
+            toast(fa ? "سرویس بلوتوث آماده جفت‌سازی است" : "Bluetooth gateway ready for pairing");
             openVoBLEAuthenticationPage();
         });
-        animateButton(restart);
-        root.addView(restart, matchWithTop(16));
+        animateButton(pairingPrimaryAction);
+        root.addView(pairingPrimaryAction, matchWithTop(16));
 
         TextView disconnect = secondaryButton(AppLocalization.t("Disconnect"));
         disconnect.setMinHeight(dp(46));
@@ -4370,15 +5715,67 @@ public final class MainActivity extends Activity {
                 .setNegativeButton(AppLocalization.t("Cancel"), null)
                 .create()));
         root.addView(voBLEClearCredentialButton, matchWithTop(10));
+
+        // Smooth staggered entrance animations matching Home screen
+        if (android.animation.ValueAnimator.areAnimatorsEnabled()) {
+            View[] animatedBlocks = {pairingAuroraHero, pairingCodeAuroraCard, pairingPrimaryAction};
+            for (int i = 0; i < animatedBlocks.length; i++) {
+                View block = animatedBlocks[i];
+                if (block == null) continue;
+                block.setAlpha(0f);
+                block.setTranslationY(dp(14));
+                block.animate()
+                        .alpha(1f)
+                        .translationY(0f)
+                        .setStartDelay(i * 65L)
+                        .setDuration(300L)
+                        .setInterpolator(new android.view.animation.DecelerateInterpolator(1.7f))
+                        .start();
+            }
+        }
         return scroll(root);
     }
 
     private void renderVoBLEAuthenticationStatus() {
+        boolean fa = AppLocalization.isPersian();
         boolean stored = com.itamas.voble.VoBLEGatewayService.hasStoredCredential(this);
         boolean authenticated = com.itamas.voble.VoBLEGatewayService.isAuthenticated();
         String pairingCode = com.itamas.voble.VoBLEGatewayService.pendingPairingCode();
         String formatted = MainScreenPresentation.formatPairingCode(pairingCode);
         boolean hasCode = !"--- ---".equals(formatted);
+
+        int badgeClr = authenticated ? SUCCESS : (hasCode ? WARNING : PRIMARY);
+        if (pairingBadgeOrb != null) {
+            pairingBadgeOrb.setState(authenticated || hasCode || bluetoothEnabled(), badgeClr);
+        }
+        if (pairingBadgeText != null) {
+            pairingBadgeText.setText(fa
+                    ? (authenticated ? "متصل به آیفون" : (hasCode ? "کد امنیتی آماده تأیید" : (stored ? "در انتظار اتصال آیفون" : "آماده جفت‌سازی بلوتوث")))
+                    : (authenticated ? "CONNECTED TO IPHONE" : (hasCode ? "SECURITY CODE READY" : (stored ? "WAITING FOR IPHONE" : "READY TO PAIR"))));
+            pairingBadgeText.setTextColor(badgeClr);
+        }
+        if (pairingBadgePill != null) {
+            pairingBadgePill.setBackground(rounded(
+                    Color.argb(darkMode ? 44 : 24, Color.red(badgeClr), Color.green(badgeClr), Color.blue(badgeClr)),
+                    16,
+                    Color.argb(darkMode ? 95 : 65, Color.red(badgeClr), Color.green(badgeClr), Color.blue(badgeClr)),
+                    1));
+        }
+        if (pairingCodeAuroraCard != null) {
+            if (authenticated) {
+                pairingCodeAuroraCard.setAccentColors(Color.rgb(16, 185, 129), Color.rgb(6, 182, 212));
+            } else if (hasCode) {
+                pairingCodeAuroraCard.setAccentColors(Color.rgb(245, 158, 11), Color.rgb(99, 102, 241));
+            } else {
+                pairingCodeAuroraCard.setAccentColors(Color.rgb(14, 165, 233), Color.rgb(99, 102, 241));
+            }
+        }
+        if (pairingPrimaryAction != null) {
+            pairingPrimaryAction.setConnectedStyle(authenticated);
+            pairingPrimaryAction.setText(fa
+                    ? (authenticated ? "بررسی مجدد اتصال بلوتوث" : "آماده‌سازی برای جفت‌سازی")
+                    : (authenticated ? "Refresh Bluetooth Link" : "Ready for iPhone"));
+        }
 
         if (blePairingSubtitle != null) {
             blePairingSubtitle.setText(AppLocalization.isPersian()
@@ -4396,21 +5793,35 @@ public final class MainActivity extends Activity {
                     : (hasCode ? "Enter the 6-digit code above on your iPhone." : "Bluetooth is active and discoverable for iTamas."));
         }
         if (voBLEPairingCodeView != null) {
-            voBLEPairingCodeView.setTypeface(authenticated ? uiTypeface(true)
-                    : Typeface.create(Typeface.MONOSPACE, Typeface.BOLD));
-            voBLEPairingCodeView.setLetterSpacing(authenticated ? 0f : 0.12f);
-            voBLEPairingCodeView.setTextDirection(authenticated
-                    ? (AppLocalization.isPersian() ? View.TEXT_DIRECTION_RTL : View.TEXT_DIRECTION_LTR)
-                    : View.TEXT_DIRECTION_LTR);
-            voBLEPairingCodeView.setTextSize(authenticated ? 22 : (hasCode ? 32 : 16));
-            voBLEPairingCodeView.setText(authenticated
-                    ? (AppLocalization.isPersian() ? "اتصال امن برقرار است" : "Connected Securely")
-                    : (hasCode ? formatted : (AppLocalization.isPersian() ? "در انتظار آیفون…" : "Waiting for iPhone…")));
-            voBLEPairingCodeView.setTypeface(hasCode && !authenticated
-                    ? Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
-                    : uiTypeface(true));
-            voBLEPairingCodeView.setLetterSpacing(hasCode && !authenticated ? 0.14f : 0f);
-            voBLEPairingCodeView.setTextColor(authenticated ? SUCCESS : (hasCode ? PRIMARY : MUTED));
+            boolean showCode = hasCode && !authenticated;
+            if (showCode) {
+                String localizedCode = AppLocalization.localizedDigits(formatted);
+                voBLEPairingCodeView.setText(localizedCode);
+                voBLEPairingCodeView.setTypeface(fa
+                        ? uiTypeface(true)
+                        : Typeface.create("sans-serif", Typeface.BOLD));
+                voBLEPairingCodeView.getPaint().setFakeBoldText(false);
+                voBLEPairingCodeView.setFontFeatureSettings("tnum");
+                // Keep LTR order for the 6-digit security code in both Persian and English
+                // so digits appear in the exact left-to-right sequence required on iPhone.
+                voBLEPairingCodeView.setTextDirection(View.TEXT_DIRECTION_LTR);
+                voBLEPairingCodeView.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
+                voBLEPairingCodeView.setTextSize(fa ? 36 : 34);
+                voBLEPairingCodeView.setLetterSpacing(fa ? 0.14f : 0.16f);
+                voBLEPairingCodeView.setTextColor(PRIMARY);
+            } else {
+                voBLEPairingCodeView.setText(authenticated
+                        ? (fa ? "اتصال امن برقرار است" : "Connected Securely")
+                        : (fa ? "در انتظار آیفون…" : "Waiting for iPhone…"));
+                voBLEPairingCodeView.setTypeface(uiTypeface(true));
+                voBLEPairingCodeView.getPaint().setFakeBoldText(false);
+                voBLEPairingCodeView.setFontFeatureSettings(null);
+                voBLEPairingCodeView.setTextDirection(fa ? View.TEXT_DIRECTION_RTL : View.TEXT_DIRECTION_LTR);
+                voBLEPairingCodeView.setLayoutDirection(fa ? View.LAYOUT_DIRECTION_RTL : View.LAYOUT_DIRECTION_LTR);
+                voBLEPairingCodeView.setTextSize(authenticated ? 22 : 16);
+                voBLEPairingCodeView.setLetterSpacing(0f);
+                voBLEPairingCodeView.setTextColor(authenticated ? SUCCESS : MUTED);
+            }
         }
         if (voBLEClearCredentialButton != null) {
             voBLEClearCredentialButton.setEnabled(stored);
@@ -4419,43 +5830,50 @@ public final class MainActivity extends Activity {
     }
 
     private void addPairingAnimation(LinearLayout root) {
+        pairingAuroraHero = new HomeVisuals.AuroraHeroContainer(this, darkMode);
+        pairingAuroraHero.setElevation(dp(6));
+
         LinearLayout animationCard = new LinearLayout(this);
         animationCard.setOrientation(LinearLayout.VERTICAL);
         animationCard.setGravity(Gravity.CENTER_HORIZONTAL);
-        animationCard.setPadding(dp(12), dp(12), dp(12), dp(14));
-        android.graphics.drawable.GradientDrawable animBg = new android.graphics.drawable.GradientDrawable(
-                android.graphics.drawable.GradientDrawable.Orientation.TL_BR,
-                darkMode ? new int[]{Color.rgb(24, 32, 48), Color.rgb(17, 23, 36)}
-                         : new int[]{Color.WHITE, Color.rgb(241, 247, 254)});
-        animBg.setCornerRadius(dp(26));
-        animBg.setStroke(dp(1), darkMode ? Color.argb(55, 148, 163, 184) : Color.argb(140, 203, 213, 225));
-        animationCard.setBackground(animBg);
-        animationCard.setElevation(dp(4));
-        animationCard.setClipChildren(true);
-        animationCard.setClipToPadding(true);
-        animationCard.setClipToOutline(true);
+        animationCard.setPadding(dp(12), dp(14), dp(12), dp(16));
+
         pairingAnimation = new BridgeAnimationView(this, darkMode);
-        animationCard.addView(pairingAnimation, new LinearLayout.LayoutParams(-1, dp(158)));
+        animationCard.addView(pairingAnimation, new LinearLayout.LayoutParams(-1, dp(162)));
+
         pairingConnectionHint = label("", 13, MUTED, Gravity.CENTER);
         pairingConnectionHint.setTypeface(uiTypeface(true));
-        animationCard.addView(pairingConnectionHint, matchWithTop(4));
-        root.addView(animationCard, matchWithTop(14));
+        animationCard.addView(pairingConnectionHint, matchWithTop(6));
+
+        pairingAuroraHero.addView(animationCard, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        root.addView(pairingAuroraHero, matchWithTop(14));
         renderPairingAnimation();
     }
 
     private void renderPairingAnimation() {
         if (pairingAnimation == null) return;
-        boolean connected = BridgeConnectionState.wlanConnected()
-                || com.itamas.voble.VoBLEGatewayService.isAuthenticated();
-        boolean connecting = android.os.SystemClock.elapsedRealtime() < connectingUntil;
+        boolean bleAuth = com.itamas.voble.VoBLEGatewayService.isAuthenticated();
+        boolean wlan = BridgeConnectionState.wlanConnected();
+        boolean connected = wlan || bleAuth;
+        String pendingCode = com.itamas.voble.VoBLEGatewayService.pendingPairingCode();
+        boolean hasCode = pendingCode != null && !pendingCode.trim().isEmpty();
+        boolean connecting = hasCode || android.os.SystemClock.elapsedRealtime() < connectingUntil;
         boolean bluetoothOff = !connected && !bluetoothEnabled();
-        pairingAnimation.setMode(connected ? BridgeAnimationView.CONNECTED
+        int pairMode = connected ? BridgeAnimationView.CONNECTED
                 : bluetoothOff ? BridgeAnimationView.BLUETOOTH_OFF
-                : connecting ? BridgeAnimationView.CONNECTING : BridgeAnimationView.OFFLINE);
-        pairingConnectionHint.setText(AppLocalization.isPersian()
-                ? connected ? "اتصال برقرار شد" : bluetoothOff ? "بلوتوث خاموش است" : connecting ? "در انتظار تأیید اتصال…" : "اتصال برقرار نیست"
-                : connected ? "Connection established" : bluetoothOff ? "Bluetooth is off" : connecting ? "Waiting for pairing…" : "Not connected");
-        pairingConnectionHint.setTextColor(connected ? PRIMARY : connecting ? WARNING : MUTED);
+                : connecting ? BridgeAnimationView.CONNECTING : BridgeAnimationView.OFFLINE;
+        int pairTransport = bleAuth
+                ? BridgeAnimationView.TRANSPORT_BLUETOOTH
+                : (wlan ? BridgeAnimationView.TRANSPORT_WIFI : BridgeAnimationView.TRANSPORT_NONE);
+        pairingAnimation.setState(pairMode, pairTransport);
+        if (pairingAuroraHero != null) pairingAuroraHero.setState(pairMode, pairTransport);
+        if (pairingConnectionHint != null) {
+            pairingConnectionHint.setText(AppLocalization.isPersian()
+                    ? connected ? "اتصال امن برقرار شد" : bluetoothOff ? "بلوتوث خاموش است" : hasCode ? "کد امنیتی آماده تأیید روی آیفون" : connecting ? "در انتظار تأیید اتصال…" : "اتصال برقرار نیست"
+                    : connected ? "Secure connection established" : bluetoothOff ? "Bluetooth is off" : hasCode ? "Security code ready on iPhone" : connecting ? "Waiting for pairing…" : "Not connected");
+            pairingConnectionHint.setTextColor(connected ? PRIMARY : connecting ? WARNING : (bluetoothOff ? DANGER : MUTED));
+        }
     }
 
     private View smsAssistCard() {
@@ -4479,13 +5897,17 @@ public final class MainActivity extends Activity {
         String[] filters = {"All", "Agent", "SMS", "Telecom"};
         for (String filter : filters) {
             boolean selected = filter.equals(activeDebugFilter);
-            TextView chip = label(AppLocalization.t(filter), 13, selected ? BG : TEXT, Gravity.CENTER);
-            chip.setTypeface(uiTypeface(selected));
-            chip.setPadding(dp(16), dp(9), dp(16), dp(9));
-            chip.setBackground(rounded(selected ? PRIMARY : SURFACE_HIGH, 18, selected ? PRIMARY : BORDER, 1));
+            TextView chip = label(AppLocalization.t(filter), 12, selected ? Color.WHITE : TEXT, Gravity.CENTER);
+            chip.setTypeface(uiTypeface(true));
+            chip.setPadding(dp(15), dp(8), dp(15), dp(8));
+            chip.setBackground(selected
+                    ? rounded(PRIMARY, 999, PRIMARY, 1)
+                    : rounded(darkMode ? Color.argb(160, 26, 34, 50) : Color.WHITE, 999,
+                              darkMode ? Color.argb(65, 148, 163, 184) : Color.argb(150, 203, 213, 225), 1));
+            animateButton(chip);
             LinearLayout.LayoutParams chipParams = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            chipParams.rightMargin = dp(8);
+            chipParams.setMarginEnd(dp(8));
             filterRow.addView(chip, chipParams);
             chip.setOnClickListener(ignored -> {
                 activeDebugFilter = filter;
@@ -4563,14 +5985,18 @@ public final class MainActivity extends Activity {
     }
 
     private void renderPCMStatus(boolean running) {
+        BridgeNotification.refreshPinnedWidget(this);
+        if (currentPage == Page.STATUS) {
+            if (homeAudioSetupButton != null) {
+                homeAudioSetupButton.setVisibility(running ? View.GONE : View.VISIBLE);
+            }
+            if (audioFeatureRow != null) {
+                renderHomeServiceRow(audioFeatureRow, running);
+            }
+        }
         HealthTile tile = pcmHealthTile;
         if (tile == null || currentPage != Page.SETTINGS || settingsSection != 5) return;
-        int color = running ? PRIMARY : WARNING;
-        tile.state.setText(running ? AppLocalization.t("Process running") : AppLocalization.t("Not started"));
-        tile.state.setTextColor(color);
-        tile.icon.setImageTintList(ColorStateList.valueOf(color));
-        tile.icon.setBackground(rounded(darkMode ? SURFACE_HIGH : running ? Color.rgb(215, 244, 232) : Color.rgb(255, 239, 207),
-                21, Color.TRANSPARENT, 0));
+        styleHealthTileState(tile, running);
     }
 
     private View audioCompatibilityCard() {
@@ -4766,12 +6192,17 @@ public final class MainActivity extends Activity {
     private void renderDialAction() {
         if (currentPage != Page.CALLS || dialAction == null) return;
         boolean active = systemCallActive() || !CallRepository.firstId().isEmpty();
-        android.graphics.drawable.GradientDrawable dialCircle = new android.graphics.drawable.GradientDrawable(
-                android.graphics.drawable.GradientDrawable.Orientation.TL_BR,
-                active ? new int[]{DANGER, Color.rgb(200, 35, 55)}
-                       : new int[]{Color.rgb(52, 211, 102), Color.rgb(22, 163, 74)});
-        dialCircle.setShape(android.graphics.drawable.GradientDrawable.OVAL);
-        dialAction.setBackground(dialCircle);
+        boolean hasDigits = number != null && number.getText() != null && number.getText().length() > 0;
+        if (dialShimmerCall != null) {
+            dialShimmerCall.setCallVisualState(active, hasDigits);
+        } else {
+            android.graphics.drawable.GradientDrawable dialCircle = new android.graphics.drawable.GradientDrawable(
+                    android.graphics.drawable.GradientDrawable.Orientation.TL_BR,
+                    active ? new int[]{DANGER, Color.rgb(200, 35, 55)}
+                           : new int[]{Color.rgb(52, 211, 102), Color.rgb(22, 163, 74)});
+            dialCircle.setShape(android.graphics.drawable.GradientDrawable.OVAL);
+            dialAction.setBackground(dialCircle);
+        }
         dialAction.animate().rotation(active ? 135f : 0f).setDuration(220).start();
         dialAction.setContentDescription(AppLocalization.t(active ? "End Call" : "Call"));
     }
@@ -5420,12 +6851,14 @@ public final class MainActivity extends Activity {
     }
 
     private void refreshPrivilegeTile() {
-        if (privilegeHealthTile == null) return;
         ItamasBridgeManager manager = ItamasBridgeManager.get(this);
         boolean ready = manager.privilegeConnected();
-        privilegeHealthTile.state.setText(ready ? manager.activePrivilegeLabel() + " Connected" : AppLocalization.t("To be connected"));
-        privilegeHealthTile.state.setTextColor(ready ? PRIMARY : WARNING);
-        privilegeHealthTile.icon.setImageTintList(ColorStateList.valueOf(ready ? PRIMARY : WARNING));
+        BridgeNotification.refreshPinnedWidget(this);
+        if (currentPage == Page.STATUS && privilegeFeatureRow != null) {
+            renderHomeServiceRow(privilegeFeatureRow, ready);
+        }
+        if (privilegeHealthTile == null) return;
+        styleHealthTileState(privilegeHealthTile, ready);
     }
 
     private boolean privilegeReady() {
@@ -5446,7 +6879,7 @@ public final class MainActivity extends Activity {
     private LinearLayout pageRoot() {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(dp(18), dp(20), dp(18), dp(104));
+        root.setPadding(dp(18), dp(20), dp(18), dp(116));
         root.setLayoutDirection(AppLocalization.isPersian() ? View.LAYOUT_DIRECTION_RTL : View.LAYOUT_DIRECTION_LTR);
         root.setBackgroundColor(BG);
         return root;
@@ -5480,7 +6913,7 @@ public final class MainActivity extends Activity {
                     root.removeViewAt(0);
                     fixed.addView(header);
                 }
-                root.setPadding(dp(18), dp(12), dp(18), dp(104));
+                root.setPadding(dp(18), dp(12), dp(18), dp(116));
                 shell.addView(fixed);
                 scroll.addView(root, new ScrollView.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -5496,17 +6929,19 @@ public final class MainActivity extends Activity {
 
     private LinearLayout card(int color, int radius) {
         LinearLayout card = new LinearLayout(this);
-        card.setBackground(rounded(color, radius, BORDER, 1));
-        card.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
-            @Override public void onViewAttachedToWindow(View view) {
-                if (!android.animation.ValueAnimator.areAnimatorsEnabled()) return;
-                view.setAlpha(0.85f);
-                view.setTranslationY(dp(8));
-                view.animate().alpha(1f).translationY(0).setDuration(280).start();
-            }
-            @Override public void onViewDetachedFromWindow(View view) { view.animate().cancel(); }
-        });
-        animateButton(card);
+        if (color == SURFACE) {
+            android.graphics.drawable.GradientDrawable glassBg = new android.graphics.drawable.GradientDrawable(
+                    android.graphics.drawable.GradientDrawable.Orientation.TL_BR,
+                    darkMode ? new int[]{Color.rgb(24, 31, 46), Color.rgb(17, 23, 35)}
+                             : new int[]{Color.WHITE, Color.rgb(246, 250, 255)});
+            glassBg.setCornerRadius(dp(radius));
+            glassBg.setStroke(dp(1), darkMode ? Color.argb(56, 148, 163, 184) : Color.argb(145, 203, 213, 225));
+            card.setBackground(glassBg);
+            card.setElevation(dp(3));
+        } else {
+            card.setBackground(rounded(color, radius, BORDER, 1));
+            card.setElevation(dp(2));
+        }
         return card;
     }
 
@@ -5708,12 +7143,64 @@ public final class MainActivity extends Activity {
         return view;
     }
 
+    private int darkenColor(int color, float factor) {
+        int r = Math.max(0, Math.min(255, Math.round(Color.red(color) * factor)));
+        int g = Math.max(0, Math.min(255, Math.round(Color.green(color) * factor)));
+        int b = Math.max(0, Math.min(255, Math.round(Color.blue(color) * factor)));
+        return Color.rgb(r, g, b);
+    }
+
+    private HomeVisuals.ShimmerActionButton shimmerCtaButton(String title, boolean connectedStyle) {
+        HomeVisuals.ShimmerActionButton btn = new HomeVisuals.ShimmerActionButton(this);
+        btn.setConnectedStyle(connectedStyle);
+        btn.setText(title);
+        btn.setTextSize(14);
+        btn.setTextColor(Color.WHITE);
+        btn.setTypeface(uiTypeface(true));
+        btn.setGravity(Gravity.CENTER);
+        btn.setMaxLines(1);
+        btn.setEllipsize(TextUtils.TruncateAt.END);
+        btn.setShowActionBadge(true);
+        btn.setMinHeight(dp(48));
+        btn.setPaddingRelative(dp(20), dp(10), dp(40), dp(10));
+        btn.setElevation(0f);
+        animateButton(btn);
+        return btn;
+    }
+
     private TextView primaryButton(String title, int color) {
-        TextView button = label(title, 16, darkMode ? BG : Color.WHITE, Gravity.CENTER);
+        TextView button = label(title, 15, Color.WHITE, Gravity.CENTER);
         button.setTypeface(uiTypeface(true));
-        button.setMinHeight(dp(50));
-        button.setPadding(dp(14), dp(10), dp(14), dp(10));
-        button.setBackground(buttonBackground(color, 20));
+        button.setShadowLayer(2f, 0f, 1f, Color.argb(95, 0, 0, 0));
+        button.setMinHeight(dp(48));
+        button.setPadding(dp(16), dp(10), dp(16), dp(10));
+        int base = darkMode ? darkenColor(color, 0.80f) : color;
+        int deep = darkenColor(base, 0.78f);
+        android.graphics.drawable.GradientDrawable grad = new android.graphics.drawable.GradientDrawable(
+                android.graphics.drawable.GradientDrawable.Orientation.TL_BR,
+                new int[]{base, deep});
+        grad.setCornerRadius(dp(16));
+        grad.setStroke(dp(1), Color.argb(72, 255, 255, 255));
+        button.setBackground(grad);
+        button.setElevation(dp(3));
+        button.setClickable(true);
+        button.setFocusable(true);
+        animateButton(button);
+        return button;
+    }
+
+    private TextView tintedButton(String title, int accent) {
+        TextView button = label(title, 13, accent, Gravity.CENTER);
+        button.setTypeface(uiTypeface(true));
+        button.setMaxLines(1);
+        button.setEllipsize(TextUtils.TruncateAt.END);
+        button.setMinHeight(dp(44));
+        button.setPadding(dp(12), dp(9), dp(12), dp(9));
+        button.setBackground(rounded(
+                Color.argb(darkMode ? 44 : 22, Color.red(accent), Color.green(accent), Color.blue(accent)),
+                15,
+                Color.argb(darkMode ? 105 : 70, Color.red(accent), Color.green(accent), Color.blue(accent)),
+                1));
         button.setClickable(true);
         button.setFocusable(true);
         animateButton(button);
@@ -5721,16 +7208,18 @@ public final class MainActivity extends Activity {
     }
 
     private TextView secondaryButton(String title) {
-        TextView button = label(title, 14, TEXT, Gravity.CENTER);
+        TextView button = label(title, 13, TEXT, Gravity.CENTER);
         button.setTypeface(uiTypeface(true));
         button.setMinHeight(dp(46));
-        button.setPadding(dp(10), dp(9), dp(10), dp(9));
-        int[] accents = darkMode
-                ? new int[]{Color.rgb(36, 59, 88), Color.rgb(34, 65, 61),
-                    Color.rgb(62, 47, 86), Color.rgb(82, 56, 56)}
-                : new int[]{Color.rgb(227, 242, 255), Color.rgb(224, 248, 237),
-                    Color.rgb(245, 234, 255), Color.rgb(255, 239, 226)};
-        button.setBackground(buttonBackground(accents[Math.floorMod(title.hashCode(), accents.length)], 18));
+        button.setPadding(dp(12), dp(9), dp(12), dp(9));
+        android.graphics.drawable.GradientDrawable glassBtn = new android.graphics.drawable.GradientDrawable(
+                android.graphics.drawable.GradientDrawable.Orientation.TL_BR,
+                darkMode ? new int[]{Color.rgb(30, 39, 56), Color.rgb(21, 28, 42)}
+                         : new int[]{Color.WHITE, Color.rgb(241, 246, 254)});
+        glassBtn.setCornerRadius(dp(16));
+        glassBtn.setStroke(dp(1), darkMode ? Color.argb(72, 148, 163, 184) : Color.argb(155, 203, 213, 225));
+        button.setBackground(glassBtn);
+        button.setElevation(dp(1));
         button.setClickable(true);
         button.setFocusable(true);
         animateButton(button);
@@ -5854,6 +7343,7 @@ public final class MainActivity extends Activity {
         if ((currentPage == Page.STATUS || currentPage == Page.SETTINGS) && pcmStatusPoller != null) pcmStatusPoller.start();
         if (voBLEAuthenticationVisible) handler.post(voBLEAuthenticationRefresh);
         refreshItamasStatus();
+        BridgeNotification.refreshPinnedWidget(this);
         refreshPreferredNetworkModesAsync(true);
         if (currentPage == Page.STATUS) refreshSimCards();
         if (currentPage == Page.RECENTS) loadRecentsAsync(false);

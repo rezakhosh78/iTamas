@@ -777,7 +777,10 @@ final class SMSConversationTimelineController: UIViewController, UICollectionVie
             timeRevealHaptic.prepare()
         }
         let moving = pan.state == .began || pan.state == .changed
-        let amount = moving ? min(1, max(0, -pan.translation(in: collection).x / 56)) : 0
+        let isRTL = L10n.effectiveLanguage == .fa
+        let deltaX = pan.translation(in: collection).x
+        let directional = isRTL ? deltaX : -deltaX
+        let amount = moving ? min(1, max(0, directional / 56)) : 0
         if moving && amount >= 0.72 && !triggeredTimeRevealHaptic {
             triggeredTimeRevealHaptic = true
             timeRevealHaptic.selectionChanged()
@@ -798,17 +801,19 @@ final class SMSConversationTimelineController: UIViewController, UICollectionVie
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         guard let pan = gestureRecognizer as? UIPanGestureRecognizer else { return true }
         let velocity = pan.velocity(in: collection)
-        return velocity.x < -abs(velocity.y) && !presentation.selection.isSelecting && selectedTextID == nil
+        let isRTL = L10n.effectiveLanguage == .fa
+        // Opposite direction of full-screen swipe-back:
+        // Persian (RTL): Right->Left pops back, so Left->Right reveals message timestamps.
+        // English (LTR): Left->Right pops back, so Right->Left reveals message timestamps.
+        let matchesTimeRevealDirection = isRTL
+            ? (velocity.x > abs(velocity.y) * 1.15)
+            : (velocity.x < -abs(velocity.y) * 1.15)
+        return matchesTimeRevealDirection && !presentation.selection.isSelecting && selectedTextID == nil
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
         if gestureRecognizer is UIPanGestureRecognizer {
-            // Leave the navigation edge available to the system back gesture.
-            let point = touch.location(in: view)
-            if view.effectiveUserInterfaceLayoutDirection == .rightToLeft {
-                return point.x < view.bounds.maxX - 24
-            }
-            return point.x > view.bounds.minX + 24
+            return !presentation.selection.isSelecting && selectedTextID == nil
         }
         guard !presentation.selection.isSelecting, let id = selectedTextID else { return false }
         if let index = items.firstIndex(where: { $0.id == id }),

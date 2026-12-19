@@ -65,6 +65,7 @@ public final class VoBLEGattServer implements AutoCloseable {
     private final Map<String, BluetoothDevice> devices = new ConcurrentHashMap<>();
     private final Map<String, Integer> negotiatedMtus = new ConcurrentHashMap<>();
     private final Map<String, Long> lastPeerActivityAt = new ConcurrentHashMap<>();
+    private final Map<String, Integer> lastIndicationRttMs = new ConcurrentHashMap<>();
     private final Map<String, ArrayDeque<Outbound>> outbound = new ConcurrentHashMap<>();
     private final Set<String> sending = new HashSet<>();
     private final Set<String> audioBatchPeers = new HashSet<>();
@@ -399,6 +400,19 @@ public final class VoBLEGattServer implements AutoCloseable {
         return negotiatedMtus.getOrDefault(deviceId, 23);
     }
 
+    public int lastLinkLatencyMs(String deviceId) {
+        if (deviceId == null) return -1;
+        Integer ms = lastIndicationRttMs.get(deviceId);
+        return ms == null ? -1 : ms;
+    }
+
+    public long lastActivityAgeMs(String deviceId) {
+        if (deviceId == null) return -1L;
+        Long ts = lastPeerActivityAt.get(deviceId);
+        if (ts == null || ts <= 0L) return -1L;
+        return Math.max(0L, android.os.SystemClock.elapsedRealtime() - ts);
+    }
+
     @SuppressLint("MissingPermission")
     public void updateDiagnostics(byte[] value) {
         BluetoothGattCharacteristic diagChar = diagnostics;
@@ -609,6 +623,7 @@ public final class VoBLEGattServer implements AutoCloseable {
                 } else if (newState == android.bluetooth.BluetoothProfile.STATE_DISCONNECTED) {
                     peerConnectedAt.remove(id);
                     lastPeerActivityAt.remove(id);
+                    lastIndicationRttMs.remove(id);
                     lastValidHandshakeAt.remove(id);
                     fastBondDropCounts.remove(id);
                     if (devices.remove(id) == null) return;
@@ -745,9 +760,21 @@ public final class VoBLEGattServer implements AutoCloseable {
             if (!isCurrent(token)) return;
             String id = device.getAddress();
             synchronized (VoBLEGattServer.this) {
-                sendingStartedAtNanos.remove(id);
+                Long sentStartedNanos = sendingStartedAtNanos.remove(id);
                 ArrayDeque<Outbound> queue = outbound.get(id);
                 Outbound completed = queue == null ? null : queue.peek();
+                if (status == BluetoothGatt.GATT_SUCCESS && completed != null && completed.confirm
+                        && sentStartedNanos != null) {
+                    long rttMs = Math.max(1L, (System.nanoTime() - sentStartedNanos) / 1_000_000L);
+                    if (rttMs < 5_000L) {
+                        Integer prev = lastIndicationRttMs.get(id);
+                        int smoothed = (prev != null && prev > 0)
+                                ? (int) Math.round(prev * 0.6 + rttMs * 0.4)
+                                : (int) rttMs;
+                        lastIndicationRttMs.put(id, Math.max(1, smoothed));
+                    }
+                    lastPeerActivityAt.put(id, android.os.SystemClock.elapsedRealtime());
+                }
                 AudioSendStats stats = audioStats(id);
                 if (stats.audioInFlight) {
                     long elapsed = Math.max(0, System.nanoTime() - stats.sentAtNanos);
@@ -1126,6 +1153,7 @@ public final class VoBLEGattServer implements AutoCloseable {
         devices.clear();
         lastValidHandshakeAt.clear();
         negotiatedMtus.clear();
+        lastIndicationRttMs.clear();
         outbound.clear();
         inbound.clear();
         sending.clear();

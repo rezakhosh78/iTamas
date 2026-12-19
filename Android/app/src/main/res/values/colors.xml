@@ -1,4 +1,21 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <color name="launcher_icon_background">#FFFFFF</color>
+    <color name="notif_text_primary">#111827</color>
+    <color name="notif_text_secondary">#4B5563</color>
+    <color name="notif_divider">#1F0F172A</color>
+    <color name="notif_card_bg">#0D0F172A</color>
+    <color name="notif_card_stroke">#1A0F172A</color>
+    <color name="notif_ok_text">#047857</color>
+    <color name="notif_ok_bg">#1A10B981</color>
+    <color name="notif_ok_dot">#10B981</color>
+    <color name="notif_off_text">#BE123C</color>
+    <color name="notif_off_bg">#1AF43F5E</color>
+    <color name="notif_off_dot">#F43F5E</color>
+    <color name="notif_info_text">#1D4ED8</color>
+    <color name="notif_info_bg">#1A2563EB</color>
+    <color name="notif_info_dot">#2563EB</color>
+    <color name="notif_warn_text">#B45309</color>
+    <color name="notif_warn_bg">#1FF59E0B</color>
+    <color name="notif_warn_dot">#F59E0B</color>
 </resources>
