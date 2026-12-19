@@ -1,0 +1,14 @@
+[Unit]
+Description=iTamas Remote Relay Server
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/itamas-relay
+ExecStart=/usr/bin/node /opt/itamas-relay/server.js
+Restart=always
+RestartSec=3
+Environment=PORT=8787
+
+[Install]
+WantedBy=multi-user.target
