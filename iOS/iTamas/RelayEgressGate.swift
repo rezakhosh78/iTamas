@@ -45,15 +45,20 @@ final class RelayEgressGate: @unchecked Sendable {
 
     private func send(_ request: URLRequest, transport: @escaping Transport) async throws -> (Data, URLResponse) {
         let id = UUID()
-        lock.lock()
-        guard !blocked else { lock.unlock(); throw RelayEgressError.disabled }
-        let admittedEpoch = epoch
-        lock.unlock()
+        let admittedEpoch: UInt64 = try lock.withLock {
+            guard !blocked else { throw RelayEgressError.disabled }
+            return epoch
+        }
         let operation = Task { try await transport(request) }
-        lock.lock()
-        guard !blocked, epoch == admittedEpoch else { lock.unlock(); operation.cancel(); throw RelayEgressError.stale }
-        operations[id] = { operation.cancel() }
-        lock.unlock()
+        let shouldCancel: Bool = lock.withLock {
+            guard !blocked, epoch == admittedEpoch else { return true }
+            operations[id] = { operation.cancel() }
+            return false
+        }
+        if shouldCancel {
+            operation.cancel()
+            throw RelayEgressError.stale
+        }
         defer { finish(id) }
         let result = try await operation.value
         guard isCurrent(admittedEpoch) else { throw RelayEgressError.stale }
