@@ -849,12 +849,12 @@ struct AndroidSyncedBridgeHeroCard: View {
             ))
 
             let ang = phase * .pi * 2.0
-            let ox1 = w * (0.18 + 0.14 * cos(ang))
-            let oy1 = h * (0.20 + 0.10 * sin(ang))
-            let ox2 = w * (0.82 + 0.12 * sin(ang + 1.3))
-            let oy2 = h * (0.28 + 0.14 * cos(ang + 1.3))
-            let ox3 = w * (0.50 + 0.16 * cos(ang * 0.5 + 2.4))
-            let oy3 = h * (0.86 + 0.08 * sin(ang))
+            let ox1 = w * CGFloat(0.18 + 0.14 * cos(ang))
+            let oy1 = h * CGFloat(0.20 + 0.10 * sin(ang))
+            let ox2 = w * CGFloat(0.82 + 0.12 * sin(ang + 1.3))
+            let oy2 = h * CGFloat(0.28 + 0.14 * cos(ang + 1.3))
+            let ox3 = w * CGFloat(0.50 + 0.16 * cos(ang * 0.5 + 2.4))
+            let oy3 = h * CGFloat(0.86 + 0.08 * sin(ang))
 
             let a1 = darkMode ? (mode == .connected ? 0.30 : 0.21) : (mode == .connected ? 0.17 : 0.11)
             let a2 = darkMode ? (mode == .connected ? 0.26 : 0.19) : (mode == .connected ? 0.15 : 0.10)

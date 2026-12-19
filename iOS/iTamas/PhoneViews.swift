@@ -487,7 +487,7 @@ struct DialPadView: View {
                                 .foregroundStyle(model.numberInput.isEmpty ? .secondary : .primary)
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.45)
-                                .frame(maxWidth: .infinity, height: metrics.numberHeight, alignment: .center)
+                                .frame(maxWidth: .infinity, minHeight: metrics.numberHeight, maxHeight: metrics.numberHeight, alignment: .center)
                                 .transaction { $0.animation = nil }
                                 .accessibilityIdentifier("dialpad.number")
 
@@ -519,7 +519,7 @@ struct DialPadView: View {
                                     .buttonStyle(.plain)
                                 }
                             }
-                            .frame(maxWidth: .infinity, height: metrics.contactHeight, alignment: .center)
+                            .frame(maxWidth: .infinity, minHeight: metrics.contactHeight, maxHeight: metrics.contactHeight, alignment: .center)
                             .clipped()
                             .transaction { $0.animation = nil }
                         }
@@ -3056,6 +3056,10 @@ private struct ChatInteractivePopRestorer: UIViewControllerRepresentable {
         uiViewController.onDismiss = onDismiss
     }
 
+    static func dismantleUIViewController(_ uiViewController: Controller, coordinator: ()) {
+        uiViewController.teardown()
+    }
+
     final class Controller: UIViewController, UIGestureRecognizerDelegate {
         var isSwipeBackEnabled = true
         var isRTLDirection = false
@@ -3089,7 +3093,14 @@ private struct ChatInteractivePopRestorer: UIViewControllerRepresentable {
             }
         }
 
-        deinit {
+        override func willMove(toParent parent: UIViewController?) {
+            super.willMove(toParent: parent)
+            if parent == nil && interactionController == nil {
+                teardown()
+            }
+        }
+
+        func teardown() {
             if let nav = attachedNavController {
                 if let proxy = delegateProxy, nav.delegate === proxy {
                     nav.delegate = savedOriginalDelegate
@@ -3295,8 +3306,9 @@ private struct ChatInteractivePopRestorer: UIViewControllerRepresentable {
 
 /// Forwards all standard and internal SwiftUI UINavigationControllerDelegate messages to SwiftUI's
 /// original coordinator while supplying our interactive pop animator strictly during the swipe gesture.
+@MainActor
 private final class ChatPopNavigationDelegateProxy: NSObject, UINavigationControllerDelegate {
-    weak var originalDelegate: UINavigationControllerDelegate?
+    nonisolated(unsafe) weak var originalDelegate: UINavigationControllerDelegate?
     weak var activeInteraction: UIPercentDrivenInteractiveTransition?
     let isRTL: Bool
     let isDark: Bool
@@ -3310,12 +3322,12 @@ private final class ChatPopNavigationDelegateProxy: NSObject, UINavigationContro
         super.init()
     }
 
-    override func responds(to aSelector: Selector!) -> Bool {
+    nonisolated override func responds(to aSelector: Selector!) -> Bool {
         if super.responds(to: aSelector) { return true }
         return originalDelegate?.responds(to: aSelector) ?? false
     }
 
-    override func forwardingTarget(for aSelector: Selector!) -> Any? {
+    nonisolated override func forwardingTarget(for aSelector: Selector!) -> Any? {
         if let originalDelegate, originalDelegate.responds(to: aSelector) {
             return originalDelegate
         }
@@ -3374,6 +3386,7 @@ private final class ChatPopNavigationDelegateProxy: NSObject, UINavigationContro
 
 /// Native iOS-style interactive pop animator: keeps the live Messages list directly underneath
 /// with 30% parallax glide, subtle dimming scrim, and 120fps edge shadow on the outgoing chat.
+@MainActor
 private final class ChatInteractivePopAnimator: NSObject, UIViewControllerAnimatedTransitioning {
     let isRTL: Bool
     let isDark: Bool
@@ -3478,6 +3491,10 @@ struct SettingsFullScreenPopInstaller: UIViewControllerRepresentable {
         uiViewController.ensureInstalled()
     }
 
+    static func dismantleUIViewController(_ uiViewController: Controller, coordinator: ()) {
+        uiViewController.teardown()
+    }
+
     final class Controller: UIViewController, UIGestureRecognizerDelegate {
         var isRTLDirection = false
         var onPopped: ((Int) -> Void)?
@@ -3495,7 +3512,14 @@ struct SettingsFullScreenPopInstaller: UIViewControllerRepresentable {
             ensureInstalled()
         }
 
-        deinit {
+        override func willMove(toParent parent: UIViewController?) {
+            super.willMove(toParent: parent)
+            if parent == nil && interactionController == nil {
+                teardown()
+            }
+        }
+
+        func teardown() {
             if let nav = attachedNavController {
                 if let proxy = delegateProxy, nav.delegate === proxy {
                     nav.delegate = savedOriginalDelegate
