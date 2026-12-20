@@ -1682,8 +1682,7 @@ private final class IPhoneCloudCallMediaBridge: @unchecked Sendable {
             let gate = OneShotThrowingContinuation(continuation)
             queue.async { [weak self] in
                 guard let self else {
-                    let continuation = gate
-                    Task { @MainActor in continuation.resume(throwing: IPhoneCloudCallError.connectionClosed) }
+                    gate.resume(throwing: IPhoneCloudCallError.connectionClosed)
                     return
                 }
                 stopped = false
@@ -1696,8 +1695,7 @@ private final class IPhoneCloudCallMediaBridge: @unchecked Sendable {
                 socket.sendPing { error in
                     self.queue.async {
                         if self.stopped || self.webSocket !== socket {
-                            let continuation = gate
-                            Task { @MainActor in continuation.resume(throwing: IPhoneCloudCallError.connectionClosed) }
+                            gate.resume(throwing: IPhoneCloudCallError.connectionClosed)
                         } else if let error {
                             gate.resume(throwing: error)
                         } else {
