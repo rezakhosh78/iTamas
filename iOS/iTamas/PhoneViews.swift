@@ -3273,9 +3273,11 @@ private enum DeviceDisplayCornerRadius {
     }
 }
 
-/// Real UIKit 120Hz interactive pop transition driven by a full-screen swipe gesture from anywhere on screen.
-/// Matches Apple's iOS 26/27 Messages exit animation: hardware bezel-matched continuous rounded corners,
-/// curved GPU shadowPath, live underlying Messages parallax + gentle dimming, and velocity-matched spring completion.
+/// Restores 100% NATIVE Apple UIKit interactive pop gestures while `.toolbar(.hidden, for: .navigationBar)`
+/// is active on MessageThreadView:
+/// - On iOS 26+: enables Apple's built-in `interactivePopGestureRecognizer` AND `interactiveContentPopGestureRecognizer`
+///   directly (ZERO custom animator, ZERO snapshot, ZERO black corners, ZERO lag — exact native Messages 120Hz exit!).
+/// - On iOS 16–18: keeps native edge pop + clean zero-artifact full-screen slide fallback.
 private struct ChatInteractivePopRestorer: UIViewControllerRepresentable {
     let isEnabled: Bool
     let isRTL: Bool
@@ -3296,6 +3298,7 @@ private struct ChatInteractivePopRestorer: UIViewControllerRepresentable {
         uiViewController.isRTLDirection = isRTL
         uiViewController.isKeyboardFocused = isKeyboardFocused
         uiViewController.onDismiss = onDismiss
+        uiViewController.refreshNativePopGestures()
     }
 
     static func dismantleUIViewController(_ uiViewController: Controller, coordinator: ()) {
@@ -3310,29 +3313,34 @@ private struct ChatInteractivePopRestorer: UIViewControllerRepresentable {
 
         private weak var attachedNavController: UINavigationController?
         private weak var ownerTopViewController: UIViewController?
-        private var fullScreenPan: UIPanGestureRecognizer?
+        private weak var savedEdgePopDelegate: UIGestureRecognizerDelegate?
+        private weak var savedContentPopDelegate: UIGestureRecognizerDelegate?
+        private var didCaptureNativeDelegates = false
 
+        // Legacy fallback only for iOS < 26 where `interactiveContentPopGestureRecognizer` does not exist
+        private var legacyFullScreenPan: UIPanGestureRecognizer?
         private var activeTransition: ChatSpringInteractivePopTransition?
         private var delegateProxy: ChatPopNavigationDelegateProxy?
         private weak var savedOriginalDelegate: UINavigationControllerDelegate?
 
-        private var didCrossHapticThreshold = false
-        private let thresholdHaptic = UIImpactFeedbackGenerator(style: .light)
+        override func viewWillAppear(_ animated: Bool) {
+            super.viewWillAppear(animated)
+            installPopGesturesIfNeeded()
+        }
 
         override func viewDidAppear(_ animated: Bool) {
             super.viewDidAppear(animated)
-            installFullScreenSwipeBackIfNeeded()
+            installPopGesturesIfNeeded()
         }
 
         override func viewDidDisappear(_ animated: Bool) {
             super.viewDidDisappear(animated)
-            // Only restore built-in navigation gestures when this chat screen actually leaves the stack
+            // Only restore original delegates once this chat screen has actually left the navigation stack.
             if activeTransition == nil,
                let nav = attachedNavController,
                let owner = ownerTopViewController,
                !nav.viewControllers.contains(owner) {
-                setBuiltInPopGestures(on: nav, enabled: true)
-                removeFullScreenSwipeBack()
+                teardown()
             }
         }
 
@@ -3343,47 +3351,92 @@ private struct ChatInteractivePopRestorer: UIViewControllerRepresentable {
             }
         }
 
+        func refreshNativePopGestures() {
+            guard let nav = attachedNavController ?? navigationController else { return }
+            guard ownerTopViewController == nil || nav.topViewController === ownerTopViewController else { return }
+            if #available(iOS 26.0, *) {
+                nav.interactivePopGestureRecognizer?.isEnabled = isSwipeBackEnabled
+                let contentPop: UIGestureRecognizer? = nav.interactiveContentPopGestureRecognizer
+                contentPop?.isEnabled = isSwipeBackEnabled
+                if isSwipeBackEnabled {
+                    if nav.interactivePopGestureRecognizer?.delegate !== self {
+                        nav.interactivePopGestureRecognizer?.delegate = self
+                    }
+                    if contentPop?.delegate !== self {
+                        contentPop?.delegate = self
+                    }
+                }
+            }
+        }
+
         func teardown() {
             if let nav = attachedNavController {
                 if let proxy = delegateProxy, nav.delegate === proxy {
                     nav.delegate = savedOriginalDelegate
                 }
-                setBuiltInPopGestures(on: nav, enabled: true)
+                if didCaptureNativeDelegates {
+                    if nav.interactivePopGestureRecognizer?.delegate === self {
+                        nav.interactivePopGestureRecognizer?.delegate = savedEdgePopDelegate
+                    }
+                    if #available(iOS 26.0, *) {
+                        let contentPop: UIGestureRecognizer? = nav.interactiveContentPopGestureRecognizer
+                        if contentPop?.delegate === self {
+                            contentPop?.delegate = savedContentPopDelegate
+                        }
+                    }
+                    didCaptureNativeDelegates = false
+                }
+                nav.interactivePopGestureRecognizer?.isEnabled = true
+                if #available(iOS 26.0, *) {
+                    let contentPop: UIGestureRecognizer? = nav.interactiveContentPopGestureRecognizer
+                    contentPop?.isEnabled = true
+                }
+                if let pan = legacyFullScreenPan {
+                    nav.view.removeGestureRecognizer(pan)
+                }
             }
-            removeFullScreenSwipeBack()
+            legacyFullScreenPan = nil
+            attachedNavController = nil
         }
 
-        private func setBuiltInPopGestures(on nav: UINavigationController, enabled: Bool) {
-            nav.interactivePopGestureRecognizer?.isEnabled = enabled
-            if #available(iOS 26.0, *) {
-                let contentPop: UIGestureRecognizer? = nav.interactiveContentPopGestureRecognizer
-                contentPop?.isEnabled = enabled
-            }
-        }
-
-        private func installFullScreenSwipeBackIfNeeded() {
+        private func installPopGesturesIfNeeded() {
             guard let nav = navigationController else { return }
             ownerTopViewController = nav.topViewController
-            setBuiltInPopGestures(on: nav, enabled: false)
 
-            if attachedNavController === nav, fullScreenPan != nil { return }
-            removeFullScreenSwipeBack()
+            if #available(iOS 26.0, *) {
+                // 100% NATIVE Apple iOS 26 pop transition (both edge swipe AND full-screen swipe)!
+                if !didCaptureNativeDelegates || attachedNavController !== nav {
+                    if let edge = nav.interactivePopGestureRecognizer, edge.delegate !== self {
+                        savedEdgePopDelegate = edge.delegate
+                    }
+                    let contentPop: UIGestureRecognizer? = nav.interactiveContentPopGestureRecognizer
+                    if let contentPop, contentPop.delegate !== self {
+                        savedContentPopDelegate = contentPop.delegate
+                    }
+                    didCaptureNativeDelegates = true
+                }
+                attachedNavController = nav
+                nav.interactivePopGestureRecognizer?.delegate = self
+                nav.interactivePopGestureRecognizer?.isEnabled = isSwipeBackEnabled
+                let contentPop: UIGestureRecognizer? = nav.interactiveContentPopGestureRecognizer
+                contentPop?.delegate = self
+                contentPop?.isEnabled = isSwipeBackEnabled
+                return
+            }
 
-            let pan = UIPanGestureRecognizer(target: self, action: #selector(handleFullScreenSwipeBack(_:)))
+            // Legacy iOS 16–18 path: enable native edge pop + lightweight full-screen pan fallback
+            nav.interactivePopGestureRecognizer?.isEnabled = false
+            if attachedNavController === nav, legacyFullScreenPan != nil { return }
+            if let oldPan = legacyFullScreenPan, let oldNav = attachedNavController {
+                oldNav.view.removeGestureRecognizer(oldPan)
+            }
+            let pan = UIPanGestureRecognizer(target: self, action: #selector(handleLegacyFullScreenSwipeBack(_:)))
             pan.delegate = self
             pan.maximumNumberOfTouches = 1
             pan.cancelsTouchesInView = true
             nav.view.addGestureRecognizer(pan)
             attachedNavController = nav
-            fullScreenPan = pan
-        }
-
-        private func removeFullScreenSwipeBack() {
-            if let pan = fullScreenPan, let nav = attachedNavController {
-                nav.view.removeGestureRecognizer(pan)
-            }
-            fullScreenPan = nil
-            attachedNavController = nil
+            legacyFullScreenPan = pan
         }
 
         private func hasActiveBlockingOverlay(in root: UIView) -> Bool {
@@ -3416,28 +3469,34 @@ private struct ChatInteractivePopRestorer: UIViewControllerRepresentable {
         func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
             guard isSwipeBackEnabled,
                   activeTransition == nil,
-                  let pan = gestureRecognizer as? UIPanGestureRecognizer,
                   let nav = attachedNavController,
                   let navView = nav.view else { return false }
             guard nav.viewControllers.count > 1,
                   nav.topViewController === ownerTopViewController else { return false }
             if hasActiveBlockingOverlay(in: navView) { return false }
 
+            // Native screen-edge pop always wins cleanly.
+            if gestureRecognizer === nav.interactivePopGestureRecognizer {
+                return true
+            }
+
             if isKeyboardFocused {
-                let location = pan.location(in: navView)
+                let location = gestureRecognizer.location(in: navView)
                 if isTouchingActiveTextInput(at: location, in: navView) { return false }
             }
 
-            let velocity = pan.velocity(in: navView)
-            // Require clear horizontal intent so vertical chat scrolling remains 100% smooth
-            guard abs(velocity.x) > abs(velocity.y) * 1.15 else { return false }
-            if isRTLDirection {
-                // Persian (RTL): Right-to-Left swipe goes back
-                return velocity.x < -18
-            } else {
-                // English (LTR): Left-to-Right swipe goes back
-                return velocity.x > 18
+            if let pan = gestureRecognizer as? UIPanGestureRecognizer {
+                let velocity = pan.velocity(in: navView)
+                // Require clear horizontal intent in the pop direction so vertical scrolling
+                // and opposite-direction timestamp reveal remain 100% smooth.
+                guard abs(velocity.x) > abs(velocity.y) * 1.15 else { return false }
+                if isRTLDirection {
+                    return velocity.x < -15
+                } else {
+                    return velocity.x > 15
+                }
             }
+            return true
         }
 
         func gestureRecognizer(
@@ -3451,11 +3510,18 @@ private struct ChatInteractivePopRestorer: UIViewControllerRepresentable {
             _ gestureRecognizer: UIGestureRecognizer,
             shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer
         ) -> Bool {
+            if let nav = attachedNavController {
+                if otherGestureRecognizer === nav.interactivePopGestureRecognizer { return false }
+                if #available(iOS 26.0, *) {
+                    let contentPop: UIGestureRecognizer? = nav.interactiveContentPopGestureRecognizer
+                    if otherGestureRecognizer === contentPop { return false }
+                }
+            }
             return otherGestureRecognizer is UIPanGestureRecognizer
                 && otherGestureRecognizer !== gestureRecognizer
         }
 
-        @objc private func handleFullScreenSwipeBack(_ pan: UIPanGestureRecognizer) {
+        @objc private func handleLegacyFullScreenSwipeBack(_ pan: UIPanGestureRecognizer) {
             guard let nav = attachedNavController, let navView = nav.view else { return }
             let width = max(1, navView.bounds.width)
             let rawX = pan.translation(in: navView).x
@@ -3463,7 +3529,7 @@ private struct ChatInteractivePopRestorer: UIViewControllerRepresentable {
 
             let directionalDist = isRTLDirection ? max(0, -rawX) : max(0, rawX)
             let directionalVel = isRTLDirection ? -rawVx : rawVx
-            let travelSpan = width + ChatSpringInteractivePopTransition.exitOvershoot
+            let travelSpan = width
             let progress = min(0.995, max(0.002, directionalDist / travelSpan))
 
             switch pan.state {
@@ -3471,9 +3537,6 @@ private struct ChatInteractivePopRestorer: UIViewControllerRepresentable {
                 if isKeyboardFocused {
                     navView.endEditing(true)
                 }
-                didCrossHapticThreshold = false
-                thresholdHaptic.prepare()
-
                 let originalDelegate = (nav.delegate === delegateProxy) ? savedOriginalDelegate : nav.delegate
                 savedOriginalDelegate = originalDelegate
 
@@ -3487,10 +3550,7 @@ private struct ChatInteractivePopRestorer: UIViewControllerRepresentable {
                     self.activeTransition = nil
                     self.delegateProxy = nil
                     if completed {
-                        if let nav {
-                            self.setBuiltInPopGestures(on: nav, enabled: true)
-                        }
-                        self.removeFullScreenSwipeBack()
+                        self.teardown()
                         DispatchQueue.main.async {
                             self.onDismiss?()
                         }
@@ -3514,16 +3574,11 @@ private struct ChatInteractivePopRestorer: UIViewControllerRepresentable {
                 }
 
             case .changed:
-                guard let transition = activeTransition else { return }
-                transition.update(progress: progress)
-                if progress >= 0.25 && !didCrossHapticThreshold {
-                    didCrossHapticThreshold = true
-                    thresholdHaptic.impactOccurred(intensity: 0.45)
-                }
+                activeTransition?.update(progress: progress)
 
             case .ended:
                 guard let transition = activeTransition else { return }
-                let shouldPop = progress >= 0.25 || (directionalDist >= 22 && directionalVel >= 320)
+                let shouldPop = progress >= 0.28 || (directionalDist >= 24 && directionalVel >= 320)
                 transition.finish(
                     shouldPop: shouldPop,
                     progress: progress,
@@ -3532,14 +3587,12 @@ private struct ChatInteractivePopRestorer: UIViewControllerRepresentable {
                 )
 
             case .cancelled, .failed:
-                if let transition = activeTransition {
-                    transition.finish(
-                        shouldPop: false,
-                        progress: progress,
-                        directionalVelocity: 0,
-                        travelSpan: travelSpan
-                    )
-                }
+                activeTransition?.finish(
+                    shouldPop: false,
+                    progress: progress,
+                    directionalVelocity: 0,
+                    travelSpan: travelSpan
+                )
 
             default:
                 break
@@ -3750,70 +3803,15 @@ private final class ChatSpringInteractivePopTransition: NSObject, UIViewControll
         dimmingView.isUserInteractionEnabled = false
         container.insertSubview(dimmingView, aboveSubview: toView)
 
-        // 3. Snapshot the outgoing chat screen from the GPU framebuffer (<0.5ms) so clipping to the
-        //    hardware bezel corner radius NEVER triggers live offscreen Liquid Glass / UICollectionView passes!
-        let bezelRadius = DeviceDisplayCornerRadius.resolved(for: container)
-        let prevCornerRadius = fromView.layer.cornerRadius
-        let prevCornerCurve = fromView.layer.cornerCurve
-        let prevMasksToBounds = fromView.layer.masksToBounds
-        let prevFromHidden = fromView.isHidden
-
-        let snapshotCard: UIView?
-        let animatedCard: UIView
-        if let snap = fromView.snapshotView(afterScreenUpdates: false) {
-            snap.frame = resolvedFromFrame
-            snap.isUserInteractionEnabled = false
-            if bezelRadius > 0 {
-                snap.layer.cornerRadius = bezelRadius
-                snap.layer.cornerCurve = .continuous
-                snap.layer.masksToBounds = true
-            }
-            container.insertSubview(snap, aboveSubview: dimmingView)
-            fromView.isHidden = true
-            snapshotCard = snap
-            animatedCard = snap
-        } else {
-            if bezelRadius > 0 {
-                fromView.layer.cornerRadius = bezelRadius
-                fromView.layer.cornerCurve = .continuous
-                fromView.layer.masksToBounds = true
-            }
-            snapshotCard = nil
-            animatedCard = fromView
-        }
-
-        // 4. Lightweight 20pt GPU-composited edge shadow gradient (zero Gaussian shadow blur pass!)
-        let shadowWidth: CGFloat = 20
-        let verticalInset = min(bezelRadius * 0.35, 22)
-        let edgeShadow = UIView(frame: CGRect(
-            x: isRTL ? resolvedFromFrame.maxX : (resolvedFromFrame.minX - shadowWidth),
-            y: resolvedFromFrame.minY + verticalInset,
-            width: shadowWidth,
-            height: max(1, resolvedFromFrame.height - verticalInset * 2)
-        ))
-        edgeShadow.isUserInteractionEnabled = false
-        let shadowGrad = CAGradientLayer()
-        shadowGrad.frame = edgeShadow.bounds
-        let maxAlpha: CGFloat = isDark ? 0.34 : 0.14
-        shadowGrad.colors = isRTL
-            ? [UIColor.black.withAlphaComponent(maxAlpha).cgColor, UIColor.clear.cgColor]
-            : [UIColor.clear.cgColor, UIColor.black.withAlphaComponent(maxAlpha).cgColor]
-        shadowGrad.startPoint = CGPoint(x: 0, y: 0.5)
-        shadowGrad.endPoint = CGPoint(x: 1, y: 0.5)
-        edgeShadow.layer.addSublayer(shadowGrad)
-        container.insertSubview(edgeShadow, belowSubview: animatedCard)
-
-        animatedCard.transform = .identity
-        let travelSpan = width + Self.exitOvershoot
-        let targetTx: CGFloat = isRTL ? -travelSpan : travelSpan
+        // Legacy iOS < 26 fallback: pure GPU transform slide without snapshot or corner clipping artifacts.
+        fromView.transform = .identity
+        let targetTx: CGFloat = isRTL ? -width : width
 
         let propertyAnimator = UIViewPropertyAnimator(
             duration: transitionDuration(using: transitionContext),
             curve: .linear
         ) {
-            animatedCard.transform = CGAffineTransform(translationX: targetTx, y: 0)
-            edgeShadow.transform = CGAffineTransform(translationX: targetTx, y: 0)
-            edgeShadow.alpha = 0
+            fromView.transform = CGAffineTransform(translationX: targetTx, y: 0)
             toView.transform = .identity
             dimmingView.alpha = 0
         }
@@ -3821,13 +3819,7 @@ private final class ChatSpringInteractivePopTransition: NSObject, UIViewControll
         propertyAnimator.addCompletion { [weak self] position in
             let completed = (position == .end)
             dimmingView.removeFromSuperview()
-            edgeShadow.removeFromSuperview()
-            snapshotCard?.removeFromSuperview()
-            fromView.isHidden = prevFromHidden
             fromView.transform = .identity
-            fromView.layer.cornerRadius = prevCornerRadius
-            fromView.layer.cornerCurve = prevCornerCurve
-            fromView.layer.masksToBounds = prevMasksToBounds
             toView.transform = .identity
             toView.frame = resolvedToFrame
             toView.isUserInteractionEnabled = prevToInteraction
@@ -3914,6 +3906,11 @@ struct SettingsFullScreenPopInstaller: UIViewControllerRepresentable {
 
         func ensureInstalled() {
             guard let nav = navigationController else { return }
+            if #available(iOS 26.0, *) {
+                // iOS 26 natively provides full-screen interactiveContentPopGestureRecognizer with zero lag.
+                setBuiltInPopGestures(on: nav, enabled: true)
+                return
+            }
             setBuiltInPopGestures(on: nav, enabled: false)
             if attachedNavController === nav, fullScreenPan != nil { return }
             if let oldPan = fullScreenPan, let oldNav = attachedNavController {

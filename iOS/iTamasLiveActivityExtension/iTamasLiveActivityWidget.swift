@@ -99,7 +99,6 @@ struct iTamasLiveActivityWidget: Widget {
                                     .frame(maxWidth: .infinity, alignment: .leading)
                             } else {
                                 cellularDetails(state, compact: true)
-                                bridgeAttentionSummary(state)
                             }
                         }
                     } else {
@@ -369,7 +368,6 @@ struct iTamasLiveActivityWidget: Widget {
                     .fixedSize(horizontal: false, vertical: true)
             } else {
                 cellularDetails(state)
-                bridgeAttentionSummary(state)
             }
         }
         .padding(16)

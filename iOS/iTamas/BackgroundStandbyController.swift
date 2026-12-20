@@ -1284,7 +1284,7 @@ final class IncomingSMSNotifier {
         let alertMode = IPhoneSMSNotificationSound.selectedMode
         content.sound = IPhoneSMSNotificationSound.selectedSound
         content.interruptionLevel = alertMode == .silent ? .passive : .timeSensitive
-        if IPhoneSMSNotificationSound.shouldVibrate {
+        if alertMode == .vibrateOnly {
             AudioServicesPlaySystemSound(kSystemSoundID_Vibrate)
         }
         let request = UNNotificationRequest(

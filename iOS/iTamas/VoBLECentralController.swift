@@ -1585,14 +1585,25 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
                 radio.extendBackgroundWake(seconds: 6.0)
                 let sentAt = Date(timeIntervalSince1970: Double(timestamp) / 1_000)
                 let transportMS = Int(Date().timeIntervalSince(sentAt) * 1_000)
+                let deliveryID = body["delivery_id"] as? String ?? ""
                 traceConnectionEvent(phase: "sms_gatt_received", title: "Authenticated VoBLE SMS received",
                     fields: ["transport_ms": String(transportMS)])
                 onSMS?(VoBLEAndroidSMS(
                     sender: body["sender"] as? String ?? "",
                     content: body["content"] as? String ?? "",
                     timestamp: body["timestamp"] as? String ?? "",
-                    deliveryID: body["delivery_id"] as? String ?? "",
+                    deliveryID: deliveryID,
                     simSlot: body["sim_slot"] as? String ?? ""))
+                if !deliveryID.isEmpty {
+                    Task { @MainActor [weak self] in
+                        guard let self, self.state == .ready else { return }
+                        _ = try? await self.send(
+                            command: "sms_ack", callID: "", generation: 0,
+                            fields: ["number": deliveryID, "delivery_id": deliveryID],
+                            timeout: .seconds(4)
+                        )
+                    }
+                }
             }
         } catch { errorMessage = error.localizedDescription }
     }

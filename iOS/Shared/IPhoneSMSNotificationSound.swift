@@ -93,10 +93,10 @@ enum IPhoneSMSNotificationSound {
     }
 
     static var shouldVibrate: Bool {
-        switch selectedMode {
-        case .ringAndVibrate, .vibrateOnly: return true
-        case .silent: return false
-        }
+        // When `selectedSound != nil` (.ringAndVibrate), iOS automatically triggers a single
+        // vibration synchronized with the notification sound (and a single vibration when the
+        // physical Silent switch is enabled). Manual vibration is only needed for `.vibrateOnly`.
+        selectedMode == .vibrateOnly
     }
 
     static var selectedSound: UNNotificationSound? {
