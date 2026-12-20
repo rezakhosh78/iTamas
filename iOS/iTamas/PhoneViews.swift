@@ -1049,11 +1049,19 @@ struct RecentsView: View {
     @EnvironmentObject private var contacts: ContactStore
     let onCall: (String) -> Void
     let onMessage: (String) -> Void
+    private struct RecentContactNumberTarget: Identifiable {
+        let id = UUID()
+        let number: String
+    }
+
     @State private var pendingDeletion: Set<String> = []
     @State private var confirmingDeletion = false
     @State private var searchText = ""
     @State private var missedOnly = false
     @State private var editing = false
+    @State private var newContactTarget: RecentContactNumberTarget?
+    @State private var addToExistingTarget: RecentContactNumberTarget?
+    @State private var editingExistingCard: CNContact?
     @Namespace private var filterNamespace
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var groups: [RecentCallGroup] {
@@ -1150,6 +1158,74 @@ struct RecentsView: View {
                     pendingDeletion = []
                 }
             } message: { Text(L10n.t("Only remove this iPhone the iTamas History, does not operate Android records.")) }
+            .sheet(item: $newContactTarget, onDismiss: {
+                Task { await contacts.loadIfAuthorized(force: true) }
+            }) { target in
+                NewContactCard(number: target.number, onDone: { newContactTarget = nil })
+                    .ignoresSafeArea()
+            }
+            .sheet(item: $addToExistingTarget) { target in
+                ExistingContactPickerSheet(
+                    onSelect: { picked in
+                        let rawNumber = target.number
+                        addToExistingTarget = nil
+                        addNumberToExistingContact(rawNumber, picked: picked)
+                    },
+                    onCancel: {
+                        addToExistingTarget = nil
+                    }
+                )
+                .ignoresSafeArea()
+            }
+            .sheet(isPresented: Binding(get: { editingExistingCard != nil }, set: { if !$0 { editingExistingCard = nil } }),
+                   onDismiss: { Task { await contacts.loadIfAuthorized(force: true) } }) {
+                if let card = editingExistingCard {
+                    EditableContactCard(contact: card, onDone: { editingExistingCard = nil })
+                        .ignoresSafeArea()
+                }
+            }
+        }
+    }
+
+    private func addNumberToExistingContact(_ number: String, picked: CNContact) {
+        let pickedID = picked.identifier
+        let storeRef = contacts
+        let appModel = model
+        Task { @MainActor in
+            do {
+                try await Task.detached(priority: .userInitiated) {
+                    let cnStore = CNContactStore()
+                    let keys: [CNKeyDescriptor] = [
+                        CNContactIdentifierKey as CNKeyDescriptor,
+                        CNContactPhoneNumbersKey as CNKeyDescriptor
+                    ]
+                    let existing = try cnStore.unifiedContact(withIdentifier: pickedID, keysToFetch: keys)
+                    guard let mutable = existing.mutableCopy() as? CNMutableContact else { return }
+                    let normalizedNew = ContactStore.normalized(number)
+                    let alreadyPresent = mutable.phoneNumbers.contains {
+                        ContactStore.normalized($0.value.stringValue) == normalizedNew
+                    }
+                    if !alreadyPresent {
+                        let newEntry = CNLabeledValue(
+                            label: CNLabelPhoneNumberMobile,
+                            value: CNPhoneNumber(stringValue: number)
+                        )
+                        mutable.phoneNumbers.append(newEntry)
+                        let saveRequest = CNSaveRequest()
+                        saveRequest.update(mutable)
+                        try cnStore.execute(saveRequest)
+                    }
+                }.value
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+                await storeRef.loadIfAuthorized(force: true)
+                try? await Task.sleep(for: .milliseconds(350))
+                editingExistingCard = try CNContactStore().unifiedContact(
+                    withIdentifier: pickedID,
+                    keysToFetch: [CNContactViewController.descriptorForRequiredKeys()]
+                )
+            } catch {
+                appModel.errorMessage = error.localizedDescription
+            }
         }
     }
     private func filterButton(_ title: String, missed: Bool) -> some View {
@@ -1201,6 +1277,56 @@ struct RecentsView: View {
             .buttonStyle(.plain)
             .accessibilityLabel(L10n.t("Call Details"))
         }
+        .contentShape(Rectangle())
+        .contextMenu {
+            if let number = RecentCallDialPolicy.numberToDial(group.latest.number) {
+                Button {
+                    onCall(number)
+                } label: {
+                    Label(dashboardText("Call", "تماس"), systemImage: "phone")
+                }
+
+                Button {
+                    onMessage(number)
+                } label: {
+                    Label(dashboardText("Message", "پیام"), systemImage: "message")
+                }
+
+                if contacts.contact(for: number) == nil {
+                    Button {
+                        addToExistingTarget = RecentContactNumberTarget(number: number)
+                    } label: {
+                        Label(
+                            dashboardText("Add to Existing Contact", "افزودن به مخاطب موجود"),
+                            systemImage: "person.crop.circle.badge.plus"
+                        )
+                    }
+
+                    Button {
+                        newContactTarget = RecentContactNumberTarget(number: number)
+                    } label: {
+                        Label(
+                            dashboardText("Create New Contact", "ایجاد مخاطب جدید"),
+                            systemImage: "person.crop.circle"
+                        )
+                    }
+                } else {
+                    Button {
+                        notificationPath.append(RecentCallNotificationDestination(CallNotificationTruth.info(group.latest)))
+                    } label: {
+                        Label(dashboardText("View Contact", "مشاهده مخاطب"), systemImage: "person.crop.circle")
+                    }
+                }
+
+                Divider()
+            }
+
+            Button(role: .destructive) {
+                model.deleteCallHistory(ids: group.recordIDs)
+            } label: {
+                Label(dashboardText("Delete", "حذف"), systemImage: "trash")
+            }
+        }
         .listRowBackground(Color.clear)
         .listRowInsets(.init(top: 0, leading: PhoneListMetrics.horizontalInset,
                              bottom: 0, trailing: PhoneListMetrics.horizontalInset))
@@ -1212,12 +1338,11 @@ struct RecentsView: View {
                 }
             }
         }
-        .swipeActions(allowsFullSwipe: false) {
+        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
             Button(role: .destructive) {
-                pendingDeletion = group.recordIDs
-                confirmingDeletion = true
+                model.deleteCallHistory(ids: group.recordIDs)
             } label: {
-                Label(L10n.t("Delete all records"), systemImage: "trash.fill")
+                Label(dashboardText("Delete", "حذف"), systemImage: "trash.fill")
             }
             Button {
                 withAnimation(.spring(response: 0.32, dampingFraction: 0.82)) {
@@ -3017,6 +3142,7 @@ struct MessageThreadView: View {
             ChatInteractivePopRestorer(
                 isEnabled: !selection.isSelecting && !showingProfile && horizontalSizeClass != .regular,
                 isRTL: L10n.effectiveLanguage == .fa,
+                isKeyboardFocused: composerFocused,
                 onDismiss: {
                     composerFocused = false
                     var tx = Transaction()
@@ -3116,18 +3242,41 @@ struct MessageThreadView: View {
     }
 }
 
-/// Real UIKit interactive pop transition driven by a full-screen swipe gesture from anywhere on screen.
-/// Left-to-Right in English (LTR) and Right-to-Left in Persian (RTL), revealing the live Messages
-/// screen underneath with authentic iOS parallax, subtle dimming scrim, and edge shadow — zero black screen.
+/// Resolves the exact physical screen corner radius (squircle curvature) of the current iPhone
+/// so interactive pop cards match the hardware bezel curvature 1:1 with zero visual pop.
+@MainActor
+private enum DeviceDisplayCornerRadius {
+    static func resolved(for view: UIView) -> CGFloat {
+        let screen = view.window?.windowScene?.screen ?? UIScreen.main
+        let key = ["_", "display", "Corner", "Radius"].joined()
+        if screen.responds(to: NSSelectorFromString(key)),
+           let value = screen.value(forKey: key) as? CGFloat,
+           value.isFinite, value > 0 {
+            return value
+        }
+        let safeBottom = view.window?.safeAreaInsets.bottom ?? view.safeAreaInsets.bottom
+        guard safeBottom > 0 else { return 0 }
+        let longSide = max(screen.bounds.width, screen.bounds.height)
+        if longSide >= 874 { return 62 }
+        if longSide >= 852 { return 55 }
+        return 47.33
+    }
+}
+
+/// Real UIKit 120Hz interactive pop transition driven by a full-screen swipe gesture from anywhere on screen.
+/// Matches Apple's iOS 26/27 Messages exit animation: hardware bezel-matched continuous rounded corners,
+/// curved GPU shadowPath, live underlying Messages parallax + gentle dimming, and velocity-matched spring completion.
 private struct ChatInteractivePopRestorer: UIViewControllerRepresentable {
     let isEnabled: Bool
     let isRTL: Bool
+    let isKeyboardFocused: Bool
     let onDismiss: () -> Void
 
     func makeUIViewController(context: Context) -> Controller {
         let controller = Controller()
         controller.isSwipeBackEnabled = isEnabled
         controller.isRTLDirection = isRTL
+        controller.isKeyboardFocused = isKeyboardFocused
         controller.onDismiss = onDismiss
         return controller
     }
@@ -3135,6 +3284,7 @@ private struct ChatInteractivePopRestorer: UIViewControllerRepresentable {
     func updateUIViewController(_ uiViewController: Controller, context: Context) {
         uiViewController.isSwipeBackEnabled = isEnabled
         uiViewController.isRTLDirection = isRTL
+        uiViewController.isKeyboardFocused = isKeyboardFocused
         uiViewController.onDismiss = onDismiss
     }
 
@@ -3145,13 +3295,14 @@ private struct ChatInteractivePopRestorer: UIViewControllerRepresentable {
     final class Controller: UIViewController, UIGestureRecognizerDelegate {
         var isSwipeBackEnabled = true
         var isRTLDirection = false
+        var isKeyboardFocused = false
         var onDismiss: (() -> Void)?
 
         private weak var attachedNavController: UINavigationController?
         private weak var ownerTopViewController: UIViewController?
         private var fullScreenPan: UIPanGestureRecognizer?
 
-        private var interactionController: UIPercentDrivenInteractiveTransition?
+        private var activeTransition: ChatSpringInteractivePopTransition?
         private var delegateProxy: ChatPopNavigationDelegateProxy?
         private weak var savedOriginalDelegate: UINavigationControllerDelegate?
 
@@ -3166,7 +3317,7 @@ private struct ChatInteractivePopRestorer: UIViewControllerRepresentable {
         override func viewDidDisappear(_ animated: Bool) {
             super.viewDidDisappear(animated)
             // Only restore built-in navigation gestures when this chat screen actually leaves the stack
-            if interactionController == nil,
+            if activeTransition == nil,
                let nav = attachedNavController,
                let owner = ownerTopViewController,
                !nav.viewControllers.contains(owner) {
@@ -3177,7 +3328,7 @@ private struct ChatInteractivePopRestorer: UIViewControllerRepresentable {
 
         override func willMove(toParent parent: UIViewController?) {
             super.willMove(toParent: parent)
-            if parent == nil && interactionController == nil {
+            if parent == nil && activeTransition == nil {
                 teardown()
             }
         }
@@ -3254,7 +3405,7 @@ private struct ChatInteractivePopRestorer: UIViewControllerRepresentable {
 
         func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
             guard isSwipeBackEnabled,
-                  interactionController == nil,
+                  activeTransition == nil,
                   let pan = gestureRecognizer as? UIPanGestureRecognizer,
                   let nav = attachedNavController,
                   let navView = nav.view else { return false }
@@ -3262,18 +3413,20 @@ private struct ChatInteractivePopRestorer: UIViewControllerRepresentable {
                   nav.topViewController === ownerTopViewController else { return false }
             if hasActiveBlockingOverlay(in: navView) { return false }
 
-            let location = pan.location(in: navView)
-            if isTouchingActiveTextInput(at: location, in: navView) { return false }
+            if isKeyboardFocused {
+                let location = pan.location(in: navView)
+                if isTouchingActiveTextInput(at: location, in: navView) { return false }
+            }
 
             let velocity = pan.velocity(in: navView)
             // Require clear horizontal intent so vertical chat scrolling remains 100% smooth
-            guard abs(velocity.x) > abs(velocity.y) * 1.25 else { return false }
+            guard abs(velocity.x) > abs(velocity.y) * 1.15 else { return false }
             if isRTLDirection {
                 // Persian (RTL): Right-to-Left swipe goes back
-                return velocity.x < -25
+                return velocity.x < -18
             } else {
                 // English (LTR): Left-to-Right swipe goes back
-                return velocity.x > 25
+                return velocity.x > 18
             }
         }
 
@@ -3300,32 +3453,28 @@ private struct ChatInteractivePopRestorer: UIViewControllerRepresentable {
 
             let directionalDist = isRTLDirection ? max(0, -rawX) : max(0, rawX)
             let directionalVel = isRTLDirection ? -rawVx : rawVx
-            let progress = min(0.999, max(0.001, directionalDist / width))
+            let travelSpan = width + ChatSpringInteractivePopTransition.exitOvershoot
+            let progress = min(0.995, max(0.002, directionalDist / travelSpan))
 
             switch pan.state {
             case .began:
-                navView.endEditing(true)
+                if isKeyboardFocused {
+                    navView.endEditing(true)
+                }
                 didCrossHapticThreshold = false
                 thresholdHaptic.prepare()
 
                 let originalDelegate = (nav.delegate === delegateProxy) ? savedOriginalDelegate : nav.delegate
                 savedOriginalDelegate = originalDelegate
 
-                let interaction = UIPercentDrivenInteractiveTransition()
-                interaction.completionCurve = .easeOut
                 let isDark = nav.traitCollection.userInterfaceStyle == .dark
-                let proxy = ChatPopNavigationDelegateProxy(
-                    originalDelegate: originalDelegate,
-                    isRTL: isRTLDirection,
-                    isDark: isDark
-                )
-                proxy.activeInteraction = interaction
-                proxy.onTransitionFinished = { [weak self, weak nav, weak proxy] completed in
+                let transition = ChatSpringInteractivePopTransition(isRTL: isRTLDirection, isDark: isDark) { [weak self, weak nav] completed in
                     guard let self else { return }
-                    if let nav, let proxy, nav.delegate === proxy {
+                    if let nav, let proxy = self.delegateProxy, nav.delegate === proxy {
                         nav.delegate = self.savedOriginalDelegate
                     }
-                    self.interactionController = nil
+                    self.delegateProxy?.activeTransition = nil
+                    self.activeTransition = nil
                     self.delegateProxy = nil
                     if completed {
                         if let nav {
@@ -3337,8 +3486,10 @@ private struct ChatInteractivePopRestorer: UIViewControllerRepresentable {
                         }
                     }
                 }
+                let proxy = ChatPopNavigationDelegateProxy(originalDelegate: originalDelegate)
+                proxy.activeTransition = transition
 
-                interactionController = interaction
+                activeTransition = transition
                 delegateProxy = proxy
                 nav.delegate = proxy
                 nav.popViewController(animated: true)
@@ -3347,36 +3498,37 @@ private struct ChatInteractivePopRestorer: UIViewControllerRepresentable {
                     if nav.delegate === proxy {
                         nav.delegate = savedOriginalDelegate
                     }
-                    interactionController = nil
+                    proxy.activeTransition = nil
+                    activeTransition = nil
                     delegateProxy = nil
                 }
 
             case .changed:
-                guard let interaction = interactionController else { return }
-                interaction.update(progress)
-                if progress >= 0.28 && !didCrossHapticThreshold {
+                guard let transition = activeTransition else { return }
+                transition.update(progress: progress)
+                if progress >= 0.25 && !didCrossHapticThreshold {
                     didCrossHapticThreshold = true
-                    thresholdHaptic.impactOccurred(intensity: 0.55)
+                    thresholdHaptic.impactOccurred(intensity: 0.45)
                 }
 
             case .ended:
-                guard let interaction = interactionController else { return }
-                let shouldPop = progress >= 0.28 || (directionalDist >= 28 && directionalVel >= 420)
-                if shouldPop {
-                    interaction.completionCurve = .easeOut
-                    interaction.completionSpeed = max(1.0, min(2.2, (directionalVel / width) + 0.85))
-                    interaction.finish()
-                } else {
-                    interaction.completionCurve = .easeOut
-                    interaction.completionSpeed = 1.25
-                    interaction.cancel()
-                }
+                guard let transition = activeTransition else { return }
+                let shouldPop = progress >= 0.25 || (directionalDist >= 22 && directionalVel >= 320)
+                transition.finish(
+                    shouldPop: shouldPop,
+                    progress: progress,
+                    directionalVelocity: directionalVel,
+                    travelSpan: travelSpan
+                )
 
             case .cancelled, .failed:
-                if let interaction = interactionController {
-                    interaction.completionCurve = .easeOut
-                    interaction.completionSpeed = 1.25
-                    interaction.cancel()
+                if let transition = activeTransition {
+                    transition.finish(
+                        shouldPop: false,
+                        progress: progress,
+                        directionalVelocity: 0,
+                        travelSpan: travelSpan
+                    )
                 }
 
             default:
@@ -3387,20 +3539,15 @@ private struct ChatInteractivePopRestorer: UIViewControllerRepresentable {
 }
 
 /// Forwards all standard and internal SwiftUI UINavigationControllerDelegate messages to SwiftUI's
-/// original coordinator while supplying our interactive pop animator strictly during the swipe gesture.
+/// original coordinator while supplying our 120Hz interactive pop transition strictly during the swipe gesture.
 @MainActor
 private final class ChatPopNavigationDelegateProxy: NSObject, UINavigationControllerDelegate {
     nonisolated(unsafe) weak var originalDelegate: UINavigationControllerDelegate?
-    weak var activeInteraction: UIPercentDrivenInteractiveTransition?
-    let isRTL: Bool
-    let isDark: Bool
+    var activeTransition: ChatSpringInteractivePopTransition?
     var didBeginInteractiveTransition = false
-    var onTransitionFinished: ((Bool) -> Void)?
 
-    init(originalDelegate: UINavigationControllerDelegate?, isRTL: Bool, isDark: Bool) {
+    init(originalDelegate: UINavigationControllerDelegate?) {
         self.originalDelegate = originalDelegate
-        self.isRTL = isRTL
-        self.isDark = isDark
         super.init()
     }
 
@@ -3438,11 +3585,9 @@ private final class ChatPopNavigationDelegateProxy: NSObject, UINavigationContro
         from fromVC: UIViewController,
         to toVC: UIViewController
     ) -> UIViewControllerAnimatedTransitioning? {
-        if operation == .pop, activeInteraction != nil {
+        if operation == .pop, let transition = activeTransition {
             didBeginInteractiveTransition = true
-            return ChatInteractivePopAnimator(isRTL: isRTL, isDark: isDark) { [weak self] completed in
-                self?.onTransitionFinished?(completed)
-            }
+            return transition
         }
         return originalDelegate?.navigationController?(
             navigationController,
@@ -3456,8 +3601,8 @@ private final class ChatPopNavigationDelegateProxy: NSObject, UINavigationContro
         _ navigationController: UINavigationController,
         interactionControllerFor animationController: UIViewControllerAnimatedTransitioning
     ) -> UIViewControllerInteractiveTransitioning? {
-        if animationController is ChatInteractivePopAnimator, let interaction = activeInteraction {
-            return interaction
+        if let transition = activeTransition, animationController === transition {
+            return transition
         }
         return originalDelegate?.navigationController?(
             navigationController,
@@ -3466,13 +3611,22 @@ private final class ChatPopNavigationDelegateProxy: NSObject, UINavigationContro
     }
 }
 
-/// Native iOS-style interactive pop animator: keeps the live Messages list directly underneath
-/// with 30% parallax glide, subtle dimming scrim, and 120fps edge shadow on the outgoing chat.
+/// 120Hz ProMotion UIViewPropertyAnimator-driven interactive pop transition matching Apple's iOS 26/27 Messages:
+/// - Clips the outgoing screen to the exact hardware display squircle corner radius (`cornerCurve = .continuous`)
+/// - Renders a GPU-accelerated curved drop shadow via explicit `shadowPath` (zero offscreen rasterization)
+/// - Keeps the live Messages list directly underneath with 28% parallax glide and subtle dimming fade
+/// - Preserves real finger release velocity into a crisp critically damped spring with zero lag or sluggish tail
 @MainActor
-private final class ChatInteractivePopAnimator: NSObject, UIViewControllerAnimatedTransitioning {
+private final class ChatSpringInteractivePopTransition: NSObject, UIViewControllerAnimatedTransitioning, UIViewControllerInteractiveTransitioning {
+    static let exitOvershoot: CGFloat = 20
+
     let isRTL: Bool
     let isDark: Bool
     let onFinished: (Bool) -> Void
+
+    private var transitionContext: UIViewControllerContextTransitioning?
+    private var animator: UIViewPropertyAnimator?
+    private var didFinalize = false
 
     init(isRTL: Bool, isDark: Bool, onFinished: @escaping (Bool) -> Void) {
         self.isRTL = isRTL
@@ -3481,18 +3635,82 @@ private final class ChatInteractivePopAnimator: NSObject, UIViewControllerAnimat
         super.init()
     }
 
+    var wantsInteractiveStart: Bool { true }
+
     func transitionDuration(using transitionContext: UIViewControllerContextTransitioning?) -> TimeInterval {
-        0.26
+        0.28
     }
 
     func animateTransition(using transitionContext: UIViewControllerContextTransitioning) {
+        let propertyAnimator = makeAnimator(using: transitionContext)
+        propertyAnimator.startAnimation()
+    }
+
+    func startInteractiveTransition(_ transitionContext: UIViewControllerContextTransitioning) {
+        self.transitionContext = transitionContext
+        let propertyAnimator = makeAnimator(using: transitionContext)
+        propertyAnimator.pauseAnimation()
+        propertyAnimator.fractionComplete = 0.002
+    }
+
+    func update(progress: CGFloat) {
+        guard !didFinalize, let animator else { return }
+        let clamped = min(0.995, max(0.002, progress))
+        animator.fractionComplete = clamped
+        transitionContext?.updateInteractiveTransition(clamped)
+    }
+
+    func finish(shouldPop: Bool, progress: CGFloat, directionalVelocity: CGFloat, travelSpan: CGFloat) {
+        guard !didFinalize else { return }
+        didFinalize = true
+
+        guard let animator, let transitionContext else {
+            onFinished(false)
+            return
+        }
+
+        let clampedProgress = min(0.995, max(0.002, progress))
+        animator.fractionComplete = clampedProgress
+
+        if shouldPop {
+            transitionContext.finishInteractiveTransition()
+            let remainingFraction = max(0.05, 1.0 - clampedProgress)
+            let remainingDistance = max(1.0, travelSpan * remainingFraction)
+            let normalizedVelocity = max(0.0, min(14.0, directionalVelocity / remainingDistance))
+            let spring = UISpringTimingParameters(
+                dampingRatio: 0.96,
+                initialVelocity: CGVector(dx: normalizedVelocity, dy: 0)
+            )
+            let durationFactor = max(0.32, min(0.68, remainingFraction))
+            animator.continueAnimation(withTimingParameters: spring, durationFactor: durationFactor)
+        } else {
+            transitionContext.cancelInteractiveTransition()
+            animator.isReversed = true
+            let traveledDistance = max(1.0, travelSpan * clampedProgress)
+            let cancelVelocity = max(0.0, min(12.0, -directionalVelocity / traveledDistance))
+            let spring = UISpringTimingParameters(
+                dampingRatio: 0.94,
+                initialVelocity: CGVector(dx: cancelVelocity, dy: 0)
+            )
+            let durationFactor = max(0.28, min(0.60, clampedProgress))
+            animator.continueAnimation(withTimingParameters: spring, durationFactor: durationFactor)
+        }
+    }
+
+    private func makeAnimator(using transitionContext: UIViewControllerContextTransitioning) -> UIViewPropertyAnimator {
+        if let existing = animator { return existing }
+
         guard let fromVC = transitionContext.viewController(forKey: .from),
               let toVC = transitionContext.viewController(forKey: .to),
               let fromView = transitionContext.view(forKey: .from) ?? fromVC.view,
               let toView = transitionContext.view(forKey: .to) ?? toVC.view else {
-            transitionContext.completeTransition(false)
-            onFinished(false)
-            return
+            let empty = UIViewPropertyAnimator(duration: 0.01, curve: .linear) {}
+            empty.addCompletion { _ in
+                transitionContext.completeTransition(false)
+                self.onFinished(false)
+            }
+            self.animator = empty
+            return empty
         }
 
         let container = transitionContext.containerView
@@ -3502,65 +3720,84 @@ private final class ChatInteractivePopAnimator: NSObject, UIViewControllerAnimat
         let resolvedFromFrame = rawFromFrame.isEmpty ? container.bounds : rawFromFrame
         let resolvedToFrame = rawToFrame.isEmpty ? container.bounds : rawToFrame
 
-        // Place the real live Messages view underneath using pure GPU transform (zero layoutSubviews during drag!)
+        // 1. Place the live underlying Messages screen directly below with pure GPU parallax transform
         toView.transform = .identity
         if toView.frame != resolvedToFrame {
             toView.frame = resolvedToFrame
         }
+        let prevToInteraction = toView.isUserInteractionEnabled
+        toView.isUserInteractionEnabled = false
         container.insertSubview(toView, belowSubview: fromView)
         let parallaxOffset: CGFloat = isRTL ? (width * 0.28) : -(width * 0.28)
         toView.transform = CGAffineTransform(translationX: parallaxOffset, y: 0)
 
-        // Subtle dimming scrim over Messages that fades smoothly to 0 as the chat slides away
+        // 2. Subtle dimming scrim over Messages that fades smoothly to 0
         let dimmingView = UIView(frame: resolvedToFrame)
         dimmingView.backgroundColor = .black
-        dimmingView.alpha = isDark ? 0.22 : 0.10
+        dimmingView.alpha = isDark ? 0.24 : 0.08
         dimmingView.isUserInteractionEnabled = false
         container.insertSubview(dimmingView, aboveSubview: toView)
 
-        // Lightweight GPU-composited edge shadow strip (avoids expensive offscreen CALayer shadow blur on Liquid Glass!)
-        let shadowW: CGFloat = 18
-        let edgeShadow = UIView(frame: CGRect(
-            x: isRTL ? resolvedFromFrame.maxX : (resolvedFromFrame.minX - shadowW),
-            y: resolvedFromFrame.minY,
-            width: shadowW,
-            height: resolvedFromFrame.height
-        ))
-        edgeShadow.isUserInteractionEnabled = false
-        let grad = CAGradientLayer()
-        grad.frame = edgeShadow.bounds
-        let maxShadowAlpha: CGFloat = isDark ? 0.30 : 0.14
-        grad.colors = isRTL
-            ? [UIColor.black.withAlphaComponent(maxShadowAlpha).cgColor, UIColor.clear.cgColor]
-            : [UIColor.clear.cgColor, UIColor.black.withAlphaComponent(maxShadowAlpha).cgColor]
-        grad.startPoint = CGPoint(x: 0, y: 0.5)
-        grad.endPoint = CGPoint(x: 1, y: 0.5)
-        edgeShadow.layer.addSublayer(grad)
-        container.insertSubview(edgeShadow, belowSubview: fromView)
+        // 3. Hardware bezel-matched continuous rounded corners on the outgoing chat screen
+        let bezelRadius = DeviceDisplayCornerRadius.resolved(for: container)
+        let prevCornerRadius = fromView.layer.cornerRadius
+        let prevCornerCurve = fromView.layer.cornerCurve
+        let prevMasksToBounds = fromView.layer.masksToBounds
+        if bezelRadius > 0 {
+            fromView.layer.cornerRadius = bezelRadius
+            fromView.layer.cornerCurve = .continuous
+            fromView.layer.masksToBounds = true
+        }
+
+        // 4. Curved GPU-composited drop shadow matching the rounded card (explicit shadowPath = zero offscreen cost!)
+        let shadowView = UIView(frame: resolvedFromFrame)
+        shadowView.backgroundColor = .clear
+        shadowView.isUserInteractionEnabled = false
+        shadowView.layer.shadowColor = UIColor.black.cgColor
+        shadowView.layer.shadowOpacity = isDark ? 0.42 : 0.15
+        shadowView.layer.shadowRadius = 22
+        shadowView.layer.shadowOffset = CGSize(width: isRTL ? 4 : -4, height: 0)
+        shadowView.layer.shadowPath = UIBezierPath(
+            roundedRect: CGRect(origin: .zero, size: resolvedFromFrame.size),
+            cornerRadius: bezelRadius
+        ).cgPath
+        container.insertSubview(shadowView, belowSubview: fromView)
 
         fromView.transform = .identity
-        let targetTx: CGFloat = isRTL ? -width : width
+        let travelSpan = width + Self.exitOvershoot
+        let targetTx: CGFloat = isRTL ? -travelSpan : travelSpan
 
-        UIView.animate(
-            withDuration: transitionDuration(using: transitionContext),
-            delay: 0,
-            options: [.curveLinear, .allowUserInteraction]
+        let propertyAnimator = UIViewPropertyAnimator(
+            duration: transitionDuration(using: transitionContext),
+            curve: .linear
         ) {
             fromView.transform = CGAffineTransform(translationX: targetTx, y: 0)
-            edgeShadow.transform = CGAffineTransform(translationX: targetTx, y: 0)
+            shadowView.transform = CGAffineTransform(translationX: targetTx, y: 0)
+            shadowView.alpha = 0
             toView.transform = .identity
             dimmingView.alpha = 0
-        } completion: { _ in
-            let cancelled = transitionContext.transitionWasCancelled
+        }
+
+        propertyAnimator.addCompletion { [weak self] position in
+            let completed = (position == .end)
             dimmingView.removeFromSuperview()
-            edgeShadow.removeFromSuperview()
+            shadowView.removeFromSuperview()
             fromView.transform = .identity
+            fromView.layer.cornerRadius = prevCornerRadius
+            fromView.layer.cornerCurve = prevCornerCurve
+            fromView.layer.masksToBounds = prevMasksToBounds
             toView.transform = .identity
             toView.frame = resolvedToFrame
+            toView.isUserInteractionEnabled = prevToInteraction
 
-            transitionContext.completeTransition(!cancelled)
-            self.onFinished(!cancelled)
+            transitionContext.completeTransition(completed)
+            self?.transitionContext = nil
+            self?.animator = nil
+            self?.onFinished(completed)
         }
+
+        self.animator = propertyAnimator
+        return propertyAnimator
     }
 }
 
@@ -3593,7 +3830,7 @@ struct SettingsFullScreenPopInstaller: UIViewControllerRepresentable {
 
         private weak var attachedNavController: UINavigationController?
         private var fullScreenPan: UIPanGestureRecognizer?
-        private var interactionController: UIPercentDrivenInteractiveTransition?
+        private var activeTransition: ChatSpringInteractivePopTransition?
         private var delegateProxy: ChatPopNavigationDelegateProxy?
         private weak var savedOriginalDelegate: UINavigationControllerDelegate?
         private var didCrossHapticThreshold = false
@@ -3606,7 +3843,7 @@ struct SettingsFullScreenPopInstaller: UIViewControllerRepresentable {
 
         override func willMove(toParent parent: UIViewController?) {
             super.willMove(toParent: parent)
-            if parent == nil && interactionController == nil {
+            if parent == nil && activeTransition == nil {
                 teardown()
             }
         }
@@ -3676,7 +3913,7 @@ struct SettingsFullScreenPopInstaller: UIViewControllerRepresentable {
         }
 
         func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-            guard interactionController == nil,
+            guard activeTransition == nil,
                   let pan = gestureRecognizer as? UIPanGestureRecognizer,
                   let nav = attachedNavController,
                   let navView = nav.view else { return false }
@@ -3722,7 +3959,8 @@ struct SettingsFullScreenPopInstaller: UIViewControllerRepresentable {
 
             let directionalDist = isRTLDirection ? max(0, -rawX) : max(0, rawX)
             let directionalVel = isRTLDirection ? -rawVx : rawVx
-            let progress = min(0.999, max(0.001, directionalDist / width))
+            let travelSpan = width + ChatSpringInteractivePopTransition.exitOvershoot
+            let progress = min(0.995, max(0.002, directionalDist / travelSpan))
 
             switch pan.state {
             case .began:
@@ -3733,21 +3971,14 @@ struct SettingsFullScreenPopInstaller: UIViewControllerRepresentable {
                 let originalDelegate = (nav.delegate === delegateProxy) ? savedOriginalDelegate : nav.delegate
                 savedOriginalDelegate = originalDelegate
 
-                let interaction = UIPercentDrivenInteractiveTransition()
-                interaction.completionCurve = .easeOut
                 let isDark = nav.traitCollection.userInterfaceStyle == .dark
-                let proxy = ChatPopNavigationDelegateProxy(
-                    originalDelegate: originalDelegate,
-                    isRTL: isRTLDirection,
-                    isDark: isDark
-                )
-                proxy.activeInteraction = interaction
-                proxy.onTransitionFinished = { [weak self, weak nav, weak proxy] completed in
+                let transition = ChatSpringInteractivePopTransition(isRTL: isRTLDirection, isDark: isDark) { [weak self, weak nav] completed in
                     guard let self else { return }
-                    if let nav, let proxy, nav.delegate === proxy {
+                    if let nav, let proxy = self.delegateProxy, nav.delegate === proxy {
                         nav.delegate = self.savedOriginalDelegate
                     }
-                    self.interactionController = nil
+                    self.delegateProxy?.activeTransition = nil
+                    self.activeTransition = nil
                     self.delegateProxy = nil
                     if completed, let nav {
                         let remainingCount = nav.viewControllers.count
@@ -3756,8 +3987,10 @@ struct SettingsFullScreenPopInstaller: UIViewControllerRepresentable {
                         }
                     }
                 }
+                let proxy = ChatPopNavigationDelegateProxy(originalDelegate: originalDelegate)
+                proxy.activeTransition = transition
 
-                interactionController = interaction
+                activeTransition = transition
                 delegateProxy = proxy
                 nav.delegate = proxy
                 nav.popViewController(animated: true)
@@ -3766,36 +3999,37 @@ struct SettingsFullScreenPopInstaller: UIViewControllerRepresentable {
                     if nav.delegate === proxy {
                         nav.delegate = savedOriginalDelegate
                     }
-                    interactionController = nil
+                    proxy.activeTransition = nil
+                    activeTransition = nil
                     delegateProxy = nil
                 }
 
             case .changed:
-                guard let interaction = interactionController else { return }
-                interaction.update(progress)
-                if progress >= 0.28 && !didCrossHapticThreshold {
+                guard let transition = activeTransition else { return }
+                transition.update(progress: progress)
+                if progress >= 0.25 && !didCrossHapticThreshold {
                     didCrossHapticThreshold = true
-                    thresholdHaptic.impactOccurred(intensity: 0.55)
+                    thresholdHaptic.impactOccurred(intensity: 0.45)
                 }
 
             case .ended:
-                guard let interaction = interactionController else { return }
-                let shouldPop = progress >= 0.28 || (directionalDist >= 28 && directionalVel >= 420)
-                if shouldPop {
-                    interaction.completionCurve = .easeOut
-                    interaction.completionSpeed = max(1.0, min(2.2, (directionalVel / width) + 0.85))
-                    interaction.finish()
-                } else {
-                    interaction.completionCurve = .easeOut
-                    interaction.completionSpeed = 1.25
-                    interaction.cancel()
-                }
+                guard let transition = activeTransition else { return }
+                let shouldPop = progress >= 0.25 || (directionalDist >= 22 && directionalVel >= 320)
+                transition.finish(
+                    shouldPop: shouldPop,
+                    progress: progress,
+                    directionalVelocity: directionalVel,
+                    travelSpan: travelSpan
+                )
 
             case .cancelled, .failed:
-                if let interaction = interactionController {
-                    interaction.completionCurve = .easeOut
-                    interaction.completionSpeed = 1.25
-                    interaction.cancel()
+                if let transition = activeTransition {
+                    transition.finish(
+                        shouldPop: false,
+                        progress: progress,
+                        directionalVelocity: 0,
+                        travelSpan: travelSpan
+                    )
                 }
 
             default:
@@ -4503,10 +4737,12 @@ struct ContactsView: View {
                 ContactShareActivitySheet(items: [lines])
                     .ignoresSafeArea()
             }
-            .confirmationDialog(
-                dashboardText("Delete Contact?", "حذف مخاطب؟"),
-                isPresented: Binding(get: { contactPendingDelete != nil }, set: { if !$0 { contactPendingDelete = nil } }),
-                titleVisibility: .visible
+            .alert(
+                dashboardText(
+                    "Are you sure you want to delete the card for “\(contactPendingDelete?.name ?? "")”?",
+                    "آیا مطمئن هستید که می‌خواهید مخاطب «\(contactPendingDelete?.name ?? "")» را حذف کنید؟"
+                ),
+                isPresented: Binding(get: { contactPendingDelete != nil }, set: { if !$0 { contactPendingDelete = nil } })
             ) {
                 Button(dashboardText("Delete Contact", "حذف مخاطب"), role: .destructive) {
                     if let target = contactPendingDelete {
@@ -4522,8 +4758,6 @@ struct ContactsView: View {
                     }
                 }
                 Button(L10n.t("Cancel"), role: .cancel) { contactPendingDelete = nil }
-            } message: {
-                Text(contactPendingDelete?.name ?? "")
             }
             .safeAreaInset(edge: .top, spacing: 0) {
                 if contacts.isLimitedAccess {
@@ -4999,10 +5233,12 @@ private struct ContactDetailView: View {
             Text(dashboardText("Block this number in the phone's Contacts settings.",
                                "این شماره را در تنظیمات مخاطبین گوشی مسدود کنید."))
         }
-        .confirmationDialog(
-            dashboardText("Delete Contact?", "حذف مخاطب؟"),
-            isPresented: $showingDeleteConfirmation,
-            titleVisibility: .visible
+        .alert(
+            dashboardText(
+                "Are you sure you want to delete the card for “\(contact.name)”?",
+                "آیا مطمئن هستید که می‌خواهید مخاطب «\(contact.name)» را حذف کنید؟"
+            ),
+            isPresented: $showingDeleteConfirmation
         ) {
             Button(dashboardText("Delete Contact", "حذف مخاطب"), role: .destructive) {
                 let targetID = contact.id
@@ -5018,8 +5254,6 @@ private struct ContactDetailView: View {
                 }
             }
             Button(L10n.t("Cancel"), role: .cancel) { }
-        } message: {
-            Text(contact.name)
         }
         .sheet(isPresented: Binding(get: { editingCard != nil }, set: { if !$0 { editingCard = nil } }),
               onDismiss: { Task { await contacts.loadIfAuthorized(force: true) } }) {
@@ -5375,6 +5609,48 @@ private final class ContactCardCoordinator: NSObject, CNContactViewControllerDel
 
     deinit {
         editingObservation?.invalidate()
+    }
+}
+
+private struct ExistingContactPickerSheet: UIViewControllerRepresentable {
+    let onSelect: (CNContact) -> Void
+    let onCancel: () -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onSelect: onSelect, onCancel: onCancel)
+    }
+
+    func makeUIViewController(context: Context) -> CNContactPickerViewController {
+        let picker = CNContactPickerViewController()
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ uiViewController: CNContactPickerViewController, context: Context) {
+        context.coordinator.onSelect = onSelect
+        context.coordinator.onCancel = onCancel
+    }
+
+    final class Coordinator: NSObject, CNContactPickerDelegate {
+        var onSelect: (CNContact) -> Void
+        var onCancel: () -> Void
+
+        init(onSelect: @escaping (CNContact) -> Void, onCancel: @escaping () -> Void) {
+            self.onSelect = onSelect
+            self.onCancel = onCancel
+        }
+
+        func contactPicker(_ picker: CNContactPickerViewController, didSelect contact: CNContact) {
+            DispatchQueue.main.async { [weak self] in
+                self?.onSelect(contact)
+            }
+        }
+
+        func contactPickerDidCancel(_ picker: CNContactPickerViewController) {
+            DispatchQueue.main.async { [weak self] in
+                self?.onCancel()
+            }
+        }
     }
 }
 

@@ -747,6 +747,11 @@ public final class VoBLEGattServer implements AutoCloseable {
                             status = GATT_DATABASE_OUT_OF_SYNC;
                             triggerServiceChangedLocked();
                         } else {
+                            if (channel.owns(id) && !channel.isAudioSubscribed(id)) {
+                                // CoreBluetooth kept audioDownlink subscribed across background restore.
+                                channel.subscribeAudio(id);
+                                com.itamas.BridgeLog.info("voble_audio_subscription_auto_healed_uplink");
+                            }
                             listener.onAudioWrite(id, value.clone());
                         }
                     }

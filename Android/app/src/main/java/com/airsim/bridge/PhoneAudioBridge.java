@@ -243,7 +243,7 @@ public final class PhoneAudioBridge {
                     while (!server.isClosed()) {
                         Socket client = server.accept();
                         try { client.setTcpNoDelay(true); } catch (IOException ignored) { }
-                        if (!gate.awaitAcquire(client, 1500L)) {
+                        if (!gate.awaitAcquire(client, 800L)) {
                             stats.recordRejectedClient();
                             emit(started, "client_rejected", statsFields(stats.snapshot()));
                             client.close();
@@ -292,7 +292,7 @@ public final class PhoneAudioBridge {
         try (client) {
             client.setKeepAlive(true);
             client.setTcpNoDelay(true);
-            client.setSoTimeout(3_000);
+            client.setSoTimeout(1_000);
             // Validate the hello before touching audio endpoints. A bare TCP
             // liveness probe (VoWLANGatewayService.portOpen) closes immediately;
             // never start AudioRecord/AudioTrack or record a session failure for it.

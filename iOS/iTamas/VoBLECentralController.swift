@@ -1524,9 +1524,27 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
                 onEvent?(VoBLEAndroidEvent(callID: envelope.callID, generation: envelope.generation,
                     direction: "", state: "early_media_stopped", number: ""))
             } else if envelope.command == "call_state" {
+                let stateStr = body["state"] as? String ?? ""
+                if stateStr == "ended" {
+                    var fields: [String: String] = [
+                        "generation": String(envelope.generation),
+                        "direction": body["direction"] as? String ?? ""
+                    ]
+                    if let code = body["disconnect_code"] as? Int {
+                        fields["disconnect_code"] = String(code)
+                    }
+                    if let reason = body["disconnect_reason"] as? String, !reason.isEmpty {
+                        fields["disconnect_reason"] = String(reason.prefix(64))
+                    }
+                    traceConnectionEvent(
+                        phase: "call_ended_detail",
+                        title: "Android Telecom call disconnect cause",
+                        fields: fields
+                    )
+                }
                 onEvent?(VoBLEAndroidEvent(
                     callID: envelope.callID, generation: envelope.generation,
-                    direction: body["direction"] as? String ?? "", state: body["state"] as? String ?? "",
+                    direction: body["direction"] as? String ?? "", state: stateStr,
                     number: body["number"] as? String ?? "",
                     slotIndex: (body["slot_index"] as? Int).flatMap { $0 >= 0 ? $0 : nil }))
             } else if envelope.command == "peer_disconnecting" {

@@ -238,7 +238,10 @@ public final class iTamasInCallService extends InCallService {
                 + " disconnect_code=" + (disconnect == null ? "none" : disconnect.getCode()));
         boolean missed = "incoming".equals(direction(call))
                 && (details == null || details.getConnectTimeMillis() == 0);
-        emit(callId, direction(call), "ended", number(call), slotIndex(call), missed);
+        int disconnectCode = disconnect == null ? -1 : disconnect.getCode();
+        String disconnectReason = sanitizeDisconnectReason(disconnect);
+        emit(callId, direction(call), "ended", number(call), slotIndex(call), missed,
+                disconnectCode, disconnectReason);
 		deduplicator.remove(callId);
 		callStates.remove(call);
 		updateLocalAudioPolicy();
@@ -281,7 +284,10 @@ public final class iTamasInCallService extends InCallService {
 			boolean missed = "incoming".equals(callDirection)
                     && (wireState.equals("ended") || wireState.equals("ending"))
                     && (details == null || details.getConnectTimeMillis() == 0);
-			emit(callId, callDirection, wireState, callNumber, slotIndex(call), missed);
+			int disconnectCode = "ended".equals(wireState) && disconnect != null ? disconnect.getCode() : -1;
+			String disconnectReason = "ended".equals(wireState) ? sanitizeDisconnectReason(disconnect) : "";
+			emit(callId, callDirection, wireState, callNumber, slotIndex(call), missed,
+                    disconnectCode, disconnectReason);
 		}
     }
 
@@ -540,10 +546,26 @@ public final class iTamasInCallService extends InCallService {
         emit(callId, direction, state, number, slotIndex, false);
     }
 
+    private static String sanitizeDisconnectReason(DisconnectCause disconnect) {
+        if (disconnect == null) return "";
+        String raw = disconnect.getReason();
+        if (raw == null || raw.isBlank()) {
+            CharSequence label = disconnect.getLabel();
+            raw = label == null ? "" : label.toString();
+        }
+        String cleaned = DebugRedactor.sanitize(raw).trim();
+        return cleaned.length() > 64 ? cleaned.substring(0, 64) : cleaned;
+    }
+
     private void emit(String callId, String direction, String state, String number, int slotIndex,
                       boolean missed) {
+        emit(callId, direction, state, number, slotIndex, missed, -1, "");
+    }
+
+    private void emit(String callId, String direction, String state, String number, int slotIndex,
+                      boolean missed, int disconnectCode, String disconnectReason) {
         com.itamas.voble.VoBLEGatewayService.publishCallState(
-                this, callId, direction, state, number, slotIndex);
+                this, callId, direction, state, number, slotIndex, disconnectCode, disconnectReason);
         String eventId = Long.toString(System.currentTimeMillis()) + "-" + events.incrementAndGet();
         String json = WireJson.callEvent(eventId, callId, direction, state, number, AppConfig.mode(this),
                 slotIndex, missed);

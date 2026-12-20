@@ -150,6 +150,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
         return t;
     });
     private final Object mediaStartLock = new Object();
+    private volatile long lastAudioBridgeWarmAtMs = 0L;
     private final Object callWakeLockGuard = new Object();
     private volatile PowerManager.WakeLock activeCallWakeLock;
     private final java.util.concurrent.ScheduledExecutorService metricsPushScheduler =
@@ -340,6 +341,12 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
 
     public static void publishCallState(
             Context context, String callId, String direction, String state, String number, int slotIndex) {
+        publishCallState(context, callId, direction, state, number, slotIndex, -1, "");
+    }
+
+    public static void publishCallState(
+            Context context, String callId, String direction, String state, String number, int slotIndex,
+            int disconnectCode, String disconnectReason) {
         VoBLEGatewayService active = instance;
         if (active == null) {
             // Even when Bluetooth is off, deliver call state events over Remote Server.
@@ -350,6 +357,10 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                             .put("state", state)
                             .put("number", number == null ? "" : number)
                             .put("slot_index", slotIndex);
+                    if (disconnectCode >= 0) callBody.put("disconnect_code", disconnectCode);
+                    if (disconnectReason != null && !disconnectReason.isEmpty()) {
+                        callBody.put("disconnect_reason", disconnectReason);
+                    }
                     com.itamas.RemoteRelayBridge.onTelecomCallEvent(context, callId, direction, state);
                     RemoteRelayClient.get(context).publishEvent("call_state", callId, 0, callBody);
                 }
@@ -357,7 +368,8 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
             start(context);
             return;
         }
-        active.controlQueue.execute(() -> active.publishCallState(callId, direction, state, number, slotIndex));
+        active.controlQueue.execute(() -> active.publishCallState(
+                callId, direction, state, number, slotIndex, disconnectCode, disconnectReason));
     }
 
     @Override public void onCreate() {
@@ -875,11 +887,18 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                 }
                 if ("answer".equals(action) || "dial".equals(action)) {
                     acquireCallWakeLock();
-                    // Pre-warm localhost PCM audio bridge (port 17580) in parallel with Telecom.
-                    networkQueue.execute(() -> {
-                        try { com.itamas.ItamasBridgeManager.ensureAudioBridgeReady(VoBLEGatewayService.this); }
-                        catch (Throwable ignored) { }
-                    });
+                    // Only probe/warm port 17580 if not already verified warm during ringing/dialing
+                    // within the last 12s — avoids a competing TCP probe racing with startMedia!
+                    long nowWarm = android.os.SystemClock.elapsedRealtime();
+                    if (media == null && (nowWarm - lastAudioBridgeWarmAtMs) > 12_000L) {
+                        networkQueue.execute(() -> {
+                            try {
+                                if (com.itamas.ItamasBridgeManager.ensureAudioBridgeReady(VoBLEGatewayService.this)) {
+                                    lastAudioBridgeWarmAtMs = android.os.SystemClock.elapsedRealtime();
+                                }
+                            } catch (Throwable ignored) { }
+                        });
+                    }
                 }
                 if ("dial".equals(action) && calls.releaseOrphanedCallIfIdle(
                         CallRepository.callIDs().isEmpty(), System.currentTimeMillis())) {
@@ -969,6 +988,11 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
     }
 
     private void publishCallState(String callId, String direction, String state, String number, int slotIndex) {
+        publishCallState(callId, direction, state, number, slotIndex, -1, "");
+    }
+
+    private void publishCallState(String callId, String direction, String state, String number, int slotIndex,
+                                  int disconnectCode, String disconnectReason) {
         // An empty Telecom ID is not an authoritative call identity. Publishing
         // generation 0 makes iOS reducers ignore the event and previously let an
         // empty session look like a pending outgoing owner.
@@ -1041,6 +1065,12 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
         try {
             callBody = new JSONObject().put("direction", direction).put("state", state)
                     .put("number", number == null ? "" : number).put("slot_index", slotIndex);
+            if ("ended".equals(state)) {
+                if (disconnectCode >= 0) callBody.put("disconnect_code", disconnectCode);
+                if (disconnectReason != null && !disconnectReason.isEmpty()) {
+                    callBody.put("disconnect_reason", disconnectReason);
+                }
+            }
         } catch (Exception ignored) { }
         if (callBody != null) {
             com.itamas.RemoteRelayBridge.onTelecomCallEvent(this, callId, direction, state);
@@ -1054,8 +1084,11 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
             // Wake & verify PhoneAudioBridge (port 17580) during ringing/dialing so answering
             // never hits ConnectException even after hours of screen-off idle!
             networkQueue.execute(() -> {
-                try { com.itamas.ItamasBridgeManager.ensureAudioBridgeReady(VoBLEGatewayService.this); }
-                catch (Throwable ignored) { }
+                try {
+                    if (com.itamas.ItamasBridgeManager.ensureAudioBridgeReady(VoBLEGatewayService.this)) {
+                        lastAudioBridgeWarmAtMs = android.os.SystemClock.elapsedRealtime();
+                    }
+                } catch (Throwable ignored) { }
             });
         }
         if (target != null && channel.isReady(target.deviceId) && callBody != null) {
@@ -1962,6 +1995,12 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                 stopMedia("", 0);
                 // Keep single-frame BLE downlink notifications (~186 bytes) to avoid Android 15
                 // MediaTek/OEM GATT stalls seen when batching >244 bytes in one notification.
+                if (channel.isReady(deviceId) && !channel.isAudioSubscribed(deviceId)) {
+                    // Auto-heal audioDownlink subscription when iOS CoreBluetooth preserved
+                    // isNotifying=true across background willRestoreState without re-writing CCCD.
+                    channel.subscribeAudio(deviceId);
+                    BridgeLog.info("voble_audio_subscription_auto_healed_start_media");
+                }
                 boolean batchAudio = false;
                 boolean earlyKeepalive = early && body != null && body.optBoolean("early_media_keepalive_v1", false);
                 gatt.setAudioBatching(deviceId, batchAudio);
@@ -2039,10 +2078,23 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                     }
                     if (!started) throw lastErr;
                 } catch (java.io.IOException handoffBusy) {
-                    // Brief retry when an early-media session is still releasing the PCM gate.
+                    // Fast bounded retry (2 attempts, 80ms spacing) when PhoneAudioBridge's session
+                    // gate or PSTN audio mode is still settling right after answer/early-media.
                     BridgeLog.info("voble_media_handoff_retry reason=" + handoffBusy.getClass().getSimpleName());
-                    try { Thread.sleep(60); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
-                    next.start(identity, mediaKey);
+                    java.io.IOException lastIo = handoffBusy;
+                    boolean started = false;
+                    for (int attempt = 1; attempt <= 2; attempt++) {
+                        try { Thread.sleep(80L); }
+                        catch (InterruptedException ie) { Thread.currentThread().interrupt(); throw handoffBusy; }
+                        try {
+                            next.start(identity, mediaKey);
+                            started = true;
+                            break;
+                        } catch (java.io.IOException retryErr) {
+                            lastIo = retryErr;
+                        }
+                    }
+                    if (!started) throw lastIo;
                 }
                 synchronized (mediaLifecycleLock) {
                     synchronized (next) {
