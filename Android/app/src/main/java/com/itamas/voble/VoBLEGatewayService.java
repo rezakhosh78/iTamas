@@ -324,7 +324,108 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                         == PackageManager.PERMISSION_GRANTED);
     }
 
+    private static final String BLE_SMS_OUTBOX_PREFS = "voble_sms_outbox";
+    private static final String BLE_SMS_OUTBOX_KEY = "pending_json";
+    private static final int BLE_SMS_OUTBOX_MAX = 50;
+    private static final long BLE_SMS_OUTBOX_TTL_MS = 24L * 60L * 60L * 1000L;
+    private static final Object BLE_SMS_OUTBOX_LOCK = new Object();
+
+    private static String smsDeliveryId(org.json.JSONObject event) {
+        if (event == null) return "";
+        String id = event.optString("delivery_id", "");
+        if (!id.isEmpty()) return id;
+        return event.optString("event_id", "");
+    }
+
+    private static void enqueueBleSmsOutbox(Context context, org.json.JSONObject event) {
+        if (context == null || event == null) return;
+        String id = smsDeliveryId(event);
+        long now = System.currentTimeMillis();
+        synchronized (BLE_SMS_OUTBOX_LOCK) {
+            try {
+                android.content.SharedPreferences prefs = context.getApplicationContext()
+                        .getSharedPreferences(BLE_SMS_OUTBOX_PREFS, Context.MODE_PRIVATE);
+                org.json.JSONArray arr = new org.json.JSONArray(prefs.getString(BLE_SMS_OUTBOX_KEY, "[]"));
+                org.json.JSONArray next = new org.json.JSONArray();
+                boolean exists = false;
+                for (int i = 0; i < arr.length(); i++) {
+                    org.json.JSONObject entry = arr.optJSONObject(i);
+                    if (entry == null) continue;
+                    long queuedAt = entry.optLong("queued_at", now);
+                    if (now - queuedAt > BLE_SMS_OUTBOX_TTL_MS) continue;
+                    if (!id.isEmpty() && id.equals(entry.optString("id", ""))) {
+                        exists = true;
+                    }
+                    next.put(entry);
+                }
+                if (!exists) {
+                    org.json.JSONObject item = new org.json.JSONObject()
+                            .put("id", id)
+                            .put("queued_at", now)
+                            .put("event", new org.json.JSONObject(event.toString()));
+                    next.put(item);
+                }
+                while (next.length() > BLE_SMS_OUTBOX_MAX) {
+                    next.remove(0);
+                }
+                prefs.edit().putString(BLE_SMS_OUTBOX_KEY, next.toString()).apply();
+            } catch (Exception ignored) { }
+        }
+    }
+
+    private static java.util.List<org.json.JSONObject> snapshotBleSmsOutbox(Context context) {
+        java.util.List<org.json.JSONObject> result = new java.util.ArrayList<>();
+        if (context == null) return result;
+        long now = System.currentTimeMillis();
+        synchronized (BLE_SMS_OUTBOX_LOCK) {
+            try {
+                android.content.SharedPreferences prefs = context.getApplicationContext()
+                        .getSharedPreferences(BLE_SMS_OUTBOX_PREFS, Context.MODE_PRIVATE);
+                String raw = prefs.getString(BLE_SMS_OUTBOX_KEY, "[]");
+                if ("[]".equals(raw) || raw.isEmpty()) return result;
+                org.json.JSONArray arr = new org.json.JSONArray(raw);
+                for (int i = 0; i < arr.length(); i++) {
+                    org.json.JSONObject entry = arr.optJSONObject(i);
+                    if (entry == null) continue;
+                    if (now - entry.optLong("queued_at", now) > BLE_SMS_OUTBOX_TTL_MS) continue;
+                    org.json.JSONObject ev = entry.optJSONObject("event");
+                    if (ev != null) result.add(new org.json.JSONObject(ev.toString()));
+                }
+            } catch (Exception ignored) { }
+        }
+        return result;
+    }
+
+    private static void removeBleSmsOutbox(Context context, String deliveryId) {
+        if (context == null || deliveryId == null || deliveryId.isEmpty()) return;
+        synchronized (BLE_SMS_OUTBOX_LOCK) {
+            try {
+                android.content.SharedPreferences prefs = context.getApplicationContext()
+                        .getSharedPreferences(BLE_SMS_OUTBOX_PREFS, Context.MODE_PRIVATE);
+                org.json.JSONArray arr = new org.json.JSONArray(prefs.getString(BLE_SMS_OUTBOX_KEY, "[]"));
+                org.json.JSONArray next = new org.json.JSONArray();
+                boolean changed = false;
+                for (int i = 0; i < arr.length(); i++) {
+                    org.json.JSONObject entry = arr.optJSONObject(i);
+                    if (entry == null) continue;
+                    if (deliveryId.equals(entry.optString("id", ""))) {
+                        changed = true;
+                        continue;
+                    }
+                    next.put(entry);
+                }
+                if (changed) {
+                    prefs.edit().putString(BLE_SMS_OUTBOX_KEY, next.toString()).apply();
+                }
+            } catch (Exception ignored) { }
+        }
+    }
+
     public static void publishSMS(Context context, org.json.JSONObject event) {
+        if (context == null || event == null) return;
+        // Persist in durable BLE outbox BEFORE attempting delivery so an app-swipe restart
+        // or momentary BLE reconnection NEVER drops an incoming SMS!
+        enqueueBleSmsOutbox(context, event);
         VoBLEGatewayService active = instance;
         if (active == null) {
             // Even when Bluetooth is off and VoBLEGatewayService is not running, deliver SMS over Remote Server.
@@ -332,6 +433,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                 RemoteRelayClient.get(context).publishEvent("sms_event", "", 0, new JSONObject(event.toString()));
             } catch (Exception ignored) { }
             start(context);
+            com.itamas.StandaloneAgentService.start(context);
             active = instance;
             if (active == null) return;
         }
@@ -466,6 +568,16 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
         if (!com.itamas.BridgeConnectionState.allowed(this, false)) { stopSelf(); return START_NOT_STICKY; }
         recoverAdvertising();
         return START_STICKY;
+    }
+
+    @Override public void onTaskRemoved(Intent rootIntent) {
+        super.onTaskRemoved(rootIntent);
+        if (!destroyed && com.itamas.BridgeConnectionState.allowed(this, false)) {
+            try {
+                startForegroundService(new Intent(getApplicationContext(), VoBLEGatewayService.class));
+                com.itamas.StandaloneAgentService.start(getApplicationContext());
+            } catch (Throwable ignored) { }
+        }
     }
 
     // Main thread only. GATT.start() is a no-op while its server is healthy;
@@ -663,6 +775,9 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                     || !Arrays.equals(previousSession.sessionId, envelope.sessionId())) {
                 session = new SessionContext(deviceId, envelope.sessionId(),
                         previousSession.callId, previousSession.generation);
+            }
+            if (channel.isReady(deviceId)) {
+                flushPendingBleSmsLocked();
             }
             VoBLECallController.Request request = new VoBLECallController.Request(
                     requestId, action, envelope.callId(), body.optString("number", ""),
@@ -870,23 +985,46 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                 revokeAfterResponse = true;
             } else {
                 final boolean claimingIncomingAnswer = "answer".equals(action);
-                if (claimingIncomingAnswer) {
-                    String answerCallId = !envelope.callId().isEmpty()
-                            ? envelope.callId() : CallRepository.idForAction("answer");
-                    if (answerCallId != null && !answerCallId.isEmpty()) {
-                        CallRepository.markRemoteOwned(answerCallId);
-                        synchronized (mediaLifecycleLock) {
-                            if (!destroyed) {
-                                outgoingOwnedCallId = answerCallId;
-                                RemoteAudioSessionRegistry.ownCall(outgoingControlOwner, answerCallId);
-                                RemoteAudioSessionRegistry.setVoBLE(true);
-                            }
-                        }
-                        com.itamas.iTamasInCallService.reassertAudioSilence();
-                    }
+                final String claimedAnswerCallId = claimingIncomingAnswer
+                        ? (!envelope.callId().isEmpty() ? envelope.callId() : CallRepository.idForAction("answer"))
+                        : "";
+                if (claimingIncomingAnswer && claimedAnswerCallId != null && !claimedAnswerCallId.isEmpty()) {
+                    // Stamp remote ownership in memory (0ms, no IPC) BEFORE dispatching call.answer().
+                    CallRepository.markRemoteOwned(claimedAnswerCallId);
                 }
                 if ("answer".equals(action) || "dial".equals(action)) {
                     acquireCallWakeLock();
+                }
+                if ("dial".equals(action) && calls.releaseOrphanedCallIfIdle(
+                        CallRepository.callIDs().isEmpty(), System.currentTimeMillis())) {
+                    BridgeLog.info("voble_released_orphaned_call_before_dial");
+                }
+                // Dispatch Telecom call.answer() FIRST so the modem gets the answer at t=0ms
+                // before any privileged virtual-headphone or output-mute IPC runs.
+                telecomQueue.execute(() -> {
+                    VoBLECallController.Result callReply = calls.execute(request, true);
+                    if (claimingIncomingAnswer && !callReply.success()) {
+                        releaseOutgoingControlOwner();
+                    }
+                    BridgeLog.info("voble_control_result command=" + action + " generation=" + envelope.generation()
+                            + " success=" + callReply.success() + " code=" + callReply.code());
+                    sendAsyncControlResponse(deviceId, envelope, requestId, callReply);
+                });
+                if (claimingIncomingAnswer && claimedAnswerCallId != null && !claimedAnswerCallId.isEmpty()) {
+                    // Apply local output silence / virtual headphone 80ms after call.answer() is dispatched
+                    // so CallAudioRouteStateMachine does not churn during RINGING -> ACTIVE transition.
+                    mainHandler.postDelayed(() -> {
+                        if (destroyed || CallRepository.isLocallyOwnedOnAndroid(claimedAnswerCallId)) return;
+                        if (!CallRepository.callIDs().contains(claimedAnswerCallId)) return;
+                        synchronized (mediaLifecycleLock) {
+                            if (destroyed || !outgoingOwnedCallId.isEmpty()) return;
+                            outgoingOwnedCallId = claimedAnswerCallId;
+                            RemoteAudioSessionRegistry.ownCall(outgoingControlOwner, claimedAnswerCallId);
+                            RemoteAudioSessionRegistry.setVoBLE(true);
+                        }
+                    }, 80L);
+                }
+                if ("answer".equals(action) || "dial".equals(action)) {
                     // Only probe/warm port 17580 if not already verified warm during ringing/dialing
                     // within the last 12s — avoids a competing TCP probe racing with startMedia!
                     long nowWarm = android.os.SystemClock.elapsedRealtime();
@@ -900,19 +1038,6 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                         });
                     }
                 }
-                if ("dial".equals(action) && calls.releaseOrphanedCallIfIdle(
-                        CallRepository.callIDs().isEmpty(), System.currentTimeMillis())) {
-                    BridgeLog.info("voble_released_orphaned_call_before_dial");
-                }
-                telecomQueue.execute(() -> {
-                    VoBLECallController.Result callReply = calls.execute(request, true);
-                    if (claimingIncomingAnswer && !callReply.success()) {
-                        releaseOutgoingControlOwner();
-                    }
-                    BridgeLog.info("voble_control_result command=" + action + " generation=" + envelope.generation()
-                            + " success=" + callReply.success() + " code=" + callReply.code());
-                    sendAsyncControlResponse(deviceId, envelope, requestId, callReply);
-                });
                 return;
             }
             BridgeLog.info("voble_control_result command=" + action + " generation=" + envelope.generation()
@@ -1450,17 +1575,54 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
     }
 
     private void publishSMS(org.json.JSONObject event) {
+        PowerManager.WakeLock wl = acquireShortWakeLock("iTamas:SmsBle", 4_000L);
         try {
-            RemoteRelayClient.get(this).publishEvent("sms_event", "", 0, new org.json.JSONObject(event.toString()));
-        } catch (Exception ignored) { }
+            try {
+                RemoteRelayClient.get(this).publishEvent("sms_event", "", 0, new org.json.JSONObject(event.toString()));
+            } catch (Exception ignored) { }
+            SessionContext target = session;
+            if (target == null || !channel.isReady(target.deviceId)) {
+                BridgeLog.info("voble_sms_queued_waiting_ble");
+                return;
+            }
+            try {
+                sendControl(target.deviceId, target.sessionId, "", 0,
+                        "sms_event", new org.json.JSONObject(event.toString()));
+                removeBleSmsOutbox(this, smsDeliveryId(event));
+                BridgeLog.info("voble_sms_event_sent");
+            } catch (Exception error) {
+                BridgeLog.error("voble_sms_event_failed", error);
+            }
+        } finally {
+            releaseWakeLock(wl);
+        }
+    }
+
+    private void flushPendingBleSmsLocked() {
         SessionContext target = session;
         if (target == null || !channel.isReady(target.deviceId)) return;
+        java.util.List<org.json.JSONObject> pending = snapshotBleSmsOutbox(this);
+        if (pending.isEmpty()) return;
+        PowerManager.WakeLock wl = acquireShortWakeLock("iTamas:SmsBleFlush", 5_000L);
         try {
-            sendControl(target.deviceId, target.sessionId, "", 0,
-                    "sms_event", new org.json.JSONObject(event.toString()));
-            BridgeLog.info("voble_sms_event_sent");
-        } catch (Exception error) {
-            BridgeLog.error("voble_sms_event_failed", error);
+            int flushed = 0;
+            for (org.json.JSONObject ev : pending) {
+                if (destroyed || !channel.isReady(target.deviceId)) break;
+                try {
+                    sendControl(target.deviceId, target.sessionId, "", 0,
+                            "sms_event", new org.json.JSONObject(ev.toString()));
+                    removeBleSmsOutbox(this, smsDeliveryId(ev));
+                    flushed++;
+                } catch (Exception error) {
+                    BridgeLog.error("voble_sms_flush_failed", error);
+                    break;
+                }
+            }
+            if (flushed > 0) {
+                BridgeLog.info("voble_sms_outbox_flushed count=" + flushed);
+            }
+        } finally {
+            releaseWakeLock(wl);
         }
     }
 

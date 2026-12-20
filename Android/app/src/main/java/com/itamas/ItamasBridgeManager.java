@@ -1206,7 +1206,10 @@ public final class ItamasBridgeManager {
                 }
                 public void reconnect() { recoverWatchdogTransport(generation); }
             }, value -> BridgeLog.watchdog("generation=" + generation + " " + value));
-            runAudioWatchdog(monitor, generation);
+            // Give initial call answer + PCM startup 2.5s to settle before the first watchdog probe.
+            mainHandler.postDelayed(() -> {
+                if (watchdogCurrent(generation)) worker.execute(() -> runAudioWatchdog(monitor, generation));
+            }, 2_500L);
         });
     }
 
@@ -1225,6 +1228,11 @@ public final class ItamasBridgeManager {
 
     private void recoverWatchdogTransport(long generation) {
         if (!watchdogCurrent(generation)) return;
+        // NEVER kill DirectBridgeMain / PhoneAudioBridge during an active call when port 17580 is alive!
+        if (isLocalPcmBridgeListening()) {
+            BridgeLog.watchdog("generation=" + generation + " audio_watchdog action=reconnect_skipped_pcm_alive");
+            return;
+        }
         if (rootTransport != null) {
             restartRootChannel();
             return;

@@ -455,9 +455,11 @@ public final class BridgeNotification {
                 .setOngoing(true)
                 .setOnlyAlertOnce(true);
         if (incoming) {
-            builder.setPriority(Notification.PRIORITY_HIGH)
-                    .setFullScreenIntent(screen, true)
-                    .addAction(android.R.drawable.sym_action_call, AppLocalization.t("Accept"),
+            builder.setPriority(Notification.PRIORITY_HIGH);
+            if (AppConfig.shouldShowIncomingCallScreen(context)) {
+                builder.setFullScreenIntent(screen, true);
+            }
+            builder.addAction(android.R.drawable.sym_action_call, AppLocalization.t("Accept"),
                             CallNotificationActionReceiver.pendingIntent(context, callId, "answer"))
                     .addAction(android.R.drawable.ic_menu_close_clear_cancel, AppLocalization.t("Decline"),
                             CallNotificationActionReceiver.pendingIntent(context, callId, "reject"));

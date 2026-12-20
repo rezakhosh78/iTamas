@@ -6,6 +6,9 @@ import android.content.SharedPreferences;
 public final class AppConfig {
     public static final String MODE_REMOTE_SILENT = "remote_silent";
     public static final String MODE_LOCAL_AND_PUSH = "local_and_push";
+    public static final String INCOMING_SCREEN_OFF = "off";
+    public static final String INCOMING_SCREEN_ALWAYS = "always";
+    public static final String INCOMING_SCREEN_LOCKSCREEN_ONLY = "lockscreen_only";
     private static final String FILE = "control";
 
     private AppConfig() {}
@@ -26,6 +29,44 @@ public final class AppConfig {
     public static void setCallAudioVolumeSelection(Context context, String value) {
         String normalized = "minimum".equals(value) ? "minimum" : "mute";
         preferences(context).edit().putString("call_audio_volume", normalized).apply();
+    }
+
+    public static String incomingCallScreenMode(Context context) {
+        String value = preferences(context).getString("incoming_call_screen_mode", INCOMING_SCREEN_ALWAYS);
+        if (INCOMING_SCREEN_OFF.equals(value)) return INCOMING_SCREEN_OFF;
+        if (INCOMING_SCREEN_LOCKSCREEN_ONLY.equals(value)) return INCOMING_SCREEN_LOCKSCREEN_ONLY;
+        return INCOMING_SCREEN_ALWAYS;
+    }
+
+    public static void setIncomingCallScreenMode(Context context, String value) {
+        String normalized = INCOMING_SCREEN_OFF.equals(value) ? INCOMING_SCREEN_OFF
+                : INCOMING_SCREEN_LOCKSCREEN_ONLY.equals(value) ? INCOMING_SCREEN_LOCKSCREEN_ONLY
+                : INCOMING_SCREEN_ALWAYS;
+        preferences(context).edit().putString("incoming_call_screen_mode", normalized).apply();
+        BridgeLog.info("incoming_call_screen_mode_changed mode=" + normalized);
+    }
+
+    public static boolean isDeviceLockedOrScreenOff(Context context) {
+        boolean screenOff = false;
+        boolean locked = false;
+        try {
+            android.os.PowerManager pm = context.getSystemService(android.os.PowerManager.class);
+            if (pm != null) screenOff = !pm.isInteractive();
+        } catch (Throwable ignored) { }
+        try {
+            android.app.KeyguardManager km = context.getSystemService(android.app.KeyguardManager.class);
+            if (km != null) locked = km.isKeyguardLocked();
+        } catch (Throwable ignored) { }
+        return screenOff || locked;
+    }
+
+    public static boolean shouldShowIncomingCallScreen(Context context) {
+        String mode = incomingCallScreenMode(context);
+        if (INCOMING_SCREEN_OFF.equals(mode)) return false;
+        if (INCOMING_SCREEN_LOCKSCREEN_ONLY.equals(mode)) {
+            return isDeviceLockedOrScreenOff(context);
+        }
+        return true;
     }
 
     static String callAudioVolumePolicy(Context context) {

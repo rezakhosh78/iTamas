@@ -81,6 +81,16 @@ public final class StandaloneAgentService extends Service {
         return START_STICKY;
     }
 
+    @Override public void onTaskRemoved(Intent rootIntent) {
+        super.onTaskRemoved(rootIntent);
+        if (running && BridgeConnectionState.allowed(this, false)) {
+            try {
+                startForegroundService(new Intent(getApplicationContext(), StandaloneAgentService.class));
+                com.itamas.voble.VoBLEGatewayService.start(getApplicationContext());
+            } catch (Throwable ignored) { }
+        }
+    }
+
     @Override public IBinder onBind(Intent intent) { return null; }
 
     @Override protected void dump(FileDescriptor fd, PrintWriter writer, String[] args) {

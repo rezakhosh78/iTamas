@@ -4220,6 +4220,97 @@ public final class MainActivity extends Activity {
         volumeCard.addView(micMuteRow);
         root.addView(volumeCard, matchWithTop(8));
 
+        // Card 4: Incoming Call Full-Screen Display Mode on Android
+        root.addView(sectionTitle(fa
+                ? "نمایش صفحه ورودی تماس در اندروید"
+                : "Incoming call screen on Android"), matchWithTop(20));
+        LinearLayout incomingScreenCard = card(SURFACE, 22);
+        incomingScreenCard.setOrientation(LinearLayout.VERTICAL);
+        incomingScreenCard.setPadding(dp(16), dp(16), dp(16), dp(16));
+        incomingScreenCard.addView(description(fa
+                ? "مشخص کنید هنگام دریافت تماس ورودی، صفحه کامل پاسخ و رد تماس روی گوشی اندروید چه زمانی نمایش داده شود:"
+                : "Choose when the full-screen answer/reject call screen appears on this Android phone for incoming calls:"));
+        RadioGroup incomingScreenChoices = new RadioGroup(this);
+        String[] incomingScreenKeys = {
+                AppConfig.INCOMING_SCREEN_ALWAYS,
+                AppConfig.INCOMING_SCREEN_LOCKSCREEN_ONLY,
+                AppConfig.INCOMING_SCREEN_OFF
+        };
+        String[] incomingScreenLabels = {
+                fa ? "روشن کامل (همیشه نمایش داده شود)" : "Always (show full-screen)",
+                fa ? "فقط در صفحه قفل (وقتی صفحه خاموش یا قفل است)" : "Lock screen / screen off only",
+                fa ? "خاموش (صفحه ورودی تماس نمایش داده نشود)" : "Off (do not show incoming screen)"
+        };
+        java.util.Map<Integer, String> incomingScreenIDs = new java.util.HashMap<>();
+        String currentIncomingScreenMode = AppConfig.incomingCallScreenMode(this);
+        for (int index = 0; index < incomingScreenKeys.length; index++) {
+            RadioButton option = new RadioButton(this);
+            option.setId(View.generateViewId());
+            option.setText(incomingScreenLabels[index]);
+            option.setTextColor(TEXT);
+            option.setTextSize(13);
+            option.setTypeface(uiTypeface(false));
+            option.setPadding(dp(6), dp(8), dp(6), dp(8));
+            option.setButtonTintList(ColorStateList.valueOf(PRIMARY));
+            incomingScreenIDs.put(option.getId(), incomingScreenKeys[index]);
+            incomingScreenChoices.addView(option);
+            if (incomingScreenKeys[index].equals(currentIncomingScreenMode)) option.setChecked(true);
+        }
+        incomingScreenChoices.setOnCheckedChangeListener((group, id) -> {
+            String choice = incomingScreenIDs.get(id);
+            if (choice == null) return;
+            AppConfig.setIncomingCallScreenMode(this, choice);
+            toast(fa ? "تنظیم نمایش صفحه ورودی تماس ذخیره شد" : "Incoming call screen preference saved");
+        });
+        incomingScreenCard.addView(incomingScreenChoices, matchWithTop(8));
+        root.addView(incomingScreenCard, matchWithTop(8));
+
+        // Card 5: Battery Optimization Warning (when not Unrestricted)
+        boolean batteryUnrestricted = true;
+        try {
+            android.os.PowerManager pm = getSystemService(android.os.PowerManager.class);
+            if (pm != null) {
+                batteryUnrestricted = pm.isIgnoringBatteryOptimizations(getPackageName());
+            }
+        } catch (Throwable ignored) { }
+        if (!batteryUnrestricted) {
+            LinearLayout batteryWarnCard = card(SURFACE, 22);
+            batteryWarnCard.setOrientation(LinearLayout.VERTICAL);
+            batteryWarnCard.setPadding(dp(16), dp(16), dp(16), dp(16));
+            int warnAccent = Color.rgb(239, 68, 68);
+            TextView warnTitle = label(fa
+                    ? "هشدار: بهینه‌سازی باتری روی Unrestricted نیست"
+                    : "Warning: Battery optimization is not Unrestricted",
+                    14, warnAccent, Gravity.START);
+            warnTitle.setTypeface(uiTypeface(true));
+            batteryWarnCard.addView(warnTitle);
+            batteryWarnCard.addView(description(fa
+                    ? "اگر iTamas روی Unrestricted نباشد، اندروید ممکن است هنگام بسته شدن از ریسنت اپ یا در پس‌زمینه، انتقال پیامک و سرویس بلوتوث را محدود کند."
+                    : "If iTamas is not set to Unrestricted, Android may throttle SMS forwarding and Bluetooth services after swiping from Recents or in the background."),
+                    matchWithTop(6));
+            Button openBatteryBtn = new Button(this);
+            openBatteryBtn.setText(fa ? "باز کردن تنظیمات باتری" : "Open Battery Settings");
+            openBatteryBtn.setAllCaps(false);
+            openBatteryBtn.setTextColor(Color.WHITE);
+            openBatteryBtn.setBackground(pill(warnAccent, 999));
+            openBatteryBtn.setOnClickListener(v -> {
+                Intent intent = new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.parse("package:" + getPackageName()));
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                try {
+                    startActivity(intent);
+                } catch (Exception ignored) {
+                    try {
+                        Intent fallback = new Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS);
+                        fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                        startActivity(fallback);
+                    } catch (Exception ignored2) { }
+                }
+            });
+            batteryWarnCard.addView(openBatteryBtn, matchWithTop(10));
+            root.addView(batteryWarnCard, matchWithTop(14));
+        }
+
         // Card 4: Unified SMS & Fallback Card (merged cleanly into Calls & Audio!)
         root.addView(sectionTitle(AppLocalization.t("SMS Inbox Fallback")), matchWithTop(20));
         LinearLayout smsCard = card(SURFACE, 22);

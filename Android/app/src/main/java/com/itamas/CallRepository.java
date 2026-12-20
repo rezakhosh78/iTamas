@@ -292,7 +292,8 @@ public final class CallRepository {
         if (call == null) return ActionResult.failure("active call id mismatch");
         CountDownLatch invoked = new CountDownLatch(1);
 		AtomicReference<Throwable> invocationError = new AtomicReference<>();
-        new Handler(Looper.getMainLooper()).post(() -> {
+        Handler mainHandler = new Handler(Looper.getMainLooper());
+        Runnable telecomTask = () -> {
             try {
                 switch (command.action) {
                     case "answer" -> {
@@ -327,7 +328,12 @@ public final class CallRepository {
             } finally {
                 invoked.countDown();
             }
-        });
+        };
+        if ("answer".equals(command.action)) {
+            mainHandler.postAtFrontOfQueue(telecomTask);
+        } else {
+            mainHandler.post(telecomTask);
+        }
         try {
             if (!invoked.await(2, TimeUnit.SECONDS)) return ActionResult.failure("Telecom invocation timeout");
 			if (invocationError.get() != null) {
@@ -389,7 +395,6 @@ public final class CallRepository {
             if (targetId != null && !targetId.isEmpty()) {
                 markRemoteOwned(targetId);
             }
-            iTamasInCallService.reassertAudioSilence();
         }
         return execute(context, new AgentCommand(requestId, action, callId, number, "", simAccount));
     }

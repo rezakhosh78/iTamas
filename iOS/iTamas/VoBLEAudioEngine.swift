@@ -161,6 +161,10 @@ final class VoBLEAudioEngine: ObservableObject {
         encoder?.setMuted(value)
     }
 
+    func discardPendingCapture() {
+        pendingCapture.removeAll(keepingCapacity: true)
+    }
+
     func stop() {
         let deactivateAppSession = gate.appAudioSessionActive
         let fields = ["app_owned_session": String(deactivateAppSession),
@@ -237,6 +241,12 @@ final class VoBLEAudioEngine: ObservableObject {
                     try enableVoiceProcessing(engine)
                     engine.inputNode.isVoiceProcessingBypassed = false
                     engine.inputNode.isVoiceProcessingAGCEnabled = true
+                    if #available(iOS 17.0, *) {
+                        engine.inputNode.voiceProcessingOtherAudioDuckingConfiguration = .init(
+                            enableAdvancedDucking: false,
+                            duckingLevel: .min
+                        )
+                    }
                 }
             }
             guard let format = AVAudioFormat(

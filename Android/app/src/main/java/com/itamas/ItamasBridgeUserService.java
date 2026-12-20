@@ -38,7 +38,7 @@ public final class ItamasBridgeUserService extends Binder {
 
     private final Object lock = new Object();
     private final Object audioLock = new Object();
-    private final BoundedAudioOperation audioOperations = new BoundedAudioOperation(1500);
+    private final BoundedAudioOperation audioOperations = new BoundedAudioOperation(3500);
     private String sourceApk = "";
     private String packageName = "";
     private boolean standalonePCM;

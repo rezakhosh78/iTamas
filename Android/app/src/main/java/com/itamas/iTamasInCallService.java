@@ -124,13 +124,16 @@ public final class iTamasInCallService extends InCallService {
         if (state != null) lastAudioRoute = state.getRoute();
         if (micUnexpectedlyUnmuted) {
             try { setMuted(true); } catch (RuntimeException ignored) { }
-            localAudio.setMicMuted(true);
+            if (android.os.Build.VERSION.SDK_INT < 33) {
+                localAudio.setMicMuted(true);
+            }
             BridgeLog.info("local_mic_remuted_after_audio_state_change");
         }
         updateLocalAudioPolicy();
-        // Reassert only the selected capture-safe policy, through the same
-        // Root/iTamas coordinator.
-        localAudio.reassertIfSilencing();
+        // Reassert privileged output silence only when speaker or virtual headset route changes.
+        if (speakerActive || virtualHeadsetReady) {
+            localAudio.reassertIfSilencing();
+        }
     }
 
     @Override
@@ -203,14 +206,11 @@ public final class iTamasInCallService extends InCallService {
         }
         emit(call, call.getState());
         if ("incoming".equals(dir) && call.getState() == Call.STATE_RINGING) {
-            boolean remotePeerConnected = com.itamas.voble.VoBLEGatewayService.isAuthenticated()
-                    || RemoteRelayClient.get(this).isPartnerOnline();
-            boolean suppressLocalScreen = AppConfig.MODE_REMOTE_SILENT.equals(AppConfig.mode(this))
-                    && remotePeerConnected;
-            if (!suppressLocalScreen) {
+            if (AppConfig.shouldShowIncomingCallScreen(this)) {
+                wakeScreenForIncomingCallIfNeeded();
                 showFullScreenIncoming(callId);
             } else {
-                BridgeLog.info("incoming_full_screen_suppressed_remote_silent");
+                BridgeLog.info("incoming_full_screen_suppressed mode=" + AppConfig.incomingCallScreenMode(this));
             }
         } else if ("outgoing".equals(dir) && CallRepository.isLocallyOwnedOnAndroid(callId)) {
             showFullScreenIncoming(callId);
@@ -367,20 +367,20 @@ public final class iTamasInCallService extends InCallService {
                 if (curAudio != null && curAudio.isMuted()) setMuted(false);
             } catch (RuntimeException ignored) { }
             if (remoteMicMutedByService) {
-                localAudio.setMicMuted(false);
+                if (!usesPstnRedirection) localAudio.setMicMuted(false);
                 remoteMicMutedByService = false;
                 BridgeLog.info("local_mic_unmuted_for_pstn_redirect");
             }
         } else if (wantMicMute && !remoteMicMutedByService) {
             try { setMuted(true); } catch (RuntimeException ignored) { }
-            localAudio.setMicMuted(true);
+            if (!usesPstnRedirection) localAudio.setMicMuted(true);
             remoteMicMutedByService = true;
             BridgeLog.info("local_mic_muted_for_remote_call muted=true");
         } else if (wantMicMute) {
             try { setMuted(true); } catch (RuntimeException ignored) { }
         } else if (!wantMicMute && remoteMicMutedByService) {
             try { setMuted(false); } catch (RuntimeException ignored) { }
-            localAudio.setMicMuted(false);
+            if (!usesPstnRedirection) localAudio.setMicMuted(false);
             remoteMicMutedByService = false;
             BridgeLog.info("local_mic_muted_for_remote_call muted=false");
         }
@@ -425,12 +425,29 @@ public final class iTamasInCallService extends InCallService {
                 liveCalls.toString() + transports, transports);
 	}
 
+    @SuppressWarnings("deprecation")
+    private void wakeScreenForIncomingCallIfNeeded() {
+        try {
+            android.os.PowerManager pm = getSystemService(android.os.PowerManager.class);
+            if (pm != null && !pm.isInteractive()) {
+                android.os.PowerManager.WakeLock wl = pm.newWakeLock(
+                        android.os.PowerManager.SCREEN_BRIGHT_WAKE_LOCK
+                                | android.os.PowerManager.ACQUIRE_CAUSES_WAKEUP
+                                | android.os.PowerManager.ON_AFTER_RELEASE,
+                        "iTamas:IncomingCallWake");
+                wl.setReferenceCounted(false);
+                wl.acquire(6_000L);
+            }
+        } catch (Throwable ignored) { }
+    }
+
     private void showFullScreenIncoming(String callId) {
         try {
             Intent intent = new Intent(this, CallScreenActivity.class)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
                             | Intent.FLAG_ACTIVITY_CLEAR_TOP
-                            | Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                            | Intent.FLAG_ACTIVITY_SINGLE_TOP
+                            | Intent.FLAG_ACTIVITY_NO_USER_ACTION)
                     .putExtra(CallScreenActivity.EXTRA_CALL_ID, callId);
             startActivity(intent);
             BridgeLog.info("incoming_full_screen_requested");

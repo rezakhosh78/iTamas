@@ -135,6 +135,11 @@ public final class CallScreenActivity extends Activity {
         configureImmersiveWindow();
         setShowWhenLocked(true);
         setTurnScreenOn(true);
+        getWindow().addFlags(
+                android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+                        | android.view.WindowManager.LayoutParams.FLAG_ALLOW_LOCK_WHILE_SCREEN_ON
+                        | android.view.WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED
+                        | android.view.WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON);
         activeInstance = this;
         callId = getIntent().getStringExtra(EXTRA_CALL_ID);
         if (callId == null || callId.isEmpty()) { finish(); return; }

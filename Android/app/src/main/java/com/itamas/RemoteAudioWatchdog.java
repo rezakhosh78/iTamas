@@ -31,6 +31,9 @@ final class RemoteAudioWatchdog {
         } catch (Exception error) {
             if (!eligible.getAsBoolean()) return;
             log("state=unknown operation=probe error=" + error.getClass().getSimpleName());
+            // RemoteCommandException proves the privileged bridge socket is alive and responding;
+            // never tear down and kill a live PCM bridge over a transient OEM audio query failure.
+            if (error instanceof RootBridgeTransport.RemoteCommandException) return;
             if (mayAttempt(now) && eligible.getAsBoolean()) {
                 countAttempt(now);
                 try {
