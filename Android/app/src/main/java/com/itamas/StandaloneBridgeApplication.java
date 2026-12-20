@@ -10,6 +10,7 @@ public final class StandaloneBridgeApplication extends Application {
         BridgeLog.initialize(this);
         // Restore the persisted policy before any service can attempt Relay I/O.
         AndroidPureLocalModeStore.initializeEgress(this);
+        CrashReportStore.clearIfDifferentVersion(getFilesDir(), AppInformation.version(this));
         CrashReporter.install(this);
         BridgeLog.info("standalone_application_started sdk=" + android.os.Build.VERSION.SDK_INT);
         ItamasBridgeManager.initialize(this);

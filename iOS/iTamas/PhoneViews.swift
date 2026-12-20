@@ -4252,6 +4252,7 @@ struct ContactsView: View {
     @Environment(\.locale) private var presentationLocale
     @Environment(\.colorScheme) private var colorScheme
     @EnvironmentObject private var model: AppModel
+    @EnvironmentObject private var contacts: ContactStore
     @Environment(\.openURL) private var openURL
     let onCall: (String) -> Void
     let onMessage: (String) -> Void
@@ -4260,6 +4261,7 @@ struct ContactsView: View {
     @State private var openedContact: ContactStore.Contact?
     @State private var contactPendingDelete: ContactStore.Contact?
     @State private var contactToShare: ContactStore.Contact?
+    @State private var didInitialSync = false
     @State private var bottomAnchorY: CGFloat = 0
     @StateObject private var keyboard = BottomBarKeyboardObserver()
     @ObservedObject private var dockMetrics = DockLayoutMetrics.shared
@@ -4271,8 +4273,8 @@ struct ContactsView: View {
     }
 
     private var filtered: [ContactStore.Contact] {
-        guard !search.isEmpty else { return model.contacts.contacts }
-        return model.contacts.contacts.filter {
+        guard !search.isEmpty else { return contacts.contacts }
+        return contacts.contacts.filter {
             $0.name.localizedStandardContains(search)
                 || $0.phones.contains { PhoneContentSearch.numberMatches($0, query: search) }
         }
@@ -4305,25 +4307,25 @@ struct ContactsView: View {
     var body: some View {
         let _ = presentationLocale
         let keyboardLift = keyboard.lift(forAnchorBottomY: bottomAnchorY)
-        let displayedSections = model.contacts.isAuthorized ? sections : []
+        let displayedSections = contacts.isAuthorized ? sections : []
 
         NavigationStack {
             ZStack(alignment: .bottom) {
                 Group {
-                    if !model.contacts.isAuthorized {
+                    if !contacts.isAuthorized {
                         EmptyStateView(
-                            title: model.contacts.authorizationState == .denied
+                            title: contacts.authorizationState == .denied
                                 ? L10n.t("Contacts permission is closed")
                                 : L10n.t("Allow Contacts Access"),
                             systemImage: "person.crop.circle.badge.questionmark",
-                            actionTitle: model.contacts.authorizationState == .denied
+                            actionTitle: contacts.authorizationState == .denied
                                 ? L10n.t("Go to System Settings")
                                 : L10n.t("Allow Contacts Access")
                         ) {
-                            if model.contacts.authorizationState == .denied {
+                            if contacts.authorizationState == .denied {
                                 openURL(URL(string: UIApplication.openSettingsURLString)!)
                             } else {
-                                Task { await model.contacts.requestAccessAndLoad() }
+                                Task { await contacts.requestAccessAndLoad() }
                             }
                         }
                     } else if displayedSections.isEmpty {
@@ -4405,10 +4407,20 @@ struct ContactsView: View {
                                                     Divider()
 
                                                     Button(role: .destructive) {
+                                                        dismissSearchKeyboard()
                                                         contactPendingDelete = contact
                                                     } label: {
                                                         Label(dashboardText("Delete Contact", "حذف مخاطب"), systemImage: "trash")
                                                     }
+                                                }
+                                                .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                                                    Button {
+                                                        dismissSearchKeyboard()
+                                                        contactPendingDelete = contact
+                                                    } label: {
+                                                        Label(dashboardText("Delete", "حذف"), systemImage: "trash.fill")
+                                                    }
+                                                    .tint(.red)
                                                 }
                                                 .listRowInsets(.init(top: 2, leading: 16, bottom: 2, trailing: 28))
                                                 .listRowBackground(Color.clear)
@@ -4474,10 +4486,14 @@ struct ContactsView: View {
                 }
             }
             .navigationBarTitleDisplayMode(.inline)
-            .refreshable { await model.contacts.requestAccessAndLoad() }
-            .task { await model.contacts.loadIfAuthorized(force: true) }
+            .refreshable { await contacts.requestAccessAndLoad() }
+            .task {
+                let shouldForce = !didInitialSync || contacts.contacts.isEmpty
+                didInitialSync = true
+                await contacts.loadIfAuthorized(force: shouldForce)
+            }
             .sheet(isPresented: $showingNewContact, onDismiss: {
-                Task { await model.contacts.loadIfAuthorized(force: true) }
+                Task { await contacts.loadIfAuthorized(force: true) }
             }) {
                 NewContactCard(number: "", onDone: { showingNewContact = false })
                     .ignoresSafeArea()
@@ -4495,7 +4511,14 @@ struct ContactsView: View {
                 Button(dashboardText("Delete Contact", "حذف مخاطب"), role: .destructive) {
                     if let target = contactPendingDelete {
                         contactPendingDelete = nil
-                        Task { try? await model.contacts.deleteContact(id: target.id) }
+                        if openedContact?.id == target.id { openedContact = nil }
+                        Task {
+                            do {
+                                try await contacts.deleteContact(id: target.id)
+                            } catch {
+                                model.errorMessage = error.localizedDescription
+                            }
+                        }
                     }
                 }
                 Button(L10n.t("Cancel"), role: .cancel) { contactPendingDelete = nil }
@@ -4503,7 +4526,7 @@ struct ContactsView: View {
                 Text(contactPendingDelete?.name ?? "")
             }
             .safeAreaInset(edge: .top, spacing: 0) {
-                if model.contacts.isLimitedAccess {
+                if contacts.isLimitedAccess {
                     Button {
                         if let url = URL(string: UIApplication.openSettingsURLString) {
                             UIApplication.shared.open(url)
@@ -4700,6 +4723,7 @@ private extension View {
 private struct ContactDetailView: View {
     @Environment(\.locale) private var presentationLocale
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var contacts: ContactStore
     @EnvironmentObject private var model: AppModel
     let initialContact: ContactStore.Contact
@@ -4715,6 +4739,7 @@ private struct ContactDetailView: View {
     @State private var appeared = false
     @State private var favorite = false
     @State private var showingBlockHelp = false
+    @State private var showingDeleteConfirmation = false
     @State private var pendingPhoneAction: ContactPhoneAction?
     let onCall: (String) -> Void
     let onMessage: (String) -> Void
@@ -4778,7 +4803,7 @@ private struct ContactDetailView: View {
                 VStack(spacing: 18) {
                     // Large frosted circular monogram / photo avatar
                     ZStack {
-                        if let data = contact.photoData, let image = UIImage(data: data) {
+                        if let data = contact.photoData, let image = AvatarImageCache.shared.image(for: data, keyHint: contact.name) {
                             Image(uiImage: image)
                                 .resizable()
                                 .scaledToFill()
@@ -4893,7 +4918,7 @@ private struct ContactDetailView: View {
                         .buttonStyle(.plain)
                     }
 
-                    // Block Contact card
+                    // Block & Delete Contact card
                     contactCard {
                         Button {
                             showingBlockHelp = true
@@ -4902,6 +4927,26 @@ private struct ContactDetailView: View {
                                 .foregroundStyle(.white)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(.vertical, 2)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+
+                        Divider().overlay(Color.white.opacity(0.22))
+
+                        Button(role: .destructive) {
+                            showingDeleteConfirmation = true
+                        } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: "trash")
+                                    .font(.subheadline.weight(.semibold))
+                                Text(dashboardText("Delete Contact", "حذف مخاطب"))
+                                    .font(.body.weight(.medium))
+                                Spacer()
+                            }
+                            .foregroundStyle(Color(red: 1.0, green: 0.42, blue: 0.42))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.vertical, 2)
+                            .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                     }
@@ -4953,6 +4998,28 @@ private struct ContactDetailView: View {
         } message: {
             Text(dashboardText("Block this number in the phone's Contacts settings.",
                                "این شماره را در تنظیمات مخاطبین گوشی مسدود کنید."))
+        }
+        .confirmationDialog(
+            dashboardText("Delete Contact?", "حذف مخاطب؟"),
+            isPresented: $showingDeleteConfirmation,
+            titleVisibility: .visible
+        ) {
+            Button(dashboardText("Delete Contact", "حذف مخاطب"), role: .destructive) {
+                let targetID = contact.id
+                let store = contacts
+                let appModel = model
+                dismiss()
+                Task { @MainActor in
+                    do {
+                        try await store.deleteContact(id: targetID)
+                    } catch {
+                        appModel.errorMessage = error.localizedDescription
+                    }
+                }
+            }
+            Button(L10n.t("Cancel"), role: .cancel) { }
+        } message: {
+            Text(contact.name)
         }
         .sheet(isPresented: Binding(get: { editingCard != nil }, set: { if !$0 { editingCard = nil } }),
               onDismiss: { Task { await contacts.loadIfAuthorized(force: true) } }) {

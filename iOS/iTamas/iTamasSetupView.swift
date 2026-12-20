@@ -2476,62 +2476,133 @@ struct AndroidSIMNetworkSettings: View {
     }
 
     var body: some View {
-        Form {
-            Section(dashboardText("SIM Label", "نام سیم‌کارت")) {
-                TextField(liveSlot.label, text: $simName)
-                    .onChange(of: simName) { newValue in
-                        SIMCustomNameStore.setCustomName(newValue, for: liveSlot)
-                        SIMCustomNameStore.setCustomName(newValue, for: slot)
-                        model.objectWillChange.send()
-                        Task { await model.refreshLiveActivityForSIMLabelChange() }
-                    }
-                if let level = liveSlot.signalLevel {
-                    LabeledContent(dashboardText("Signal", "آنتن"), value: "\(level)/4")
-                }
-                if let dbm = liveSlot.signalDBM {
-                    LabeledContent(dashboardText("Strength", "قدرت سیگنال"), value: "\(dbm) dBm")
-                }
-                let displayedNet = SIMPreferredNetworkStore.displayedNetwork(for: liveSlot)
-                LabeledContent(dashboardText("Current network", "شبکهٔ فعلی"), value: displayedNet)
-            }
+        let current = liveSlot
+        let displayedNet = SIMPreferredNetworkStore.displayedNetwork(for: current)
+        let shownPreferredMode = SIMPreferredNetworkStore.savedPreferredNetwork(for: current)
+            ?? current.networkMode
 
-            Section(dashboardText("Network Settings", "تنظیمات شبکه")) {
-                NavigationLink {
-                    AndroidSIMPreferredNetworkView(slot: liveSlot).environmentObject(model)
-                } label: {
-                    HStack(spacing: 12) {
-                        DashboardIcon(symbol: "antenna.radiowaves.left.and.right", color: .blue)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(dashboardText("Preferred Network", "نوع شبکهٔ ترجیحی"))
-                                .font(.body)
-                            let shownMode = SIMPreferredNetworkStore.savedPreferredNetwork(for: liveSlot)
-                                ?? liveSlot.networkMode
-                            if let mode = shownMode, !mode.isEmpty {
-                                Text(mode)
-                                    .font(.caption)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                VStack(alignment: .leading, spacing: 7) {
+                    Text(dashboardText("SIM Label", "نام سیم‌کارت"))
+                        .font(.caption.bold())
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 5)
+                        .accessibilityAddTraits(.isHeader)
+
+                    VStack(alignment: .leading, spacing: 10) {
+                        TextField(current.label, text: $simName)
+                            .font(.body)
+                            .onChange(of: simName) { newValue in
+                                SIMCustomNameStore.setCustomName(newValue, for: current)
+                                SIMCustomNameStore.setCustomName(newValue, for: slot)
+                                model.objectWillChange.send()
+                                Task { await model.refreshLiveActivityForSIMLabelChange() }
+                            }
+
+                        if let level = current.signalLevel {
+                            Divider()
+                            HStack {
+                                Text(dashboardText("Signal", "آنتن"))
+                                    .foregroundStyle(.primary)
+                                Spacer(minLength: 8)
+                                Text("\(level)/4")
                                     .foregroundStyle(.secondary)
+                                    .monospacedDigit()
                             }
                         }
-                    }
-                }
 
-                NavigationLink {
-                    AndroidSIMAPNListView(slot: liveSlot).environmentObject(model)
-                } label: {
-                    HStack(spacing: 12) {
-                        DashboardIcon(symbol: "network", color: .teal)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("APN")
-                                .font(.body)
-                            Text(dashboardText("Access Point Names", "نام نقاط دسترسی"))
-                                .font(.caption)
+                        if let dbm = current.signalDBM {
+                            Divider()
+                            HStack {
+                                Text(dashboardText("Strength", "قدرت سیگنال"))
+                                    .foregroundStyle(.primary)
+                                Spacer(minLength: 8)
+                                Text("\(dbm) dBm")
+                                    .foregroundStyle(.secondary)
+                                    .monospacedDigit()
+                                    .environment(\.layoutDirection, .leftToRight)
+                            }
+                        }
+
+                        Divider()
+                        HStack {
+                            Text(dashboardText("Current network", "شبکهٔ فعلی"))
+                                .foregroundStyle(.primary)
+                            Spacer(minLength: 8)
+                            Text(displayedNet)
                                 .foregroundStyle(.secondary)
                         }
                     }
+                    .bridgeCard()
+                }
+
+                VStack(alignment: .leading, spacing: 7) {
+                    Text(dashboardText("Network Settings", "تنظیمات شبکه"))
+                        .font(.caption.bold())
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 5)
+                        .accessibilityAddTraits(.isHeader)
+
+                    VStack(alignment: .leading, spacing: 10) {
+                        NavigationLink {
+                            AndroidSIMPreferredNetworkView(slot: current).environmentObject(model)
+                        } label: {
+                            HStack(spacing: 12) {
+                                DashboardIcon(symbol: "antenna.radiowaves.left.and.right", color: .blue)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(dashboardText("Preferred Network", "نوع شبکهٔ ترجیحی"))
+                                        .font(.body)
+                                        .foregroundStyle(.primary)
+                                    if let mode = shownPreferredMode, !mode.isEmpty {
+                                        Text(mode)
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                                Spacer(minLength: 8)
+                                Image(systemName: "chevron.forward")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.tertiary)
+                            }
+                            .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+
+                        Divider().padding(.leading, 42)
+
+                        NavigationLink {
+                            AndroidSIMAPNListView(slot: current).environmentObject(model)
+                        } label: {
+                            HStack(spacing: 12) {
+                                DashboardIcon(symbol: "network", color: .teal)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("APN")
+                                        .font(.body)
+                                        .foregroundStyle(.primary)
+                                    Text(dashboardText("Access Point Names", "نام نقاط دسترسی"))
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer(minLength: 8)
+                                Image(systemName: "chevron.forward")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.tertiary)
+                            }
+                            .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .bridgeCard()
                 }
             }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
         }
-        .navigationTitle(SIMCustomNameStore.displayName(for: liveSlot))
+        .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
+        .navigationTitle(SIMCustomNameStore.displayName(for: current))
         .navigationBarTitleDisplayMode(.inline)
         .task {
             await model.refreshLiveSIMManagerNow()
@@ -2609,33 +2680,56 @@ private struct AndroidSIMPreferredNetworkView: View {
     }
 
     var body: some View {
-        Form {
-            Section(dashboardText("Preferred Network", "نوع شبکهٔ ترجیحی")) {
-                ForEach(["5g", "lte", "3g"], id: \.self) { mode in
-                    Button {
-                        applyNetwork(mode)
-                    } label: {
-                        HStack {
-                            Text(mode.uppercased())
-                                .foregroundStyle(.primary)
-                            Spacer()
-                            if isSelected(mode) {
-                                Image(systemName: "checkmark")
-                                    .font(.body.weight(.semibold))
-                                    .foregroundStyle(.blue)
+        let modes = ["5g", "lte", "3g"]
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                VStack(alignment: .leading, spacing: 7) {
+                    Text(dashboardText("Preferred Network", "نوع شبکهٔ ترجیحی"))
+                        .font(.caption.bold())
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 5)
+                        .accessibilityAddTraits(.isHeader)
+
+                    VStack(alignment: .leading, spacing: 10) {
+                        ForEach(Array(modes.enumerated()), id: \.element) { idx, mode in
+                            if idx > 0 {
+                                Divider()
                             }
+                            Button {
+                                applyNetwork(mode)
+                            } label: {
+                                HStack {
+                                    Text(mode.uppercased())
+                                        .font(.body)
+                                        .foregroundStyle(.primary)
+                                    Spacer()
+                                    if isSelected(mode) {
+                                        Image(systemName: "checkmark")
+                                            .font(.body.weight(.semibold))
+                                            .foregroundStyle(.blue)
+                                    }
+                                }
+                                .frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(working || slot.subID == nil)
                         }
-                        .contentShape(Rectangle())
                     }
-                    .disabled(working || slot.subID == nil)
+                    .bridgeCard()
+                }
+
+                if let status {
+                    Text(status)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 8)
                 }
             }
-            if let status {
-                Section {
-                    Text(status).font(.footnote).foregroundStyle(.secondary)
-                }
-            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
         }
+        .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
         .navigationTitle(dashboardText("Preferred Network", "نوع شبکهٔ ترجیحی"))
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
@@ -2749,43 +2843,78 @@ private struct AndroidSIMAPNListView: View {
     @State private var errorMessage: String?
 
     var body: some View {
-        List {
-            if loading && apnEntries.isEmpty {
-                HStack {
-                    ProgressView()
-                    Text(dashboardText("Loading APNs…", "در حال بارگذاری APNها…"))
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                if loading && apnEntries.isEmpty {
+                    HStack(spacing: 10) {
+                        ProgressView()
+                        Text(dashboardText("Loading APNs…", "در حال بارگذاری APNها…"))
+                            .foregroundStyle(.secondary)
+                        Spacer(minLength: 0)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .bridgeCard()
+                } else if apnEntries.isEmpty {
+                    Text(dashboardText("No APNs found. Tap + to add one.", "APNای یافت نشد. برای افزودن + را بزنید."))
                         .foregroundStyle(.secondary)
-                }
-            } else if apnEntries.isEmpty {
-                Text(dashboardText("No APNs found. Tap + to add one.", "APNای یافت نشد. برای افزودن + را بزنید."))
-                    .foregroundStyle(.secondary)
-            } else {
-                Section("APN") {
-                    ForEach(apnEntries) { entry in
-                        NavigationLink {
-                            AndroidSIMAPNEditView(slot: slot, profile: entry, onSaved: { loadAPNs() })
-                                .environmentObject(model)
-                        } label: {
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(entry.name.isEmpty ? entry.apn : entry.name)
-                                    .font(.body)
-                                if !entry.apn.isEmpty {
-                                    Text(entry.apn)
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .bridgeCard()
+                } else {
+                    VStack(alignment: .leading, spacing: 7) {
+                        Text("APN")
+                            .font(.caption.bold())
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 5)
+                            .accessibilityAddTraits(.isHeader)
+
+                        VStack(alignment: .leading, spacing: 10) {
+                            ForEach(Array(apnEntries.enumerated()), id: \.element.id) { idx, entry in
+                                if idx > 0 {
+                                    Divider()
                                 }
+                                NavigationLink {
+                                    AndroidSIMAPNEditView(slot: slot, profile: entry, onSaved: { loadAPNs() })
+                                        .environmentObject(model)
+                                } label: {
+                                    HStack(spacing: 12) {
+                                        DashboardIcon(symbol: "network", color: .teal)
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(entry.name.isEmpty ? entry.apn : entry.name)
+                                                .font(.body)
+                                                .foregroundStyle(.primary)
+                                            if !entry.apn.isEmpty {
+                                                Text(entry.apn)
+                                                    .font(.caption)
+                                                    .foregroundStyle(.secondary)
+                                            }
+                                        }
+                                        Spacer(minLength: 8)
+                                        Image(systemName: "chevron.forward")
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundStyle(.tertiary)
+                                    }
+                                    .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
                             }
                         }
+                        .bridgeCard()
                     }
                 }
-            }
 
-            if let errorMessage {
-                Section {
-                    Text(errorMessage).font(.footnote).foregroundStyle(.red)
+                if let errorMessage {
+                    Text(errorMessage)
+                        .font(.footnote)
+                        .foregroundStyle(.red)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .bridgeCard()
                 }
             }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
         }
+        .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
         .navigationTitle("APN")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -2845,35 +2974,54 @@ private struct AndroidSIMAPNEditView: View {
     @State private var status: String?
 
     var body: some View {
-        Form {
-            Section(dashboardText("APN Details", "مشخصات APN")) {
-                TextField(dashboardText("Name", "نام"), text: $profile.name)
-                TextField("APN", text: $profile.apn)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                TextField(dashboardText("Proxy", "پراکسی"), text: $profile.proxy)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                TextField(dashboardText("Port", "پورت"), text: $profile.port)
-                    .keyboardType(.numberPad)
-                TextField(dashboardText("Username", "نام کاربری"), text: $profile.user)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                TextField(dashboardText("Password", "رمز عبور"), text: $profile.password)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                TextField("MMSC", text: $profile.mmsc)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                TextField("APN Type", text: $profile.type)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                TextField("Protocol", text: $profile.protocolName)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-            }
+        let saveDisabled = saving || profile.apn.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                VStack(alignment: .leading, spacing: 7) {
+                    Text(dashboardText("APN Details", "مشخصات APN"))
+                        .font(.caption.bold())
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 5)
+                        .accessibilityAddTraits(.isHeader)
 
-            Section {
+                    VStack(alignment: .leading, spacing: 10) {
+                        TextField(dashboardText("Name", "نام"), text: $profile.name)
+                        Divider()
+                        TextField("APN", text: $profile.apn)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                        Divider()
+                        TextField(dashboardText("Proxy", "پراکسی"), text: $profile.proxy)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                        Divider()
+                        TextField(dashboardText("Port", "پورت"), text: $profile.port)
+                            .keyboardType(.numberPad)
+                        Divider()
+                        TextField(dashboardText("Username", "نام کاربری"), text: $profile.user)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                        Divider()
+                        TextField(dashboardText("Password", "رمز عبور"), text: $profile.password)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                        Divider()
+                        TextField("MMSC", text: $profile.mmsc)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                        Divider()
+                        TextField("APN Type", text: $profile.type)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                        Divider()
+                        TextField("Protocol", text: $profile.protocolName)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                    }
+                    .font(.body)
+                    .bridgeCard()
+                }
+
                 Button {
                     saveAPN()
                 } label: {
@@ -2884,19 +3032,29 @@ private struct AndroidSIMAPNEditView: View {
                         } else {
                             Text(dashboardText("Save APN", "ذخیرهٔ APN"))
                                 .font(.headline)
+                                .foregroundStyle(saveDisabled ? .secondary : .blue)
                         }
                         Spacer()
                     }
+                    .frame(maxWidth: .infinity, minHeight: 28)
+                    .contentShape(Rectangle())
                 }
-                .disabled(saving || profile.apn.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            }
+                .buttonStyle(.plain)
+                .disabled(saveDisabled)
+                .bridgeCard()
 
-            if let status {
-                Section {
-                    Text(status).font(.footnote).foregroundStyle(.secondary)
+                if let status {
+                    Text(status)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 8)
                 }
             }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
         }
+        .scrollDismissesKeyboard(.interactively)
+        .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
         .navigationTitle(profile.id.isEmpty ? dashboardText("New APN", "APN جدید") : (profile.name.isEmpty ? profile.apn : profile.name))
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -2928,45 +3086,105 @@ struct AndroidHotspotSettingsView: View {
     @State private var statusMessage: String?
 
     var body: some View {
-        Form {
-            Section(dashboardText("Hotspot Status", "وضعیت هات‌اسپات")) {
-                Toggle(dashboardText("Hotspot", "هات‌اسپات"), isOn: Binding(get: {
-                    model.androidHotspotEnabled(for: agentID) ?? false
-                }, set: { enabled in
-                    Task { _ = await model.changeAndroidHotspot(enabled, agentID: agentID) }
-                }))
-                .disabled(!model.canChangeAndroidHotspot(for: agentID))
-            }
-            Section(dashboardText("Hotspot Settings", "تنظیمات هات‌اسپات")) {
-                TextField(dashboardText("Network Name (SSID)", "نام شبکه (SSID)"), text: $config.ssid)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                TextField(dashboardText("Password (min 8 chars, empty = Open)", "رمز عبور (حداقل ۸ کاراکتر، خالی = بدون رمز)"), text: $config.password)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                Picker(dashboardText("Frequency Band", "باند فرکانسی"), selection: $config.band) {
-                    Text("2.4 GHz").tag(1)
-                    Text("5 GHz").tag(2)
-                }
-                Button {
-                    saveConfig()
-                } label: {
-                    HStack {
-                        Text(dashboardText("Save Hotspot Settings", "ذخیره تنظیمات هات‌اسپات"))
-                        Spacer()
-                        if saving { ProgressView() }
+        let saveDisabled = loading || saving
+            || config.ssid.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || (!config.password.isEmpty && config.password.count < 8)
+
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                VStack(alignment: .leading, spacing: 7) {
+                    Text(dashboardText("Hotspot Status", "وضعیت هات‌اسپات"))
+                        .font(.caption.bold())
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 5)
+                        .accessibilityAddTraits(.isHeader)
+
+                    Toggle(isOn: Binding(get: {
+                        model.androidHotspotEnabled(for: agentID) ?? false
+                    }, set: { enabled in
+                        Task { _ = await model.changeAndroidHotspot(enabled, agentID: agentID) }
+                    })) {
+                        HStack(spacing: 12) {
+                            DashboardIcon(symbol: "personalhotspot", color: .green)
+                            Text(dashboardText("Hotspot", "هات‌اسپات"))
+                                .font(.body)
+                                .foregroundStyle(.primary)
+                        }
                     }
+                    .disabled(!model.canChangeAndroidHotspot(for: agentID))
+                    .bridgeCard()
                 }
-                .disabled(loading || saving || config.ssid.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                          || (!config.password.isEmpty && config.password.count < 8))
-            }
-            if let statusMessage {
-                Section {
-                    Text(statusMessage).font(.footnote).foregroundStyle(.secondary)
+
+                VStack(alignment: .leading, spacing: 7) {
+                    Text(dashboardText("Hotspot Settings", "تنظیمات هات‌اسپات"))
+                        .font(.caption.bold())
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 5)
+                        .accessibilityAddTraits(.isHeader)
+
+                    VStack(alignment: .leading, spacing: 12) {
+                        TextField(dashboardText("Network Name (SSID)", "نام شبکه (SSID)"), text: $config.ssid)
+                            .font(.body)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+
+                        Divider()
+
+                        TextField(dashboardText("Password (min 8 chars, empty = Open)", "رمز عبور (حداقل ۸ کاراکتر، خالی = بدون رمز)"), text: $config.password)
+                            .font(.body)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+
+                        Divider()
+
+                        HStack(spacing: 12) {
+                            Text(dashboardText("Frequency Band", "باند فرکانسی"))
+                                .font(.body)
+                                .foregroundStyle(.primary)
+                            Spacer(minLength: 8)
+                            Picker(dashboardText("Frequency Band", "باند فرکانسی"), selection: $config.band) {
+                                Text("2.4 GHz").tag(1)
+                                Text("5 GHz").tag(2)
+                            }
+                            .pickerStyle(.segmented)
+                            .frame(maxWidth: 170)
+                        }
+
+                        Divider()
+
+                        Button {
+                            saveConfig()
+                        } label: {
+                            HStack {
+                                Text(dashboardText("Save Hotspot Settings", "ذخیره تنظیمات هات‌اسپات"))
+                                    .font(.body.weight(.semibold))
+                                    .foregroundStyle(saveDisabled ? .secondary : .blue)
+                                Spacer()
+                                if saving || loading { ProgressView() }
+                            }
+                            .frame(maxWidth: .infinity, minHeight: 30, alignment: .leading)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(saveDisabled)
+                    }
+                    .bridgeCard()
+                }
+
+                if let statusMessage {
+                    Text(statusMessage)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 8)
                 }
             }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
         }
+        .scrollDismissesKeyboard(.interactively)
+        .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
         .navigationTitle(dashboardText("Hotspot Settings", "تنظیمات هات‌اسپات"))
+        .navigationBarTitleDisplayMode(.inline)
         .task { await loadConfig() }
     }
 

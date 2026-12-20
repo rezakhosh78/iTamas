@@ -146,11 +146,11 @@ enum VoBLECentralError: LocalizedError, Equatable {
     case bluetooth(String)
     var errorDescription: String? {
         switch self {
-        case .notReady: "Bluetooth Agent has not yet completed certification"
-        case .invalidResponse: "Bluetooth Agent response is invalid"
-        case .authenticationFailed: "Bluetooth Message Authentication Failed"
-        case .commandTimedOut: "Bluetooth Command Response Timeout"
-        case .disconnected: "Bluetooth connection is disconnected"
+        case .notReady: L10n.t("Bluetooth Agent has not yet completed certification")
+        case .invalidResponse: L10n.t("Bluetooth Agent response is invalid")
+        case .authenticationFailed: L10n.t("Bluetooth Message Authentication Failed")
+        case .commandTimedOut: L10n.t("Bluetooth Command Response Timeout")
+        case .disconnected: L10n.t("Bluetooth connection is disconnected")
         case let .bluetooth(message): message
         }
     }
@@ -523,6 +523,9 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
     }
 
     func synchronizeCallGeneration() async throws -> UInt64 {
+        if !isControlChannelReady {
+            await awaitControlChannelReady(maxSeconds: 4.0)
+        }
         guard state == .ready, let identity = authenticatedIdentity else { throw VoBLECentralError.notReady }
         let session = sessionID
         // Fast path: if we already synced callGeneration during this exact authenticated BLE session,
@@ -725,9 +728,35 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
         return Data(response.detail.utf8)
     }
 
+    private var isControlChannelReady: Bool {
+        state == .ready && activePeer != nil && !sessionID.isEmpty && controlRX != nil
+    }
+
+    private func awaitControlChannelReady(maxSeconds: Double = 4.5) async {
+        if isControlChannelReady { return }
+        guard enabled, !BridgeUserConnection.paused,
+              state != .stopped, state != .bluetoothUnavailable else { return }
+        if case .failed = state, reconnectBarrier.permitsConnection {
+            restoreOrScan()
+        } else if state == .scanning, reconnectBarrier.permitsConnection {
+            restoreOrScan()
+        }
+        let deadline = Date().addingTimeInterval(maxSeconds)
+        while !isControlChannelReady && Date() < deadline {
+            if !enabled || BridgeUserConnection.paused || state == .stopped || state == .bluetoothUnavailable {
+                return
+            }
+            if Task.isCancelled { return }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+    }
+
     private func send(command: String, callID: String, generation: UInt64,
                       fields: [String: Any],
                       timeout: Duration = .seconds(8)) async throws -> VoBLEControlResponse {
+        if !isControlChannelReady && command != "device_metrics" {
+            await awaitControlChannelReady(maxSeconds: 4.5)
+        }
         guard state == .ready, let peer = activePeer, !sessionID.isEmpty,
               let controlRX else { throw VoBLECentralError.notReady }
         let requestID = UUID().uuidString

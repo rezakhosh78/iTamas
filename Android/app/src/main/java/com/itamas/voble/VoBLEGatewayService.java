@@ -137,6 +137,21 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
         return t;
     });
     private final ExecutorService mediaQueue = Executors.newSingleThreadExecutor();
+    // Keep blocking Telecom invocations (answer/dial/end) and PCM/AudioBridge setup off controlQueue
+    // so live BLE control messages and call_state notifications are never delayed by 2-5 seconds!
+    private final ExecutorService telecomQueue = Executors.newSingleThreadExecutor(runnable -> {
+        Thread t = new Thread(runnable, "itamas-voble-telecom");
+        t.setDaemon(true);
+        return t;
+    });
+    private final ExecutorService callMediaExecutor = Executors.newSingleThreadExecutor(runnable -> {
+        Thread t = new Thread(runnable, "itamas-voble-call-media");
+        t.setDaemon(true);
+        return t;
+    });
+    private final Object mediaStartLock = new Object();
+    private final Object callWakeLockGuard = new Object();
+    private volatile PowerManager.WakeLock activeCallWakeLock;
     private final java.util.concurrent.ScheduledExecutorService metricsPushScheduler =
             Executors.newSingleThreadScheduledExecutor();
     private volatile String lastPushedMetrics = "";
@@ -816,21 +831,33 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                         .put("wifi_ssid", com.itamas.ItamasBridgeManager.connectedWifiSsid(this))
                         .put("radio_slots", liveRadioSlots()).toString());
             } else if ("start_media".equals(action) || "start_early_media".equals(action)) {
-                result = calls.executeOnce(request, true,
-                        ignored -> startMedia(deviceId, identity, envelope, body));
-            } else if ("stop_media".equals(action)) {
-                result = calls.executeOnce(request, true, ignored -> {
-                    if (!calls.ownsCall(envelope.callId(), envelope.generation())) {
-                        return VoBLECallController.Result.failure("call_mismatch");
-                    }
-                    stopMedia(envelope.callId(), envelope.generation());
-                    return VoBLECallController.Result.success("stopped");
+                callMediaExecutor.execute(() -> {
+                    VoBLECallController.Result mediaReply = calls.executeOnce(request, true,
+                            ignored -> startMedia(deviceId, identity, envelope, body));
+                    BridgeLog.info("voble_control_result command=" + action + " generation=" + envelope.generation()
+                            + " success=" + mediaReply.success() + " code=" + mediaReply.code());
+                    sendAsyncControlResponse(deviceId, envelope, requestId, mediaReply);
                 });
+                return;
+            } else if ("stop_media".equals(action)) {
+                callMediaExecutor.execute(() -> {
+                    VoBLECallController.Result stopReply = calls.executeOnce(request, true, ignored -> {
+                        if (!calls.ownsCall(envelope.callId(), envelope.generation())) {
+                            return VoBLECallController.Result.failure("call_mismatch");
+                        }
+                        stopMedia(envelope.callId(), envelope.generation());
+                        return VoBLECallController.Result.success("stopped");
+                    });
+                    BridgeLog.info("voble_control_result command=" + action + " generation=" + envelope.generation()
+                            + " success=" + stopReply.success() + " code=" + stopReply.code());
+                    sendAsyncControlResponse(deviceId, envelope, requestId, stopReply);
+                });
+                return;
             } else if ("unpair".equals(action)) {
                 result = VoBLECallController.Result.success("unpaired");
                 revokeAfterResponse = true;
             } else {
-                boolean claimingIncomingAnswer = "answer".equals(action);
+                final boolean claimingIncomingAnswer = "answer".equals(action);
                 if (claimingIncomingAnswer) {
                     String answerCallId = !envelope.callId().isEmpty()
                             ? envelope.callId() : CallRepository.idForAction("answer");
@@ -847,6 +874,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                     }
                 }
                 if ("answer".equals(action) || "dial".equals(action)) {
+                    acquireCallWakeLock();
                     // Pre-warm localhost PCM audio bridge (port 17580) in parallel with Telecom.
                     networkQueue.execute(() -> {
                         try { com.itamas.ItamasBridgeManager.ensureAudioBridgeReady(VoBLEGatewayService.this); }
@@ -857,10 +885,16 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                         CallRepository.callIDs().isEmpty(), System.currentTimeMillis())) {
                     BridgeLog.info("voble_released_orphaned_call_before_dial");
                 }
-                result = calls.execute(request, true);
-                if (claimingIncomingAnswer && !result.success()) {
-                    releaseOutgoingControlOwner();
-                }
+                telecomQueue.execute(() -> {
+                    VoBLECallController.Result callReply = calls.execute(request, true);
+                    if (claimingIncomingAnswer && !callReply.success()) {
+                        releaseOutgoingControlOwner();
+                    }
+                    BridgeLog.info("voble_control_result command=" + action + " generation=" + envelope.generation()
+                            + " success=" + callReply.success() + " code=" + callReply.code());
+                    sendAsyncControlResponse(deviceId, envelope, requestId, callReply);
+                });
+                return;
             }
             BridgeLog.info("voble_control_result command=" + action + " generation=" + envelope.generation()
                     + " success=" + result.success() + " code=" + result.code());
@@ -1013,6 +1047,9 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
             RemoteRelayClient.get(this).publishEvent("call_state", callId, generation, callBody);
         }
         SessionContext target = session;
+        if ("ringing".equals(state) || "dialing".equals(state) || "active".equals(state)) {
+            acquireCallWakeLock();
+        }
         if ("ringing".equals(state) || "dialing".equals(state)) {
             // Wake & verify PhoneAudioBridge (port 17580) during ringing/dialing so answering
             // never hits ConnectException even after hours of screen-off idle!
@@ -1040,14 +1077,19 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                         && existing.matches(activeIdentity) && existing.ready();
                 if (peerIdentity != null && !alreadyLive) {
                     BridgeLog.info("voble_media_prestart_on_active generation=" + generation);
-                    VoBLEProtocol.ControlEnvelope preEnvelope = new VoBLEProtocol.ControlEnvelope(
+                    final String preDeviceId = target.deviceId;
+                    final VoBLEProtocol.ControlEnvelope preEnvelope = new VoBLEProtocol.ControlEnvelope(
                             "start_media", callId, generation, target.sessionId,
                             new byte[0], new byte[0], new byte[0]);
                     try {
-                        startMedia(target.deviceId, peerIdentity, preEnvelope, new JSONObject());
-                    } catch (Throwable preErr) {
-                        BridgeLog.info("voble_media_prestart_deferred reason=" + preErr.getClass().getSimpleName());
-                    }
+                        callMediaExecutor.execute(() -> {
+                            try {
+                                startMedia(preDeviceId, peerIdentity, preEnvelope, new JSONObject());
+                            } catch (Throwable preErr) {
+                                BridgeLog.info("voble_media_prestart_deferred reason=" + preErr.getClass().getSimpleName());
+                            }
+                        });
+                    } catch (java.util.concurrent.RejectedExecutionException ignored) { }
                 }
             }
         }
@@ -1057,6 +1099,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
         if (terminal) {
             vobleMediaRecoverCount.set(0);
             remoteMediaRecoverCount.set(0);
+            if (CallRepository.callIDs().isEmpty()) releaseCallWakeLock();
             com.itamas.RemoteRelayBridge.onCallEnded(this, callId);
         }
     }
@@ -1406,6 +1449,56 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
         try {
             if (wl.isHeld()) wl.release();
         } catch (Throwable ignored) { }
+    }
+
+    private void acquireCallWakeLock() {
+        synchronized (callWakeLockGuard) {
+            if (destroyed) return;
+            try {
+                PowerManager.WakeLock existing = activeCallWakeLock;
+                if (existing != null && existing.isHeld()) return;
+                PowerManager pm = getSystemService(PowerManager.class);
+                if (pm == null) return;
+                PowerManager.WakeLock wl = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "iTamas:ActiveCall");
+                wl.setReferenceCounted(false);
+                wl.acquire(15L * 60L * 1_000L);
+                activeCallWakeLock = wl;
+            } catch (Throwable ignored) { }
+        }
+    }
+
+    private void releaseCallWakeLock() {
+        synchronized (callWakeLockGuard) {
+            PowerManager.WakeLock wl = activeCallWakeLock;
+            activeCallWakeLock = null;
+            releaseWakeLock(wl);
+        }
+    }
+
+    private void sendAsyncControlResponse(
+            String deviceId,
+            VoBLEProtocol.ControlEnvelope envelope,
+            String requestId,
+            VoBLECallController.Result reply) {
+        try {
+            controlQueue.execute(() -> {
+                SessionContext current = session;
+                if (destroyed || !channel.isReady(deviceId) || current == null
+                        || !current.deviceId.equals(deviceId)
+                        || !Arrays.equals(current.sessionId, envelope.sessionId())) return;
+                try {
+                    sendControl(deviceId, envelope.sessionId(), envelope.callId(), envelope.generation(),
+                            "response", new JSONObject().put("request_id", requestId)
+                                    .put("ok", reply.success()).put("code", reply.code())
+                                    .put("detail", reply.detail()));
+                } catch (Exception error) {
+                    BridgeLog.info("voble_control_response_failed type="
+                            + error.getClass().getSimpleName()
+                            + " detail=" + com.itamas.DebugRedactor.sanitize(
+                                    error.getMessage() == null ? "none" : error.getMessage()));
+                }
+            });
+        } catch (java.util.concurrent.RejectedExecutionException ignored) { }
     }
 
     private String executeApnWithScreenOffCache(int sub, String apnVal) throws Exception {
@@ -1813,6 +1906,13 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
 
     private VoBLECallController.Result startMedia(
             String deviceId, String peerIdentity, VoBLEProtocol.ControlEnvelope envelope, JSONObject body) {
+        synchronized (mediaStartLock) {
+            return startMediaLocked(deviceId, peerIdentity, envelope, body);
+        }
+    }
+
+    private VoBLECallController.Result startMediaLocked(
+            String deviceId, String peerIdentity, VoBLEProtocol.ControlEnvelope envelope, JSONObject body) {
         if (CallRepository.isLocallyOwnedOnAndroid(envelope.callId())) {
             return VoBLECallController.Result.failure("answered_on_android");
         }
@@ -1901,7 +2001,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                                                 if (!destroyed && media == null
                                                         && CallRepository.state(envelope.callId()) == android.telecom.Call.STATE_ACTIVE
                                                         && calls.ownsCall(envelope.callId(), envelope.generation())) {
-                                                    controlQueue.execute(() -> startMedia(deviceId, peerIdentity, envelope, body));
+                                                    callMediaExecutor.execute(() -> startMedia(deviceId, peerIdentity, envelope, body));
                                                 }
                                             }, 250L);
                                         }
@@ -2194,7 +2294,10 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
             incomingSmsReceiverRegistered = false;
         }
         unregisterInstantMetricsObservers();
+        releaseCallWakeLock();
         controlQueue.shutdownNow();
+        telecomQueue.shutdownNow();
+        callMediaExecutor.shutdownNow();
         historyQueue.shutdownNow();
         networkQueue.shutdownNow();
         metricsPushScheduler.shutdownNow();

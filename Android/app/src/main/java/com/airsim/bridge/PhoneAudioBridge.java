@@ -730,13 +730,13 @@ public final class PhoneAudioBridge {
                         silentFramesAtStart = 0;
                     } else {
                         silentFramesAtStart++;
-                        // Stage 1 (~1.2s of pure zeros on a live call): unmute & bump capture-safe
+                        // Stage 1 (~300ms of pure zeros on a live call): unmute & bump capture-safe
                         // STREAM_VOICE_CALL while keeping built-in speaker/earpiece zeroed!
-                        if (!volumeHealAttempted && silentFramesAtStart == 60) {
+                        if (!volumeHealAttempted && silentFramesAtStart == 15) {
                             volumeHealAttempted = true;
                             healSilentDownlinkGain();
-                        } else if (silentFramesAtStart == 150) {
-                            // Stage 2 (~3.0s of pure zeros): cleanly reopen PSTN endpoints mid-call
+                        } else if (silentFramesAtStart == 65) {
+                            // Stage 2 (~1.3s of pure zeros): cleanly reopen PSTN endpoints mid-call
                             // via VoBLEGatewayService's 250ms auto-recovery without dropping the call!
                             emit(0, "downlink_zero_reopen", Map.of("silent_frames", silentFramesAtStart));
                             throw new IOException("Downlink capture remained all-zero — reopening PSTN endpoints");

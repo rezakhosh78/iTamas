@@ -3631,8 +3631,7 @@ final class AppModel: ObservableObject {
         defer { ussdBusy = false }
         do {
             let reply: String
-            if let central = vobleHub.session(for: agent.id),
-               central.state == .ready, central.authenticatedIdentity == agent.id {
+            if let central = activeOrRecoveringBluetoothCentral(for: agent.id) {
                 reply = try await central.androidNetworkCommand("ussd_reply", fields: ["value": input])
             } else if remoteRelay.isReadyForCommands {
                 let r = try await remoteRelay.sendCommand("ussd_reply", body: ["value": input], timeout: 35)
@@ -3655,8 +3654,7 @@ final class AppModel: ObservableObject {
         ussdSessionActive = false
         ussdResponseMessage = nil
         guard shouldNotifyAndroid, let agent = currentAndroidAgent else { return }
-        if let central = vobleHub.session(for: agent.id),
-           central.state == .ready, central.authenticatedIdentity == agent.id {
+        if let central = activeOrRecoveringBluetoothCentral(for: agent.id) {
             _ = try? await central.androidNetworkCommand("ussd_cancel", fields: [:])
         } else if remoteRelay.isReadyForCommands {
             _ = try? await remoteRelay.sendCommand("ussd_cancel", body: [:], timeout: 10)
@@ -6525,11 +6523,22 @@ extension AppModel {
         ))
     }
 
+    private func activeOrRecoveringBluetoothCentral(for agentID: String) -> VoBLECentralController? {
+        if let ready = vobleHub.session(for: agentID),
+           ready.state == .ready, ready.authenticatedIdentity == agentID {
+            return ready
+        }
+        guard !BridgeUserConnection.paused else { return nil }
+        if let retained = vobleHub.retainedBundle(for: agentID)?.central,
+           retained.state != .stopped, retained.state != .bluetoothUnavailable {
+            return retained
+        }
+        return nil
+    }
+
     private var flightModeCentral: VoBLECentralController? {
         guard let id = currentAndroidAgent?.id else { return nil }
-        return vobleHub.sessions.values.first {
-            $0.central.state == .ready && $0.central.authenticatedIdentity == id
-        }?.central
+        return activeOrRecoveringBluetoothCentral(for: id)
     }
 
     var canChangeAndroidAirplaneMode: Bool {
@@ -6541,8 +6550,7 @@ extension AppModel {
     }
 
     func canChangeAndroidHotspot(for agentID: String) -> Bool {
-        if let central = vobleHub.session(for: agentID),
-           central.state == .ready && central.authenticatedIdentity == agentID {
+        if activeOrRecoveringBluetoothCentral(for: agentID) != nil {
             return true
         }
         return remoteRelay.isReadyForCommands && remoteRelay.deviceInformation?.agentID == agentID
@@ -6554,8 +6562,7 @@ extension AppModel {
     }
 
     func fetchAndroidHotspotConfig(agentID: String) async throws -> AndroidHotspotConfig {
-        if let central = vobleHub.session(for: agentID),
-           central.state == .ready, central.authenticatedIdentity == agentID {
+        if let central = activeOrRecoveringBluetoothCentral(for: agentID) {
             let reply = try await central.androidNetworkCommand("hotspot_config_get", fields: [:])
             return try JSONDecoder().decode(AndroidHotspotConfig.self, from: Data(reply.utf8))
         }
@@ -6573,8 +6580,7 @@ extension AppModel {
         guard let json = String(data: encoded, encoding: .utf8) else {
             throw VoBLECentralError.invalidResponse
         }
-        if let central = vobleHub.session(for: agentID),
-           central.state == .ready, central.authenticatedIdentity == agentID {
+        if let central = activeOrRecoveringBluetoothCentral(for: agentID) {
             let reply = try await central.androidNetworkCommand("hotspot_config_set", fields: ["config": json])
             return try JSONDecoder().decode(AndroidHotspotConfig.self, from: Data(reply.utf8))
         }
@@ -6600,8 +6606,7 @@ extension AppModel {
     }
 
     func changeAndroidWifi(_ enabled: Bool, agentID: String) async -> Bool {
-        if let central = vobleHub.session(for: agentID),
-           central.state == .ready, central.authenticatedIdentity == agentID {
+        if let central = activeOrRecoveringBluetoothCentral(for: agentID) {
             do {
                 let result = try await central.androidNetworkCommand("wifi_set", fields: ["enabled": enabled])
                 guard result == "ok" else { return false }
@@ -6630,8 +6635,7 @@ extension AppModel {
     }
 
     func scanAndroidWifi(agentID: String) async throws -> AndroidWiFiScanResult {
-        if let central = vobleHub.session(for: agentID),
-           central.state == .ready, central.authenticatedIdentity == agentID {
+        if let central = activeOrRecoveringBluetoothCentral(for: agentID) {
             let reply = try await central.androidNetworkCommand("wifi_scan", fields: [:])
             return try JSONDecoder().decode(AndroidWiFiScanResult.self, from: Data(reply.utf8))
         }
@@ -6654,8 +6658,7 @@ extension AppModel {
         ]
         let cfgData = try JSONSerialization.data(withJSONObject: cfgObj)
         let cfgStr = String(data: cfgData, encoding: .utf8) ?? "{}"
-        if let central = vobleHub.session(for: agentID),
-           central.state == .ready, central.authenticatedIdentity == agentID {
+        if let central = activeOrRecoveringBluetoothCentral(for: agentID) {
             let reply = try await central.androidNetworkCommand("wifi_connect", fields: ["config": cfgStr])
             await central.refreshDeviceInformation(preserveCachedUntilResponse: true)
             objectWillChange.send()
@@ -6673,8 +6676,7 @@ extension AppModel {
     }
 
     func forgetAndroidWifi(networkID: Int, agentID: String) async throws {
-        if let central = vobleHub.session(for: agentID),
-           central.state == .ready, central.authenticatedIdentity == agentID {
+        if let central = activeOrRecoveringBluetoothCentral(for: agentID) {
             _ = try await central.androidNetworkCommand("wifi_forget", fields: ["network_id": networkID])
             await central.refreshDeviceInformation(preserveCachedUntilResponse: true)
             objectWillChange.send()
@@ -6698,8 +6700,7 @@ extension AppModel {
     }
 
     func changeAndroidMobileData(_ enabled: Bool, agentID: String) async -> Bool {
-        if let central = vobleHub.session(for: agentID),
-           central.state == .ready, central.authenticatedIdentity == agentID {
+        if let central = activeOrRecoveringBluetoothCentral(for: agentID) {
             do {
                 let result = try await central.androidNetworkCommand("mobile_data_set", fields: ["enabled": enabled])
                 guard result == "ok" else { return false }
@@ -6728,8 +6729,8 @@ extension AppModel {
     }
 
     func changeAndroidHotspot(_ enabled: Bool, agentID: String) async -> Bool {
-        let central = vobleHub.session(for: agentID)
-        let useBLE = central?.state == .ready && central?.authenticatedIdentity == agentID
+        let central = activeOrRecoveringBluetoothCentral(for: agentID)
+        let useBLE = central != nil
         guard useBLE || remoteRelay.isReadyForCommands else {
             errorMessage = L10n.t("Connect via Bluetooth")
             return false
@@ -6821,8 +6822,7 @@ extension AppModel {
         }
         let field = command == "network_set" ? "mode" : "value"
         if let agent = currentAndroidAgent,
-           let central = vobleHub.session(for: agent.id),
-           central.state == .ready, central.authenticatedIdentity == agent.id {
+           let central = activeOrRecoveringBluetoothCentral(for: agent.id) {
             do {
                 let result = try await central.androidNetworkCommand(command,
                     fields: ["subscription": sub, field: value])
@@ -6850,7 +6850,8 @@ extension AppModel {
     }
 
     func changeAndroidAirplaneMode(_ enabled: Bool) async -> Bool {
-        if let central = flightModeCentral, let identity = central.authenticatedIdentity {
+        if let central = flightModeCentral {
+            let identity = central.authenticatedIdentity ?? central.recoverableIdentity ?? currentAndroidAgent?.id
             do {
                 try await central.updateAndroidRecord("airplane_set", fields: ["enabled": enabled])
                 for attempt in 0..<3 {
@@ -6885,9 +6886,7 @@ extension AppModel {
 
     func selectDataSIM(_ slot: AndroidSIMSlot, agentID: String) async {
         guard let subscription = slot.subID else { return }
-        if let central = vobleHub.sessions.values.first(where: {
-            $0.central.authenticatedIdentity == agentID && $0.central.state == .ready
-        })?.central {
+        if let central = activeOrRecoveringBluetoothCentral(for: agentID) {
             do {
                 try await central.updateAndroidRecord("data_sim", fields: ["subscription": subscription])
                 await central.refreshDeviceInformation(preserveCachedUntilResponse: true)

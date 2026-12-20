@@ -176,6 +176,11 @@ final class ContactStore: ObservableObject {
     private var suffix7PhoneIndex: [String: Contact] = [:]
     private var coldCacheLoadedOnce = false
     private var unresolvedColdNumbers: Set<String> = []
+    private var pendingDeletedIDs: Set<String> = []
+    private var suppressChangeNotificationsUntil: Date = .distantPast
+    private var changeRefreshTask: Task<Void, Never>?
+    private var refreshInFlight = false
+    private var pendingForceRefresh = false
 
     init(fileManager: FileManager = .default, fetcher: any ContactFetching = ContactFetcher(),
          cache: ContactCacheStore? = nil) {
@@ -194,8 +199,20 @@ final class ContactStore: ObservableObject {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                await self?.refresh(force: true)
+                self?.scheduleExternalStoreChangeRefresh()
             }
+        }
+    }
+
+    private func scheduleExternalStoreChangeRefresh() {
+        // Ignore self-triggered notifications immediately after local deleteContact(id:)
+        if Date() < suppressChangeNotificationsUntil { return }
+        changeRefreshTask?.cancel()
+        changeRefreshTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled, let self else { return }
+            if Date() < self.suppressChangeNotificationsUntil { return }
+            await self.refresh(force: true)
         }
     }
 
@@ -235,6 +252,20 @@ final class ContactStore: ObservableObject {
     }
 
     private func refresh(userInitiated: Bool = false, force: Bool = false) async {
+        if refreshInFlight {
+            if force || userInitiated { pendingForceRefresh = true }
+            return
+        }
+        refreshInFlight = true
+        defer {
+            refreshInFlight = false
+            if pendingForceRefresh {
+                pendingForceRefresh = false
+                Task { @MainActor [weak self] in
+                    await self?.refresh(force: true)
+                }
+            }
+        }
         do {
             // Only reload disk cache if memory is empty (avoids decoding large JSON + photos on MainActor every tab switch).
             if contacts.isEmpty {
@@ -291,11 +322,15 @@ final class ContactStore: ObservableObject {
             let fetched = try await Task.detached(priority: .userInitiated) {
                 try fetcher.fetchAll()
             }.value
-            contacts = fetched
+            // Never let a stale in-flight fetch resurrect a contact currently being deleted.
+            let cleaned = pendingDeletedIDs.isEmpty
+                ? fetched
+                : fetched.filter { !pendingDeletedIDs.contains($0.id) }
+            contacts = cleaned
             rebuildPhoneIndex()
             let cacheURL = cache.storageURL
             let saved = await Task.detached(priority: .utility) {
-                ContactCacheStore.writeToDisk(fetched, url: cacheURL)
+                ContactCacheStore.writeToDisk(cleaned, url: cacheURL)
             }.value
             if saved {
                 cache.updateNeedsNameRefresh(false)
@@ -340,17 +375,53 @@ final class ContactStore: ObservableObject {
 
     func deleteContact(id: String) async throws {
         guard isAuthorized else { return }
-        try await Task.detached(priority: .userInitiated) {
-            let store = CNContactStore()
-            let cn = try store.unifiedContact(withIdentifier: id, keysToFetch: [CNContactIdentifierKey as CNKeyDescriptor])
-            guard let mutable = cn.mutableCopy() as? CNMutableContact else { return }
-            let req = CNSaveRequest()
-            req.delete(mutable)
-            try store.execute(req)
-        }.value
+        // Optimistic instant removal so the contact disappears from ContactsView on the very next frame (0ms).
+        let removedEntries: [(index: Int, contact: Contact)] = contacts.enumerated().compactMap {
+            $0.element.id == id ? ($0.offset, $0.element) : nil
+        }
+        pendingDeletedIDs.insert(id)
+        suppressChangeNotificationsUntil = Date().addingTimeInterval(2.5)
         contacts.removeAll { $0.id == id }
         rebuildPhoneIndex()
-        await loadIfAuthorized(force: true)
+
+        do {
+            try await Task.detached(priority: .userInitiated) {
+                let store = CNContactStore()
+                let cn: CNContact
+                do {
+                    cn = try store.unifiedContact(
+                        withIdentifier: id,
+                        keysToFetch: [CNContactIdentifierKey as CNKeyDescriptor]
+                    )
+                } catch let error as CNError where error.code == .recordDoesNotExist {
+                    return
+                }
+                guard let mutable = cn.mutableCopy() as? CNMutableContact else { return }
+                let req = CNSaveRequest()
+                req.delete(mutable)
+                try store.execute(req)
+            }.value
+            // Extend suppression briefly so the trailing CNContactStoreDidChange from our own delete
+            // doesn't trigger an unnecessary full-database re-enumeration; persist cache asynchronously.
+            suppressChangeNotificationsUntil = Date().addingTimeInterval(1.5)
+            pendingDeletedIDs.remove(id)
+            let updatedSnapshot = contacts
+            let cacheURL = cache.storageURL
+            Task.detached(priority: .utility) {
+                _ = ContactCacheStore.writeToDisk(updatedSnapshot, url: cacheURL)
+            }
+        } catch {
+            pendingDeletedIDs.remove(id)
+            suppressChangeNotificationsUntil = .distantPast
+            // Roll back optimistic removal if iOS Contacts rejected the deletion (e.g. read-only account).
+            for entry in removedEntries where !contacts.contains(where: { $0.id == entry.contact.id }) {
+                let targetIndex = min(entry.index, contacts.count)
+                contacts.insert(entry.contact, at: targetIndex)
+            }
+            rebuildPhoneIndex()
+            errorMessage = error.localizedDescription
+            throw error
+        }
     }
 
     /// Used ONLY for incoming CallKit caller ID presentation (not SwiftUI list rows).

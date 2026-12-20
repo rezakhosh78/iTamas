@@ -449,8 +449,11 @@ final class PstnAudioEndpoints implements AutoCloseable {
                                 modeManager, modeGeneration, ACTIVE_CALL_RELEASE_POLL_MS,
                                 ACTIVE_CALL_RELEASE_MAX_WAIT_MS, ACTIVE_CALL_RELEASE_POLL_MS);
                     } else {
-                        try { modeManager.setMode(AudioManager.MODE_NORMAL); }
-                        catch (RuntimeException ignored) { }
+                        try {
+                            if (modeManager.getMode() == MODE_CALL_REDIRECT) {
+                                modeManager.setMode(AudioManager.MODE_NORMAL);
+                            }
+                        } catch (RuntimeException ignored) { }
                     }
                 }
             }
@@ -472,8 +475,11 @@ final class PstnAudioEndpoints implements AutoCloseable {
             long elapsed = System.nanoTime() - startNanos;
             Boolean inCall = isCallStillActive(shellContext);
             if (Boolean.FALSE.equals(inCall)) {
-                try { targetManager.setMode(AudioManager.MODE_NORMAL); }
-                catch (RuntimeException ignored) { }
+                try {
+                    if (targetManager.getMode() == MODE_CALL_REDIRECT) {
+                        targetManager.setMode(AudioManager.MODE_NORMAL);
+                    }
+                } catch (RuntimeException ignored) { }
                 return;
             }
             if (inCall == null) {

@@ -203,7 +203,15 @@ public final class iTamasInCallService extends InCallService {
         }
         emit(call, call.getState());
         if ("incoming".equals(dir) && call.getState() == Call.STATE_RINGING) {
-            showFullScreenIncoming(callId);
+            boolean remotePeerConnected = com.itamas.voble.VoBLEGatewayService.isAuthenticated()
+                    || RemoteRelayClient.get(this).isPartnerOnline();
+            boolean suppressLocalScreen = AppConfig.MODE_REMOTE_SILENT.equals(AppConfig.mode(this))
+                    && remotePeerConnected;
+            if (!suppressLocalScreen) {
+                showFullScreenIncoming(callId);
+            } else {
+                BridgeLog.info("incoming_full_screen_suppressed_remote_silent");
+            }
         } else if ("outgoing".equals(dir) && CallRepository.isLocallyOwnedOnAndroid(callId)) {
             showFullScreenIncoming(callId);
         }
@@ -383,7 +391,6 @@ public final class iTamasInCallService extends InCallService {
                         }
                         enforceSilentCallAudioRoute();
                         localAudio.reassertIfSilencing();
-                        localAudio.sleepScreen();
                     }
                 }, 350L);
                 MAIN.postDelayed(() -> {
@@ -493,9 +500,7 @@ public final class iTamasInCallService extends InCallService {
             active.localAudio.reassertIfSilencing();
         };
         MAIN.post(reapply);
-        MAIN.postDelayed(reapply, 250L);
-        MAIN.postDelayed(reapply, 800L);
-        MAIN.postDelayed(reapply, 1_600L);
+        MAIN.postDelayed(reapply, 450L);
     }
 
     private void applyInstantLocalOutputSilence() {

@@ -68,4 +68,19 @@ public final class CrashReportStore {
         File temporary = new File(directory, TEMP_FILE_NAME);
         if (temporary.exists()) temporary.delete();
     }
+
+    /** Removes a cached crash report left over from an older installed app build. */
+    public static void clearIfDifferentVersion(File directory, String currentVersion) {
+        if (!hasReport(directory) || currentVersion == null || currentVersion.isEmpty()) return;
+        String text = read(directory);
+        String expectedHeader = "app_version=" + DebugRedactor.safeIdentifier(currentVersion);
+        for (String line : text.split("\n")) {
+            if (line.startsWith("app_version=")) {
+                if (!expectedHeader.equals(line.trim())) {
+                    clear(directory);
+                }
+                return;
+            }
+        }
+    }
 }

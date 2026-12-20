@@ -79,6 +79,7 @@ public final class ItamasBridgeUserService extends Binder {
     private static final String VIRTUAL_HEADPHONE_NAME = "iTamas";
     private volatile boolean micMutedByBridge;
     private volatile boolean virtualHeadphoneActive;
+    private volatile boolean virtualHeadphoneUnsupported;
     private volatile int activeVirtualDeviceType = -1;
     private volatile int activeVirtualSysDevice = 0;
     private volatile String activeVirtualAddress = "";
@@ -762,6 +763,9 @@ public final class ItamasBridgeUserService extends Binder {
                     routeToVirtualHeadphone(audio);
                     return "ok_reassert_" + activeVirtualDeviceType;
                 }
+                if (virtualHeadphoneUnsupported) {
+                    return "err_cached_unsupported";
+                }
                 for (android.media.AudioDeviceInfo device : audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS)) {
                     int type = device.getType();
                     if (type == android.media.AudioDeviceInfo.TYPE_WIRED_HEADPHONES
@@ -792,7 +796,7 @@ public final class ItamasBridgeUserService extends Binder {
                     // notifies AudioService, Telecom CallAudioRouteStateMachine, AND native AudioPolicyService!
                     try {
                         invokeAudioServiceWiredState(devType, sysDev, addr, 1);
-                        if (awaitWiredOutputDevice(audio, devType, 360L) != null) {
+                        if (awaitWiredOutputDevice(audio, devType, 120L) != null) {
                             activeVirtualDeviceType = devType;
                             activeVirtualSysDevice = sysDev;
                             activeVirtualAddress = addr;
@@ -811,7 +815,7 @@ public final class ItamasBridgeUserService extends Binder {
                     // searches both getDeclaredMethods() & getMethods() for Android 10-16 SDK 29-36).
                     try {
                         invokeAudioSystemDeviceState(devType, sysDev, addr, 1);
-                        if (awaitWiredOutputDevice(audio, devType, 360L) != null) {
+                        if (awaitWiredOutputDevice(audio, devType, 120L) != null) {
                             activeVirtualDeviceType = devType;
                             activeVirtualSysDevice = sysDev;
                             activeVirtualAddress = addr;
@@ -829,7 +833,7 @@ public final class ItamasBridgeUserService extends Binder {
                     // Path C: AudioManager hidden API fallback (setWiredDeviceConnectionState / setDeviceConnectionStateForTest).
                     try {
                         invokeAudioManagerWiredState(audio, devType, sysDev, addr, 1);
-                        if (awaitWiredOutputDevice(audio, devType, 360L) != null) {
+                        if (awaitWiredOutputDevice(audio, devType, 120L) != null) {
                             activeVirtualDeviceType = devType;
                             activeVirtualSysDevice = sysDev;
                             activeVirtualAddress = addr;
@@ -840,6 +844,7 @@ public final class ItamasBridgeUserService extends Binder {
                         }
                     } catch (Throwable ignored) { }
                 }
+                virtualHeadphoneUnsupported = true;
                 return "err_" + (errs.length() == 0 ? "no_device" : errs.toString());
             } else {
                 if (!virtualHeadphoneActive) return "inactive";

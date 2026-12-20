@@ -140,10 +140,16 @@ final class LocalOutputMuteController {
                     if (backend.isMuted()) backend.setMuted(false);
                 } catch (Exception ignored) { }
                 try { backend.applyOutputMute(); } catch (Exception ignored) { }
+            } else if (android.os.Build.VERSION.SDK_INT >= 33) {
+                // On Android 13+ with MODE_CALL_REDIRECT (especially MediaTek HALs), muting or
+                // zeroing global STREAM_VOICE_CALL zeroes VOICE_DOWNLINK capture for 3+ seconds!
+                // Silence built-in earpiece/speaker per-device while keeping capture stream alive.
+                try {
+                    if (backend.isMuted()) backend.setMuted(false);
+                } catch (Exception ignored) { }
+                try { backend.applyOutputMute(); } catch (Exception ignored) { }
             } else {
-                // Fallback when OEM ROM refuses virtual headphone: maximally silence built-in earpiece
-                // & speaker via policy zero + stream mute; PhoneAudioBridge's 1.2s silence watchdog
-                // automatically unmutes STREAM_VOICE_CALL only if this HAL zeroes VOICE_DOWNLINK.
+                // Legacy Android 10-12 fallback when virtual headphone is unsupported.
                 try { backend.setVolume(0); } catch (Exception ignored) { }
                 try { backend.setMuted(true); } catch (Exception ignored) { }
                 try { backend.applyOutputMute(); } catch (Exception ignored) { }

@@ -16,7 +16,7 @@ import java.util.concurrent.TimeUnit;
  * allows a normal reconnect; after it expires, disconnect only that exact call.
  */
 final class RemoteCallHangupGuard {
-    private static final long GRACE_SECONDS = 12;
+    private static final long GRACE_SECONDS = 45;
     private static final ScheduledExecutorService scheduler =
             Executors.newSingleThreadScheduledExecutor(r -> {
                 Thread thread = new Thread(r, "airsim-remote-call-hangup");
@@ -45,6 +45,8 @@ final class RemoteCallHangupGuard {
             pending.remove(callID);
         }
         if (RemoteAudioSessionRegistry.ownsCall(callID)) return;
+        if (CallRepository.isLocallyOwnedOnAndroid(callID)) return;
+        if (com.itamas.voble.VoBLEGatewayService.isAuthenticated()) return;
         int state = CallRepository.state(callID);
         if (state == android.telecom.Call.STATE_ACTIVE
                 || state == android.telecom.Call.STATE_RINGING
