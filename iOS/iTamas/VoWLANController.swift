@@ -887,9 +887,11 @@ final class VoWLANController: ObservableObject {
         // rather than wait for Bonjour to advertise again. They remain unverified.
         for record in VoWLANPairingRecordStore.records() where PairedAndroidDeviceStore.permits(record.agentID) {
             if routes.contains(where: { $0.agentID == record.agentID }) { continue }
-            if let endpoint = record.endpoints.compactMap({ $0.endpoint }).last(where: { !$0.usesTLS }),
-               let cached = try? VoWLANManualRoute(agentID: record.agentID, host: endpoint.host,
-                    controlPort: endpoint.controlPort, pcmPort: endpoint.pcmPort) { routes.append(cached) }
+            if let endpoint = record.endpoints.compactMap({ $0.endpoint }).last(where: { !$0.usesTLS }) {
+                let cached = VoWLANManualRoute(agentID: record.agentID, host: endpoint.host,
+                    controlPort: endpoint.controlPort, pcmPort: endpoint.pcmPort)
+                routes.append(cached)
+            }
         }
         discoveredAgents = VoWLANRouteCandidates.merge(
             discovered: [], manual: routes, live: discoveredAgents, preferred: nil)

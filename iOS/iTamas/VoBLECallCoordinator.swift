@@ -212,7 +212,16 @@ final class VoBLECallCoordinator {
         var identity: VoBLECallIdentity?
         var phase = "generation_sync"
         do {
-            let floor = try await central.synchronizeCallGeneration()
+            let floor: UInt64
+            do {
+                floor = try await central.synchronizeCallGeneration()
+            } catch VoBLECentralError.disconnected, VoBLECentralError.notReady {
+                let reconnected = await waitForReady(maxSeconds: 2.8) { [self] in
+                    !Task.isCancelled && pendingOutgoing?.token == token && reducer.current == nil
+                }
+                guard reconnected else { throw VoBLECentralError.disconnected }
+                floor = try await central.synchronizeCallGeneration()
+            }
             guard !Task.isCancelled, pendingOutgoing?.token == token, reducer.current == nil else {
                 throw CancellationError()
             }
@@ -281,7 +290,17 @@ final class VoBLECallCoordinator {
         } catch {
             if stillCurrent(), reducer.mediaRequested { return }
             if stillCurrent() {
-                try? await Task.sleep(for: .milliseconds(450))
+                if case VoBLECentralError.disconnected = error {
+                    _ = await waitForReady(maxSeconds: 3.2) { [self] in
+                        stillCurrent() && !reducer.mediaRequested
+                    }
+                } else if case VoBLECentralError.notReady = error {
+                    _ = await waitForReady(maxSeconds: 3.2) { [self] in
+                        stillCurrent() && !reducer.mediaRequested
+                    }
+                } else {
+                    try? await Task.sleep(for: .milliseconds(450))
+                }
                 if stillCurrent(), !reducer.mediaRequested {
                     do {
                         try await requireSuccess("answer", identity: identity)
@@ -559,6 +578,15 @@ final class VoBLECallCoordinator {
               reducer.current == identity, !reducer.mediaRequested,
               endingIdentity != identity else { return }
         await startMedia(for: identity, receiveOnly: true, earlyRetry: attempt + 1)
+    }
+
+    private func waitForReady(maxSeconds: Double, while condition: () -> Bool) async -> Bool {
+        let deadline = Date().addingTimeInterval(maxSeconds)
+        while condition() && Date() < deadline {
+            if central.state == .ready { return true }
+            try? await Task.sleep(for: .milliseconds(120))
+        }
+        return condition() && central.state == .ready
     }
 
     private func requireSuccess(_ command: String, identity: VoBLECallIdentity) async throws {

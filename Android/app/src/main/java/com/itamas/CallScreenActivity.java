@@ -129,10 +129,10 @@ public final class CallScreenActivity extends Activity {
         darkMode = resolveDarkTheme();
         applyPalette();
         loadFonts();
-        configureImmersiveWindow();
         boolean fa = AppLocalization.isPersian();
         getWindow().getDecorView().setLayoutDirection(
                 fa ? View.LAYOUT_DIRECTION_RTL : View.LAYOUT_DIRECTION_LTR);
+        configureImmersiveWindow();
         setShowWhenLocked(true);
         setTurnScreenOn(true);
         activeInstance = this;
@@ -318,6 +318,7 @@ public final class CallScreenActivity extends Activity {
         });
 
         setContentView(outer);
+        configureImmersiveWindow();
         runEntranceAnimations();
         updateCall();
     }
@@ -341,26 +342,34 @@ public final class CallScreenActivity extends Activity {
     }
 
     private void configureImmersiveWindow() {
-        getWindow().addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
-        getWindow().setStatusBarColor(Color.TRANSPARENT);
-        getWindow().setNavigationBarColor(Color.TRANSPARENT);
-        if (Build.VERSION.SDK_INT >= 30) {
-            getWindow().setDecorFitsSystemWindows(false);
-            WindowInsetsController ctrl = getWindow().getInsetsController();
-            if (ctrl != null) {
-                int mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
-                        | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
-                ctrl.setSystemBarsAppearance(darkMode ? 0 : mask, mask);
+        try {
+            View decor = getWindow().getDecorView();
+            getWindow().addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
+            getWindow().setStatusBarColor(Color.TRANSPARENT);
+            getWindow().setNavigationBarColor(Color.TRANSPARENT);
+            if (Build.VERSION.SDK_INT >= 30) {
+                getWindow().setDecorFitsSystemWindows(false);
+                WindowInsetsController ctrl = decor != null ? decor.getWindowInsetsController() : null;
+                if (ctrl == null && decor != null) {
+                    ctrl = getWindow().getInsetsController();
+                }
+                if (ctrl != null) {
+                    int mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                            | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                    ctrl.setSystemBarsAppearance(darkMode ? 0 : mask, mask);
+                }
+            } else if (decor != null) {
+                int flags = View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                        | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                        | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION;
+                if (!darkMode) {
+                    flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+                            | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+                }
+                decor.setSystemUiVisibility(flags);
             }
-        } else {
-            int flags = View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-                    | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-                    | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION;
-            if (!darkMode) {
-                flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
-                        | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
-            }
-            getWindow().getDecorView().setSystemUiVisibility(flags);
+        } catch (Throwable ignored) {
+            // Never allow window-insets OEM quirks to crash an active call screen.
         }
     }
 

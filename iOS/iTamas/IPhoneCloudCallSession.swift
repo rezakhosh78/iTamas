@@ -1510,7 +1510,7 @@ private struct CloudCallControlOperationIdentity {
 
 /// URLSession ping cancellation can race the explicit stopped/identity check.
 /// A CheckedContinuation must be resumed exactly once, otherwise Swift traps.
-private final class OneShotThrowingContinuation {
+private final class OneShotThrowingContinuation: @unchecked Sendable {
     private let lock = NSLock()
     private var finished = false
     private let continuation: CheckedContinuation<Void, Error>

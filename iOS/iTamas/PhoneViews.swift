@@ -4305,6 +4305,7 @@ struct ContactsView: View {
     var body: some View {
         let _ = presentationLocale
         let keyboardLift = keyboard.lift(forAnchorBottomY: bottomAnchorY)
+        let displayedSections = model.contacts.isAuthorized ? sections : []
 
         NavigationStack {
             ZStack(alignment: .bottom) {
@@ -4325,11 +4326,9 @@ struct ContactsView: View {
                                 Task { await model.contacts.requestAccessAndLoad() }
                             }
                         }
+                    } else if displayedSections.isEmpty {
+                        EmptyStateView(title: L10n.t("No contacts"), systemImage: "person.2")
                     } else {
-                        let displayedSections = sections
-                        if displayedSections.isEmpty {
-                            EmptyStateView(title: L10n.t("No contacts"), systemImage: "person.2")
-                        } else {
                         ScrollViewReader { proxy in
                             ZStack(alignment: .trailing) {
                                 List {
@@ -4446,7 +4445,6 @@ struct ContactsView: View {
                                 }
                                 .padding(.trailing, 3)
                             }
-                        }
                         }
                     }
                 }
@@ -4592,7 +4590,6 @@ struct ContactsView: View {
         }
     }
 
-    @ViewBuilder
     private struct ContactListRowContent: View, Equatable {
         let name: String
         let photoData: Data?
@@ -5376,6 +5373,7 @@ enum AvatarVisualStyle: Equatable {
     case messages
 }
 
+@MainActor
 private final class AvatarImageCache {
     static let shared = AvatarImageCache()
     private let cache: NSCache<NSString, UIImage> = {
