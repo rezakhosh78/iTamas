@@ -228,6 +228,27 @@ struct VoBLEPairingView: View {
                         Label(dashboardText("Forget & Reset Bluetooth Pairing", "حذف و ریست جفت‌سازی بلوتوث"), systemImage: "trash")
                     }
                     .disabled(unpairing || model.callLifecycleSnapshot.state.representsCall)
+                    .confirmationDialog(
+                        dashboardText("Forget Android Device?", "حذف جفت‌سازی دستگاه اندروید؟"),
+                        isPresented: $showingUnpairConfirmation,
+                        titleVisibility: .visible
+                    ) {
+                        Button(dashboardText("Forget & Reset Bluetooth", "حذف و ریست بلوتوث"), role: .destructive) {
+                            unpairing = true
+                            qrMessage = ""
+                            enteredCode = ""
+                            codeMismatch = false
+                            Task {
+                                defer { unpairing = false }
+                                await model.forceForgetAllBluetoothDevices()
+                                qrMessage = dashboardText(
+                                    "Bluetooth pairing cleared. Tap Pair Android Device or New Device to pair fresh.",
+                                    "جفت‌سازی بلوتوث پاک شد. برای اتصال مجدد روی «جفت‌سازی دستگاه اندروید» بزنید."
+                                )
+                            }
+                        }
+                        Button(dashboardText("Cancel", "لغو"), role: .cancel) {}
+                    }
                 }
 
                 if model.voble.errorMessage != nil {
@@ -378,27 +399,6 @@ struct VoBLEPairingView: View {
             }
             .presentationDetents([.medium])
             .interactiveDismissDisabled(false)
-        }
-        .confirmationDialog(
-            dashboardText("Forget Android Device?", "حذف جفت‌سازی دستگاه اندروید؟"),
-            isPresented: $showingUnpairConfirmation,
-            titleVisibility: .visible
-        ) {
-            Button(dashboardText("Forget & Reset Bluetooth", "حذف و ریست بلوتوث"), role: .destructive) {
-                unpairing = true
-                qrMessage = ""
-                enteredCode = ""
-                codeMismatch = false
-                Task {
-                    defer { unpairing = false }
-                    await model.forceForgetAllBluetoothDevices()
-                    qrMessage = dashboardText(
-                        "Bluetooth pairing cleared. Tap Pair Android Device or New Device to pair fresh.",
-                        "جفت‌سازی بلوتوث پاک شد. برای اتصال مجدد روی «جفت‌سازی دستگاه اندروید» بزنید."
-                    )
-                }
-            }
-            Button(dashboardText("Cancel", "لغو"), role: .cancel) {}
         }
     }
 

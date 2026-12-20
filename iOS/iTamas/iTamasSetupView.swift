@@ -642,7 +642,8 @@ struct iTamasSettingsView: View {
     @State private var selfTestTask: Task<Void, Never>?
     @State private var deletingImportedSMS = false
     @State private var showingHistoryDeletion = false
-    @State private var deletingDevice: AndroidAgentPresentation?
+    @State private var deletingHomeDevice: AndroidAgentPresentation?
+    @State private var deletingDetailDevice: AndroidAgentPresentation?
     @State private var deviceDeletionInProgress = false
     @State private var deviceDeletionError: String?
     @State private var networkPrefixesText = NetworkRoutePreferences.storedText()
@@ -708,32 +709,6 @@ struct iTamasSettingsView: View {
             if phase == .active { Task { await readNotificationPermission() } }
         }
         .onChange(of: model.errorMessage) { _ in presentManualAppUpdateIfIdle() }
-        .confirmationDialog(L10n.t("Forget about this device?"),
-            isPresented: Binding(get: { deletingDevice != nil }, set: { if !$0 { deletingDevice = nil } }),
-            titleVisibility: .visible, presenting: deletingDevice) { device in
-            Button(L10n.t("Forget \(device.deviceName)"), role: .destructive) {
-                deviceDeletionInProgress = true
-                Task {
-                    defer { deviceDeletionInProgress = false }
-                    do {
-                        try await model.forgetAndroidDevice(device.id)
-                        if case .device = path.last { path.removeLast() }
-                    } catch { deviceDeletionError = error.localizedDescription }
-                }
-            }
-            Button(L10n.t("Cancel"), role: .cancel) {}
-        }
-        .confirmationDialog(dashboardText("Delete imported history?", "تاریخچهٔ منتقل‌شده حذف شود؟"),
-            isPresented: $showingHistoryDeletion,
-            titleVisibility: .visible) {
-            Button(dashboardText("Delete", "حذف"), role: .destructive) {
-                model.removeImportedAndroidHistory(sms: deletingImportedSMS)
-            }
-            Button(L10n.t("Cancel"), role: .cancel) {}
-        } message: {
-            Text(dashboardText("Deletes imported records from iTamas on this iPhone. Android history is kept.",
-                "تاریخچهٔ منتقل‌شده از iTamas این آیفون حذف می‌شود. تاریخچهٔ اندروید حفظ می‌شود."))
-        }
         .onDisappear {
             updateViewVisible = false
             selfTestTask?.cancel()
@@ -998,7 +973,7 @@ struct iTamasSettingsView: View {
                 }
 
                 if let agent = model.currentAndroidAgent {
-                    Button(role: .destructive) { deletingDevice = agent } label: {
+                    Button(role: .destructive) { deletingHomeDevice = agent } label: {
                         Label(dashboardText("Disconnect and forget device", "قطع اتصال و لغو جفت‌سازی دستگاه"),
                             systemImage: "link.badge.minus")
                             .font(.subheadline.bold())
@@ -1006,6 +981,17 @@ struct iTamasSettingsView: View {
                             .background(Color.red.opacity(0.10), in: RoundedRectangle(cornerRadius: 15))
                     }
                     .disabled(deviceDeletionInProgress || updateCallBusy)
+                    .confirmationDialog(
+                        L10n.t("Forget about this device?"),
+                        isPresented: Binding(get: { deletingHomeDevice != nil }, set: { if !$0 { deletingHomeDevice = nil } }),
+                        titleVisibility: .visible,
+                        presenting: deletingHomeDevice
+                    ) { device in
+                        Button(L10n.t("Forget \(device.deviceName)"), role: .destructive) {
+                            performForgetDevice(device)
+                        }
+                        Button(L10n.t("Cancel"), role: .cancel) {}
+                    }
                     if let deviceDeletionError {
                         Text(deviceDeletionError).font(.caption).foregroundStyle(.red)
                     }
@@ -1295,6 +1281,22 @@ struct iTamasSettingsView: View {
                     "trash", .red) { EmptyView() }
             }
             .disabled(model.historyTransferKind != nil)
+            .confirmationDialog(
+                dashboardText("Delete imported history?", "تاریخچهٔ منتقل‌شده حذف شود؟"),
+                isPresented: Binding(
+                    get: { showingHistoryDeletion && deletingImportedSMS == sms },
+                    set: { if !$0 { showingHistoryDeletion = false } }
+                ),
+                titleVisibility: .visible
+            ) {
+                Button(dashboardText("Delete", "حذف"), role: .destructive) {
+                    model.removeImportedAndroidHistory(sms: sms)
+                }
+                Button(L10n.t("Cancel"), role: .cancel) {}
+            } message: {
+                Text(dashboardText("Deletes imported records from iTamas on this iPhone. Android history is kept.",
+                    "تاریخچهٔ منتقل‌شده از iTamas این آیفون حذف می‌شود. تاریخچهٔ اندروید حفظ می‌شود."))
+            }
         }
     }
 
@@ -1611,12 +1613,34 @@ struct iTamasSettingsView: View {
                 LabeledContent(L10n.t("Bluetooth"), value: device.bluetoothOnline ? L10n.t("Online") : L10n.t("Disconnected"))
             }
             Section {
-                Button(L10n.t("Forget this device"), role: .destructive) { deviceDeletionError = nil; deletingDevice = device }
+                Button(L10n.t("Forget this device"), role: .destructive) { deviceDeletionError = nil; deletingDetailDevice = device }
                     .disabled(deviceDeletionInProgress || updateCallBusy)
+                    .confirmationDialog(
+                        L10n.t("Forget about this device?"),
+                        isPresented: Binding(get: { deletingDetailDevice != nil }, set: { if !$0 { deletingDetailDevice = nil } }),
+                        titleVisibility: .visible,
+                        presenting: deletingDetailDevice
+                    ) { targetDevice in
+                        Button(L10n.t("Forget \(targetDevice.deviceName)"), role: .destructive) {
+                            performForgetDevice(targetDevice)
+                        }
+                        Button(L10n.t("Cancel"), role: .cancel) {}
+                    }
                 if let deviceDeletionError { Text(deviceDeletionError).font(.footnote).foregroundStyle(.red) }
             }
         } else {
             Section { Text(L10n.t("The native pairing record for this device has been removed.")); link(.add, "plus.circle") }
+        }
+    }
+
+    private func performForgetDevice(_ device: AndroidAgentPresentation) {
+        deviceDeletionInProgress = true
+        Task {
+            defer { deviceDeletionInProgress = false }
+            do {
+                try await model.forgetAndroidDevice(device.id)
+                if case .device = path.last { path.removeLast() }
+            } catch { deviceDeletionError = error.localizedDescription }
         }
     }
 

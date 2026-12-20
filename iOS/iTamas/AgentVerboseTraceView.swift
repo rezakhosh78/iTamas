@@ -436,6 +436,14 @@ struct AgentVerboseTraceView: View {
                 Button(role: .destructive) { showingClearConfirmation = true } label: {
                     Image(systemName: "trash")
                 }
+                .confirmationDialog(
+                    L10n.t("Clear native debug logs? No Android logs, SMS or call logs will be deleted."),
+                    isPresented: $showingClearConfirmation,
+                    titleVisibility: .visible
+                ) {
+                    Button(L10n.t("Clear native log"), role: .destructive) { Task { await model.clear() } }
+                    Button(L10n.t("Cancel"), role: .cancel) {}
+                }
             }
         }
         .task { await model.run() }
@@ -448,10 +456,6 @@ struct AgentVerboseTraceView: View {
         }
         .sheet(item: $selectedItem) { item in
             AgentVerboseTraceDetailView(item: item)
-        }
-        .confirmationDialog(L10n.t("Clear native debug logs? No Android logs, SMS or call logs will be deleted."), isPresented: $showingClearConfirmation) {
-            Button(L10n.t("Clear native log"), role: .destructive) { Task { await model.clear() } }
-            Button(L10n.t("Cancel"), role: .cancel) {}
         }
     }
 

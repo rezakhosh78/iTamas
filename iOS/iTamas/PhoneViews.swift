@@ -1055,7 +1055,7 @@ struct RecentsView: View {
     }
 
     @State private var pendingDeletion: Set<String> = []
-    @State private var confirmingDeletion = false
+    @State private var confirmingDeletionGroupID: String?
     @State private var searchText = ""
     @State private var missedOnly = false
     @State private var editing = false
@@ -1152,12 +1152,6 @@ struct RecentsView: View {
                     .accessibilityLabel(L10n.t("Filter"))
                 }
             }
-            .confirmationDialog(L10n.t("Delete all native call logs from that number?"), isPresented: $confirmingDeletion, titleVisibility: .visible) {
-                Button(L10n.t("Delete \(pendingDeletion.count) Record"), role: .destructive) {
-                    model.deleteCallHistory(ids: pendingDeletion)
-                    pendingDeletion = []
-                }
-            } message: { Text(L10n.t("Only remove this iPhone the iTamas History, does not operate Android records.")) }
             .sheet(item: $newContactTarget, onDismiss: {
                 Task { await contacts.loadIfAuthorized(force: true) }
             }) { target in
@@ -1247,11 +1241,28 @@ struct RecentsView: View {
             if editing {
                 Button(role: .destructive) {
                     pendingDeletion = group.recordIDs
-                    confirmingDeletion = true
+                    confirmingDeletionGroupID = group.id
                 } label: {
                     Image(systemName: "minus.circle.fill").font(.title2).foregroundStyle(.red)
                 }
                 .buttonStyle(.plain)
+                .confirmationDialog(
+                    L10n.t("Delete all native call logs from that number?"),
+                    isPresented: Binding(
+                        get: { confirmingDeletionGroupID == group.id },
+                        set: { if !$0 && confirmingDeletionGroupID == group.id { confirmingDeletionGroupID = nil } }
+                    ),
+                    titleVisibility: .visible
+                ) {
+                    Button(L10n.t("Delete \(pendingDeletion.count) Record"), role: .destructive) {
+                        model.deleteCallHistory(ids: pendingDeletion)
+                        pendingDeletion = []
+                        confirmingDeletionGroupID = nil
+                    }
+                    Button(L10n.t("Cancel"), role: .cancel) {
+                        confirmingDeletionGroupID = nil
+                    }
+                } message: { Text(L10n.t("Only remove this iPhone the iTamas History, does not operate Android records.")) }
             }
             Button {
                 if let number = RecentCallDialPolicy.numberToDial(group.latest.number) { onCall(number) }
@@ -1862,10 +1873,12 @@ struct SMSConversationListState {
     var pinnedSenders = SMSConversationPinStore.load()
     var pendingDeletion: Set<String> = []
     var showingDeleteConfirmation = false
+    var deleteAnchorConversationKey: String? = nil
 
-    mutating func requestDelete(_ ids: Set<String>) {
+    mutating func requestDelete(_ ids: Set<String>, anchorConversationKey: String? = nil) {
         guard !ids.isEmpty else { return }
         pendingDeletion = ids
+        deleteAnchorConversationKey = anchorConversationKey
         showingDeleteConfirmation = true
     }
 
@@ -1976,6 +1989,48 @@ struct SMSConversationListToolbar: ToolbarContent {
             }
             .accessibilityLabel(L10n.t("Filter"))
             .accessibilityIdentifier("sms-list-actions")
+            .confirmationDialog(
+                state.showingClearConfirmation
+                    ? L10n.t("Clear all SMS")
+                    : L10n.t("Delete text message records?"),
+                isPresented: Binding(
+                    get: {
+                        state.showingClearConfirmation
+                            || (state.showingDeleteConfirmation && state.deleteAnchorConversationKey == nil)
+                    },
+                    set: {
+                        if !$0 {
+                            state.showingClearConfirmation = false
+                            if state.deleteAnchorConversationKey == nil {
+                                state.showingDeleteConfirmation = false
+                                state.pendingDeletion = []
+                            }
+                        }
+                    }
+                ),
+                titleVisibility: .visible
+            ) {
+                Button(L10n.t("Delete"), role: .destructive) {
+                    model.deleteMessages(ids: state.pendingDeletion)
+                    if !state.showingClearConfirmation {
+                        state.selectedConversations = []
+                    }
+                    state.pendingDeletion = []
+                    state.showingClearConfirmation = false
+                    state.showingDeleteConfirmation = false
+                }
+                Button(L10n.t("Cancel"), role: .cancel) {
+                    state.pendingDeletion = []
+                    state.showingClearConfirmation = false
+                    state.showingDeleteConfirmation = false
+                }
+            } message: {
+                Text(
+                    state.showingClearConfirmation
+                        ? L10n.t("Delete only the SMS record inside iTamas on this iPhone, not Android SMS, cannot be recovered.")
+                        : L10n.t("Delete only the selected record on this iPhone, not Android SMS. Newly received text messages are unaffected.")
+                )
+            }
         }
     }
     private var actionsMenu: UIMenu {
@@ -2203,6 +2258,33 @@ struct MessagesView: View {
                                 } preview: {
                                     SMSConversationPreviewView(messages: conversation.messages, locale: presentationLocale)
                                 }
+                                .confirmationDialog(
+                                    L10n.t("Delete text message records?"),
+                                    isPresented: Binding(
+                                        get: { state.showingDeleteConfirmation && state.deleteAnchorConversationKey == conversation.key },
+                                        set: {
+                                            if !$0 && state.deleteAnchorConversationKey == conversation.key {
+                                                state.showingDeleteConfirmation = false
+                                                state.deleteAnchorConversationKey = nil
+                                                state.pendingDeletion = []
+                                            }
+                                        }
+                                    ),
+                                    titleVisibility: .visible
+                                ) {
+                                    Button(L10n.t("Delete"), role: .destructive) {
+                                        model.deleteMessages(ids: state.pendingDeletion)
+                                        state.selectedConversations = []
+                                        state.pendingDeletion = []
+                                        state.deleteAnchorConversationKey = nil
+                                    }
+                                    Button(L10n.t("Cancel"), role: .cancel) {
+                                        state.pendingDeletion = []
+                                        state.deleteAnchorConversationKey = nil
+                                    }
+                                } message: {
+                                    Text(L10n.t("Delete only the selected record on this iPhone, not Android SMS. Newly received text messages are unaffected."))
+                                }
                             }
                         }.listRowSeparator(.hidden).listRowBackground(Color.clear)
                     }
@@ -2270,7 +2352,7 @@ struct MessagesView: View {
                         }
                         .swipeActions(edge: deleteSwipeEdge, allowsFullSwipe: true) {
                             Button(role: .destructive) {
-                                state.requestDelete(Set(conversation.messages.map(\.id)))
+                                state.requestDelete(Set(conversation.messages.map(\.id)), anchorConversationKey: conversation.key)
                             } label: { Label(L10n.t("Delete a session"), systemImage: "trash.fill") }
                             .tint(.red)
                             Button {
@@ -2284,6 +2366,33 @@ struct MessagesView: View {
                             conversationContextMenuItems(for: conversation)
                         } preview: {
                             SMSConversationPreviewView(messages: conversation.messages, locale: presentationLocale)
+                        }
+                        .confirmationDialog(
+                            L10n.t("Delete text message records?"),
+                            isPresented: Binding(
+                                get: { state.showingDeleteConfirmation && state.deleteAnchorConversationKey == conversation.key },
+                                set: {
+                                    if !$0 && state.deleteAnchorConversationKey == conversation.key {
+                                        state.showingDeleteConfirmation = false
+                                        state.deleteAnchorConversationKey = nil
+                                        state.pendingDeletion = []
+                                    }
+                                }
+                            ),
+                            titleVisibility: .visible
+                        ) {
+                            Button(L10n.t("Delete"), role: .destructive) {
+                                model.deleteMessages(ids: state.pendingDeletion)
+                                state.selectedConversations = []
+                                state.pendingDeletion = []
+                                state.deleteAnchorConversationKey = nil
+                            }
+                            Button(L10n.t("Cancel"), role: .cancel) {
+                                state.pendingDeletion = []
+                                state.deleteAnchorConversationKey = nil
+                            }
+                        } message: {
+                            Text(L10n.t("Delete only the selected record on this iPhone, not Android SMS. Newly received text messages are unaffected."))
                         }
                     }
                 }
@@ -2322,25 +2431,7 @@ struct MessagesView: View {
                 .presentationDetents([.large])
                 .presentationDragIndicator(.visible)
             }
-            .confirmationDialog(L10n.t("Clear all SMS"), isPresented: $state.showingClearConfirmation, titleVisibility: .visible) {
-                Button(L10n.t("Delete"), role: .destructive) {
-                    model.deleteMessages(ids: state.pendingDeletion)
-                    state.pendingDeletion = []
-                }
-                Button(L10n.t("Cancel"), role: .cancel) {}
-            } message: {
-                Text(L10n.t("Delete only the SMS record inside iTamas on this iPhone, not Android SMS, cannot be recovered."))
-            }
-            .confirmationDialog(L10n.t("Delete text message records?"), isPresented: $state.showingDeleteConfirmation, titleVisibility: .visible) {
-                Button(L10n.t("Delete"), role: .destructive) {
-                    model.deleteMessages(ids: state.pendingDeletion)
-                    state.selectedConversations = []
-                    state.pendingDeletion = []
-                }
-                Button(L10n.t("Cancel"), role: .cancel) { state.pendingDeletion = [] }
-            } message: {
-                Text(L10n.t("Delete only the selected record on this iPhone, not Android SMS. Newly received text messages are unaffected."))
-            }
+
 
             BottomBarAnchorProbe()
 
@@ -2475,7 +2566,7 @@ struct MessagesView: View {
         }
 
         Button(role: .destructive) {
-            state.requestDelete(Set(conversation.messages.map(\.id)))
+            state.requestDelete(Set(conversation.messages.map(\.id)), anchorConversationKey: conversation.key)
         } label: {
             Label(L10n.t("Delete"), systemImage: "trash")
         }
@@ -3183,22 +3274,6 @@ struct MessageThreadView: View {
             }
             .environmentObject(model)
         }
-        .confirmationDialog(
-            String(format: L10n.t("Delete %d Messages?"), pendingDeletion.count),
-            isPresented: $showingDeleteConfirmation,
-            titleVisibility: .visible
-        ) {
-            Button(L10n.t("Delete"), role: .destructive) {
-                let ids = pendingDeletion
-                model.deleteMessages(ids: ids)
-                // Persistence failure leaves the records and selection intact.
-                if !model.messages.contains(where: { ids.contains($0.id) }) {
-                    selection.cancel()
-                }
-                pendingDeletion = []
-            }
-            Button(L10n.t("Cancel"), role: .cancel) { pendingDeletion = [] }
-        } message: { Text(L10n.t("Only deletes records in iTamas on this iPhone, not SMS on Android.")) }
     }
 
     private func acknowledgeVisibleMessages() {
@@ -3236,6 +3311,22 @@ struct MessageThreadView: View {
             .foregroundStyle(.primary)
             .phoneGlassSurface(cornerRadius: 22, interactive: true)
             .disabled(selection.selectedIDs.isEmpty)
+            .confirmationDialog(
+                String(format: L10n.t("Delete %d Messages?"), pendingDeletion.count),
+                isPresented: $showingDeleteConfirmation,
+                titleVisibility: .visible
+            ) {
+                Button(L10n.t("Delete"), role: .destructive) {
+                    let ids = pendingDeletion
+                    model.deleteMessages(ids: ids)
+                    // Persistence failure leaves the records and selection intact.
+                    if !model.messages.contains(where: { ids.contains($0.id) }) {
+                        selection.cancel()
+                    }
+                    pendingDeletion = []
+                }
+                Button(L10n.t("Cancel"), role: .cancel) { pendingDeletion = [] }
+            } message: { Text(L10n.t("Only deletes records in iTamas on this iPhone, not SMS on Android.")) }
             Spacer()
             Text(String(format: L10n.t("%d Selected"), selection.selectedIDs.count))
                 .font(.subheadline)
@@ -4234,24 +4325,6 @@ private struct MessageComposer: View {
                 }
                 .environmentObject(model)
             }
-            .confirmationDialog(
-                pickingContactForNumber?.name ?? "",
-                isPresented: Binding(
-                    get: { pickingContactForNumber != nil },
-                    set: { if !$0 { pickingContactForNumber = nil } }
-                ),
-                titleVisibility: .visible
-            ) {
-                if let contact = pickingContactForNumber {
-                    ForEach(Array(contact.phones.enumerated()), id: \.offset) { idx, phone in
-                        Button("\(contact.phoneLabel(at: idx)) · \(phone)") {
-                            recipient = phone
-                            pickingContactForNumber = nil
-                        }
-                    }
-                }
-                Button(L10n.t("Cancel"), role: .cancel) { pickingContactForNumber = nil }
-            }
         }
     }
 
@@ -4338,6 +4411,22 @@ private struct MessageComposer: View {
                         )
                     }
                     .buttonStyle(.plain)
+                    .confirmationDialog(
+                        contact.name,
+                        isPresented: Binding(
+                            get: { pickingContactForNumber?.id == contact.id },
+                            set: { if !$0 && pickingContactForNumber?.id == contact.id { pickingContactForNumber = nil } }
+                        ),
+                        titleVisibility: .visible
+                    ) {
+                        ForEach(Array(contact.phones.enumerated()), id: \.offset) { idx, phone in
+                            Button("\(contact.phoneLabel(at: idx)) · \(phone)") {
+                                recipient = phone
+                                pickingContactForNumber = nil
+                            }
+                        }
+                        Button(L10n.t("Cancel"), role: .cancel) { pickingContactForNumber = nil }
+                    }
                 }
             }
             .padding(.horizontal, 16)
@@ -4449,6 +4538,23 @@ private struct MessageContactPicker: View {
                                             Spacer()
                                         }.padding(.vertical, 9).contentShape(Rectangle())
                                     }.buttonStyle(.plain)
+                                    .confirmationDialog(
+                                        contact.name,
+                                        isPresented: Binding(
+                                            get: { selectedContact?.id == contact.id },
+                                            set: { if !$0 && selectedContact?.id == contact.id { selectedContact = nil } }
+                                        ),
+                                        titleVisibility: .visible
+                                    ) {
+                                        ForEach(Array(contact.phones.enumerated()), id: \.offset) { idx, phone in
+                                            Button("\(contact.phoneLabel(at: idx)) · \(phone)") {
+                                                self.selectedContact = nil
+                                                onSelect(phone)
+                                                dismiss()
+                                            }
+                                        }
+                                        Button(L10n.t("Cancel"), role: .cancel) { selectedContact = nil }
+                                    }
                                 }
                             }
                         }
@@ -4472,18 +4578,6 @@ private struct MessageContactPicker: View {
                     Button { dismiss() } label: { Image(systemName: "xmark")
                         .font(.title3.weight(.semibold)).frame(width: 44, height: 44)
                         .smsComposerGlass() }
-                }
-            }
-            .confirmationDialog(selectedContact?.name ?? "", isPresented: Binding(
-                get: { selectedContact != nil }, set: { if !$0 { selectedContact = nil } })) {
-                if let selectedContact {
-                    ForEach(Array(selectedContact.phones.enumerated()), id: \.offset) { idx, phone in
-                        Button("\(selectedContact.phoneLabel(at: idx)) · \(phone)") {
-                            self.selectedContact = nil
-                            onSelect(phone)
-                            dismiss()
-                        }
-                    }
                 }
             }
             .task { await model.contacts.loadIfAuthorized(force: true) }
@@ -5120,15 +5214,9 @@ private struct ContactDetailView: View {
 
                     // 4 circular glass action buttons (Messages, Call, Video, Mail)
                     HStack(spacing: 14) {
-                        contactAction("message.fill", label: L10n.t("Messages")) {
-                            triggerPhoneAction(.message)
-                        }
-                        contactAction("phone.fill", label: L10n.t("Call")) {
-                            triggerPhoneAction(.call)
-                        }
-                        contactAction("video.fill", label: L10n.t("Video")) {
-                            triggerPhoneAction(.video)
-                        }
+                        contactPhoneAction("message.fill", label: L10n.t("Messages"), actionType: .message)
+                        contactPhoneAction("phone.fill", label: L10n.t("Call"), actionType: .call)
+                        contactPhoneAction("video.fill", label: L10n.t("Video"), actionType: .video)
                         contactAction("envelope.fill", label: dashboardText("Mail", "ایمیل"), enabled: false) { }
                     }
                     .padding(.bottom, 6)
@@ -5252,26 +5340,6 @@ private struct ContactDetailView: View {
             favorite = UserDefaults.standard.bool(forKey: "itamas.favorite.\(contact.id)")
             withAnimation(.spring(response: 0.45, dampingFraction: 0.86)) { appeared = true }
         }
-        .confirmationDialog(
-            contact.name,
-            isPresented: Binding(
-                get: { pendingPhoneAction != nil },
-                set: { if !$0 { pendingPhoneAction = nil } }
-            ),
-            titleVisibility: .visible
-        ) {
-            if let action = pendingPhoneAction {
-                ForEach(Array(contact.phones.enumerated()), id: \.offset) { index, phone in
-                    Button("\(contact.phoneLabel(at: index)) · \(phone)") {
-                        pendingPhoneAction = nil
-                        performPhoneAction(action, phone: phone)
-                    }
-                }
-            }
-            Button(dashboardText("Cancel", "لغو"), role: .cancel) { pendingPhoneAction = nil }
-        } message: {
-            Text(dashboardText("Choose a phone number", "شماره تماس مورد نظر را انتخاب کنید"))
-        }
         .alert(dashboardText("Block Contact", "مسدود کردن مخاطب"), isPresented: $showingBlockHelp) {
             Button(dashboardText("Edit Contact", "ویرایش مخاطب"), action: editContact)
             Button(dashboardText("Cancel", "لغو"), role: .cancel) { }
@@ -5318,6 +5386,30 @@ private struct ContactDetailView: View {
             editingCard = try CNContactStore().unifiedContact(withIdentifier: contact.id,
                 keysToFetch: [CNContactViewController.descriptorForRequiredKeys()])
         } catch { editError = error.localizedDescription }
+    }
+
+    private func contactPhoneAction(_ symbol: String, label: String, actionType: ContactPhoneAction) -> some View {
+        contactAction(symbol, label: label) {
+            triggerPhoneAction(actionType)
+        }
+        .confirmationDialog(
+            contact.name,
+            isPresented: Binding(
+                get: { pendingPhoneAction == actionType },
+                set: { if !$0 && pendingPhoneAction == actionType { pendingPhoneAction = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            ForEach(Array(contact.phones.enumerated()), id: \.offset) { index, phone in
+                Button("\(contact.phoneLabel(at: index)) · \(phone)") {
+                    pendingPhoneAction = nil
+                    performPhoneAction(actionType, phone: phone)
+                }
+            }
+            Button(dashboardText("Cancel", "لغو"), role: .cancel) { pendingPhoneAction = nil }
+        } message: {
+            Text(dashboardText("Choose a phone number", "شماره تماس مورد نظر را انتخاب کنید"))
+        }
     }
 
     private func contactAction(_ symbol: String, label: String, enabled: Bool = true, action: @escaping () -> Void) -> some View {
