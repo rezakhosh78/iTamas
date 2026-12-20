@@ -4288,11 +4288,9 @@ public final class MainActivity extends Activity {
                     ? "اگر iTamas روی Unrestricted نباشد، اندروید ممکن است هنگام بسته شدن از ریسنت اپ یا در پس‌زمینه، انتقال پیامک و سرویس بلوتوث را محدود کند."
                     : "If iTamas is not set to Unrestricted, Android may throttle SMS forwarding and Bluetooth services after swiping from Recents or in the background."),
                     matchWithTop(6));
-            Button openBatteryBtn = new Button(this);
-            openBatteryBtn.setText(fa ? "باز کردن تنظیمات باتری" : "Open Battery Settings");
-            openBatteryBtn.setAllCaps(false);
-            openBatteryBtn.setTextColor(Color.WHITE);
-            openBatteryBtn.setBackground(pill(warnAccent, 999));
+            TextView openBatteryBtn = primaryButton(
+                    fa ? "باز کردن تنظیمات باتری" : "Open Battery Settings",
+                    warnAccent);
             openBatteryBtn.setOnClickListener(v -> {
                 Intent intent = new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                         Uri.parse("package:" + getPackageName()));

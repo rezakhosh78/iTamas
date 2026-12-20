@@ -1270,7 +1270,7 @@ final class IncomingSMSNotifier {
         let cleanedName = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
         let isSavedContact = !cleanedName.isEmpty && cleanedName != message.sender
         content.title = isSavedContact ? cleanedName : message.sender
-        content.subtitle = isSavedContact ? "" : message.simDeliveryLabel
+        content.subtitle = ""
         content.body = message.content
         content.categoryIdentifier = "itamas.incoming_sms"
         var info = ["event": "incoming_sms_local", "sender": message.sender]

@@ -46,11 +46,12 @@ final class NotificationService: UNNotificationServiceExtension {
         }
         if let notification = E2ESMSPush.notification(for: outcome) {
             content.title = notification.title
-            if let subtitle = notification.subtitle { content.subtitle = PresentationLocalizer.t(subtitle) }
             // Decrypted message content belongs to the sender; localize only app-generated copy.
             if case .decrypted = outcome {
+                content.subtitle = ""
                 content.body = notification.body
             } else {
+                if let subtitle = notification.subtitle { content.subtitle = PresentationLocalizer.t(subtitle) }
                 content.body = PresentationLocalizer.t(notification.body)
             }
             if let thread = notification.threadIdentifier { content.threadIdentifier = thread }

@@ -2060,6 +2060,7 @@ struct MessagesView: View {
     @Binding var state: SMSConversationListState
     @AppStorage(UnknownSendersPreference.filterKey) private var filterUnknownSenders = false
     @State private var sentComposerRecipient: String?
+    @State private var didInitialLoad = false
     @State private var bottomAnchorY: CGFloat = 0
     @StateObject private var keyboard = BottomBarKeyboardObserver()
     @ObservedObject private var dockMetrics = DockLayoutMetrics.shared
@@ -2146,6 +2147,7 @@ struct MessagesView: View {
 
     private func dismissSearchKeyboard() {
         searchFocused = false
+        keyboard.dismissNow()
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     }
 
@@ -2295,8 +2297,10 @@ struct MessagesView: View {
             .environment(\.defaultMinListRowHeight, PhoneListMetrics.rowHeight)
 
             .background(Color(uiColor: .systemBackground))
-            .task { await contacts.loadIfAuthorized() }
             .task {
+                guard !didInitialLoad else { return }
+                didInitialLoad = true
+                await contacts.loadIfAuthorized()
                 await model.loadMessagesFromAgent(silently: true)
             }
             .onAppear {
@@ -2343,7 +2347,13 @@ struct MessagesView: View {
             messagesSearchAndComposeBar
                 .padding(.horizontal, dockMetrics.horizontalInset)
                 .padding(.bottom, keyboardLift > 0 ? keyboardLift + 10 : 10)
-                .animation(.easeOut(duration: keyboard.animationDuration), value: keyboardLift)
+                .animation(
+                    keyboardLift > 0
+                        ? .spring(response: 0.24, dampingFraction: 0.92)
+                        : .spring(response: 0.17, dampingFraction: 0.96),
+                    value: keyboardLift
+                )
+                .animation(.spring(response: 0.16, dampingFraction: 0.94), value: searchFocused || keyboard.isVisible)
                 .zIndex(30)
         }
         .background(DockMetricsProbe())
@@ -3676,24 +3686,26 @@ private final class ChatSpringInteractivePopTransition: NSObject, UIViewControll
             transitionContext.finishInteractiveTransition()
             let remainingFraction = max(0.05, 1.0 - clampedProgress)
             let remainingDistance = max(1.0, travelSpan * remainingFraction)
-            let normalizedVelocity = max(0.0, min(14.0, directionalVelocity / remainingDistance))
+            let normalizedVelocity = max(0.0, min(16.0, directionalVelocity / remainingDistance))
             let spring = UISpringTimingParameters(
-                dampingRatio: 0.96,
+                mass: 1.0,
+                stiffness: 340,
+                damping: 36,
                 initialVelocity: CGVector(dx: normalizedVelocity, dy: 0)
             )
-            let durationFactor = max(0.32, min(0.68, remainingFraction))
-            animator.continueAnimation(withTimingParameters: spring, durationFactor: durationFactor)
+            animator.continueAnimation(withTimingParameters: spring, durationFactor: 1.0)
         } else {
             transitionContext.cancelInteractiveTransition()
             animator.isReversed = true
             let traveledDistance = max(1.0, travelSpan * clampedProgress)
-            let cancelVelocity = max(0.0, min(12.0, -directionalVelocity / traveledDistance))
+            let cancelVelocity = max(0.0, min(14.0, -directionalVelocity / traveledDistance))
             let spring = UISpringTimingParameters(
-                dampingRatio: 0.94,
+                mass: 1.0,
+                stiffness: 380,
+                damping: 38,
                 initialVelocity: CGVector(dx: cancelVelocity, dy: 0)
             )
-            let durationFactor = max(0.28, min(0.60, clampedProgress))
-            animator.continueAnimation(withTimingParameters: spring, durationFactor: durationFactor)
+            animator.continueAnimation(withTimingParameters: spring, durationFactor: 1.0)
         }
     }
 
@@ -3720,7 +3732,7 @@ private final class ChatSpringInteractivePopTransition: NSObject, UIViewControll
         let resolvedFromFrame = rawFromFrame.isEmpty ? container.bounds : rawFromFrame
         let resolvedToFrame = rawToFrame.isEmpty ? container.bounds : rawToFrame
 
-        // 1. Place the live underlying Messages screen directly below with pure GPU parallax transform
+        // 1. Place the live underlying screen directly below with pure GPU parallax transform
         toView.transform = .identity
         if toView.frame != resolvedToFrame {
             toView.frame = resolvedToFrame
@@ -3731,39 +3743,67 @@ private final class ChatSpringInteractivePopTransition: NSObject, UIViewControll
         let parallaxOffset: CGFloat = isRTL ? (width * 0.28) : -(width * 0.28)
         toView.transform = CGAffineTransform(translationX: parallaxOffset, y: 0)
 
-        // 2. Subtle dimming scrim over Messages that fades smoothly to 0
+        // 2. Subtle dimming scrim over the underlying screen that fades smoothly to 0
         let dimmingView = UIView(frame: resolvedToFrame)
         dimmingView.backgroundColor = .black
         dimmingView.alpha = isDark ? 0.24 : 0.08
         dimmingView.isUserInteractionEnabled = false
         container.insertSubview(dimmingView, aboveSubview: toView)
 
-        // 3. Hardware bezel-matched continuous rounded corners on the outgoing chat screen
+        // 3. Snapshot the outgoing chat screen from the GPU framebuffer (<0.5ms) so clipping to the
+        //    hardware bezel corner radius NEVER triggers live offscreen Liquid Glass / UICollectionView passes!
         let bezelRadius = DeviceDisplayCornerRadius.resolved(for: container)
         let prevCornerRadius = fromView.layer.cornerRadius
         let prevCornerCurve = fromView.layer.cornerCurve
         let prevMasksToBounds = fromView.layer.masksToBounds
-        if bezelRadius > 0 {
-            fromView.layer.cornerRadius = bezelRadius
-            fromView.layer.cornerCurve = .continuous
-            fromView.layer.masksToBounds = true
+        let prevFromHidden = fromView.isHidden
+
+        let snapshotCard: UIView?
+        let animatedCard: UIView
+        if let snap = fromView.snapshotView(afterScreenUpdates: false) {
+            snap.frame = resolvedFromFrame
+            snap.isUserInteractionEnabled = false
+            if bezelRadius > 0 {
+                snap.layer.cornerRadius = bezelRadius
+                snap.layer.cornerCurve = .continuous
+                snap.layer.masksToBounds = true
+            }
+            container.insertSubview(snap, aboveSubview: dimmingView)
+            fromView.isHidden = true
+            snapshotCard = snap
+            animatedCard = snap
+        } else {
+            if bezelRadius > 0 {
+                fromView.layer.cornerRadius = bezelRadius
+                fromView.layer.cornerCurve = .continuous
+                fromView.layer.masksToBounds = true
+            }
+            snapshotCard = nil
+            animatedCard = fromView
         }
 
-        // 4. Curved GPU-composited drop shadow matching the rounded card (explicit shadowPath = zero offscreen cost!)
-        let shadowView = UIView(frame: resolvedFromFrame)
-        shadowView.backgroundColor = .clear
-        shadowView.isUserInteractionEnabled = false
-        shadowView.layer.shadowColor = UIColor.black.cgColor
-        shadowView.layer.shadowOpacity = isDark ? 0.42 : 0.15
-        shadowView.layer.shadowRadius = 22
-        shadowView.layer.shadowOffset = CGSize(width: isRTL ? 4 : -4, height: 0)
-        shadowView.layer.shadowPath = UIBezierPath(
-            roundedRect: CGRect(origin: .zero, size: resolvedFromFrame.size),
-            cornerRadius: bezelRadius
-        ).cgPath
-        container.insertSubview(shadowView, belowSubview: fromView)
+        // 4. Lightweight 20pt GPU-composited edge shadow gradient (zero Gaussian shadow blur pass!)
+        let shadowWidth: CGFloat = 20
+        let verticalInset = min(bezelRadius * 0.35, 22)
+        let edgeShadow = UIView(frame: CGRect(
+            x: isRTL ? resolvedFromFrame.maxX : (resolvedFromFrame.minX - shadowWidth),
+            y: resolvedFromFrame.minY + verticalInset,
+            width: shadowWidth,
+            height: max(1, resolvedFromFrame.height - verticalInset * 2)
+        ))
+        edgeShadow.isUserInteractionEnabled = false
+        let shadowGrad = CAGradientLayer()
+        shadowGrad.frame = edgeShadow.bounds
+        let maxAlpha: CGFloat = isDark ? 0.34 : 0.14
+        shadowGrad.colors = isRTL
+            ? [UIColor.black.withAlphaComponent(maxAlpha).cgColor, UIColor.clear.cgColor]
+            : [UIColor.clear.cgColor, UIColor.black.withAlphaComponent(maxAlpha).cgColor]
+        shadowGrad.startPoint = CGPoint(x: 0, y: 0.5)
+        shadowGrad.endPoint = CGPoint(x: 1, y: 0.5)
+        edgeShadow.layer.addSublayer(shadowGrad)
+        container.insertSubview(edgeShadow, belowSubview: animatedCard)
 
-        fromView.transform = .identity
+        animatedCard.transform = .identity
         let travelSpan = width + Self.exitOvershoot
         let targetTx: CGFloat = isRTL ? -travelSpan : travelSpan
 
@@ -3771,9 +3811,9 @@ private final class ChatSpringInteractivePopTransition: NSObject, UIViewControll
             duration: transitionDuration(using: transitionContext),
             curve: .linear
         ) {
-            fromView.transform = CGAffineTransform(translationX: targetTx, y: 0)
-            shadowView.transform = CGAffineTransform(translationX: targetTx, y: 0)
-            shadowView.alpha = 0
+            animatedCard.transform = CGAffineTransform(translationX: targetTx, y: 0)
+            edgeShadow.transform = CGAffineTransform(translationX: targetTx, y: 0)
+            edgeShadow.alpha = 0
             toView.transform = .identity
             dimmingView.alpha = 0
         }
@@ -3781,7 +3821,9 @@ private final class ChatSpringInteractivePopTransition: NSObject, UIViewControll
         propertyAnimator.addCompletion { [weak self] position in
             let completed = (position == .end)
             dimmingView.removeFromSuperview()
-            shadowView.removeFromSuperview()
+            edgeShadow.removeFromSuperview()
+            snapshotCard?.removeFromSuperview()
+            fromView.isHidden = prevFromHidden
             fromView.transform = .identity
             fromView.layer.cornerRadius = prevCornerRadius
             fromView.layer.cornerCurve = prevCornerCurve
@@ -4503,6 +4545,7 @@ struct ContactsView: View {
 
     private func dismissSearchKeyboard() {
         searchFocused = false
+        keyboard.dismissNow()
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     }
 
@@ -4700,7 +4743,13 @@ struct ContactsView: View {
                 contactsSearchAndAddBar
                     .padding(.horizontal, dockMetrics.horizontalInset)
                     .padding(.bottom, keyboardLift > 0 ? keyboardLift + 10 : 10)
-                    .animation(.easeOut(duration: keyboard.animationDuration), value: keyboardLift)
+                    .animation(
+                        keyboardLift > 0
+                            ? .spring(response: 0.24, dampingFraction: 0.92)
+                            : .spring(response: 0.17, dampingFraction: 0.96),
+                        value: keyboardLift
+                    )
+                    .animation(.spring(response: 0.16, dampingFraction: 0.94), value: searchFocused || keyboard.isVisible)
                     .zIndex(30)
             }
             .background(DockMetricsProbe())
@@ -6781,7 +6830,7 @@ private struct BottomBarAnchorProbe: View {
 @MainActor
 private final class BottomBarKeyboardObserver: ObservableObject {
     @Published private(set) var keyboardMinY: CGFloat? = nil
-    @Published private(set) var animationDuration: Double = 0.25
+    @Published private(set) var animationDuration: Double = 0.18
     private var observers: [NSObjectProtocol] = []
 
     var isVisible: Bool { keyboardMinY != nil }
@@ -6794,8 +6843,8 @@ private final class BottomBarKeyboardObserver: ObservableObject {
             queue: .main
         ) { [weak self] note in
             let endFrame = (note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect) ?? .zero
-            let duration = (note.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double) ?? 0.25
-            Task { @MainActor [weak self] in
+            let duration = (note.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double) ?? 0.22
+            MainActor.assumeIsolated {
                 self?.update(endFrame: endFrame, duration: duration)
             }
         })
@@ -6804,11 +6853,13 @@ private final class BottomBarKeyboardObserver: ObservableObject {
             object: nil,
             queue: .main
         ) { [weak self] note in
-            let duration = (note.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double) ?? 0.22
-            Task { @MainActor [weak self] in
+            let duration = (note.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double) ?? 0.17
+            MainActor.assumeIsolated {
                 guard let self else { return }
-                self.animationDuration = max(0.15, duration)
-                self.keyboardMinY = nil
+                self.animationDuration = min(0.19, max(0.14, duration))
+                if self.keyboardMinY != nil {
+                    self.keyboardMinY = nil
+                }
             }
         })
     }
@@ -6817,18 +6868,26 @@ private final class BottomBarKeyboardObserver: ObservableObject {
         observers.forEach(NotificationCenter.default.removeObserver)
     }
 
+    func dismissNow() {
+        animationDuration = 0.17
+        if keyboardMinY != nil {
+            keyboardMinY = nil
+        }
+    }
+
     private func update(endFrame: CGRect, duration: Double) {
-        animationDuration = max(0.15, duration)
+        animationDuration = min(0.24, max(0.14, duration))
         let activeWindow = UIApplication.shared.connectedScenes
             .compactMap { $0 as? UIWindowScene }
             .flatMap(\.windows)
             .first(where: \.isKeyWindow)
         let converted = activeWindow.map { $0.convert(endFrame, from: nil) } ?? endFrame
         let windowHeight = activeWindow?.bounds.height ?? UIScreen.main.bounds.height
-        if converted.height <= 40 || converted.minY >= windowHeight - 2 {
-            keyboardMinY = nil
-        } else {
-            keyboardMinY = converted.minY
+        let nextMinY: CGFloat? = (converted.height <= 40 || converted.minY >= windowHeight - 2)
+            ? nil
+            : converted.minY
+        if keyboardMinY != nextMinY {
+            keyboardMinY = nextMinY
         }
     }
 
