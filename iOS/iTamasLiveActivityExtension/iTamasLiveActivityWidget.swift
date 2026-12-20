@@ -412,7 +412,7 @@ struct iTamasLiveActivityWidget: Widget {
         return HStack(alignment: .bottom, spacing: spacing) {
             ForEach(0..<4, id: \.self) { index in
                 let height = CGFloat(baseHeight + index * step)
-                let fillColor = index < level ? color : color.opacity(0.25)
+                let fillColor = (level > 0 && index < level) ? color : Color.white.opacity(0.22)
                 RoundedRectangle(cornerRadius: 1.5)
                     .fill(fillColor)
                     .frame(width: width, height: height)
@@ -453,7 +453,8 @@ struct iTamasLiveActivityWidget: Widget {
 
     private func cellularSignalColor(_ strength: Int?) -> Color {
         switch strength ?? 0 {
-        case ...1: return .red
+        case ...0: return .gray
+        case 1: return .red
         case 2: return .orange
         default: return .white
         }

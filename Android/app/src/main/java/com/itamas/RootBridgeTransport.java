@@ -295,6 +295,12 @@ final class RootBridgeTransport implements PrivilegedBridgeCoordinator.Transport
                 .put("subscription_id", subscriptionId));
     }
 
+    String recentSms(long sinceMs, int limit) throws Exception {
+        return request("recent_sms", new JSONObject()
+                .put("since_ms", sinceMs)
+                .put("limit", limit));
+    }
+
     private String request(String op, JSONObject args) throws Exception {
         if (closed) throw new IOException("root transport closed");
         JSONObject request = new JSONObject(args.toString()).put("op", op).put("token", token);
@@ -305,7 +311,7 @@ final class RootBridgeTransport implements PrivilegedBridgeCoordinator.Transport
                     : ("ussd".equals(op) || "ussd_reply".equals(op) || "ussd_wait_dialog".equals(op)) ? 38_000
                     : "wifi_connect".equals(op) ? 36_000
                     : "wifi_scan".equals(op) ? 20_000
-                    : ("status".equals(op) || "radio_snapshot".equals(op) || "preferred_networks".equals(op)) ? 4_000
+                    : ("status".equals(op) || "radio_snapshot".equals(op) || "preferred_networks".equals(op) || "recent_sms".equals(op)) ? 4_000
                     : 10_000;
             socket.setSoTimeout(soTimeout);
             BufferedWriter writer = new BufferedWriter(new OutputStreamWriter(

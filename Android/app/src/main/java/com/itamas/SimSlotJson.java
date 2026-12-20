@@ -24,6 +24,8 @@ public final class SimSlotJson {
             new java.util.concurrent.ConcurrentHashMap<>();
     private static final java.util.concurrent.ConcurrentHashMap<Integer, String> LAST_5G_LABEL =
             new java.util.concurrent.ConcurrentHashMap<>();
+    private static final java.util.concurrent.ConcurrentHashMap<Integer, String> LIVE_SERVICE_STATES =
+            new java.util.concurrent.ConcurrentHashMap<>();
     private static final long NR_NSA_HOLD_MS = 3_000L;
     private static final java.util.Map<Integer, Object> REGISTERED_CALLBACKS = new java.util.HashMap<>();
     private static android.telephony.TelephonyManager registeredTelephonyRoot;
@@ -84,6 +86,7 @@ public final class SimSlotJson {
         }
         @Override
         public void onServiceStateChanged(android.telephony.ServiceState serviceState) {
+            recordServiceState(subscription, serviceState);
             if (onChange != null) {
                 try { onChange.run(); } catch (Throwable ignored) { }
             }
@@ -130,6 +133,68 @@ public final class SimSlotJson {
         return normalizeTech(info.getNetworkType());
     }
 
+    public static void recordServiceState(int subscription, android.telephony.ServiceState ss) {
+        if (subscription < 0 || ss == null) return;
+        String classified = classifyServiceState(ss);
+        if (classified != null && !classified.isEmpty()) {
+            LIVE_SERVICE_STATES.put(subscription, classified);
+        }
+    }
+
+    private static String classifyServiceState(android.telephony.ServiceState ss) {
+        if (ss == null) return "";
+        int state = ss.getState();
+        if (state == android.telephony.ServiceState.STATE_IN_SERVICE) {
+            return "in_service";
+        }
+        if (android.os.Build.VERSION.SDK_INT >= 30) {
+            try {
+                for (android.telephony.NetworkRegistrationInfo nri : ss.getNetworkRegistrationInfoList()) {
+                    if (nri != null
+                            && nri.getTransportType() == android.telephony.AccessNetworkConstants.TRANSPORT_TYPE_WWAN
+                            && nri.isRegistered()) {
+                        return "in_service";
+                    }
+                }
+            } catch (Throwable ignored) { }
+        }
+        if (state == android.telephony.ServiceState.STATE_POWER_OFF) return "power_off";
+        if (state == android.telephony.ServiceState.STATE_EMERGENCY_ONLY) return "emergency_only";
+        return "no_service";
+    }
+
+    private static boolean isAirplaneModeOn(Context context) {
+        try {
+            return android.provider.Settings.Global.getInt(
+                    context.getContentResolver(),
+                    android.provider.Settings.Global.AIRPLANE_MODE_ON, 0) != 0;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    static String resolveServiceState(Context context, int subscription) {
+        if (isAirplaneModeOn(context)) return "airplane";
+        if (subscription >= 0) {
+            try {
+                android.telephony.TelephonyManager manager = context.getSystemService(android.telephony.TelephonyManager.class);
+                if (manager != null) {
+                    android.telephony.ServiceState ss = manager.createForSubscriptionId(subscription).getServiceState();
+                    if (ss != null) {
+                        String live = classifyServiceState(ss);
+                        if (!live.isEmpty()) {
+                            LIVE_SERVICE_STATES.put(subscription, live);
+                            return live;
+                        }
+                    }
+                }
+            } catch (Throwable ignored) { }
+            String cached = LIVE_SERVICE_STATES.get(subscription);
+            if (cached != null && !cached.isEmpty()) return cached;
+        }
+        return "in_service";
+    }
+
     public static String preferredMode(int subscription) {
         if (subscription < 0) return "";
         String v = PREFERRED_MODES.get(subscription);
@@ -166,15 +231,19 @@ public final class SimSlotJson {
             if (active == null) return values;
             for (android.telephony.SubscriptionInfo info : active) {
                 int sub = info.getSubscriptionId();
+                String svcState = resolveServiceState(context, sub);
+                boolean inService = "in_service".equals(svcState);
                 values.put(new JSONObject()
                         .put("id", "radio:" + sub)
                         .put("label", "SIM " + (info.getSimSlotIndex() + 1))
                         .put("carrier_name", info.getCarrierName() == null ? "" : info.getCarrierName().toString())
                         .put("slot_index", info.getSimSlotIndex())
                         .put("sub_id", sub)
-                        .put("signal_level", strength(context, sub))
-                        .put("signal_dbm", signalDbm(context, sub))
-                        .put("network_mode", networkMode(context, sub))
+                        .put("in_service", inService)
+                        .put("service_state", svcState)
+                        .put("signal_level", inService ? strength(context, sub) : 0)
+                        .put("signal_dbm", inService ? signalDbm(context, sub) : JSONObject.NULL)
+                        .put("network_mode", inService ? networkMode(context, sub) : "")
                         .put("default_data", sub == android.telephony.SubscriptionManager.getDefaultDataSubscriptionId()));
             }
         } catch (RuntimeException | org.json.JSONException ignored) { }
@@ -345,14 +414,18 @@ public final class SimSlotJson {
             String selected = DefaultCallAccount.selectedKey(context);
             for (DefaultCallAccount.Account account : snapshot.accounts()) {
                 int subscription = account.subscriptionId();
+                String svcState = resolveServiceState(context, subscription);
+                boolean inService = "in_service".equals(svcState);
                 values.put(new JSONObject()
                         .put("id", account.key())
                         .put("label", account.label())
                         .put("number", account.number())
                         .put("default", account.key().equals(selected))
-                        .put("signal_level", strength(context, subscription))
-                        .put("signal_dbm", signalDbm(context, subscription))
-                        .put("network_mode", networkMode(context, subscription))
+                        .put("in_service", inService)
+                        .put("service_state", svcState)
+                        .put("signal_level", inService ? strength(context, subscription) : 0)
+                        .put("signal_dbm", inService ? signalDbm(context, subscription) : JSONObject.NULL)
+                        .put("network_mode", inService ? networkMode(context, subscription) : "")
                         .put("default_data", subscription >= 0 && subscription == android.telephony.SubscriptionManager.getDefaultDataSubscriptionId())
                         .put("slot_index", account.slotIndex())
                         .put("sub_id", account.subscriptionId())

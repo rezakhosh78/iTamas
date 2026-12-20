@@ -232,6 +232,8 @@ struct AndroidSIMSlot: Codable, Equatable, Identifiable, Sendable {
     var signalDBM: Int? = nil
     var networkMode: String? = nil
     var defaultData: Bool? = nil
+    var inService: Bool? = nil
+    var serviceState: String? = nil
     enum CodingKeys: String, CodingKey {
         case id, label, number
         case isDefault = "default"
@@ -245,6 +247,38 @@ struct AndroidSIMSlot: Codable, Equatable, Identifiable, Sendable {
         case networkMode = "network_mode"
         case defaultData = "default_data"
         case isDefaultSMS = "is_default_sms"
+        case inService = "in_service"
+        case serviceState = "service_state"
+    }
+    func isNoService(airplaneMode: Bool? = nil) -> Bool {
+        if airplaneMode == true { return true }
+        if inService == false { return true }
+        if let state = serviceState?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+           !state.isEmpty {
+            if state == "no_service" || state == "out_of_service"
+                || state == "emergency_only" || state == "power_off" || state == "airplane" {
+                return true
+            }
+        }
+        if let carrier = carrierName?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+           !carrier.isEmpty {
+            if carrier.contains("no service")
+                || carrier.contains("emergency calls only")
+                || carrier.contains("searching")
+                || carrier.contains("بدون سرویس")
+                || carrier.contains("فقط تماس اضطراری") {
+                return true
+            }
+        }
+        return false
+    }
+    func effectiveSignalLevel(airplaneMode: Bool? = nil) -> Int {
+        if isNoService(airplaneMode: airplaneMode) { return 0 }
+        return min(4, max(0, signalLevel ?? 0))
+    }
+    func effectiveSignalDBM(airplaneMode: Bool? = nil) -> Int? {
+        if isNoService(airplaneMode: airplaneMode) { return nil }
+        return signalDBM
     }
     var displayNumber: String? {
         let value = number?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""

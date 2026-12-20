@@ -11,6 +11,7 @@ struct BridgeDashboardView: View {
     @Environment(\.locale) private var locale
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
     @AppStorage(SMSVerificationCodeClipboard.enabledKey) private var autoCopySMSCode = true
     @State private var copiedMessageID: String?
     @State private var cachedSIMSlots: [AndroidSIMSlot] = []
@@ -88,12 +89,12 @@ struct BridgeDashboardView: View {
                 .onChange(of: agent.map { model.radioSlots(for: $0.id) } ?? []) { updated in
                     if !updated.isEmpty { cachedSIMSlots = updated }
                 }
-                .task(id: online) {
-                    guard online else { return }
+                .task(id: online && scenePhase == .active) {
+                    guard online, scenePhase == .active else { return }
                     await model.refreshLiveSIMManagerNow()
                     while !Task.isCancelled {
                         try? await Task.sleep(for: .seconds(4))
-                        guard !Task.isCancelled else { break }
+                        guard !Task.isCancelled, scenePhase == .active else { break }
                         await model.refreshLiveSIMManagerNow()
                     }
                 }
@@ -500,21 +501,24 @@ struct BridgeDashboardView: View {
                                         .background(Color.green.opacity(0.14), in: Capsule())
                                 }
                             }
+                            let airplaneMode = model.androidAirplaneMode
+                            let noService = slot.isNoService(airplaneMode: airplaneMode)
+                            let effectiveLevel = slot.effectiveSignalLevel(airplaneMode: airplaneMode)
                             HStack(spacing: 8) {
-                                CellularSignalBars(level: slot.signalLevel ?? 0)
+                                CellularSignalBars(level: effectiveLevel)
                                 Text(slot.carrierName?.trimmingCharacters(in: CharacterSet(charactersIn: "_ ")).isEmpty == false
                                      ? slot.carrierName!.trimmingCharacters(in: CharacterSet(charactersIn: "_ ")) : "—")
                                     .font(.caption.bold())
                             }
                             HStack(spacing: 6) {
-                                Text(SIMPreferredNetworkStore.displayedNetwork(for: slot))
+                                Text(noService ? dashboardText("No Service", "بدون سرویس") : SIMPreferredNetworkStore.displayedNetwork(for: slot))
                                     .font(.caption2.weight(.bold).monospaced())
-                                    .foregroundStyle(slot.defaultData == true ? .primary : .secondary)
+                                    .foregroundStyle(noService ? Color.secondary : (slot.defaultData == true ? Color.primary : Color.secondary))
                                     .padding(.horizontal, 6)
                                     .padding(.vertical, 2)
                                     .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                                    .environment(\.layoutDirection, .leftToRight)
-                                if let dbm = slot.signalDBM, dbm < 0 {
+                                    .environment(\.layoutDirection, noService && L10n.effectiveLanguage == .fa ? .rightToLeft : .leftToRight)
+                                if let dbm = slot.effectiveSignalDBM(airplaneMode: airplaneMode), dbm < 0 {
                                     Text("\(dbm) dBm")
                                         .font(.caption2.monospacedDigit())
                                         .foregroundStyle(.secondary)
@@ -656,7 +660,8 @@ private struct CellularSignalBars: View {
 
     private var color: Color {
         switch level {
-        case ...1: .red
+        case ...0: .secondary
+        case 1: .red
         case 2: .orange
         default: .green
         }
@@ -665,12 +670,12 @@ private struct CellularSignalBars: View {
     var body: some View {
         HStack(alignment: .bottom, spacing: 2) {
             ForEach(0..<4, id: \.self) { bar in
-                Capsule().fill(bar < level ? color : color.opacity(0.25))
+                Capsule().fill(level > 0 && bar < level ? color : Color.secondary.opacity(0.25))
                     .frame(width: 4, height: CGFloat(4 + 3 * bar))
             }
         }
         .frame(height: 14)
-        .accessibilityLabel(dashboardText("Cellular signal", "قدرت آنتن"))
+        .accessibilityLabel(level <= 0 ? dashboardText("No Service", "بدون سرویس") : dashboardText("Cellular signal", "قدرت آنتن"))
     }
 }
 

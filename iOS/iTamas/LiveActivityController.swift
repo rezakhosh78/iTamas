@@ -650,7 +650,7 @@ final class LiveActivityController {
                     // media is active in Dynamic Island), because creating a new Live Activity can
                     // temporarily promote iTamas into the main pill ahead of other apps.
                     let otherAudioPlaying = AVAudioSession.sharedInstance().isOtherAudioPlaying
-                    let rotationThreshold: TimeInterval = otherAudioPlaying ? 26_100 : 21_600
+                    let rotationThreshold: TimeInterval = otherAudioPlaying ? 14_400 : 3_600
                     if age >= rotationThreshold {
                         do {
                             let replacementID = try store.create(request.state)

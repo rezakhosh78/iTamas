@@ -63,21 +63,25 @@ public final class StandaloneAgentService extends Service {
         ItamasBridgeManager.get(this).ensureStarted();
         RemoteRelayClient.get(this).startIfEnabled();
         SIMSlotObserver.start(this, () -> StandaloneAgentGateway.get(this).simSlotsChanged());
+        ensureSmsInboxObserverRegistered();
         worker.execute(this::loop);
         BridgeLog.info("standalone_agent_created mode=local_only");
     }
 
-    @Override public int onStartCommand(Intent intent, int flags, int startId) {
-        if (!observingSMSInbox && checkSelfPermission(android.Manifest.permission.READ_SMS)
-                == android.content.pm.PackageManager.PERMISSION_GRANTED) {
-            try {
-                getContentResolver().registerContentObserver(
-                        Telephony.Sms.CONTENT_URI, true, smsInboxObserver);
-                observingSMSInbox = true;
-            } catch (SecurityException error) {
-                BridgeLog.error("sms_inbox_observer_unavailable", error);
-            }
+    private void ensureSmsInboxObserverRegistered() {
+        if (observingSMSInbox || checkSelfPermission(android.Manifest.permission.READ_SMS)
+                != android.content.pm.PackageManager.PERMISSION_GRANTED) return;
+        try {
+            getContentResolver().registerContentObserver(
+                    Telephony.Sms.CONTENT_URI, true, smsInboxObserver);
+            observingSMSInbox = true;
+        } catch (SecurityException error) {
+            BridgeLog.error("sms_inbox_observer_unavailable", error);
         }
+    }
+
+    @Override public int onStartCommand(Intent intent, int flags, int startId) {
+        ensureSmsInboxObserverRegistered();
         return START_STICKY;
     }
 
@@ -110,7 +114,7 @@ public final class StandaloneAgentService extends Service {
         while (running) {
             try {
                 BridgeNotification.refreshPinnedWidget(this);
-                if (ticks % 5 == 0) {
+                if (ticks % 2 == 0) {
                     SMSInboxScanner.scanIfDue(this);
                 }
                 RemoteRelayClient relay = RemoteRelayClient.get(this);

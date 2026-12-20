@@ -196,6 +196,9 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
     }
     private volatile VoBLEMediaSession media;
     private VoBLEMediaSession.Identity mediaIdentity;
+    private VoBLEMediaSession.Identity lastDownlinkIdentity;
+    private long lastDownlinkSequence = 0L;
+    private long lastDownlinkTimestamp = 0L;
     private final Object remoteMediaLock = new Object();
     private volatile VoBLEPCMBridgeSession remoteRelayPcm;
     private volatile String remoteRelayCallId = "";
@@ -229,6 +232,17 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
     /** Bluetooth can be toggled after the foreground service starts; retry advertising on STATE_ON. */
     private final com.itamas.IncomingSMSReceiver incomingSmsReceiver = new com.itamas.IncomingSMSReceiver();
     private boolean incomingSmsReceiverRegistered;
+    private boolean smsInboxObserverRegistered;
+    private final Runnable scanSmsInboxRunnable = () ->
+            networkQueue.execute(() -> com.itamas.SMSInboxScanner.scanAfterInboxChange(VoBLEGatewayService.this));
+    private final android.database.ContentObserver smsInboxObserver =
+            new android.database.ContentObserver(new Handler(Looper.getMainLooper())) {
+                @Override public void onChange(boolean selfChange) {
+                    if (destroyed) return;
+                    mainHandler.removeCallbacks(scanSmsInboxRunnable);
+                    mainHandler.postDelayed(scanSmsInboxRunnable, 200L);
+                }
+            };
     private final BroadcastReceiver bluetoothStateReceiver = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
             if (intent == null) return;
@@ -614,6 +628,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
         } catch (RuntimeException error) {
             BridgeLog.error("voble_sms_receiver_register_failed", error);
         }
+        registerSmsInboxObserverIfPermitted();
         if (!gatt.start()) {
             boolean hasBluetoothPermissions = gatt.hasBluetoothPermissions();
             BridgeLog.info(hasBluetoothPermissions
@@ -625,8 +640,20 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
         }
     }
 
+    private void registerSmsInboxObserverIfPermitted() {
+        if (smsInboxObserverRegistered || destroyed) return;
+        if (checkSelfPermission(android.Manifest.permission.READ_SMS)
+                != android.content.pm.PackageManager.PERMISSION_GRANTED) return;
+        try {
+            getContentResolver().registerContentObserver(
+                    android.provider.Telephony.Sms.CONTENT_URI, true, smsInboxObserver);
+            smsInboxObserverRegistered = true;
+        } catch (SecurityException ignored) { }
+    }
+
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
         if (!com.itamas.BridgeConnectionState.allowed(this, false)) { stopSelf(); return START_NOT_STICKY; }
+        registerSmsInboxObserverIfPermitted();
         recoverAdvertising();
         return START_STICKY;
     }
@@ -1383,6 +1410,8 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                 int dbmBucket = s.has("signal_dbm") && !s.isNull("signal_dbm") ? (s.optInt("signal_dbm", 0) / 4) : 0;
                 sb.append(s.optInt("slot_index", i)).append(',')
                   .append(s.optString("carrier_name", "")).append(',')
+                  .append(s.optBoolean("in_service", true)).append(',')
+                  .append(s.optString("service_state", "")).append(',')
                   .append(s.optInt("signal_level", -1)).append(',')
                   .append(dbmBucket).append(',')
                   .append(s.optString("network_mode", "")).append(',')
@@ -1433,8 +1462,9 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                     java.util.List<android.telephony.SubscriptionInfo> active = sm.getActiveSubscriptionInfoList();
                     if (active != null) {
                         for (android.telephony.SubscriptionInfo info : active) {
-                            android.telephony.TelephonyManager scoped = baseTm.createForSubscriptionId(info.getSubscriptionId());
-                            SignalAndStateCallback cb = new SignalAndStateCallback();
+                            int subId = info.getSubscriptionId();
+                            android.telephony.TelephonyManager scoped = baseTm.createForSubscriptionId(subId);
+                            SignalAndStateCallback cb = new SignalAndStateCallback(subId);
                             scoped.registerTelephonyCallback(getMainExecutor(), cb);
                             telephonyCallbacks.add(new android.util.Pair<>(scoped, cb));
                         }
@@ -1463,10 +1493,15 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
             implements android.telephony.TelephonyCallback.SignalStrengthsListener,
                        android.telephony.TelephonyCallback.ServiceStateListener,
                        android.telephony.TelephonyCallback.DisplayInfoListener {
+        private final int subscriptionId;
+        SignalAndStateCallback(int subscriptionId) {
+            this.subscriptionId = subscriptionId;
+        }
         @Override public void onSignalStrengthsChanged(android.telephony.SignalStrength signalStrength) {
             triggerInstantMetricsPush();
         }
         @Override public void onServiceStateChanged(android.telephony.ServiceState serviceState) {
+            com.itamas.SimSlotJson.recordServiceState(subscriptionId, serviceState);
             triggerInstantMetricsPush();
         }
         @Override public void onDisplayInfoChanged(android.telephony.TelephonyDisplayInfo displayInfo) {
@@ -2289,7 +2324,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                                                         && calls.ownsCall(envelope.callId(), envelope.generation())) {
                                                     callMediaExecutor.execute(() -> startMedia(deviceId, peerIdentity, envelope, body));
                                                 }
-                                            }, 250L);
+                                            }, 40L);
                                         }
                                     }
                                 });
@@ -2305,8 +2340,19 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                         && CallRepository.earlyMediaEligible(envelope.callId())
                         && CallRepository.state(envelope.callId()) == android.telecom.Call.STATE_DIALING);
                 next.setEarlyKeepaliveEnabled(earlyKeepalive);
+                long resumeSeq = 0L;
+                long resumeTs = 0L;
+                if (!early) {
+                    synchronized (mediaLifecycleLock) {
+                        if (identity.equals(lastDownlinkIdentity) && lastDownlinkSequence > 0L) {
+                            resumeSeq = lastDownlinkSequence;
+                            resumeTs = lastDownlinkTimestamp;
+                            BridgeLog.info("voble_media_resuming_seq seq=" + resumeSeq);
+                        }
+                    }
+                }
                 try {
-                    next.start(identity, mediaKey);
+                    next.start(identity, mediaKey, resumeSeq, resumeTs);
                 } catch (java.net.ConnectException pcmDown) {
                     BridgeLog.info("voble_media_reviving_pcm_bridge");
                     com.itamas.ItamasBridgeManager.ensureAudioBridgeReady(this);
@@ -2316,7 +2362,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                         try { Thread.sleep(150L); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); throw pcmDown; }
                         if (attempt == 5) com.itamas.ItamasBridgeManager.ensureAudioBridgeReady(this);
                         try {
-                            next.start(identity, mediaKey);
+                            next.start(identity, mediaKey, resumeSeq, resumeTs);
                             started = true;
                             break;
                         } catch (java.net.ConnectException retryErr) {
@@ -2334,7 +2380,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                         try { Thread.sleep(80L); }
                         catch (InterruptedException ie) { Thread.currentThread().interrupt(); throw handoffBusy; }
                         try {
-                            next.start(identity, mediaKey);
+                            next.start(identity, mediaKey, resumeSeq, resumeTs);
                             started = true;
                             break;
                         } catch (java.io.IOException retryErr) {
@@ -2406,6 +2452,15 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                 RemoteAudioSessionRegistry.setVoBLE(false);
             }
             if (active != null) {
+                if (identity != null && !active.receiveOnly()) {
+                    long nextSeq = active.nextDownlinkSequence();
+                    long nextTs = active.nextDownlinkTimestamp();
+                    if (nextSeq > 0L) {
+                        lastDownlinkIdentity = identity;
+                        lastDownlinkSequence = nextSeq;
+                        lastDownlinkTimestamp = nextTs;
+                    }
+                }
                 VoBLEMediaSession.Stats stats = active.stats();
                 if (gatt != null && session != null) BridgeLog.info("voble_send_final early_keepalives=" + active.earlyKeepalives() + " " + gatt.audioSendSummary(session.deviceId));
                 BridgeLog.info("voble_media_stopped receive_only=" + active.receiveOnly()
@@ -2592,6 +2647,11 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
             try { unregisterReceiver(incomingSmsReceiver); } catch (RuntimeException ignored) { }
             incomingSmsReceiverRegistered = false;
         }
+        if (smsInboxObserverRegistered) {
+            try { getContentResolver().unregisterContentObserver(smsInboxObserver); } catch (RuntimeException ignored) { }
+            smsInboxObserverRegistered = false;
+        }
+        mainHandler.removeCallbacks(scanSmsInboxRunnable);
         unregisterInstantMetricsObservers();
         releaseCallWakeLock();
         controlQueue.shutdownNow();

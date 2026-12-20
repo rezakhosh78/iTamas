@@ -16,35 +16,46 @@ import java.time.Instant;
 import java.util.UUID;
 
 /** Optional READ_SMS fallback; never imports messages present before the first authorized scan. */
-final class SMSInboxScanner {
+public final class SMSInboxScanner {
     private static final String PREFS = "sms_inbox_fallback";
     private static final String LAST_ID = "last_inbox_id";
     private static final String SCANNER_VERSION = "scanner_version";
     private static final int CURRENT_SCANNER_VERSION = 3;
-    private static final long INTERVAL_MS = 30_000;
+    private static final long INTERVAL_MS = 5_000;
+    private static final long SLIDING_WINDOW_MS = 10L * 60L * 1_000L;
+    private static final long PRIVILEGED_SCAN_INTERVAL_MS = 12_000L;
     private static final int BATCH_SIZE = 100;
     private static long lastScanTime;
+    private static long lastPrivilegedScanTime;
 
     private SMSInboxScanner() {}
 
-    static void scanIfDue(Context context) {
+    public static void scanIfDue(Context context) {
         scanIfNeeded(context, false);
     }
 
-    static void scanAfterInboxChange(Context context) {
+    public static void scanAfterInboxChange(Context context) {
         scanIfNeeded(context, true);
     }
 
     private static synchronized void scanIfNeeded(Context context, boolean inboxChanged) {
-        if (context.checkSelfPermission(Manifest.permission.READ_SMS)
-                != PackageManager.PERMISSION_GRANTED) return;
+        Context app = context.getApplicationContext();
         long now = System.currentTimeMillis();
         if (!inboxChanged && now - lastScanTime < INTERVAL_MS) return;
         lastScanTime = now;
-        try {
-            scan(context.getApplicationContext());
-        } catch (Exception error) {
-            BridgeLog.error("sms_inbox_scan_failed", error);
+        if (app.checkSelfPermission(Manifest.permission.READ_SMS)
+                == PackageManager.PERMISSION_GRANTED) {
+            try {
+                scan(app);
+            } catch (Exception error) {
+                BridgeLog.error("sms_inbox_scan_failed", error);
+            }
+        }
+        if (inboxChanged || now - lastPrivilegedScanTime >= PRIVILEGED_SCAN_INTERVAL_MS) {
+            lastPrivilegedScanTime = now;
+            try {
+                scanPrivilegedFallback(app, now - SLIDING_WINDOW_MS);
+            } catch (Exception ignored) { }
         }
     }
 
@@ -98,33 +109,62 @@ final class SMSInboxScanner {
 
         String[] projection = {BaseColumns._ID, Telephony.Sms.ADDRESS, Telephony.Sms.BODY,
                 Telephony.Sms.DATE, Telephony.Sms.DATE_SENT, "sub_id"};
-        try (Cursor cursor = context.getContentResolver().query(Telephony.Sms.Inbox.CONTENT_URI,
-                projection, BaseColumns._ID + " > ?",
-                new String[]{Long.toString(progress.value())}, BaseColumns._ID + " ASC")) {
+        long lookbackId = Math.max(0L, progress.value() - 8L);
+        long windowCutoff = System.currentTimeMillis() - SLIDING_WINDOW_MS;
+        String selection = Telephony.Sms.TYPE + " = 1 AND (" + BaseColumns._ID + " > ? OR "
+                + Telephony.Sms.DATE + " >= ?)";
+        String[] selectionArgs = {Long.toString(lookbackId), Long.toString(windowCutoff)};
+        try (Cursor cursor = context.getContentResolver().query(Telephony.Sms.CONTENT_URI,
+                projection, selection, selectionArgs, BaseColumns._ID + " ASC")) {
             if (cursor == null) throw new IllegalStateException("SMS inbox provider unavailable");
             int scanned = 0;
             int nonempty = 0;
             long startingID = progress.value();
+            boolean cursorAdvanced = false;
             while (scanned < BATCH_SIZE && cursor.moveToNext()) {
-                scanned++;
                 long rowID = cursor.getLong(0);
-                if (!progress.shouldQueue(rowID)) continue;
                 String sender = cursor.getString(1);
                 String content = cursor.getString(2);
-                if (content != null && !content.isEmpty()) {
-                    nonempty++;
-                    long receivedAt = cursor.getLong(3);
-                    long sentAt = cursor.getLong(4);
-                    long timestamp = SMSDeliveryIdentity.providerTimestamp(sentAt, receivedAt);
-                    if (timestamp <= 0) timestamp = System.currentTimeMillis();
-                    queueIncoming(context, sender, content, timestamp, receivedAt, cursor.getInt(5));
+                if (content == null || content.isEmpty()) {
+                    // Never advance cursor past a 2-stage empty row; wait for body to commit!
+                    continue;
                 }
-                progress.processed(rowID);
-                persist(preferences, progress);
+                scanned++;
+                nonempty++;
+                long receivedAt = cursor.getLong(3);
+                long sentAt = cursor.getLong(4);
+                long timestamp = SMSDeliveryIdentity.providerTimestamp(sentAt, receivedAt);
+                if (timestamp <= 0) timestamp = System.currentTimeMillis();
+                queueIncoming(context, sender, content, timestamp, receivedAt, cursor.getInt(5));
+                if (progress.shouldQueue(rowID)) {
+                    progress.processed(rowID);
+                    cursorAdvanced = true;
+                }
             }
-            if (scanned > 0) BridgeLog.info("sms_inbox_scan rows=" + scanned
-                    + " nonempty=" + nonempty + " cursor_before=" + startingID
-                    + " cursor_after=" + progress.value());
+            if (cursorAdvanced) {
+                persist(preferences, progress);
+                BridgeLog.info("sms_inbox_scan rows=" + scanned
+                        + " nonempty=" + nonempty + " cursor_before=" + startingID
+                        + " cursor_after=" + progress.value());
+            }
+        }
+    }
+
+    private static void scanPrivilegedFallback(Context context, long sinceMs) throws Exception {
+        String raw = ItamasBridgeManager.get(context).queryRecentSmsPrivileged(sinceMs, 20);
+        if (raw == null || raw.isEmpty() || "[]".equals(raw)) return;
+        JSONArray rows = new JSONArray(raw);
+        for (int i = rows.length() - 1; i >= 0; i--) {
+            JSONObject row = rows.optJSONObject(i);
+            if (row == null) continue;
+            String content = row.optString("body", "");
+            if (content.isEmpty()) continue;
+            String sender = row.optString("address", "");
+            long receivedAt = row.optLong("date", 0L);
+            long sentAt = row.optLong("date_sent", 0L);
+            long timestamp = SMSDeliveryIdentity.providerTimestamp(sentAt, receivedAt);
+            if (timestamp <= 0) timestamp = System.currentTimeMillis();
+            queueIncoming(context, sender, content, timestamp, receivedAt, row.optInt("sub_id", -1));
         }
     }
 

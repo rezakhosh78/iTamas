@@ -3428,15 +3428,24 @@ final class AppModel: ObservableObject {
             currentID: current?.id,
             bluetoothSignalLevel: bluetoothSignalLevel,
             bluetoothRSSI: bluetoothRSSI,
-            cellLevels: (current ?? agents.first).map { radioSlots(for: $0.id).sorted { ($0.slotIndex ?? 99) < ($1.slotIndex ?? 99) }.prefix(2).map { $0.signalLevel ?? -1 } } ?? [],
+            cellLevels: (current ?? agents.first).map { agent in
+                let airplane = vobleHub.session(for: agent.id)?.deviceInformation?.airplaneMode
+                    ?? (remoteRelay.deviceInformation?.agentID == agent.id ? remoteRelay.deviceInformation?.airplaneMode : nil)
+                return radioSlots(for: agent.id).sorted { ($0.slotIndex ?? 99) < ($1.slotIndex ?? 99) }
+                    .prefix(2).map { $0.effectiveSignalLevel(airplaneMode: airplane) }
+            } ?? [],
             cellularSIMs: (current ?? agents.first).map { agent in
-                radioSlots(for: agent.id).sorted { ($0.slotIndex ?? 99) < ($1.slotIndex ?? 99) }
+                let airplane = vobleHub.session(for: agent.id)?.deviceInformation?.airplaneMode
+                    ?? (remoteRelay.deviceInformation?.agentID == agent.id ? remoteRelay.deviceInformation?.airplaneMode : nil)
+                return radioSlots(for: agent.id).sorted { ($0.slotIndex ?? 99) < ($1.slotIndex ?? 99) }
                     .prefix(2).map { slot in
                         let custom = SIMCustomNameStore.customName(for: slot)
                         let shownName = !custom.isEmpty ? custom : (slot.carrierName?.isEmpty == false ? slot.carrierName! : slot.label)
+                        let noService = slot.isNoService(airplaneMode: airplane)
                         return .init(name: shownName,
-                                     mode: SIMPreferredNetworkStore.resolvedNetworkMode(for: slot),
-                                     dbm: slot.signalDBM, level: slot.signalLevel)
+                                     mode: noService ? L10n.t("No Service") : SIMPreferredNetworkStore.resolvedNetworkMode(for: slot),
+                                     dbm: slot.effectiveSignalDBM(airplaneMode: airplane),
+                                     level: slot.effectiveSignalLevel(airplaneMode: airplane))
                     }
             } ?? [],
             batteryPercentByAgentID: agents.reduce(into: [String: Int]()) { result, value in
@@ -3662,6 +3671,9 @@ final class AppModel: ObservableObject {
     }
 
     func refreshLiveSIMManagerNow() async {
+        // Never poll device_metrics in the background: Android pushes instant metrics_update on real
+        // changes + 45s keepalives, and background 4s polling exhausts iOS CPU/energy budget (Jetsam).
+        guard UIApplication.shared.applicationState == .active else { return }
         if voble.state == .ready {
             let useLight = voble.deviceInformation != nil
             await voble.refreshDeviceInformation(preserveCachedUntilResponse: true, lightweight: useLight)
@@ -6930,7 +6942,11 @@ extension AppModel {
             } else if let call = callHistory.first(where: { "call:" + $0.id == key }) {
                 agent = call.sourceAgentID
                 fields = ["sms": false, "number": call.number ?? "", "time": Int64(call.startedAt.timeIntervalSince1970 * 1000)]
-            } else { continue }
+            } else {
+                pendingSeen.remove(key)
+                UserDefaults.standard.set(Array(pendingSeen), forKey: "itamas.pending-seen")
+                continue
+            }
             guard let agent, let central = vobleHub.sessions.values.first(where: {
                 $0.central.state == .ready && $0.central.authenticatedIdentity == agent
             })?.central else { continue }
@@ -6938,7 +6954,16 @@ extension AppModel {
                 try await central.updateAndroidRecord("record_seen", fields: fields)
                 pendingSeen.remove(key)
                 UserDefaults.standard.set(Array(pendingSeen), forKey: "itamas.pending-seen")
-            } catch { continue }
+            } catch {
+                // If Android explicitly rejected `record_seen` (non-default SMS app / no matching row),
+                // drop the key instead of flooding the BLE control queue with 20+ retries every foreground!
+                let nsErr = error as NSError
+                if nsErr.domain == "Android" {
+                    pendingSeen.remove(key)
+                    UserDefaults.standard.set(Array(pendingSeen), forKey: "itamas.pending-seen")
+                }
+                continue
+            }
         }
     }
 

@@ -230,6 +230,7 @@ public final class ItamasBridgeUserService extends Binder {
             case "sleep_screen" -> sleepScreen();
             case "send_sms" -> sendSms(request.optString("destination", ""), request.optString("body", ""),
                     request.optInt("subscription_id", -1));
+            case "recent_sms" -> recentSms(request.optLong("since_ms", 0L), request.optInt("limit", 20));
             default -> throw new IllegalArgumentException("unknown operation");
         };
     }
@@ -252,6 +253,51 @@ public final class ItamasBridgeUserService extends Binder {
             }
             return result.toString();
         } finally { Binder.restoreCallingIdentity(identity); }
+    }
+
+    private String recentSms(long sinceMs, int limit) {
+        long identity = Binder.clearCallingIdentity();
+        try {
+            Context ctx = shellContext();
+            int safeLimit = Math.max(1, Math.min(50, limit));
+            long cutoff = sinceMs > 0L ? sinceMs : (System.currentTimeMillis() - 10L * 60L * 1_000L);
+            String[] projection = {
+                    android.provider.BaseColumns._ID,
+                    android.provider.Telephony.Sms.ADDRESS,
+                    android.provider.Telephony.Sms.BODY,
+                    android.provider.Telephony.Sms.DATE,
+                    android.provider.Telephony.Sms.DATE_SENT,
+                    "sub_id"
+            };
+            org.json.JSONArray items = new org.json.JSONArray();
+            try (android.database.Cursor cursor = ctx.getContentResolver().query(
+                    android.provider.Telephony.Sms.CONTENT_URI,
+                    projection,
+                    android.provider.Telephony.Sms.TYPE + " = 1 AND " + android.provider.Telephony.Sms.DATE + " >= ?",
+                    new String[]{Long.toString(cutoff)},
+                    android.provider.BaseColumns._ID + " DESC")) {
+                if (cursor != null) {
+                    int count = 0;
+                    while (count < safeLimit && cursor.moveToNext()) {
+                        String body = cursor.getString(2);
+                        if (body == null || body.isEmpty()) continue;
+                        items.put(new org.json.JSONObject()
+                                .put("id", cursor.getLong(0))
+                                .put("address", cursor.getString(1) == null ? "" : cursor.getString(1))
+                                .put("body", body)
+                                .put("date", cursor.getLong(3))
+                                .put("date_sent", cursor.getLong(4))
+                                .put("sub_id", cursor.getInt(5)));
+                        count++;
+                    }
+                }
+            }
+            return items.toString();
+        } catch (Throwable ignored) {
+            return "[]";
+        } finally {
+            Binder.restoreCallingIdentity(identity);
+        }
     }
 
     private String sendSms(String destination, String body, int subscriptionId) {
@@ -3069,32 +3115,54 @@ public final class ItamasBridgeUserService extends Binder {
                     } catch (Throwable ignored) { }
                 }
                 boolean nrDisabled = "LTE".equals(pref) || "3G".equals(pref) || "2G".equals(pref);
+                boolean airplaneOn = false;
+                try {
+                    airplaneOn = android.provider.Settings.Global.getInt(
+                            shell.getContentResolver(),
+                            android.provider.Settings.Global.AIRPLANE_MODE_ON, 0) != 0;
+                } catch (Throwable ignored) { }
+                boolean inService = !airplaneOn;
+                String serviceState = airplaneOn ? "airplane" : "in_service";
 
-                if (Build.VERSION.SDK_INT >= 30) {
+                if (!airplaneOn) {
                     try {
                         android.telephony.ServiceState ss = scoped.getServiceState();
                         if (ss != null) {
-                            for (android.telephony.NetworkRegistrationInfo nri : ss.getNetworkRegistrationInfoList()) {
-                                if (nri == null) continue;
-                                String s = nri.toString();
-                                if (!nrDisabled && (s.contains("nrState=CONNECTED") || s.contains("nrState=NOT_RESTRICTED"))) {
-                                    mode = "5G";
-                                    break;
+                            int voiceState = ss.getState();
+                            boolean wwanRegistered = (voiceState == android.telephony.ServiceState.STATE_IN_SERVICE);
+                            if (Build.VERSION.SDK_INT >= 30) {
+                                for (android.telephony.NetworkRegistrationInfo nri : ss.getNetworkRegistrationInfoList()) {
+                                    if (nri == null) continue;
+                                    if (nri.getTransportType() == android.telephony.AccessNetworkConstants.TRANSPORT_TYPE_WWAN
+                                            && nri.isRegistered()) {
+                                        wwanRegistered = true;
+                                    }
+                                    String s = nri.toString();
+                                    if (!nrDisabled && (s.contains("nrState=CONNECTED") || s.contains("nrState=NOT_RESTRICTED"))) {
+                                        mode = "5G";
+                                        break;
+                                    }
+                                    if (nri.isRegistered()) {
+                                        int tech = nri.getAccessNetworkTechnology();
+                                        String t = switch (tech) {
+                                            case 20 -> "5G";
+                                            case 13, 19 -> "LTE";
+                                            case 3, 5, 6, 8, 9, 10, 12, 14, 15, 17 -> "3G";
+                                            case 1, 2, 4, 7, 11, 16 -> "2G";
+                                            case 18 -> "Wi-Fi";
+                                            default -> "";
+                                        };
+                                        if ("5G".equals(t) && !nrDisabled) { mode = "5G"; break; }
+                                        if ("LTE".equals(t) && s.contains("isUsingCarrierAggregation=true")) mode = "LTE+";
+                                        else if (mode.isEmpty() && !t.isEmpty()) mode = t;
+                                    }
                                 }
-                                if (nri.isRegistered()) {
-                                    int tech = nri.getAccessNetworkTechnology();
-                                    String t = switch (tech) {
-                                        case 20 -> "5G";
-                                        case 13, 19 -> "LTE";
-                                        case 3, 5, 6, 8, 9, 10, 12, 14, 15, 17 -> "3G";
-                                        case 1, 2, 4, 7, 11, 16 -> "2G";
-                                        case 18 -> "Wi-Fi";
-                                        default -> "";
-                                    };
-                                    if ("5G".equals(t) && !nrDisabled) { mode = "5G"; break; }
-                                    if ("LTE".equals(t) && s.contains("isUsingCarrierAggregation=true")) mode = "LTE+";
-                                    else if (mode.isEmpty() && !t.isEmpty()) mode = t;
-                                }
+                            }
+                            if (!wwanRegistered) {
+                                inService = false;
+                                if (voiceState == android.telephony.ServiceState.STATE_POWER_OFF) serviceState = "power_off";
+                                else if (voiceState == android.telephony.ServiceState.STATE_EMERGENCY_ONLY) serviceState = "emergency_only";
+                                else serviceState = "no_service";
                             }
                         }
                     } catch (Throwable ignored) { }
@@ -3128,23 +3196,29 @@ public final class ItamasBridgeUserService extends Binder {
                         };
                     } catch (Throwable ignored) { }
                 }
-                if (mode.isEmpty()) {
+                if (!inService) {
+                    level = 0;
+                    dbm = null;
+                    mode = "";
+                } else if (mode.isEmpty()) {
                     if ("NR".equals(pref)) mode = "5G";
                     else if (!pref.isEmpty()) mode = pref;
                 }
+                values.put(new JSONObject()
+                        .put("id", "radio:" + sub)
+                        .put("label", "SIM " + (info.getSimSlotIndex() + 1))
+                        .put("carrier_name", info.getCarrierName() == null ? "" : info.getCarrierName().toString())
+                        .put("slot_index", info.getSimSlotIndex())
+                        .put("sub_id", sub)
+                        .put("in_service", inService)
+                        .put("service_state", serviceState)
+                        .put("signal_level", level)
+                        .put("signal_dbm", dbm == null ? JSONObject.NULL : dbm)
+                        .put("network_mode", mode)
+                        .put("default_data", sub == defaultDataSub));
             } finally {
                 Binder.restoreCallingIdentity(id2);
             }
-            values.put(new JSONObject()
-                    .put("id", "radio:" + sub)
-                    .put("label", "SIM " + (info.getSimSlotIndex() + 1))
-                    .put("carrier_name", info.getCarrierName() == null ? "" : info.getCarrierName().toString())
-                    .put("slot_index", info.getSimSlotIndex())
-                    .put("sub_id", sub)
-                    .put("signal_level", level)
-                    .put("signal_dbm", dbm)
-                    .put("network_mode", mode)
-                    .put("default_data", sub == defaultDataSub));
         }
         return values.toString();
     }

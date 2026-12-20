@@ -42,7 +42,7 @@ final class PstnAudioEndpoints implements AutoCloseable {
     private static volatile AudioManager shellManager;
     private static volatile Context shellContext;
     static Context shellContextBestEffort() { return shellContext; }
-    final AudioRecord record;
+    volatile AudioRecord record;
     final AudioTrack track;
     final int initialMode;
     final int effectiveMode;
@@ -410,6 +410,56 @@ final class PstnAudioEndpoints implements AutoCloseable {
         @Override public String getOpPackageName() { return "com.android.shell"; }
         // Present on newer releases; kept without @Override so Android 13 can load this class.
         public int getDeviceId() { return 0; }
+    }
+
+    /**
+     * Reopens ONLY the PSTN downlink AudioRecord in-place while keeping MODE_CALL_REDIRECT,
+     * the live TCP socket, and the uplink AudioTrack untouched (eliminates 1.5s EOF + replay drops!).
+     */
+    AudioRecord reopenDownlinkRecord() throws Exception {
+        synchronized (PSTN_LIFECYCLE_LOCK) {
+            if (closed) throw new IllegalStateException("PSTN endpoints already closed");
+            AudioManager manager = shellManager;
+            Context context = shellContext;
+            if (Build.VERSION.SDK_INT < 33 || Process.myUid() != 2000 || manager == null || context == null) {
+                throw new UnsupportedOperationException("Shell PSTN context unavailable");
+            }
+            AudioRecord previous = this.record;
+            if (previous != null) {
+                try {
+                    if (previous.getRecordingState() == AudioRecord.RECORDSTATE_RECORDING) previous.stop();
+                } catch (RuntimeException ignored) { }
+                try { previous.release(); } catch (RuntimeException ignored) { }
+            }
+            try {
+                if (manager.getMode() != MODE_CALL_REDIRECT) {
+                    manager.setMode(MODE_CALL_REDIRECT);
+                }
+            } catch (Throwable ignored) { }
+            AudioFormat inputFormat = format(AudioFormat.CHANNEL_IN_MONO);
+            int recordBuffer = recommendedRecordBuffer(
+                    AudioRecord.getMinBufferSize(SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO,
+                            AudioFormat.ENCODING_PCM_16BIT));
+            AudioAttributes.Builder captureAttributes = new AudioAttributes.Builder();
+            invoke(captureAttributes, "setInternalCapturePreset",
+                    new Class<?>[] {int.class}, VOICE_DOWNLINK);
+            AudioRecord.Builder recordBuilder = new AudioRecord.Builder();
+            invoke(recordBuilder, "setAudioAttributes",
+                    new Class<?>[] {AudioAttributes.class}, captureAttributes.build());
+            recordBuilder.setAudioFormat(inputFormat).setBufferSizeInBytes(recordBuffer);
+            setBuilderContext(recordBuilder, context);
+            invoke(recordBuilder, "setCallRedirectionMode",
+                    new Class<?>[] {int.class}, CALL_REDIRECT_PSTN);
+            AudioRecord fresh = recordBuilder.build();
+            if (fresh == null || fresh.getState() != AudioRecord.STATE_INITIALIZED) {
+                if (fresh != null) {
+                    try { fresh.release(); } catch (RuntimeException ignored) { }
+                }
+                throw new IllegalStateException("PSTN downlink reopen initialization failed");
+            }
+            this.record = fresh;
+            return fresh;
+        }
     }
 
     @Override public void close() {

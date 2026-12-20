@@ -53,6 +53,8 @@ public final class VoBLEMediaSession implements Closeable {
     private final AtomicLong downlinkFrames = new AtomicLong();
     private final AtomicLong uplinkFrames = new AtomicLong();
     private final AtomicLong droppedFrames = new AtomicLong();
+    private final AtomicLong nextDownlinkSequence = new AtomicLong(0L);
+    private final AtomicLong nextDownlinkTimestamp = new AtomicLong(0L);
     private volatile VoBLEPCMBridgeSession bridge;
     private volatile ExecutorService pumps;
     private volatile Identity identity;
@@ -81,10 +83,20 @@ public final class VoBLEMediaSession implements Closeable {
         this.onFailure = java.util.Objects.requireNonNull(onFailure);
     }
 
+    public long nextDownlinkSequence() { return nextDownlinkSequence.get(); }
+    public long nextDownlinkTimestamp() { return nextDownlinkTimestamp.get(); }
+
     public synchronized void start(Identity call, byte[] key) throws IOException {
+        start(call, key, 0L, 0L);
+    }
+
+    public synchronized void start(Identity call, byte[] key, long initialSequence, long initialTimestamp) throws IOException {
         if (running && call.equals(identity)) return;
         stop();
         if (key == null || key.length != 32) throw new IOException("media key is invalid");
+        nextDownlinkSequence.set(initialSequence & 0xffff_ffffL);
+        nextDownlinkTimestamp.set(initialTimestamp & 0xffff_ffffL);
+        downlinkDiscontinuity = initialSequence > 0L;
         VoBLEPCMBridgeSession opened = bridgeFactory.open(endpoint);
         if (!opened.ready()) {
             opened.close();
@@ -165,8 +177,8 @@ public final class VoBLEMediaSession implements Closeable {
 
     private void pumpDownlink() {
         try { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO); } catch (Throwable ignored) { }
-        long sequence = 0;
-        long timestamp = 0;
+        long sequence = nextDownlinkSequence.get();
+        long timestamp = nextDownlinkTimestamp.get();
         try {
             while (running) {
                 byte[] pcm = readFrame(bridge.input(), 320);
@@ -179,7 +191,9 @@ public final class VoBLEMediaSession implements Closeable {
                     throw new IOException("call no longer permits capture");
                 }
                 byte[] encoded = encodeMuLaw(pcm);
-                long current = sequence++ & 0xffff_ffffL;
+                long current = sequence & 0xffff_ffffL;
+                sequence = (sequence + 1L) & 0xffff_ffffL;
+                nextDownlinkSequence.set(sequence);
                 byte[] key = keySnapshot();
                 Encrypted encrypted;
                 try {
@@ -203,7 +217,8 @@ public final class VoBLEMediaSession implements Closeable {
                     droppedFrames.incrementAndGet();
                     downlinkDiscontinuity = true;
                 }
-                timestamp = (timestamp + 160) & 0xffff_ffffL;
+                timestamp = (timestamp + 160L) & 0xffff_ffffL;
+                nextDownlinkTimestamp.set(timestamp);
             }
         } catch (EOFException ignored) {
             recordFailure("downlink_eof", ignored);

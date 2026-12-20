@@ -1166,6 +1166,16 @@ public final class ItamasBridgeManager {
         });
     }
 
+    String queryRecentSmsPrivileged(long sinceMs, int limit) {
+        try {
+            RootBridgeTransport root = rootTransport;
+            if (root != null) {
+                return root.recentSms(sinceMs, limit);
+            }
+        } catch (Throwable ignored) { }
+        return "[]";
+    }
+
     void sleepScreen() {
         worker.execute(() -> {
             String result = "unavailable";

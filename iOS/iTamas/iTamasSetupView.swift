@@ -2486,6 +2486,7 @@ enum SIMCustomNameStore {
 
 struct AndroidSIMNetworkSettings: View {
     @EnvironmentObject private var model: AppModel
+    @Environment(\.scenePhase) private var scenePhase
     let slot: AndroidSIMSlot
     @State private var simName: String
 
@@ -2501,7 +2502,13 @@ struct AndroidSIMNetworkSettings: View {
 
     var body: some View {
         let current = liveSlot
-        let displayedNet = SIMPreferredNetworkStore.displayedNetwork(for: current)
+        let airplaneMode = model.androidAirplaneMode
+        let noService = current.isNoService(airplaneMode: airplaneMode)
+        let effectiveLevel = current.effectiveSignalLevel(airplaneMode: airplaneMode)
+        let effectiveDBM = current.effectiveSignalDBM(airplaneMode: airplaneMode)
+        let displayedNet = noService
+            ? dashboardText("No Service", "بدون سرویس")
+            : SIMPreferredNetworkStore.displayedNetwork(for: current)
         let shownPreferredMode = SIMPreferredNetworkStore.savedPreferredNetwork(for: current)
             ?? current.networkMode
 
@@ -2524,19 +2531,19 @@ struct AndroidSIMNetworkSettings: View {
                                 Task { await model.refreshLiveActivityForSIMLabelChange() }
                             }
 
-                        if let level = current.signalLevel {
+                        if current.signalLevel != nil || noService {
                             Divider()
                             HStack {
                                 Text(dashboardText("Signal", "آنتن"))
                                     .foregroundStyle(.primary)
                                 Spacer(minLength: 8)
-                                Text("\(level)/4")
+                                Text("\(effectiveLevel)/4")
                                     .foregroundStyle(.secondary)
                                     .monospacedDigit()
                             }
                         }
 
-                        if let dbm = current.signalDBM {
+                        if let dbm = effectiveDBM {
                             Divider()
                             HStack {
                                 Text(dashboardText("Strength", "قدرت سیگنال"))
@@ -2628,11 +2635,12 @@ struct AndroidSIMNetworkSettings: View {
         .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
         .navigationTitle(SIMCustomNameStore.displayName(for: current))
         .navigationBarTitleDisplayMode(.inline)
-        .task {
+        .task(id: scenePhase == .active) {
+            guard scenePhase == .active else { return }
             await model.refreshLiveSIMManagerNow()
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(3))
-                guard !Task.isCancelled else { break }
+                guard !Task.isCancelled, scenePhase == .active else { break }
                 await model.refreshLiveSIMManagerNow()
             }
         }

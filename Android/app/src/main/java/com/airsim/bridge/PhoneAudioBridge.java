@@ -632,7 +632,7 @@ public final class PhoneAudioBridge {
             };
             Thread downlink = new Thread(() -> {
                 try { Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO); } catch (Throwable ignored) { }
-                captureDownlink(endpoints.record, false, client, stats, running, stop, receiveOnly, true);
+                captureDownlink(endpoints.record, false, client, stats, running, stop, receiveOnly, true, endpoints);
             }, "itamas-pstn-downlink");
             Thread uplink = receiveOnly
                     ? new Thread(() -> {
@@ -679,10 +679,18 @@ public final class PhoneAudioBridge {
     private static void captureDownlink(AudioRecord recorder, boolean strictTelephony, Socket client,
             BridgeStats stats, AtomicBoolean running, Runnable stop, boolean awaitAudibleFrame,
             boolean observeRoute) {
+        captureDownlink(recorder, strictTelephony, client, stats, running, stop,
+                awaitAudibleFrame, observeRoute, null);
+    }
+
+    private static void captureDownlink(AudioRecord recorder, boolean strictTelephony, Socket client,
+            BridgeStats stats, AtomicBoolean running, Runnable stop, boolean awaitAudibleFrame,
+            boolean observeRoute, PstnAudioEndpoints pstnEndpoints) {
         byte[] frame = new byte[BridgeProtocol.FRAME_BYTES];
         long nextRouteProbe = 0;
         boolean everHeardDownlink = false;
         boolean volumeHealAttempted = false;
+        boolean inPlaceReopenAttempted = false;
         int silentFramesAtStart = 0;
         int clientSilencedProbes = 0;
         final boolean fullDuplexCall = !awaitAudibleFrame;
@@ -730,14 +738,30 @@ public final class PhoneAudioBridge {
                         silentFramesAtStart = 0;
                     } else {
                         silentFramesAtStart++;
-                        // Stage 1 (~300ms of pure zeros on a live call): unmute & bump capture-safe
+                        // Stage 1 (~200ms of pure zeros on a live call): unmute & bump capture-safe
                         // STREAM_VOICE_CALL while keeping built-in speaker/earpiece zeroed!
-                        if (!volumeHealAttempted && silentFramesAtStart == 15) {
+                        if (!volumeHealAttempted && silentFramesAtStart == 10) {
                             volumeHealAttempted = true;
                             healSilentDownlinkGain();
-                        } else if (silentFramesAtStart == 65) {
-                            // Stage 2 (~1.3s of pure zeros): cleanly reopen PSTN endpoints mid-call
-                            // via VoBLEGatewayService's 250ms auto-recovery without dropping the call!
+                        } else if (!inPlaceReopenAttempted && silentFramesAtStart == 18 && pstnEndpoints != null) {
+                            // Stage 2 (~360ms of pure zeros): reopen ONLY the PSTN downlink AudioRecord
+                            // in-place without closing TCP or resetting BLE sequence numbers!
+                            inPlaceReopenAttempted = true;
+                            try {
+                                AudioRecord fresh = pstnEndpoints.reopenDownlinkRecord();
+                                startRecordingCompat(fresh, SystemClock.elapsedRealtime());
+                                if (awaitRecording(fresh, ENDPOINT_START_TIMEOUT_MS)) {
+                                    recorder = fresh;
+                                    emit(0, "downlink_inplace_reopened", Map.of("silent_frames", silentFramesAtStart));
+                                } else {
+                                    throw new IOException("Reopened PSTN capture did not enter recording state");
+                                }
+                            } catch (Throwable reopenErr) {
+                                emit(0, "downlink_inplace_reopen_failed", Map.of("error_class", reopenErr.getClass().getSimpleName()));
+                                throw new IOException("In-place PSTN downlink reopen failed", reopenErr);
+                            }
+                        } else if (silentFramesAtStart == 60) {
+                            // Stage 3 (~1.2s of pure zeros even after in-place reopen): fall back to full recovery.
                             emit(0, "downlink_zero_reopen", Map.of("silent_frames", silentFramesAtStart));
                             throw new IOException("Downlink capture remained all-zero — reopening PSTN endpoints");
                         }
