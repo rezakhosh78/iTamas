@@ -118,7 +118,7 @@ public final class StandaloneAgentService extends Service {
                     SMSInboxScanner.scanIfDue(this);
                 }
                 RemoteRelayClient relay = RemoteRelayClient.get(this);
-                if (relay.isPartnerOnline() && !com.itamas.voble.VoBLEGatewayService.isAuthenticated()) {
+                if (relay.isPartnerOnline()) {
                     org.json.JSONObject snap = RemoteRelayBridge.buildDeviceSnapshot(this);
                     StringBuilder kb = new StringBuilder(128);
                     kb.append(snap.optBoolean("airplane_mode", false)).append('|')

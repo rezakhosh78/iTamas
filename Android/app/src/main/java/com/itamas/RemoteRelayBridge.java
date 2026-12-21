@@ -35,6 +35,10 @@ public final class RemoteRelayBridge {
                 && (android.os.SystemClock.elapsedRealtime() - pendingRemoteDialAtMs) < 10_000L;
     }
 
+    public static boolean isMediaRunning() {
+        return mediaRunning;
+    }
+
     public static JSONObject buildDeviceSnapshot(Context context) throws Exception {
         Context app = context.getApplicationContext();
         JSONObject battery = AndroidBatteryStatus.snapshot(app);
@@ -75,6 +79,7 @@ public final class RemoteRelayBridge {
                         app, reqId, body.optString("number", ""),
                         body.optString("message", ""), body.optString("sim_account", ""));
                 boolean ok = sent.startsWith("ok:");
+                BridgeLog.info("remote_relay_cmd action=sms_send ok=" + ok);
                 return new JSONObject().put("ok", ok)
                         .put("code", ok ? "ok" : "sms_failed")
                         .put("detail", ok ? sent.substring(3) : (sent.startsWith("error:") ? sent.substring(6) : sent));
@@ -94,15 +99,25 @@ public final class RemoteRelayBridge {
                     || "hangup".equals(action) || "end".equals(action) || "dtmf".equals(action)) {
                 String normalized = "hangup".equals(action) ? "end" : action;
                 String effectiveCallId = (callId != null && !callId.isEmpty()) ? callId : CallRepository.firstId();
-                if ("end".equals(normalized) || "reject".equals(normalized)) {
-                    pendingRemoteDialAtMs = 0L;
-                    stopMedia(app);
+                if ("end".equals(normalized) || "reject".equals(normalized) || "dtmf".equals(normalized)) {
+                    if ("end".equals(normalized) || "reject".equals(normalized)) {
+                        pendingRemoteDialAtMs = 0L;
+                        stopMedia(app);
+                    }
+                    if (effectiveCallId == null || effectiveCallId.isEmpty()
+                            || effectiveCallId.startsWith("pending-remote")
+                            || !CallRepository.callIDs().contains(effectiveCallId)) {
+                        effectiveCallId = CallRepository.firstId();
+                    }
                 } else if ("dial".equals(normalized)) {
                     pendingRemoteDialAtMs = android.os.SystemClock.elapsedRealtime();
                 } else if ("answer".equals(normalized)) {
-                    String liveId = (effectiveCallId != null && !effectiveCallId.isEmpty() && !"pending-remote".equals(effectiveCallId))
+                    String liveId = (effectiveCallId != null && !effectiveCallId.isEmpty()
+                            && !effectiveCallId.startsWith("pending-remote")
+                            && CallRepository.callIDs().contains(effectiveCallId))
                             ? effectiveCallId : CallRepository.firstId();
                     if (liveId != null && !liveId.isEmpty()) {
+                        effectiveCallId = liveId;
                         CallRepository.markRemoteOwned(liveId);
                         synchronized (MEDIA_LOCK) {
                             activeCallId = liveId;
@@ -115,6 +130,8 @@ public final class RemoteRelayBridge {
                         app, "relay-" + System.currentTimeMillis(), normalized,
                         effectiveCallId == null ? "" : effectiveCallId,
                         body.optString("number", ""), body.optString("sim_account", ""));
+                BridgeLog.info("remote_relay_cmd action=" + normalized + " ok=" + res.success
+                        + (res.success ? "" : (" err=" + (res.error == null ? "failed" : res.error))));
                 return new JSONObject().put("ok", res.success)
                         .put("code", res.success ? "ok" : "telecom_failed")
                         .put("detail", res.success ? "accepted" : (res.error == null ? "failed" : res.error));

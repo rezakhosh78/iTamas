@@ -4401,15 +4401,19 @@ public final class MainActivity extends Activity {
                 boolean on = relay.isEnabled();
                 boolean conn = relay.isConnected();
                 boolean peer = relay.isPartnerOnline();
+                String err = relay.lastError();
+                boolean keyErr = err != null && (err.contains("mismatch") || err.contains("E2EE"));
                 String txt = !on
                         ? (fa ? "غیرفعال — اتصال روی بلوتوث محلی" : "Disabled — using local Bluetooth")
+                        : keyErr
+                        ? (fa ? "خطای کلید مشترک · QR را دوباره اسکن کنید" : "Key mismatch · Re-scan QR")
                         : peer
                         ? (fa ? "متصل · آیفون آنلاین است" : "Connected · iPhone online")
                         : conn
                         ? (fa ? "متصل به سرور · در انتظار آیفون" : "Connected to server · waiting for iPhone")
                         : (fa ? "در حال اتصال به سرور…" : relay.statusText());
-                int clr = !on ? MUTED : (peer ? SUCCESS : (conn ? PRIMARY : WARNING));
-                stOrb.setState(on && (peer || conn), clr);
+                int clr = !on ? MUTED : (keyErr ? DANGER : (peer ? SUCCESS : (conn ? PRIMARY : WARNING)));
+                stOrb.setState(on && (peer || conn) && !keyErr, clr);
                 stTitle.setText(txt);
                 stTitle.setTextColor(clr);
                 String rt = relay.activeRouteLabel();
@@ -4419,8 +4423,7 @@ public final class MainActivity extends Activity {
                 } else {
                     stRoute.setVisibility(View.GONE);
                 }
-                String err = relay.lastError();
-                if (on && !conn && err != null && !err.isEmpty()) {
+                if (on && err != null && !err.isEmpty()) {
                     stErr.setText((fa ? "آخرین خطا: " : "Last error: ") + err);
                     stErr.setVisibility(View.VISIBLE);
                 } else {

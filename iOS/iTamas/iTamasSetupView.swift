@@ -3553,6 +3553,7 @@ struct RemoteRelaySettingsView: View {
     @State private var tokenDraft: String
     @State private var barkEnabledDraft: Bool
     @State private var barkDraft: String
+    @State private var preferRemoteOnlyDraft: Bool
     @State private var statusBanner: String?
     @State private var testing = false
     @State private var showingQRScanner = false
@@ -3566,6 +3567,7 @@ struct RemoteRelaySettingsView: View {
         _tokenDraft = State(initialValue: relay.authToken)
         _barkEnabledDraft = State(initialValue: relay.barkEnabled)
         _barkDraft = State(initialValue: relay.barkURL)
+        _preferRemoteOnlyDraft = State(initialValue: relay.preferRemoteOnly)
     }
 
     var body: some View {
@@ -3573,12 +3575,18 @@ struct RemoteRelaySettingsView: View {
             Section {
                 HStack(spacing: 12) {
                     Circle()
-                        .fill(relay.isReadyForCommands ? Color.green : (relay.isConnected ? Color.orange : Color.secondary))
+                        .fill(
+                            (relay.lastError?.contains("mismatch") == true || relay.lastError?.contains("E2EE") == true)
+                                ? Color.red
+                                : ((relay.isReadyForCommands && relay.e2eeVerified)
+                                    ? Color.green
+                                    : (relay.isConnected ? Color.orange : Color.secondary))
+                        )
                         .frame(width: 10, height: 10)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(dashboardText(relay.statusTextEN, relay.statusTextFA))
                             .font(.subheadline.weight(.semibold))
-                        if let err = relay.lastError, !err.isEmpty, relay.enabled && !relay.isConnected {
+                        if let err = relay.lastError, !err.isEmpty, relay.enabled && (!relay.isConnected || !relay.e2eeVerified) {
                             Text(err).font(.caption).foregroundStyle(.red)
                         }
                     }
@@ -3645,6 +3653,11 @@ struct RemoteRelaySettingsView: View {
                     .autocorrectionDisabled()
                     .environment(\.layoutDirection, .leftToRight)
 
+                Toggle(dashboardText("Prefer Remote Only (bypass Bluetooth)", "استفاده اختصاصی از ریموت (جدا از بلوتوث)"), isOn: $preferRemoteOnlyDraft)
+                    .onChange(of: preferRemoteOnlyDraft) { newVal in
+                        relay.preferRemoteOnly = newVal
+                    }
+
                 Toggle(dashboardText("Bark Offline Wake Alerts", "هشدار بیدارباش آفلاین Bark"), isOn: $barkEnabledDraft)
                     .onChange(of: barkEnabledDraft) { newVal in
                         relay.barkEnabled = newVal
@@ -3666,7 +3679,8 @@ struct RemoteRelaySettingsView: View {
                         secret: secretDraft,
                         token: tokenDraft,
                         barkOn: barkEnabledDraft,
-                        bark: barkDraft
+                        bark: barkDraft,
+                        preferRemoteOnly: preferRemoteOnlyDraft
                     )
                     barkDraft = relay.barkURL
                     statusBanner = enabledDraft
@@ -3755,6 +3769,7 @@ struct RemoteRelaySettingsView: View {
         roomDraft = relay.roomID
         secretDraft = relay.secret
         tokenDraft = relay.authToken
+        preferRemoteOnlyDraft = relay.preferRemoteOnly
     }
 }
 

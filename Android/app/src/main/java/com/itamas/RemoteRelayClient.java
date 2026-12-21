@@ -123,6 +123,7 @@ public final class RemoteRelayClient {
     private volatile OutputStream activeOut;
     private volatile boolean connected;
     private volatile boolean partnerOnline;
+    private volatile boolean e2eeVerified;
     private volatile String statusText = "Disconnected";
     private volatile String lastError = "";
     private volatile String activeRouteLabel = "";
@@ -191,6 +192,7 @@ public final class RemoteRelayClient {
     public String authToken() { return prefs.getString(KEY_TOKEN, "").trim(); }
     public boolean isConnected() { return connected; }
     public boolean isPartnerOnline() { return connected && partnerOnline; }
+    public boolean isE2eVerified() { return connected && partnerOnline && e2eeVerified; }
     public String statusText() { return statusText; }
     public String lastError() { return lastError; }
     public String activeRouteLabel() { return activeRouteLabel; }
@@ -301,10 +303,9 @@ public final class RemoteRelayClient {
     }
 
     public void ensureDefaultHandler() {
-        if (this.commandHandler == null) {
-            this.commandHandler = (action, callId, generation, body) ->
-                    RemoteRelayBridge.executeCommand(app, action, callId, generation, body);
-        }
+        // Keep Remote Relay command handling permanently decoupled from VoBLEGatewayService.
+        this.commandHandler = (action, callId, generation, body) ->
+                RemoteRelayBridge.executeCommand(app, action, callId, generation, body);
     }
 
     public void setAudioListener(BinaryAudioListener listener) {
@@ -382,6 +383,7 @@ public final class RemoteRelayClient {
         running.set(false);
         connected = false;
         partnerOnline = false;
+        e2eeVerified = false;
         statusText = "Disconnected";
         activeRouteLabel = "";
         lastPingMs = -1;
@@ -609,6 +611,7 @@ public final class RemoteRelayClient {
                 if (loopGeneration.get() == myGen) {
                     connected = false;
                     partnerOnline = false;
+                    e2eeVerified = false;
                     lastPingMs = -1;
                     lastPingAtMs = 0L;
                     pendingPingSentAtNanos = 0L;
@@ -812,6 +815,9 @@ public final class RemoteRelayClient {
                 if ("peer_status".equals(ev)) {
                     boolean iosUp = wrapper.optBoolean("ios_online", false);
                     partnerOnline = iosUp;
+                    if (!iosUp) {
+                        e2eeVerified = false;
+                    }
                     statusText = iosUp ? "Connected · iPhone online" : "Connected · waiting for iPhone";
                     notifyStatusChanged();
                     if (iosUp) {
@@ -832,6 +838,7 @@ public final class RemoteRelayClient {
                     }
                 } else if ("peer_offline".equals(ev)) {
                     partnerOnline = false;
+                    e2eeVerified = false;
                     statusText = "Connected · waiting for iPhone";
                     notifyStatusChanged();
                 }
@@ -851,7 +858,27 @@ public final class RemoteRelayClient {
                 return;
             }
             if (!"e2ee".equals(wrapper.optString("v", ""))) return;
-            JSONObject envelope = decryptJson(wrapper.optString("iv", ""), wrapper.optString("ct", ""));
+            final JSONObject envelope;
+            try {
+                envelope = decryptJson(wrapper.optString("iv", ""), wrapper.optString("ct", ""));
+            } catch (Exception decryptErr) {
+                e2eeVerified = false;
+                lastError = "Shared secret mismatch (E2EE decrypt failed)";
+                statusText = "Key mismatch · Re-scan QR";
+                BridgeLog.error("remote_relay_e2ee_decrypt_failed", decryptErr);
+                notifyStatusChanged();
+                return;
+            }
+            if (!e2eeVerified) {
+                e2eeVerified = true;
+                if (lastError != null && (lastError.contains("mismatch") || lastError.contains("E2EE"))) {
+                    lastError = "";
+                }
+                if (connected && partnerOnline) {
+                    statusText = "Connected · iPhone online";
+                }
+                notifyStatusChanged();
+            }
             if (!"request".equals(envelope.optString("type", ""))) return;
             String reqId = envelope.optString("request_id", "");
             String action = envelope.optString("command", "");
@@ -928,6 +955,13 @@ public final class RemoteRelayClient {
             Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
             cipher.init(Cipher.DECRYPT_MODE, deriveAesKey(), new GCMParameterSpec(128, iv));
             byte[] mulaw = cipher.doFinal(ct);
+            if (!e2eeVerified) {
+                e2eeVerified = true;
+                if (lastError != null && (lastError.contains("mismatch") || lastError.contains("E2EE"))) {
+                    lastError = "";
+                }
+                notifyStatusChanged();
+            }
             byte[] pcm16 = com.itamas.voble.VoBLEMediaSession.decodeMuLaw(mulaw);
             listener.onAudioFrame(pcm16);
         } catch (Exception ignored) { }

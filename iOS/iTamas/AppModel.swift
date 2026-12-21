@@ -1879,7 +1879,19 @@ final class AppModel: ObservableObject {
         return isOnline || cloudAgentStatus?.cloudOnline == true
     }
 
+    private var prefersRemoteRelay: Bool {
+        remoteRelay.preferRemoteOnly && remoteRelay.isReadyForCommands
+    }
+
     var dialPadTransportPresentation: DialPadTransportPresentation? {
+        if prefersRemoteRelay {
+            return DialPadTransportPresentation(
+                title: dashboardText("Remote Server", "سرور از راه دور"),
+                detail: dashboardText("Remote-only active: bypassing Bluetooth", "حالت اختصاصی ریموت فعال: جدا از بلوتوث"),
+                systemImage: "globe",
+                transport: .cloud
+            )
+        }
         if boundBluetoothReady && !BridgeUserConnection.paused && remoteRelay.isReadyForCommands {
             return DialPadTransportPresentation(
                 title: dashboardText("Bluetooth + Remote", "بلوتوث + ریموت"),
@@ -3969,6 +3981,8 @@ final class AppModel: ObservableObject {
         if remoteRelay.hasActiveCall {
             let callID = remoteRelay.activeCallID ?? ""
             remoteRelay.clearActiveCall()
+            remoteRelayCallUUID = nil
+            if currentCallTransport == .cloud { clearLockedTransport() }
             remoteCall = nil
             pendingOutgoingCall = nil
             _ = try? await remoteRelay.sendCommand("reject", callID: callID, timeout: 8)
@@ -4003,6 +4017,8 @@ final class AppModel: ObservableObject {
         if remoteRelay.hasActiveCall {
             let callID = remoteRelay.activeCallID ?? ""
             remoteRelay.clearActiveCall()
+            remoteRelayCallUUID = nil
+            if currentCallTransport == .cloud { clearLockedTransport() }
             remoteCall = nil
             pendingOutgoingCall = nil
             _ = try? await remoteRelay.sendCommand("end", callID: callID, timeout: 8)
@@ -4145,11 +4161,16 @@ final class AppModel: ObservableObject {
             // A signed VoWLAN health check is the reachability authority. The global
             // polling flags can briefly lag during route switches and must not disable SMS.
             let localReachable = localAPI != nil
-            let smsAgentID = boundAtStart ?? currentAndroidAgent?.id
+            let preferRemote = prefersRemoteRelay
+            let smsAgentID = preferRemote
+                ? (remoteRelay.deviceInformation?.agentID ?? boundAtStart ?? currentAndroidAgent?.id)
+                : (boundAtStart ?? currentAndroidAgent?.id)
             let smsSlot = smsAgentID.flatMap { selectedSMSSlotID(for: $0, recipient: target) }
             let voBLEReady = voble.state == .ready
                 && (boundAtStart == nil || voble.authenticatedIdentity == boundAtStart)
-            if localReachable {
+            if preferRemote {
+                smsRoute = "remote_relay"
+            } else if localReachable {
                 smsRoute = "vowlan"
             } else if voBLEReady {
                 smsRoute = "voble"
@@ -4200,7 +4221,15 @@ final class AppModel: ObservableObject {
                 )
             }
             let result: SMSSendResult
-            if localReachable {
+            if preferRemote {
+                var fields: [String: Any] = ["number": target, "message": body]
+                if let smsSlot { fields["sim_account"] = smsSlot }
+                let response = try await remoteRelay.sendCommand("sms_send", body: fields, timeout: 50)
+                guard response.ok else {
+                    throw RemoteRelayError.serverError(response.detail.isEmpty ? response.code : response.detail)
+                }
+                result = SMSSendResult(sent: true, segments: Int(response.detail) ?? 1)
+            } else if localReachable {
                 result = try await localAPI!.sendSMS(to: target, message: body, simAccount: smsSlot)
             } else if voBLEReady {
                 do {
@@ -4217,7 +4246,7 @@ final class AppModel: ObservableObject {
                         smsRoute = "remote_relay_failover"
                         var fields: [String: Any] = ["number": target, "message": body]
                         if let smsSlot { fields["sim_account"] = smsSlot }
-                        let response = try await remoteRelay.sendCommand("sms_send", body: fields, timeout: 25)
+                        let response = try await remoteRelay.sendCommand("sms_send", body: fields, timeout: 50)
                         guard response.ok else {
                             throw RemoteRelayError.serverError(response.detail.isEmpty ? response.code : response.detail)
                         }
@@ -4229,7 +4258,7 @@ final class AppModel: ObservableObject {
             } else if remoteRelay.isReadyForCommands {
                 var fields: [String: Any] = ["number": target, "message": body]
                 if let smsSlot { fields["sim_account"] = smsSlot }
-                let response = try await remoteRelay.sendCommand("sms_send", body: fields, timeout: 25)
+                let response = try await remoteRelay.sendCommand("sms_send", body: fields, timeout: 50)
                 guard response.ok else {
                     throw RemoteRelayError.serverError(response.detail.isEmpty ? response.code : response.detail)
                 }
@@ -5609,7 +5638,8 @@ extension AppModel: CallKitActionHandling {
         do {
             let selectedMode = ConnectionModePreference.selected()
             let runtimePolicy = ConnectionModeRuntimePolicy(mode: selectedMode)
-            if selectedMode != .cloud {
+            let preferRemote = prefersRemoteRelay
+            if !preferRemote && selectedMode != .cloud {
                 let hasReadyBLE = vobleHub.sessions.values.contains { $0.central.state == .ready }
                 let shouldProbeWLAN = runtimePolicy.startsVoWLAN
                     && (!hasReadyBLE || selectedMode == .vowlan || !vowlan.discoveredAgents.isEmpty)
@@ -5649,7 +5679,7 @@ extension AppModel: CallKitActionHandling {
                 }
                 if !runtimePolicy.startsCloud && !remoteRelay.isReadyForCommands { throw DeviceCallRoutingError.unavailable }
             }
-            if !boundBluetoothReady, verifiedVoWLANAPI() == nil, remoteRelay.isReadyForCommands {
+            if preferRemote || (!boundBluetoothReady && verifiedVoWLANAPI() == nil && remoteRelay.isReadyForCommands) {
                 let agentID = remoteRelay.deviceInformation?.agentID ?? boundAtStart
                 let simAccount = agentID.flatMap { selectedSIMSlotID(for: $0) }
                 var body: [String: Any] = ["number": number]
@@ -5658,6 +5688,7 @@ extension AppModel: CallKitActionHandling {
                 guard reply.ok else {
                     throw RemoteRelayError.serverError(reply.detail.isEmpty ? reply.code : reply.detail)
                 }
+                currentCallTransport = .cloud
                 let now = Date()
                 let callUUID = callKit.currentSystemCallUUID ?? UUID()
                 let provisionalID = "pending-remote-\(callUUID.uuidString.lowercased())"
@@ -5822,6 +5853,7 @@ extension AppModel: CallKitActionHandling {
             guard reply.ok else {
                 throw RemoteRelayError.serverError(reply.detail.isEmpty ? reply.code : reply.detail)
             }
+            currentCallTransport = .cloud
             remoteRelay.updateCallState(callID: callID, state: "active")
             _ = applyCallLifecycle(CallLifecycleEvent(
                 callID: callID, callUUID: callUUID, generation: max(1, callLifecycleSnapshot.generation),
@@ -6020,6 +6052,7 @@ extension AppModel: CallKitActionHandling {
             let cmd = (remoteRelay.activeCallState == "incoming" || wasRinging) ? "reject" : "end"
             remoteRelay.clearActiveCall()
             remoteRelayCallUUID = nil
+            if currentCallTransport == .cloud { clearLockedTransport() }
             _ = applyCallLifecycle(CallLifecycleEvent(
                 callID: callID.isEmpty ? "pending-remote" : callID, callUUID: callUUID,
                 generation: max(1, callLifecycleSnapshot.generation),
@@ -6391,10 +6424,10 @@ extension AppModel {
         // authenticated & ready (.ready) right now. During a cold launch (e.g. tapping a Bark wake
         // notification), BLE takes several seconds to reconnect so Remote MUST handle the ringing call immediately!
         let bleActuallyReadyNow = voble.state == .ready && !BridgeUserConnection.paused
-        if bleActuallyReadyNow && !remoteRelay.hasActiveCall {
+        if !remoteRelay.preferRemoteOnly && bleActuallyReadyNow && !remoteRelay.hasActiveCall {
             return
         }
-        if boundBluetoothReady && (currentCallTransport == .bluetooth || deviceCalls.active != nil) {
+        if !remoteRelay.preferRemoteOnly && boundBluetoothReady && (currentCallTransport == .bluetooth || deviceCalls.active != nil) {
             return
         }
         let now = Date()
@@ -6434,6 +6467,7 @@ extension AppModel {
             let callUUID = remoteRelayCallUUID ?? callKit.currentSystemCallUUID ?? UUID()
             remoteRelay.clearActiveCall()
             remoteRelayCallUUID = nil
+            if currentCallTransport == .cloud { clearLockedTransport() }
             _ = applyCallLifecycle(CallLifecycleEvent(
                 callID: endedCallID, callUUID: callUUID, generation: gen,
                 state: .ended, source: .relay, timestamp: now,
@@ -6470,6 +6504,7 @@ extension AppModel {
                 sourceAgentID: agentID,
                 slotIndex: slotIdx
             )
+            currentCallTransport = .cloud
             remoteRelay.beginCall(callID: event.callID, direction: "incoming", number: displayNum, state: "incoming")
             let incomingGen = callLifecycleSnapshot.callID == event.callID ? gen : max(gen, callLifecycleSnapshot.generation + 1)
             _ = applyCallLifecycle(CallLifecycleEvent(
@@ -6510,6 +6545,7 @@ extension AppModel {
                 sourceAgentID: agentID,
                 slotIndex: slotIdx
             )
+            currentCallTransport = .cloud
             remoteRelay.beginCall(callID: event.callID, direction: dir, number: displayNum, state: "dialing")
             let dialGen = provisionalID != nil ? callLifecycleSnapshot.generation : max(gen, callLifecycleSnapshot.generation + 1)
             _ = applyCallLifecycle(CallLifecycleEvent(
@@ -6554,6 +6590,7 @@ extension AppModel {
                 sourceAgentID: agentID,
                 slotIndex: slotIdx
             )
+            currentCallTransport = .cloud
             remoteRelay.updateCallState(callID: event.callID, state: "active", number: displayNum)
             let activeGen = (provisionalID != nil || callLifecycleSnapshot.callID == event.callID)
                 ? callLifecycleSnapshot.generation : max(gen, callLifecycleSnapshot.generation + 1)

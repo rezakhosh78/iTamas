@@ -629,7 +629,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
         });
         gatt = new VoBLEGattServer(this, this, channel);
         RemoteRelayClient relay = RemoteRelayClient.get(this);
-        relay.setCommandHandler(this::executeRemoteRelayCommand);
+        relay.ensureDefaultHandler();
         relay.startIfEnabled();
         try {
             IntentFilter filter = new IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED);
@@ -1323,7 +1323,8 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
             if ("active".equals(state)
                     && !CallRepository.isLocallyOwnedOnAndroid(callId)
                     && calls.ownsCall(callId, generation)
-                    && !remoteRelayMediaRunning) {
+                    && !remoteRelayMediaRunning
+                    && !com.itamas.RemoteRelayBridge.isMediaRunning()) {
                 String peerIdentity = peerIdentities.get(target.deviceId);
                 if (peerIdentity != null) {
                     prestartFullDuplexMediaAsync(target.deviceId, peerIdentity, target.sessionId, callId, generation);
@@ -2275,8 +2276,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                     BridgeLog.info("voble_media_prestarted_hit call_generation=" + envelope.generation());
                     return VoBLECallController.Result.success("media_ready");
                 }
-                stopRemoteRelayMedia();
-                com.itamas.RemoteRelayBridge.stopMedia(this);
+                // Keep Bluetooth media startup decoupled from independent RemoteRelayBridge calls.
                 stopMedia("", 0);
                 // Keep single-frame BLE downlink notifications (~186 bytes) to avoid Android 15
                 // MediaTek/OEM GATT stalls seen when batching >244 bytes in one notification.

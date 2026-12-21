@@ -332,6 +332,7 @@ final class RemoteRelayController: ObservableObject {
     private static let authTokenKey = "itamas.remote_relay.auth_token"
     private static let barkEnabledKey = "itamas.remote_relay.bark_enabled"
     private static let barkURLKey = "itamas.remote_relay.bark_url"
+    private static let preferRemoteOnlyKey = "itamas.remote_relay.prefer_remote_only"
     private static let audioMagic: UInt8 = 0xA1
     private static let audioDirUplink: UInt8 = 0x02
 
@@ -356,9 +357,16 @@ final class RemoteRelayController: ObservableObject {
     @Published var barkURL: String {
         didSet { UserDefaults.standard.set(barkURL, forKey: Self.barkURLKey) }
     }
+    @Published var preferRemoteOnly: Bool {
+        didSet {
+            UserDefaults.standard.set(preferRemoteOnly, forKey: Self.preferRemoteOnlyKey)
+            onConnectionChanged?()
+        }
+    }
 
     @Published private(set) var isConnected = false
     @Published private(set) var androidOnline = false
+    @Published private(set) var e2eeVerified = false
     @Published private(set) var lastError: String?
     @Published private(set) var deviceInformation: AndroidAgentMetadata?
     @Published private(set) var activeCallID: String?
@@ -406,7 +414,11 @@ final class RemoteRelayController: ObservableObject {
 
     var statusTextEN: String {
         guard enabled else { return "Disabled" }
-        if isConnected && androidOnline { return "Connected · Android online" }
+        if let err = lastError, err.contains("mismatch") || err.contains("E2EE") {
+            return "Key mismatch · Re-scan QR"
+        }
+        if isConnected && androidOnline && e2eeVerified { return "Connected · Android online" }
+        if isConnected && androidOnline { return "Verifying encryption key…" }
         if isConnected { return "Connected · waiting for Android" }
         if !serverURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "Connecting…" }
         return "Not configured"
@@ -414,7 +426,11 @@ final class RemoteRelayController: ObservableObject {
 
     var statusTextFA: String {
         guard enabled else { return "غیرفعال" }
-        if isConnected && androidOnline { return "متصل · اندروید آنلاین است" }
+        if let err = lastError, err.contains("mismatch") || err.contains("E2EE") {
+            return "خطای کلید مشترک · QR را دوباره اسکن کنید"
+        }
+        if isConnected && androidOnline && e2eeVerified { return "متصل · اندروید آنلاین است" }
+        if isConnected && androidOnline { return "در حال تایید کلید رمزنگاری…" }
         if isConnected { return "متصل به سرور · در انتظار اندروید" }
         if !serverURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "در حال اتصال…" }
         return "تنظیم نشده"
@@ -429,6 +445,7 @@ final class RemoteRelayController: ObservableObject {
         authToken = d.string(forKey: Self.authTokenKey) ?? ""
         barkEnabled = d.object(forKey: Self.barkEnabledKey) as? Bool ?? true
         barkURL = d.string(forKey: Self.barkURLKey) ?? ""
+        preferRemoteOnly = d.bool(forKey: Self.preferRemoteOnlyKey)
         audioEngine.onCapturedPCM = { [weak self] pcm in
             self?.sendAudioPCM(pcm)
         }
@@ -540,14 +557,15 @@ final class RemoteRelayController: ObservableObject {
         wsSession?.invalidateAndCancel()
         wsSession = nil
         wsDelegate = nil
-        let wasConnected = isConnected || androidOnline
+        let wasConnected = isConnected || androidOnline || e2eeVerified
         isConnected = false
         androidOnline = false
+        e2eeVerified = false
         failAllPending(RemoteRelayError.notConnected)
         if wasConnected { onConnectionChanged?() }
     }
 
-    func applyConfig(enabled: Bool, url: String, room: String, secret: String, token: String, barkOn: Bool? = nil, bark: String? = nil) {
+    func applyConfig(enabled: Bool, url: String, room: String, secret: String, token: String, barkOn: Bool? = nil, bark: String? = nil, preferRemoteOnly: Bool? = nil) {
         var cleanURL = url.trimmingCharacters(in: .whitespacesAndNewlines)
         while cleanURL.hasSuffix("/") { cleanURL.removeLast() }
         self.serverURL = cleanURL
@@ -564,6 +582,9 @@ final class RemoteRelayController: ObservableObject {
                 cleanBark = "https://api.day.app/" + cleanBark
             }
             self.barkURL = cleanBark
+        }
+        if let preferRemoteOnly {
+            self.preferRemoteOnly = preferRemoteOnly
         }
         self.enabled = enabled
         if enabled && !cleanURL.isEmpty {
@@ -648,6 +669,27 @@ final class RemoteRelayController: ObservableObject {
         }
     }
 
+    private func verifyE2EEHandshake() {
+        Task { @MainActor [weak self] in
+            guard let self, self.isReadyForCommands else { return }
+            do {
+                let reply = try await self.sendCommand("ping", timeout: 8)
+                if reply.ok {
+                    if !self.e2eeVerified {
+                        self.e2eeVerified = true
+                        if self.lastError?.contains("mismatch") == true || self.lastError?.contains("E2EE") == true {
+                            self.lastError = nil
+                        }
+                        self.onConnectionChanged?()
+                    }
+                    await self.refreshDeviceInformation()
+                }
+            } catch {
+                // Keep existing state; explicit decrypt failures already update lastError.
+            }
+        }
+    }
+
     func refreshDeviceInformation() async {
         guard isReadyForCommands else { return }
         do {
@@ -672,6 +714,13 @@ final class RemoteRelayController: ObservableObject {
     private func handleIncomingBinary(_ data: Data) {
         guard data.count >= 34, data[data.startIndex] == Self.audioMagic else { return }
         guard let mulaw = try? decryptBinaryAudio(data) else { return }
+        if !e2eeVerified {
+            e2eeVerified = true
+            if lastError?.contains("mismatch") == true || lastError?.contains("E2EE") == true {
+                lastError = nil
+            }
+            onConnectionChanged?()
+        }
         let pcm16 = VoBLEMULaw.decode(mulaw)
         audioEngine.enqueueDownlinkPCM(pcm16)
     }
@@ -822,9 +871,10 @@ final class RemoteRelayController: ObservableObject {
             session.invalidateAndCancel()
             if socketTask === task { socketTask = nil }
             if wsSession === session { wsSession = nil; wsDelegate = nil }
-            let hadLink = isConnected || androidOnline
+            let hadLink = isConnected || androidOnline || e2eeVerified
             isConnected = false
             androidOnline = false
+            e2eeVerified = false
             failAllPending(RemoteRelayError.notConnected)
             if hadLink { onConnectionChanged?() }
 
@@ -845,13 +895,17 @@ final class RemoteRelayController: ObservableObject {
                 let online = wrapper["android_online"] as? Bool ?? false
                 let changed = androidOnline != online
                 androidOnline = online
+                if !online {
+                    e2eeVerified = false
+                }
                 if changed { onConnectionChanged?() }
-                if online {
-                    Task { await refreshDeviceInformation() }
+                if online && (changed || !e2eeVerified) {
+                    verifyE2EEHandshake()
                 }
             } else if ev == "peer_offline" {
-                if androidOnline {
+                if androidOnline || e2eeVerified {
                     androidOnline = false
+                    e2eeVerified = false
                     onConnectionChanged?()
                 }
             }
@@ -860,8 +914,33 @@ final class RemoteRelayController: ObservableObject {
         if wrapper["relay_pong"] != nil { return }
         guard wrapper["v"] as? String == "e2ee",
               let ivB64 = wrapper["iv"] as? String,
-              let ctB64 = wrapper["ct"] as? String,
-              let envelope = try? decryptJSON(ivB64: ivB64, ctB64: ctB64) else { return }
+              let ctB64 = wrapper["ct"] as? String else { return }
+        let envelope: [String: Any]
+        do {
+            envelope = try decryptJSON(ivB64: ivB64, ctB64: ctB64)
+        } catch {
+            let mismatchMsg = "Shared secret mismatch (Re-scan QR)"
+            let changed = e2eeVerified || lastError != mismatchMsg
+            e2eeVerified = false
+            lastError = mismatchMsg
+            if changed { onConnectionChanged?() }
+            let errDetail = error.localizedDescription
+            Task {
+                await AgentVerboseTraceRecorder.shared.recordEvent(
+                    source: "ios", category: "remote_relay", phase: "e2ee_mismatch",
+                    title: "Remote Server key mismatch",
+                    detail: errDetail, isFailure: true
+                )
+            }
+            return
+        }
+        if !e2eeVerified {
+            e2eeVerified = true
+            if lastError?.contains("mismatch") == true || lastError?.contains("E2EE") == true {
+                lastError = nil
+            }
+            onConnectionChanged?()
+        }
 
         let kind = envelope["type"] as? String ?? ""
         if kind == "response", let reqID = envelope["request_id"] as? String {
