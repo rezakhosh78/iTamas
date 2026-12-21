@@ -1127,8 +1127,9 @@ final class AppModel: ObservableObject {
     @discardableResult
     private func persistDeviceHistory(_ records: [CallRecord], agentID: String) -> Bool {
         var byID = Dictionary(callHistory.map { ($0.id, $0) }, uniquingKeysWith: { a, b in a.updatedAt > b.updatedAt ? a : b })
-        for raw in records {
-            var record = raw.scopedHistory(to: agentID)
+        let scopedIncoming = records.map { $0.scopedHistory(to: agentID) }
+        let reconciledIncoming = LocalHistoryStore.absorbImportedCallDuplicates(byID: &byID, incoming: scopedIncoming)
+        for var record in reconciledIncoming {
             if let old = byID[record.id] {
                 record = record.preservingHistoryEvidence(from: old)
                 if old.historyEstimated != true && record.historyEstimated == true {
@@ -4469,7 +4470,11 @@ final class AppModel: ObservableObject {
             errorMessage = "Please try again later."
             return
         }
-        messages = historyStore.visibleMessages(messages)
+        if let committed = historyStore.messageSnapshot() {
+            messages = normalizedMessages(committed)
+        } else {
+            messages = historyStore.visibleMessages(messages.filter { !ids.contains($0.id) })
+        }
         errorMessage = nil
     }
 
@@ -4523,7 +4528,8 @@ final class AppModel: ObservableObject {
             if let existing = byID[record.id], existing.updatedAt.timeIntervalSinceReferenceDate >= record.updatedAt.timeIntervalSinceReferenceDate { continue }
             byID[record.id] = record
         }
-        for record in remote {
+        let reconciledRemote = LocalHistoryStore.absorbImportedCallDuplicates(byID: &byID, incoming: remote)
+        for record in reconciledRemote {
             if let local = byID[record.id], local.updatedAt > record.updatedAt {
                 continue
             }
@@ -7554,30 +7560,76 @@ extension AppModel {
                         return copy
                     }
                     self.historyTransferProgress = 0.99
-                    guard let committed = self.historyStore.importMessages(scoped) else {
+                    guard let summary = self.historyStore.importMessagesWithSummary(scoped) else {
                         throw AndroidHistoryTransferError.saveFailed
                     }
-                    self.messages = self.normalizedMessages(committed)
-                    self.historyTransferStatus[kind] = L10n.t("History imported") + " · 100% · " + String(scoped.count)
+                    self.messages = self.normalizedMessages(summary.messages)
+                    let isPersian = PresentationLocalizer.selectedLanguage == "fa"
+                    if summary.addedCount > 0 {
+                        let base = isPersian
+                            ? "پیامک‌ها بروزرسانی شد · \(summary.addedCount) پیامک جدید"
+                            : "SMS updated · \(summary.addedCount) new"
+                        if summary.duplicatesRemoved > 0 {
+                            self.historyTransferStatus[kind] = base + (isPersian
+                                ? " · \(summary.duplicatesRemoved) تکراری حذف شد"
+                                : " · \(summary.duplicatesRemoved) duplicates cleaned")
+                        } else {
+                            self.historyTransferStatus[kind] = base
+                        }
+                    } else if summary.duplicatesRemoved > 0 {
+                        self.historyTransferStatus[kind] = isPersian
+                            ? "پیامک‌ها بروزرسانی شد · \(summary.duplicatesRemoved) پیامک تکراری حذف شد"
+                            : "SMS updated · \(summary.duplicatesRemoved) duplicates cleaned"
+                    } else if summary.updatedCount > 0 {
+                        self.historyTransferStatus[kind] = isPersian
+                            ? "پیامک‌ها بروزرسانی شد · بدون پیام تکراری"
+                            : "SMS updated · No duplicates"
+                    } else {
+                        self.historyTransferStatus[kind] = isPersian
+                            ? "پیامک‌ها به‌روز هستند · پیامک جدیدی نبود"
+                            : "Up to date · No new SMS"
+                    }
                 } else {
                     let records: [CallRecord] = try await self.downloadAndroidHistory(kind: kind, central: central)
                     try Task.checkCancellation()
                     guard PairedAndroidDeviceStore.permits(agentID) else { throw CancellationError() }
-                    var merged = Dictionary(self.callHistory.map { ($0.id, $0) }, uniquingKeysWith: { a, b in
-                        a.updatedAt > b.updatedAt ? a : b
-                    })
-                    for row in records {
+                    let scoped = records.map { row in
                         var copy = row.scopedHistory(to: agentID)
                         copy.importedFromAndroid = true
-                        merged[copy.id] = copy
+                        return copy
                     }
-                    let committed = self.normalizedCallHistory(Array(merged.values))
                     self.historyTransferProgress = 0.99
-                    guard self.historyStore.saveCallHistory(committed) else {
+                    guard let summary = self.historyStore.importCallHistoryWithSummary(
+                        scoped, maxLiveRecords: self.maxCallHistoryCount
+                    ) else {
                         throw AndroidHistoryTransferError.saveFailed
                     }
-                    self.callHistory = committed
-                    self.historyTransferStatus[kind] = L10n.t("History imported") + " · 100% · " + String(records.count)
+                    self.callHistory = self.normalizedCallHistory(summary.records)
+                    let isPersian = PresentationLocalizer.selectedLanguage == "fa"
+                    if summary.addedCount > 0 {
+                        let base = isPersian
+                            ? "تماس‌ها بروزرسانی شد · \(summary.addedCount) تماس جدید"
+                            : "Calls updated · \(summary.addedCount) new"
+                        if summary.duplicatesRemoved > 0 {
+                            self.historyTransferStatus[kind] = base + (isPersian
+                                ? " · \(summary.duplicatesRemoved) تکراری حذف شد"
+                                : " · \(summary.duplicatesRemoved) duplicates cleaned")
+                        } else {
+                            self.historyTransferStatus[kind] = base
+                        }
+                    } else if summary.duplicatesRemoved > 0 {
+                        self.historyTransferStatus[kind] = isPersian
+                            ? "تماس‌ها بروزرسانی شد · \(summary.duplicatesRemoved) تماس تکراری حذف شد"
+                            : "Calls updated · \(summary.duplicatesRemoved) duplicates cleaned"
+                    } else if summary.updatedCount > 0 {
+                        self.historyTransferStatus[kind] = isPersian
+                            ? "تماس‌ها بروزرسانی شد · بدون تماس تکراری"
+                            : "Calls updated · No duplicates"
+                    } else {
+                        self.historyTransferStatus[kind] = isPersian
+                            ? "تماس‌ها به‌روز هستند · تماس جدیدی نبود"
+                            : "Up to date · No new calls"
+                    }
                 }
                 self.historyTransferProgress = 1
             } catch is CancellationError {

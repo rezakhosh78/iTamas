@@ -13,6 +13,8 @@ import java.util.Arrays;
 /** Authenticates the local/AVF PCM bridge before exposing either audio direction. */
 public final class VoBLEPCMBridgeSession implements Closeable {
     private static final byte[] HELLO = "AIRSIMPCM1\n".getBytes(StandardCharsets.US_ASCII);
+    private static final byte[] INCOMING_HELLO = "AIRSIMIN01\n".getBytes(StandardCharsets.US_ASCII);
+    private static final byte[] RX_HELLO = "AIRSIMRX01\n".getBytes(StandardCharsets.US_ASCII);
     private static final byte[] READY = "AIRSIMREADY".getBytes(StandardCharsets.US_ASCII);
 
     public interface Duplex extends Closeable {
@@ -43,12 +45,18 @@ public final class VoBLEPCMBridgeSession implements Closeable {
 
     public static VoBLEPCMBridgeSession open(InetSocketAddress endpoint, Connector connector, boolean receiveOnly)
             throws IOException {
+        return open(endpoint, connector, receiveOnly, false);
+    }
+
+    public static VoBLEPCMBridgeSession open(
+            InetSocketAddress endpoint, Connector connector, boolean receiveOnly, boolean incomingCall)
+            throws IOException {
         if (endpoint == null || connector == null) throw new IOException("Audio Bridge endpoint is unavailable");
         Duplex duplex = connector.connect(endpoint);
         try {
             InputStream input = duplex.input();
             OutputStream output = duplex.output();
-            output.write(receiveOnly ? "AIRSIMRX01\n".getBytes(StandardCharsets.US_ASCII) : HELLO);
+            output.write(receiveOnly ? RX_HELLO : (incomingCall ? INCOMING_HELLO : HELLO));
             output.flush();
             byte[] response = readExactly(input, READY.length);
             if (!Arrays.equals(response, READY)) throw new IOException("Audio Bridge handshake failed");

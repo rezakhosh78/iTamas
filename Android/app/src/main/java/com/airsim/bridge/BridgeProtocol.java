@@ -9,7 +9,11 @@ import java.util.Arrays;
 final class BridgeProtocol {
     static final int FRAME_BYTES = 320;
     static final byte[] CLIENT_HELLO = "AIRSIMPCM1\n".getBytes(StandardCharsets.US_ASCII);
+    static final byte[] INCOMING_HELLO = "AIRSIMIN01\n".getBytes(StandardCharsets.US_ASCII);
+    static final byte[] RECEIVE_ONLY_HELLO = "AIRSIMRX01\n".getBytes(StandardCharsets.US_ASCII);
     static final byte[] SERVER_READY = "AIRSIMREADY".getBytes(StandardCharsets.US_ASCII);
+
+    enum MediaMode { FULL_DUPLEX, RECEIVE_ONLY, INCOMING_FULL_DUPLEX }
 
     private BridgeProtocol() {}
 
@@ -47,15 +51,21 @@ final class BridgeProtocol {
 
     /** Separate local-only receive path. Legacy handshake validation remains strict. */
     static boolean readMediaHello(InputStream input) throws IOException {
+        return readMediaMode(input) == MediaMode.RECEIVE_ONLY;
+    }
+
+    static MediaMode readMediaMode(InputStream input) throws IOException {
         byte[] hello = new byte[CLIENT_HELLO.length];
-        int offset=0;
-        while(offset<hello.length) {
-            int count=input.read(hello,offset,hello.length-offset);
-            if(count<0) throw new ProbeClosed();
-            offset+=count;
+        int offset = 0;
+        while (offset < hello.length) {
+            int count = input.read(hello, offset, hello.length - offset);
+            if (count < 0) throw new ProbeClosed();
+            if (count == 0) continue;
+            offset += count;
         }
-        if(Arrays.equals(hello, CLIENT_HELLO)) return false;
-        if(Arrays.equals(hello, "AIRSIMRX01\n".getBytes(StandardCharsets.US_ASCII))) return true;
+        if (Arrays.equals(hello, CLIENT_HELLO)) return MediaMode.FULL_DUPLEX;
+        if (Arrays.equals(hello, INCOMING_HELLO)) return MediaMode.INCOMING_FULL_DUPLEX;
+        if (Arrays.equals(hello, RECEIVE_ONLY_HELLO)) return MediaMode.RECEIVE_ONLY;
         throw new IllegalArgumentException("invalid Audio Bridge handshake");
     }
 

@@ -458,7 +458,7 @@ enum iTamasSettingsPage: Hashable, Identifiable {
         case .guide: return L10n.t("How to Use")
         case .networkGuide: return L10n.t("Connecting Ready with Barricades")
         case .audioBuffer: return L10n.t("Audio buffering")
-        case .importCallHistory: return dashboardText("Import Android Call History", "انتقال تاریخچهٔ تماس اندروید")
+        case .importCallHistory: return dashboardText("Import & Update Android Calls", "انتقال و بروزرسانی تماس‌های اندروید")
         case .importSMSHistory: return dashboardText("Import Android SMS History", "انتقال تاریخچهٔ پیامک اندروید")
         case .about: return L10n.t("About iTamas")
         }
@@ -846,7 +846,7 @@ struct iTamasSettingsView: View {
                     bridgeSettingsLink(.audioBuffer, dashboardText("Audio buffering", "بافر صدا"), "waveform", .orange)
                     Divider().padding(.leading, 42)
                     bridgeSettingsLink(.importCallHistory,
-                        dashboardText("Import Android Call History", "انتقال تاریخچهٔ تماس اندروید"),
+                        dashboardText("Import & Update Android Calls", "انتقال و بروزرسانی تماس‌های اندروید"),
                         "phone.arrow.down.left", .green)
                 }
 
@@ -1246,11 +1246,13 @@ struct iTamasSettingsView: View {
         Section {
             Button { model.beginAndroidHistoryTransfer(sms: sms) } label: {
                 bridgeSettingsRow(sms
-                    ? dashboardText("Import Android SMS history", "انتقال تاریخچهٔ پیامک اندروید")
-                    : dashboardText("Import Android call history", "انتقال تاریخچهٔ تماس اندروید"),
+                    ? dashboardText("Import & Update Android SMS", "انتقال و بروزرسانی پیامک اندروید")
+                    : dashboardText("Import & Update Android Calls", "انتقال و بروزرسانی تماس‌های اندروید"),
                     sms ? "message.fill" : "phone.arrow.down.left",
                     sms ? .blue : .green,
-                    detail: dashboardText("Over paired Bluetooth", "از طریق بلوتوث جفت‌شده")) {
+                    detail: sms
+                        ? dashboardText("Syncs new SMS & updates without duplicates", "افزودن پیامک‌های جدید و بروزرسانی بدون تکرار")
+                        : dashboardText("Syncs new calls & updates without duplicates", "افزودن تماس‌های جدید و بروزرسانی بدون تکرار")) {
                     Image(systemName: "arrow.down.circle").foregroundStyle(.blue)
                 }
             }

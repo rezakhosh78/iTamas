@@ -129,7 +129,8 @@ final class LocalOutputMuteController {
             String virtualHp = "unused";
             try { virtualHp = backend.enableVirtualHeadphone(); } catch (Exception ignored) { virtualHp = "err"; }
             boolean virtualOk = virtualHp != null && virtualHp.startsWith("ok");
-            boolean pstnRedirectFast = "skipped_pstn_redirect".equals(virtualHp);
+            boolean pstnRedirectFast = "skipped_pstn_redirect".equals(virtualHp)
+                    || "deferred_until_redirect".equals(virtualHp);
             if (!virtualOk && !pstnRedirectFast) {
                 try { backend.setSpeakerphoneOff(); } catch (Exception ignored) { }
             }

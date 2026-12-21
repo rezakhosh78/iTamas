@@ -6139,6 +6139,84 @@ final class AndroidHistoryImportTests: XCTestCase {
         XCTAssertEqual(Set(try XCTUnwrap(reopened.removeImportedMessages()).map(\.id)), [live.id, next.id])
     }
 
+    func testImportRestoresAndroidSMSHistoryAfterClearAllSMS() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = LocalHistoryStore(directoryURL: directory)
+        let sentNoID = SMSMessage(sender: "fixture", content: "hello", code: nil,
+            timestamp: Date(timeIntervalSince1970: 500), deliveryID: nil,
+            direction: .outgoing, sourceAgentID: "agent")
+        let imported1 = SMSMessage(sender: "fixture", content: "hello", code: nil,
+            timestamp: Date(timeIntervalSince1970: 500), deliveryID: "android-history-sms:1",
+            direction: .outgoing, sourceAgentID: "agent", importedFromAndroid: true)
+        let imported2 = SMSMessage(sender: "fixture", content: "reply", code: nil,
+            timestamp: Date(timeIntervalSince1970: 501), deliveryID: "android-history-sms:2",
+            direction: .incoming, sourceAgentID: "agent", importedFromAndroid: true)
+        XCTAssertTrue(store.saveMessages([sentNoID]))
+        XCTAssertEqual(try XCTUnwrap(store.importMessages([imported1, imported2])).count, 2)
+        // Simulate "Clear all SMS" including deleting a legacy no-ID message and imported messages.
+        let allIDs = Set(store.loadMessages().map(\.id)).union([sentNoID.id])
+        XCTAssertTrue(store.deleteMessages(ids: allIDs, from: store.loadMessages() + [sentNoID]))
+        XCTAssertTrue(store.loadMessages().isEmpty)
+        // Re-importing Android SMS history must restore both records.
+        let restored = try XCTUnwrap(store.importMessages([imported1, imported2]))
+        XCTAssertEqual(Set(restored.map(\.id)), [imported1.id, imported2.id])
+        XCTAssertEqual(LocalHistoryStore(directoryURL: directory).loadMessages().count, 2)
+    }
+
+    func testImportUpdatesExistingLiveAndSentSMSWithoutDuplicates() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = LocalHistoryStore(directoryURL: directory)
+
+        // 1. Live incoming SMS (+98912...) + iPhone-sent outgoing SMS (no deliveryID, 0912...)
+        let liveIncoming = SMSMessage(sender: "+989123456789", content: "Salaam!", code: nil,
+            timestamp: Date(timeIntervalSince1970: 1_000), deliveryID: "android-sms-abc123",
+            direction: .incoming, sourceAgentID: "agent", simSlot: nil)
+        let sentOutgoing = SMSMessage(sender: "0912 345 6789", content: "Chetori?", code: nil,
+            timestamp: Date(timeIntervalSince1970: 1_060), deliveryID: nil,
+            direction: .outgoing, sourceAgentID: "agent", simSlot: "SIM 1")
+        XCTAssertTrue(store.saveMessages([liveIncoming, sentOutgoing]))
+
+        // 2. Import from Android containing the same two SMS (with slight timestamp drift & normalized sender)
+        //    plus 1 genuinely new missed SMS and 2 distinct identical OTPs.
+        let importedLiveDup = SMSMessage(sender: "09123456789", content: "Salaam!", code: nil,
+            timestamp: Date(timeIntervalSince1970: 1_006), deliveryID: "android-history-sms:101",
+            direction: .incoming, sourceAgentID: "agent", simSlot: "SIM 2", importedFromAndroid: true)
+        let importedSentDup = SMSMessage(sender: "+989123456789", content: "Chetori?", code: nil,
+            timestamp: Date(timeIntervalSince1970: 1_056), deliveryID: "android-history-sms:102",
+            direction: .outgoing, sourceAgentID: "agent", simSlot: "SIM 1", importedFromAndroid: true)
+        let importedNew = SMSMessage(sender: "09123456789", content: "Missed while offline", code: nil,
+            timestamp: Date(timeIntervalSince1970: 900), deliveryID: "android-history-sms:100",
+            direction: .incoming, sourceAgentID: "agent", simSlot: "SIM 1", importedFromAndroid: true)
+        let otp1 = SMSMessage(sender: "Bank", content: "Code 1234", code: "1234",
+            timestamp: Date(timeIntervalSince1970: 2_000), deliveryID: "android-history-sms:201",
+            direction: .incoming, sourceAgentID: "agent", importedFromAndroid: true)
+        let otp2 = SMSMessage(sender: "Bank", content: "Code 1234", code: "1234",
+            timestamp: Date(timeIntervalSince1970: 2_015), deliveryID: "android-history-sms:202",
+            direction: .incoming, sourceAgentID: "agent", importedFromAndroid: true)
+
+        let firstRun = try XCTUnwrap(store.importMessagesWithSummary([importedLiveDup, importedSentDup, importedNew, otp1, otp2]))
+        XCTAssertEqual(firstRun.messages.count, 5)
+        XCTAssertEqual(firstRun.addedCount, 3)
+        XCTAssertEqual(firstRun.updatedCount, 2)
+        // Live incoming message kept its live ID and was enriched with SIM 2.
+        let liveAfter = firstRun.messages.first { $0.deliveryID == "android-sms-abc123" }
+        XCTAssertEqual(liveAfter?.simSlot, "SIM 2")
+        XCTAssertNil(liveAfter?.importedFromAndroid)
+        // Re-running import adds 0 new records and creates 0 duplicates.
+        let secondRun = try XCTUnwrap(store.importMessagesWithSummary([importedLiveDup, importedSentDup, importedNew, otp1, otp2]))
+        XCTAssertEqual(secondRun.messages.count, 5)
+        XCTAssertEqual(secondRun.addedCount, 0)
+        // Live delivery arriving AFTER import for `importedNew` replaces it cleanly without duplicating.
+        let lateLive = SMSMessage(sender: "+989123456789", content: "Missed while offline", code: nil,
+            timestamp: Date(timeIntervalSince1970: 897), deliveryID: "android-sms-late900",
+            direction: .incoming, sourceAgentID: "agent")
+        let ingested = try XCTUnwrap(store.ingestMessages([lateLive], legacySourceAgentID: "agent"))
+        XCTAssertEqual(ingested.messages.count, 5)
+        XCTAssertEqual(ingested.messages.first { $0.deliveryID == "android-sms-late900" }?.simSlot, "SIM 1")
+    }
+
     func testImportedMissedCallsAreNotUnseenAndLegacyRowsStillDecode() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -6151,5 +6229,85 @@ final class AndroidHistoryImportTests: XCTestCase {
         XCTAssertTrue(store.unseenMissedCallIDs(in: store.loadCallHistory()).isEmpty)
         let legacy = Data(#"{"sender":"fixture","content":"legacy","timestamp":"2026-01-01T00:00:00Z"}"#.utf8)
         XCTAssertNil(try iTamasAPI.makeDecoder().decode(SMSMessage.self, from: legacy).importedFromAndroid)
+    }
+
+    func testImportUpdatesExistingLiveCallHistoryWithoutDuplicates() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = LocalHistoryStore(directoryURL: directory)
+
+        // 1. Existing live incoming call (+98912..., SIM 1) & live outgoing call (0912...).
+        let liveIncoming = CallRecord(id: "live-in-1", index: 0, direction: "incoming", state: "ended",
+            number: "+989123456789", startedAt: Date(timeIntervalSince1970: 1_000),
+            updatedAt: Date(timeIntervalSince1970: 1_045), endedAt: Date(timeIntervalSince1970: 1_045),
+            missed: false, connectedAt: Date(timeIntervalSince1970: 1_005),
+            androidID: "uuid-in-1", sourceAgentID: "agent", slotIndex: 0)
+        let liveOutgoing = CallRecord(id: "live-out-1", index: 0, direction: "outgoing", state: "ended",
+            number: "0912 345 6789", startedAt: Date(timeIntervalSince1970: 2_000),
+            updatedAt: Date(timeIntervalSince1970: 2_030), endedAt: Date(timeIntervalSince1970: 2_030),
+            missed: false, connectedAt: nil,
+            androidID: "uuid-out-1", sourceAgentID: "agent", slotIndex: 1)
+        XCTAssertTrue(store.saveCallHistory([liveIncoming, liveOutgoing]))
+
+        // 2. Android call log export with duplicates of both calls (normalized number + slight drift),
+        //    plus 1 new missed call and 2 distinct calls to the same number within 30s.
+        var impInDup = CallRecord(id: "android-history-call:101", index: 0, direction: "incoming", state: "ended",
+            number: "09123456789", startedAt: Date(timeIntervalSince1970: 1_006),
+            updatedAt: Date(timeIntervalSince1970: 1_046), endedAt: Date(timeIntervalSince1970: 1_046),
+            missed: false, connectedAt: Date(timeIntervalSince1970: 1_006),
+            androidID: "android-history-call:101", sourceAgentID: "agent")
+        impInDup.importedFromAndroid = true
+        var impOutDup = CallRecord(id: "android-history-call:102", index: 0, direction: "outgoing", state: "ended",
+            number: "+989123456789", startedAt: Date(timeIntervalSince1970: 1_996),
+            updatedAt: Date(timeIntervalSince1970: 2_026), endedAt: Date(timeIntervalSince1970: 2_026),
+            missed: false, connectedAt: Date(timeIntervalSince1970: 1_996),
+            androidID: "android-history-call:102", sourceAgentID: "agent")
+        impOutDup.importedFromAndroid = true
+        var impNewMissed = CallRecord(id: "android-history-call:100", index: 0, direction: "incoming", state: "ended",
+            number: "09123456789", startedAt: Date(timeIntervalSince1970: 500),
+            updatedAt: Date(timeIntervalSince1970: 500), endedAt: Date(timeIntervalSince1970: 500),
+            missed: true, androidID: "android-history-call:100", sourceAgentID: "agent")
+        impNewMissed.importedFromAndroid = true
+        var twin1 = CallRecord(id: "android-history-call:201", index: 0, direction: "incoming", state: "ended",
+            number: "09121112233", startedAt: Date(timeIntervalSince1970: 3_000),
+            updatedAt: Date(timeIntervalSince1970: 3_000), endedAt: Date(timeIntervalSince1970: 3_000),
+            missed: true, androidID: "android-history-call:201", sourceAgentID: "agent")
+        twin1.importedFromAndroid = true
+        var twin2 = CallRecord(id: "android-history-call:202", index: 0, direction: "incoming", state: "ended",
+            number: "09121112233", startedAt: Date(timeIntervalSince1970: 3_030),
+            updatedAt: Date(timeIntervalSince1970: 3_030), endedAt: Date(timeIntervalSince1970: 3_030),
+            missed: true, androidID: "android-history-call:202", sourceAgentID: "agent")
+        twin2.importedFromAndroid = true
+
+        let firstRun = try XCTUnwrap(store.importCallHistoryWithSummary([impInDup, impOutDup, impNewMissed, twin1, twin2]))
+        XCTAssertEqual(firstRun.records.count, 5)
+        XCTAssertEqual(firstRun.addedCount, 3)
+        XCTAssertEqual(firstRun.updatedCount, 1) // outgoing live call enriched with connectedAt
+        // Live incoming record preserved its live id and SIM slot.
+        let keptLive = firstRun.records.first { $0.id == "live-in-1" }
+        XCTAssertEqual(keptLive?.slotIndex, 0)
+        XCTAssertNil(keptLive?.importedFromAndroid)
+        // Re-running import adds 0 new records and creates 0 duplicates.
+        let secondRun = try XCTUnwrap(store.importCallHistoryWithSummary([impInDup, impOutDup, impNewMissed, twin1, twin2]))
+        XCTAssertEqual(secondRun.records.count, 5)
+        XCTAssertEqual(secondRun.addedCount, 0)
+        XCTAssertEqual(secondRun.updatedCount, 0)
+        // Clearing all call history and re-importing restores all 5 Android records cleanly.
+        XCTAssertTrue(store.saveCallHistory([]))
+        XCTAssertTrue(store.loadCallHistory().isEmpty)
+        let restored = try XCTUnwrap(store.importCallHistoryWithSummary([impInDup, impOutDup, impNewMissed, twin1, twin2]))
+        XCTAssertEqual(restored.records.count, 5)
+        XCTAssertEqual(restored.addedCount, 5)
+        // Late live call matching `impNewMissed` absorbs the imported row without duplicating.
+        var byID = Dictionary(restored.records.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let lateLive = CallRecord(id: "live-late-500", index: 0, direction: "incoming", state: "ended",
+            number: "+989123456789", startedAt: Date(timeIntervalSince1970: 504),
+            updatedAt: Date(timeIntervalSince1970: 504), endedAt: Date(timeIntervalSince1970: 504),
+            missed: true, androidID: "uuid-late-500", sourceAgentID: "agent")
+        let absorbed = LocalHistoryStore.absorbImportedCallDuplicates(byID: &byID, incoming: [lateLive])
+        for rec in absorbed { byID[rec.id] = rec }
+        XCTAssertEqual(byID.count, 5)
+        XCTAssertNotNil(byID["live-late-500"])
+        XCTAssertNil(byID["android-history-call:100"])
     }
 }

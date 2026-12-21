@@ -296,9 +296,9 @@ public final class PhoneAudioBridge {
             // Validate the hello before touching audio endpoints. A bare TCP
             // liveness probe (VoWLANGatewayService.portOpen) closes immediately;
             // never start AudioRecord/AudioTrack or record a session failure for it.
-            boolean receiveOnly = BridgeProtocol.readMediaHello(client.getInputStream());
-            if (receiveOnly) streamEarlyAudio(client, started, stats);
-            else streamCallAudio(client, started, stats);
+            BridgeProtocol.MediaMode mediaMode = BridgeProtocol.readMediaMode(client.getInputStream());
+            if (mediaMode == BridgeProtocol.MediaMode.RECEIVE_ONLY) streamEarlyAudio(client, started, stats);
+            else streamCallAudio(client, started, stats, mediaMode == BridgeProtocol.MediaMode.INCOMING_FULL_DUPLEX);
         } catch (BridgeProtocol.ProbeClosed closed) {
             probe = true;
         } catch (Throwable error) {
@@ -369,7 +369,7 @@ public final class PhoneAudioBridge {
         } catch (Exception | LinkageError error) { throw new AudioStartupFailure(phase,error); }
     }
 
-    private static void streamCallAudio(Socket client, long started, BridgeStats stats)
+    private static void streamCallAudio(Socket client, long started, BridgeStats stats, boolean incomingCall)
             throws Exception {
         // Prefer Android 13+ PSTN call audio redirection (iTell method) first so
         // AudioPolicyManager decouples the local speaker/earpiece in MODE_CALL_REDIRECT
@@ -379,7 +379,7 @@ public final class PhoneAudioBridge {
             Map<String, Object> probe = PstnAudioEndpoints.probeFields();
             emit(started, "pstn_probe", probe);
             pstnAttempted = true;
-            if (streamRedirectedAudio(client, started, stats, false)) return;
+            if (streamRedirectedAudio(client, started, stats, false, incomingCall)) return;
             // Retry PSTN redirection up to 4 times when the device supports it:
             // carrier/VoLTE transitions or early-media teardown can briefly delay mode readiness,
             // and falling back to legacy VOICE_DOWNLINK on Android 13+ produces silent downlink.
@@ -398,7 +398,7 @@ public final class PhoneAudioBridge {
                         return;
                     }
                     emit(started, "pstn_retry", PstnAudioEndpoints.probeFields());
-                    if (streamRedirectedAudio(client, started, stats, false)) return;
+                    if (streamRedirectedAudio(client, started, stats, false, incomingCall)) return;
                 }
             }
         }
@@ -550,7 +550,7 @@ public final class PhoneAudioBridge {
                 evidence.put("error_message", safeMessage(error));
                 emit(started, "direct_audio_fallback", evidence);
                 try {
-                    if (streamRedirectedAudio(client, started, stats, false)) return;
+                    if (streamRedirectedAudio(client, started, stats, false, incomingCall)) return;
                 } catch (Exception | LinkageError fallbackError) {
                     error.addSuppressed(fallbackError);
                 }
@@ -559,12 +559,13 @@ public final class PhoneAudioBridge {
         }
     }
 
-    private static boolean streamRedirectedAudio(Socket client, long started, BridgeStats stats, boolean receiveOnly)
+    private static boolean streamRedirectedAudio(
+            Socket client, long started, BridgeStats stats, boolean receiveOnly, boolean incomingCall)
             throws Exception {
         PstnAudioEndpoints opened = null;
         String phase = "open_pstn_endpoints";
         try {
-            opened = PstnAudioEndpoints.open(receiveOnly);
+            opened = PstnAudioEndpoints.open(receiveOnly, incomingCall);
             phase = "start_capture";
             startRecordingCompat(opened.record, started);
             phase = "verify_capture";
@@ -635,7 +636,7 @@ public final class PhoneAudioBridge {
             };
             Thread downlink = new Thread(() -> {
                 try { Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO); } catch (Throwable ignored) { }
-                captureDownlink(endpoints.record, false, client, stats, running, stop, receiveOnly, true, endpoints);
+                captureDownlink(endpoints.record, false, client, stats, running, stop, receiveOnly, true, endpoints, incomingCall);
             }, "itamas-pstn-downlink");
             Thread uplink = receiveOnly
                     ? new Thread(() -> {
@@ -683,12 +684,12 @@ public final class PhoneAudioBridge {
             BridgeStats stats, AtomicBoolean running, Runnable stop, boolean awaitAudibleFrame,
             boolean observeRoute) {
         captureDownlink(recorder, strictTelephony, client, stats, running, stop,
-                awaitAudibleFrame, observeRoute, null);
+                awaitAudibleFrame, observeRoute, null, false);
     }
 
     private static void captureDownlink(AudioRecord recorder, boolean strictTelephony, Socket client,
             BridgeStats stats, AtomicBoolean running, Runnable stop, boolean awaitAudibleFrame,
-            boolean observeRoute, PstnAudioEndpoints pstnEndpoints) {
+            boolean observeRoute, PstnAudioEndpoints pstnEndpoints, boolean incomingCall) {
         byte[] frame = new byte[BridgeProtocol.FRAME_BYTES];
         long nextRouteProbe = 0;
         boolean everHeardDownlink = false;

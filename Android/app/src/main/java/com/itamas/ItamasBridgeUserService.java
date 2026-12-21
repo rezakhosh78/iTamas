@@ -511,6 +511,15 @@ public final class ItamasBridgeUserService extends Binder {
                                     .substring(0, Math.min(100, line.length()));
                     }
                 }
+                if (line.contains("\"event\":\"incoming_tx_rebound\"")) {
+                    java.util.regex.Matcher resM = java.util.regex.Pattern.compile(
+                            "\\\"result\\\"\\s*:\\s*\\\"([A-Za-z0-9_.-]{1,32})\\\"").matcher(line);
+                    java.util.regex.Matcher msM = java.util.regex.Pattern.compile(
+                            "\\\"elapsed_ms\\\"\\s*:\\s*(-?\\d{1,9})").matcher(line);
+                    BridgeLog.info("pcm_incoming_tx_rebound result="
+                            + (resM.find() ? resM.group(1) : "unknown")
+                            + " elapsed_ms=" + (msM.find() ? msM.group(1) : "-1"));
+                }
                 if (line.contains("\"event\":\"bridge_error\"")
                         || line.contains("\"event\":\"listener_restarting\"")) {
                     // Keep only the failure category in the app diagnostics;
@@ -833,12 +842,20 @@ public final class ItamasBridgeUserService extends Binder {
 
     private String setVirtualHeadphoneState(AudioManager audio, boolean connect) {
         try {
-            boolean skipMicJack = isPstnRedirectionSupported(audio);
+            boolean pstnRedirectDevice = isPstnRedirectionSupported(audio);
             if (connect) {
                 if (virtualHeadphoneActive) {
                     routeToVirtualHeadphone(audio);
                     return "ok_reassert_" + activeVirtualDeviceType;
                 }
+                if (pstnRedirectDevice && audio.getMode() != 5 /* MODE_CALL_REDIRECT */) {
+                    // Stage 1: defer virtual headset hot-plug until PhoneAudioBridge has
+                    // already entered MODE_CALL_REDIRECT (5) and started two-way audio.
+                    // Hot-plugging before/during answer either breaks incoming TX routing
+                    // or deadlocks AudioPolicyService for 4-5 seconds on Android 13-16.
+                    return "deferred_until_redirect";
+                }
+
                 if (virtualHeadphoneUnsupported) {
                     return "err_cached_unsupported";
                 }
@@ -857,15 +874,10 @@ public final class ItamasBridgeUserService extends Binder {
                         return "already_wired";
                     }
                 }
-                // On Android 13+ (MODE_CALL_REDIRECT), prefer output-only TYPE_WIRED_HEADPHONES (4)
-                // first so cellular downlink DAC is silenced 100% with ZERO headset-mic TX side-effects
-                // on MediaTek/VoLTE speech drivers. On older Android, keep TYPE_WIRED_HEADSET (3) first.
-                Object[][] candidates = skipMicJack ? new Object[][] {
-                    {android.media.AudioDeviceInfo.TYPE_WIRED_HEADPHONES, DEVICE_OUT_WIRED_HEADPHONE, ""},
-                    {android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET, DEVICE_OUT_WIRED_HEADSET, ""},
-                    {android.media.AudioDeviceInfo.TYPE_USB_HEADSET, DEVICE_OUT_USB_HEADSET, "card=99;device=0"},
-                    {android.media.AudioDeviceInfo.TYPE_USB_HEADSET, DEVICE_OUT_USB_HEADSET, ""}
-                } : new Object[][] {
+                // Prefer TYPE_WIRED_HEADSET (3) + empty virtual mic jack (DEVICE_IN_WIRED_HEADSET)
+                // across ALL Android versions so both earpiece/speaker DAC AND built-in hardware
+                // mic are physically decoupled on MediaTek, Qualcomm, Exynos, Xiaomi, and Pixel.
+                Object[][] candidates = new Object[][] {
                     {android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET, DEVICE_OUT_WIRED_HEADSET, ""},
                     {android.media.AudioDeviceInfo.TYPE_WIRED_HEADPHONES, DEVICE_OUT_WIRED_HEADPHONE, ""},
                     {android.media.AudioDeviceInfo.TYPE_USB_HEADSET, DEVICE_OUT_USB_HEADSET, "card=99;device=0"},
@@ -887,7 +899,7 @@ public final class ItamasBridgeUserService extends Binder {
                                 activeVirtualAddress = addr;
                                 activeVirtualViaAudioSystem = true;
                                 virtualHeadphoneActive = true;
-                                if (!skipMicJack && devType == android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET) {
+                                if (devType == android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET) {
                                     activeVirtualInputConnected = setVirtualHeadsetMicInput(audio, addr, true);
                                 }
                                 routeToVirtualHeadphone(audio);
@@ -908,7 +920,7 @@ public final class ItamasBridgeUserService extends Binder {
                             activeVirtualAddress = addr;
                             activeVirtualViaAudioSystem = false;
                             virtualHeadphoneActive = true;
-                            if (!skipMicJack && devType == android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET) {
+                            if (devType == android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET) {
                                 activeVirtualInputConnected = setVirtualHeadsetMicInput(audio, addr, true);
                             }
                             routeToVirtualHeadphone(audio);
@@ -931,7 +943,7 @@ public final class ItamasBridgeUserService extends Binder {
                             activeVirtualViaAudioSystem = true;
                             preferAudioSystemWired = true;
                             virtualHeadphoneActive = true;
-                            if (!skipMicJack && devType == android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET) {
+                            if (devType == android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET) {
                                 activeVirtualInputConnected = setVirtualHeadsetMicInput(audio, addr, true);
                             }
                             routeToVirtualHeadphone(audio);
@@ -952,7 +964,7 @@ public final class ItamasBridgeUserService extends Binder {
                             activeVirtualAddress = addr;
                             activeVirtualViaAudioSystem = false;
                             virtualHeadphoneActive = true;
-                            if (!skipMicJack && devType == android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET) {
+                            if (devType == android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET) {
                                 activeVirtualInputConnected = setVirtualHeadsetMicInput(audio, addr, true);
                             }
                             routeToVirtualHeadphone(audio);
@@ -968,9 +980,11 @@ public final class ItamasBridgeUserService extends Binder {
                         ? activeVirtualDeviceType : android.media.AudioDeviceInfo.TYPE_WIRED_HEADPHONES;
                 int sysDev = activeVirtualSysDevice != 0 ? activeVirtualSysDevice : sysDeviceForInfoType(devType);
                 String addr = activeVirtualAddress == null ? "" : activeVirtualAddress;
-                setAudioForceUse(FOR_COMMUNICATION, FORCE_NONE);
-                if (Build.VERSION.SDK_INT >= 31) {
-                    try { audio.clearCommunicationDevice(); } catch (Throwable ignored) { }
+                if (!pstnRedirectDevice) {
+                    setAudioForceUse(FOR_COMMUNICATION, FORCE_NONE);
+                    if (Build.VERSION.SDK_INT >= 31) {
+                        try { audio.clearCommunicationDevice(); } catch (Throwable ignored) { }
+                    }
                 }
                 if (activeVirtualInputConnected) {
                     setVirtualHeadsetMicInput(audio, addr, false);
@@ -1021,8 +1035,13 @@ public final class ItamasBridgeUserService extends Binder {
     }
 
     private void routeToVirtualHeadphone(AudioManager audio) {
-        // Never fire setForceUse / setCommunicationDevice into an already-active
-        // MODE_CALL_REDIRECT (5) session — it can re-evaluate and break CALL_REDIRECT_PSTN TX!
+        // On Android 13+ PSTN call-redirection devices, NEVER call setAudioForceUse or
+        // setCommunicationDevice: wired-headset auto-routing + CallOutputPolicyMute already
+        // silence earpiece/speaker in <100ms, while setCommunicationDevice stalls
+        // AudioDeviceBroker for 2-3s and locks a client route override over MODE_CALL_REDIRECT TX!
+        if (isPstnRedirectionSupported(audio)) {
+            return;
+        }
         try {
             if (Build.VERSION.SDK_INT >= 33 && audio.getMode() == 5 /* MODE_CALL_REDIRECT */) {
                 return;

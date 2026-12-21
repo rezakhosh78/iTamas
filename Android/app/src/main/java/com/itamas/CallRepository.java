@@ -210,6 +210,14 @@ public final class CallRepository {
         return details != null && details.getCallDirection() == Call.Details.DIRECTION_OUTGOING;
     }
 
+    public static boolean isIncoming(String callId) {
+        Call call = CALLS.get(callId);
+        if (call == null) return false;
+        if (call.getState() == Call.STATE_RINGING) return true;
+        Call.Details details = call.getDetails();
+        return details != null && details.getCallDirection() == Call.Details.DIRECTION_INCOMING;
+    }
+
     /** Privacy-safe Telecom state for feedback diagnostics; never includes numbers or IDs. */
     public static String diagnosticState() {
         for (Call call : CALLS.values()) {

@@ -119,6 +119,285 @@ final class LocalHistoryStore {
         return save(records, to: callHistoryURL)
     }
 
+    struct CallImportSummary {
+        let records: [CallRecord]
+        let addedCount: Int
+        let updatedCount: Int
+        let duplicatesRemoved: Int
+    }
+
+    func importCallHistoryWithSummary(
+        _ records: [CallRecord],
+        maxLiveRecords: Int = 500
+    ) -> CallImportSummary? {
+        Self.messageLock.lock(); defer { Self.messageLock.unlock() }
+        _ = readAttentionState()
+        guard let existingRecords = readCallHistorySnapshot() else { return nil }
+
+        // First clean up any pre-existing live + imported duplicate call pairs on disk.
+        let cleaned = Self.reconcileExistingImportCallDuplicates(existingRecords)
+        var merged = cleaned.records
+        let duplicatesRemoved = cleaned.removedCount
+
+        // Deduplicate incoming batch by exact ID while preserving richer metadata.
+        var incomingByID: [String: CallRecord] = [:]
+        for record in records {
+            if let prior = incomingByID[record.id] {
+                incomingByID[record.id] = Self.mergeImportedCall(into: prior, from: record).record
+            } else {
+                incomingByID[record.id] = record
+            }
+        }
+        let dedupedIncoming = incomingByID.values.sorted {
+            $0.startedAt == $1.startedAt ? $0.id > $1.id : $0.startedAt > $1.startedAt
+        }
+
+        // Enforce 1-to-1 matching so distinct real calls to the same number within
+        // 2 minutes (separate Android CallLog row IDs) remain distinct.
+        var indexByExactID: [String: Int] = [:]
+        indexByExactID.reserveCapacity(merged.count)
+        for (idx, call) in merged.enumerated() {
+            indexByExactID[call.id] = idx
+        }
+        var matchedIndices = Set<Int>()
+        var addedCount = 0
+        var updatedCount = 0
+
+        for incoming in dedupedIncoming {
+            if let exactIdx = indexByExactID[incoming.id], !matchedIndices.contains(exactIdx) {
+                matchedIndices.insert(exactIdx)
+                let outcome = Self.mergeImportedCall(into: merged[exactIdx], from: incoming)
+                if outcome.changed {
+                    merged[exactIdx] = outcome.record
+                    updatedCount += 1
+                }
+                continue
+            }
+
+            var bestIndex: Int?
+            var bestDelta = Double.greatestFiniteMagnitude
+            for (idx, existing) in merged.enumerated() {
+                guard !matchedIndices.contains(idx),
+                      Self.isCrossSourceEquivalentCall(existing, incoming) else { continue }
+                let delta = abs(existing.startedAt.timeIntervalSince(incoming.startedAt))
+                if delta < bestDelta {
+                    bestDelta = delta
+                    bestIndex = idx
+                }
+            }
+
+            if let matchIdx = bestIndex {
+                matchedIndices.insert(matchIdx)
+                let outcome = Self.mergeImportedCall(into: merged[matchIdx], from: incoming)
+                if outcome.changed {
+                    merged[matchIdx] = outcome.record
+                    updatedCount += 1
+                }
+            } else {
+                let newIndex = merged.count
+                merged.append(incoming)
+                indexByExactID[incoming.id] = newIndex
+                matchedIndices.insert(newIndex)
+                addedCount += 1
+            }
+        }
+
+        let sorted = merged.sorted {
+            $0.updatedAt == $1.updatedAt ? $0.id > $1.id : $0.updatedAt > $1.updatedAt
+        }
+        let retained = Set(sorted.prefix(max(0, maxLiveRecords)).map(\.id))
+        let finalRecords = sorted.filter { $0.importedFromAndroid == true || retained.contains($0.id) }
+        guard save(finalRecords, to: callHistoryURL) else { return nil }
+        return CallImportSummary(
+            records: finalRecords,
+            addedCount: addedCount,
+            updatedCount: updatedCount,
+            duplicatesRemoved: duplicatesRemoved
+        )
+    }
+
+    static func absorbImportedCallDuplicates(
+        byID: inout [String: CallRecord],
+        incoming: [CallRecord]
+    ) -> [CallRecord] {
+        guard !incoming.isEmpty, !byID.isEmpty else { return incoming }
+        var result = incoming
+        var consumedImportedIDs = Set<String>()
+        for idx in result.indices {
+            let live = result[idx]
+            guard !isHistoryImportCall(live) else { continue }
+            var bestID: String?
+            var bestDelta = Double.greatestFiniteMagnitude
+            for (existingID, existing) in byID {
+                guard !consumedImportedIDs.contains(existingID),
+                      isHistoryImportCall(existing),
+                      isCrossSourceEquivalentCall(existing, live) else { continue }
+                let delta = abs(existing.startedAt.timeIntervalSince(live.startedAt))
+                if delta < bestDelta {
+                    bestDelta = delta
+                    bestID = existingID
+                }
+            }
+            if let matchID = bestID, let imported = byID[matchID] {
+                consumedImportedIDs.insert(matchID)
+                // Preserve live identity, timestamps, and outcome while inheriting missing metadata.
+                var enriched = live
+                if enriched.connectedAt == nil, let importedConnected = imported.connectedAt {
+                    enriched.connectedAt = importedConnected
+                }
+                if enriched.slotIndex.map({ $0 >= 0 }) != true, let importedSlot = imported.slotIndex, importedSlot >= 0 {
+                    enriched.slotIndex = importedSlot
+                }
+                if enriched.slotID.map({ $0 >= 0 }) != true, let importedSub = imported.slotID, importedSub >= 0 {
+                    enriched.slotID = importedSub
+                }
+                if (enriched.sourceAgentID?.isEmpty ?? true), let agent = imported.sourceAgentID, !agent.isEmpty {
+                    enriched.sourceAgentID = agent
+                }
+                result[idx] = enriched
+            }
+        }
+        for id in consumedImportedIDs {
+            byID.removeValue(forKey: id)
+        }
+        return result
+    }
+
+    private func readCallHistorySnapshot() -> [CallRecord]? {
+        do {
+            let data = try Data(contentsOf: callHistoryURL)
+            let decoder = JSONDecoder()
+            decoder.dateDecodingStrategy = .iso8601
+            return try decoder.decode([CallRecord].self, from: data)
+        } catch CocoaError.fileReadNoSuchFile {
+            return []
+        } catch {
+            Self.log("Failed to read call history; preserving file instead of overwriting")
+            return nil
+        }
+    }
+
+    static func isHistoryImportCall(_ call: CallRecord) -> Bool {
+        call.importedFromAndroid == true
+            || call.androidID?.hasPrefix("android-history-call:") == true
+            || call.sourceCallID?.hasPrefix("android-history-call:") == true
+            || call.id.hasPrefix("android-history-call:")
+    }
+
+    private static func normalizedCallNumberKey(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty else { return nil }
+        let digits = value.compactMap { $0.wholeNumberValue }.map(String.init).joined()
+        guard !digits.isEmpty,
+              value.allSatisfy({ $0.isNumber || "+ -().\u{00a0}".contains($0) }) else {
+            return value.lowercased()
+        }
+        if digits.count == 14, digits.hasPrefix("0098") { return "0" + String(digits.dropFirst(4)) }
+        if digits.count == 12, digits.hasPrefix("98") { return "0" + String(digits.dropFirst(2)) }
+        if digits.count == 13, digits.hasPrefix("861") { return String(digits.dropFirst(2)) }
+        return digits
+    }
+
+    private static func isCrossSourceEquivalentCall(_ existing: CallRecord, _ incoming: CallRecord) -> Bool {
+        let existingAgent = existing.sourceAgentID?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let incomingAgent = incoming.sourceAgentID?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !existingAgent.isEmpty, !incomingAgent.isEmpty, existingAgent != incomingAgent {
+            return false
+        }
+        let existingIsImport = isHistoryImportCall(existing)
+        let incomingIsImport = isHistoryImportCall(incoming)
+        // Two distinct Android CallLog SQLite rows are genuinely separate calls.
+        if existingIsImport && incomingIsImport {
+            let existingKey = existing.androidID ?? existing.sourceCallID ?? existing.id
+            let incomingKey = incoming.androidID ?? incoming.sourceCallID ?? incoming.id
+            if existingKey != incomingKey { return false }
+        }
+        // Two distinct live call records must also stay distinct.
+        if !existingIsImport && !incomingIsImport && existing.id != incoming.id {
+            return false
+        }
+        guard existing.direction == incoming.direction else { return false }
+        let existingNum = normalizedCallNumberKey(existing.number)
+        let incomingNum = normalizedCallNumberKey(incoming.number)
+        guard existingNum == incomingNum else { return false }
+        let delta = abs(existing.startedAt.timeIntervalSince(incoming.startedAt))
+        let maxDelta: TimeInterval = (existingNum == nil) ? 15 : crossSourceTimestampTolerance
+        guard delta <= maxDelta else { return false }
+        if existing.missed != incoming.missed {
+            // Allow matching rejected incoming calls where Android CallLog sets missed=false
+            // and duration=0 while live Telecom reports missed=true with no connect time.
+            guard delta <= 10, existing.connectedAt == nil, incoming.connectedAt == nil else {
+                return false
+            }
+        }
+        return true
+    }
+
+    private static func mergeImportedCall(into existing: CallRecord, from incoming: CallRecord) -> (record: CallRecord, changed: Bool) {
+        var updated = existing
+        var changed = false
+        let existingAgent = updated.sourceAgentID?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let incomingAgent = incoming.sourceAgentID?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if existingAgent.isEmpty, !incomingAgent.isEmpty {
+            updated.sourceAgentID = incomingAgent
+            changed = true
+        }
+        if updated.connectedAt == nil, let incomingConnected = incoming.connectedAt {
+            updated.connectedAt = incomingConnected
+            changed = true
+        }
+        if updated.slotIndex.map({ $0 >= 0 }) != true, let incomingSlot = incoming.slotIndex, incomingSlot >= 0 {
+            updated.slotIndex = incomingSlot
+            changed = true
+        }
+        if updated.slotID.map({ $0 >= 0 }) != true, let incomingSub = incoming.slotID, incomingSub >= 0 {
+            updated.slotID = incomingSub
+            changed = true
+        }
+        if updated.direction == "incoming", updated.isTerminal, updated.connectedAt != nil, updated.missed {
+            updated.missed = false
+            changed = true
+        }
+        return (updated, changed)
+    }
+
+    private static func reconcileExistingImportCallDuplicates(_ records: [CallRecord]) -> (records: [CallRecord], removedCount: Int) {
+        var liveCalls: [CallRecord] = []
+        var importedCalls: [CallRecord] = []
+        for call in records {
+            if isHistoryImportCall(call) {
+                importedCalls.append(call)
+            } else {
+                liveCalls.append(call)
+            }
+        }
+        guard !liveCalls.isEmpty, !importedCalls.isEmpty else { return (records, 0) }
+        var matchedLive = Set<Int>()
+        var keptImported: [CallRecord] = []
+        var removedCount = 0
+        for imported in importedCalls {
+            var bestIndex: Int?
+            var bestDelta = Double.greatestFiniteMagnitude
+            for (idx, live) in liveCalls.enumerated() {
+                guard !matchedLive.contains(idx), isCrossSourceEquivalentCall(live, imported) else { continue }
+                let delta = abs(live.startedAt.timeIntervalSince(imported.startedAt))
+                if delta < bestDelta {
+                    bestDelta = delta
+                    bestIndex = idx
+                }
+            }
+            if let matchIdx = bestIndex {
+                matchedLive.insert(matchIdx)
+                liveCalls[matchIdx] = mergeImportedCall(into: liveCalls[matchIdx], from: imported).record
+                removedCount += 1
+            } else {
+                keptImported.append(imported)
+            }
+        }
+        return (liveCalls + keptImported, removedCount)
+    }
+
     struct SMSIngestion {
         let messages: [SMSMessage]
         let newMessages: [SMSMessage]
@@ -182,8 +461,40 @@ final class LocalHistoryStore {
             }
         }
         let oldIDs = Set(state.messages.map { canonical($0).id })
-        let normalized = records.map(canonical)
-        let sorted = SMSHistoryPolicy.deduplicated(combined.map(canonical))
+        var normalized = records.map(canonical)
+        // If a live delivery arrives for an SMS that was already imported via Android
+        // history export (`android-history-sms:...`), replace the imported row cleanly
+        // (inheriting its SIM label if missing) so live sync never creates a duplicate.
+        var baseMessages = state.messages.map(canonical)
+        var consumedImportedIndices = Set<Int>()
+        for idx in normalized.indices {
+            guard normalized[idx].importedFromAndroid != true,
+                  !Self.isHistoryImportID(normalized[idx].deliveryID) else { continue }
+            var bestIndex: Int?
+            var bestDelta = Double.greatestFiniteMagnitude
+            for (existingIndex, existing) in baseMessages.enumerated() {
+                guard !consumedImportedIndices.contains(existingIndex),
+                      existing.importedFromAndroid == true || Self.isHistoryImportID(existing.deliveryID),
+                      Self.isCrossSourceEquivalent(existing, normalized[idx]) else { continue }
+                let delta = abs(existing.timestamp.timeIntervalSince(normalized[idx].timestamp))
+                if delta < bestDelta {
+                    bestDelta = delta
+                    bestIndex = existingIndex
+                }
+            }
+            if let match = bestIndex {
+                consumedImportedIndices.insert(match)
+                let existingSlot = baseMessages[match].simSlot?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let incomingSlot = normalized[idx].simSlot?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                if incomingSlot.isEmpty, !existingSlot.isEmpty {
+                    normalized[idx].simSlot = existingSlot
+                }
+            }
+        }
+        if !consumedImportedIndices.isEmpty {
+            baseMessages = baseMessages.enumerated().compactMap { consumedImportedIndices.contains($0.offset) ? nil : $0.element }
+        }
+        let sorted = SMSHistoryPolicy.deduplicated(baseMessages + normalized)
             .filter { Self.isVisible($0, in: state) }.sorted { $0.timestamp > $1.timestamp }
         let recentIDs = Set(sorted.prefix(2_000).map(\.id))
         state.messages = sorted.filter { $0.importedFromAndroid == true || recentIDs.contains($0.id) }
@@ -199,14 +510,228 @@ final class LocalHistoryStore {
     }
 
 
+    struct SMSImportSummary {
+        let messages: [SMSMessage]
+        let addedCount: Int
+        let updatedCount: Int
+        let duplicatesRemoved: Int
+    }
+
     func importMessages(_ records: [SMSMessage]) -> [SMSMessage]? {
+        importMessagesWithSummary(records)?.messages
+    }
+
+    func importMessagesWithSummary(_ records: [SMSMessage]) -> SMSImportSummary? {
         Self.messageLock.lock(); defer { Self.messageLock.unlock() }
         guard var state = readMessageState() else { return nil }
+        // Explicit Android history import must clear prior local deletion tombstones
+        // for the imported records (including tombstones created by "Clear all SMS"
+        // in older builds) so the imported SMS history is restored into Messages.
+        for message in records {
+            let keys = Self.deletionKeys(message).union(Self.visibilityKeys(message))
+            state.deletedKeys.subtract(keys)
+            state.legacyDeletedKeys?.subtract(keys)
+            if message.sourceAgentID?.isEmpty == false {
+                var unscoped = message
+                unscoped.sourceAgentID = nil
+                let unscopedKeys = Self.deletionKeys(unscoped).union(Self.visibilityKeys(unscoped))
+                state.deletedKeys.subtract(unscopedKeys)
+                state.legacyDeletedKeys?.subtract(unscopedKeys)
+            }
+        }
+
+        // First clean up any pre-existing live + imported duplicate pairs already on disk.
+        let cleaned = Self.reconcileExistingImportDuplicates(state.messages)
+        var merged = cleaned.messages
+        let duplicatesRemoved = cleaned.removedCount
+
+        // Deduplicate incoming batch by exact ID while preserving non-empty SIM labels.
+        let dedupedIncoming = SMSHistoryPolicy.deduplicated(records)
+            .sorted { $0.timestamp == $1.timestamp ? $0.id > $1.id : $0.timestamp > $1.timestamp }
+
+        // Index existing exact IDs for fast lookup and enforce 1-to-1 matching so
+        // genuinely distinct identical OTPs from Android are never collapsed together.
+        var indexByExactID: [String: Int] = [:]
+        indexByExactID.reserveCapacity(merged.count)
+        for (idx, msg) in merged.enumerated() {
+            indexByExactID[msg.id] = idx
+        }
+        var matchedIndices = Set<Int>()
+        var addedCount = 0
+        var updatedCount = 0
+
+        for incoming in dedupedIncoming {
+            if let exactIdx = indexByExactID[incoming.id], !matchedIndices.contains(exactIdx) {
+                matchedIndices.insert(exactIdx)
+                let outcome = Self.mergeImported(into: merged[exactIdx], from: incoming)
+                if outcome.changed {
+                    merged[exactIdx] = outcome.message
+                    updatedCount += 1
+                }
+                continue
+            }
+
+            // Match against an existing live incoming SMS (`android-sms-...`), iPhone-sent
+            // outgoing SMS (`deliveryID == nil`), or legacy unscoped record from the same
+            // device so re-importing updates in place instead of creating duplicates.
+            var bestIndex: Int?
+            var bestDelta = Double.greatestFiniteMagnitude
+            for (idx, existing) in merged.enumerated() {
+                guard !matchedIndices.contains(idx),
+                      Self.isCrossSourceEquivalent(existing, incoming) else { continue }
+                let delta = abs(existing.timestamp.timeIntervalSince(incoming.timestamp))
+                if delta < bestDelta {
+                    bestDelta = delta
+                    bestIndex = idx
+                }
+            }
+
+            if let matchIdx = bestIndex {
+                matchedIndices.insert(matchIdx)
+                let oldID = merged[matchIdx].id
+                let outcome = Self.mergeImported(into: merged[matchIdx], from: incoming)
+                if outcome.changed {
+                    merged[matchIdx] = outcome.message
+                    if outcome.message.id != oldID {
+                        indexByExactID.removeValue(forKey: oldID)
+                        indexByExactID[outcome.message.id] = matchIdx
+                    }
+                    updatedCount += 1
+                }
+            } else {
+                let newIndex = merged.count
+                merged.append(incoming)
+                indexByExactID[incoming.id] = newIndex
+                matchedIndices.insert(newIndex)
+                addedCount += 1
+            }
+        }
+
         // Imported rows are intrinsically read, including immediately after restart.
-        state.messages = SMSHistoryPolicy.deduplicated(state.messages + records)
-            .filter { Self.isVisible($0, in: state) }.sorted { $0.timestamp > $1.timestamp }
+        state.messages = SMSHistoryPolicy.deduplicated(merged)
+            .filter { Self.isVisible($0, in: state) }
+            .sorted { $0.timestamp == $1.timestamp ? $0.id > $1.id : $0.timestamp > $1.timestamp }
         guard writeMessageState(state) else { return nil }
-        return state.messages
+        return SMSImportSummary(
+            messages: state.messages,
+            addedCount: addedCount,
+            updatedCount: updatedCount,
+            duplicatesRemoved: duplicatesRemoved
+        )
+    }
+
+    private static let crossSourceTimestampTolerance: TimeInterval = 120
+
+    private static func isHistoryImportID(_ deliveryID: String?) -> Bool {
+        deliveryID?.hasPrefix("android-history-sms:") == true
+    }
+
+    private static func normalizedSenderKey(_ sender: String) -> String {
+        let value = sender.trimmingCharacters(in: .whitespacesAndNewlines)
+        let digits = value.compactMap { $0.wholeNumberValue }.map(String.init).joined()
+        guard !digits.isEmpty,
+              value.allSatisfy({ $0.isNumber || "+ -().\u{00a0}".contains($0) }) else {
+            return value.lowercased()
+        }
+        if digits.count == 14, digits.hasPrefix("0098") { return "0" + String(digits.dropFirst(4)) }
+        if digits.count == 12, digits.hasPrefix("98") { return "0" + String(digits.dropFirst(2)) }
+        return digits
+    }
+
+    private static func normalizedContentKey(_ content: String) -> String {
+        content
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func isCrossSourceEquivalent(_ existing: SMSMessage, _ incoming: SMSMessage) -> Bool {
+        let existingAgent = existing.sourceAgentID?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let incomingAgent = incoming.sourceAgentID?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !existingAgent.isEmpty, !incomingAgent.isEmpty, existingAgent != incomingAgent {
+            return false
+        }
+        // Two distinct Android SQLite rows (`android-history-sms:A` vs `:B`) are genuine
+        // separate SMS messages (e.g. identical OTPs sent twice) and must stay distinct.
+        let existingIsImport = isHistoryImportID(existing.deliveryID)
+        let incomingIsImport = isHistoryImportID(incoming.deliveryID)
+        if existingIsImport && incomingIsImport && existing.deliveryID != incoming.deliveryID {
+            return false
+        }
+        // Two distinct live delivery IDs (neither from Android history export) must also stay distinct.
+        let existingHasLiveID = !(existing.deliveryID ?? "").isEmpty && !existingIsImport
+        let incomingHasLiveID = !(incoming.deliveryID ?? "").isEmpty && !incomingIsImport
+        if existingHasLiveID && incomingHasLiveID && existing.deliveryID != incoming.deliveryID {
+            return false
+        }
+        guard existing.isOutgoing == incoming.isOutgoing else { return false }
+        guard abs(existing.timestamp.timeIntervalSince(incoming.timestamp)) <= crossSourceTimestampTolerance else {
+            return false
+        }
+        guard normalizedSenderKey(existing.sender) == normalizedSenderKey(incoming.sender) else {
+            return false
+        }
+        return normalizedContentKey(existing.content) == normalizedContentKey(incoming.content)
+    }
+
+    private static func mergeImported(into existing: SMSMessage, from incoming: SMSMessage) -> (message: SMSMessage, changed: Bool) {
+        var updated = existing
+        var changed = false
+        // Upgrade a no-ID record (e.g. iPhone-sent outgoing SMS) to the authoritative Android history ID
+        // so future imports match by exact ID; preserve existing live `android-sms-...` delivery IDs.
+        if (updated.deliveryID?.isEmpty ?? true), let nextID = incoming.deliveryID, !nextID.isEmpty {
+            updated.deliveryID = nextID
+            changed = true
+        }
+        let existingAgent = updated.sourceAgentID?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let incomingAgent = incoming.sourceAgentID?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if existingAgent.isEmpty, !incomingAgent.isEmpty {
+            updated.sourceAgentID = incomingAgent
+            changed = true
+        }
+        let existingSlot = updated.simSlot?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let incomingSlot = incoming.simSlot?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !incomingSlot.isEmpty, (existingSlot.isEmpty || (updated.importedFromAndroid == true && existingSlot != incomingSlot)) {
+            updated.simSlot = incomingSlot
+            changed = true
+        }
+        return (updated, changed)
+    }
+
+    private static func reconcileExistingImportDuplicates(_ messages: [SMSMessage]) -> (messages: [SMSMessage], removedCount: Int) {
+        var liveOrSent: [SMSMessage] = []
+        var importedOnly: [SMSMessage] = []
+        for msg in messages {
+            if msg.importedFromAndroid == true || isHistoryImportID(msg.deliveryID) {
+                importedOnly.append(msg)
+            } else {
+                liveOrSent.append(msg)
+            }
+        }
+        guard !liveOrSent.isEmpty, !importedOnly.isEmpty else { return (messages, 0) }
+        var matchedLive = Set<Int>()
+        var keptImported: [SMSMessage] = []
+        var removedCount = 0
+        for imported in importedOnly {
+            var bestIndex: Int?
+            var bestDelta = Double.greatestFiniteMagnitude
+            for (idx, live) in liveOrSent.enumerated() {
+                guard !matchedLive.contains(idx), isCrossSourceEquivalent(live, imported) else { continue }
+                let delta = abs(live.timestamp.timeIntervalSince(imported.timestamp))
+                if delta < bestDelta {
+                    bestDelta = delta
+                    bestIndex = idx
+                }
+            }
+            if let matchIdx = bestIndex {
+                matchedLive.insert(matchIdx)
+                liveOrSent[matchIdx] = mergeImported(into: liveOrSent[matchIdx], from: imported).message
+                removedCount += 1
+            } else {
+                keptImported.append(imported)
+            }
+        }
+        return (liveOrSent + keptImported, removedCount)
     }
 
     func removeImportedMessages() -> [SMSMessage]? {
@@ -232,12 +757,16 @@ final class LocalHistoryStore {
         guard var state = readMessageState() else { return false }
         let requested = (records + state.messages).filter { ids.contains($0.id) }
         for message in requested + Self.migratedActionTargets(requested, in: state) {
-            state.deletedKeys.formUnion(Self.deletionKeys(message))
-            if message.deliveryID?.isEmpty != false {
-                state.legacyDeletedKeys = (state.legacyDeletedKeys ?? []).union(Self.deletionKeys(message))
+            // Only tombstone live deliveries so background sync cannot resurrect them.
+            // Imported Android history rows are only added by explicit user import.
+            if message.importedFromAndroid != true {
+                state.deletedKeys.formUnion(Self.deletionKeys(message))
+                if message.deliveryID?.isEmpty != false {
+                    state.legacyDeletedKeys = (state.legacyDeletedKeys ?? []).union(Self.deletionKeys(message))
+                }
             }
         }
-        state.messages = state.messages.filter { Self.isVisible($0, in: state) }
+        state.messages = state.messages.filter { !ids.contains($0.id) && Self.isVisible($0, in: state) }
             .sorted { $0.timestamp > $1.timestamp }
         return writeMessageState(state)
     }

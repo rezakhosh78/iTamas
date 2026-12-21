@@ -296,9 +296,10 @@ public final class RemoteRelayBridge {
                 InetSocketAddress endpoint = RuntimeMode.isStandalone(app)
                         ? VoBLEPCMBackendResolver.resolve(VoBLEPCMBackendResolver.Runtime.STANDALONE, "")
                         : VoBLEPCMBackendResolver.resolve(VoBLEPCMBackendResolver.Runtime.AVF, URI.create(AppConfig.endpoint(app)).getHost());
+                boolean incomingCall = CallRepository.isIncoming(callId);
                 VoBLEPCMBridgeSession opened;
                 try {
-                    opened = VoBLEPCMBridgeSession.open(endpoint, VoBLEPCMBridgeSession.socketConnector(), false);
+                    opened = VoBLEPCMBridgeSession.open(endpoint, VoBLEPCMBridgeSession.socketConnector(), false, incomingCall);
                 } catch (java.net.ConnectException pcmDown) {
                     BridgeLog.info("remote_relay_media_reviving_pcm_bridge");
                     ItamasBridgeManager.ensureAudioBridgeReady(app);
@@ -308,7 +309,7 @@ public final class RemoteRelayBridge {
                         try { Thread.sleep(350L); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); throw pcmDown; }
                         if (attempt == 4) ItamasBridgeManager.ensureAudioBridgeReady(app);
                         try {
-                            revived = VoBLEPCMBridgeSession.open(endpoint, VoBLEPCMBridgeSession.socketConnector(), false);
+                            revived = VoBLEPCMBridgeSession.open(endpoint, VoBLEPCMBridgeSession.socketConnector(), false, incomingCall);
                             break;
                         } catch (java.net.ConnectException retryErr) {
                             lastErr = retryErr;

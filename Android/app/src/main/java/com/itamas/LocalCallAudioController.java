@@ -57,6 +57,12 @@ final class LocalCallAudioController {
         privilegedBridge.setLocalOutputMuted(true, transport);
     }
 
+    synchronized void forceReassertIfSilencing() {
+        if (!silencing) return;
+        lastSilenceDispatchAtMs = android.os.SystemClock.elapsedRealtime();
+        privilegedBridge.setLocalOutputMuted(true, transport);
+    }
+
     void setMicMuted(boolean muted) {
         privilegedBridge.setLocalMicMuted(muted);
     }

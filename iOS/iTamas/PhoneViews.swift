@@ -1055,7 +1055,9 @@ struct RecentsView: View {
     }
 
     @State private var pendingDeletion: Set<String> = []
-    @State private var confirmingDeletionGroupID: String?
+    @State private var selectedGroupIDs: Set<String> = []
+    @State private var showingClearConfirmation = false
+    @State private var showingBatchDeleteConfirmation = false
     @State private var searchText = ""
     @State private var missedOnly = false
     @State private var editing = false
@@ -1091,6 +1093,65 @@ struct RecentsView: View {
             .scrollContentBackground(.hidden)
             .environment(\.defaultMinListRowHeight, PhoneListMetrics.rowHeight)
             .background(Color(uiColor: .systemBackground))
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if editing {
+                    recentsBatchActionBar(displayedGroups: displayedGroups)
+                }
+            }
+            .onChange(of: displayedGroups.map(\.id)) { ids in
+                selectedGroupIDs.formIntersection(ids)
+            }
+            .onChange(of: model.callHistory.count) { count in
+                if count == 0 {
+                    editing = false
+                    selectedGroupIDs = []
+                }
+            }
+            .confirmationDialog(
+                showingClearConfirmation
+                    ? dashboardText("Clear All Recent Call", "پاک کردن همه تماس‌های اخیر")
+                    : dashboardText("Delete \(pendingDeletion.count) selected calls?", "\(pendingDeletion.count) رکورد تماس انتخاب‌شده حذف شود؟"),
+                isPresented: Binding(
+                    get: { showingClearConfirmation || showingBatchDeleteConfirmation },
+                    set: {
+                        if !$0 {
+                            showingClearConfirmation = false
+                            showingBatchDeleteConfirmation = false
+                            pendingDeletion = []
+                        }
+                    }
+                ),
+                titleVisibility: .visible
+            ) {
+                Button(dashboardText("Delete", "حذف"), role: .destructive) {
+                    let wasClearAll = showingClearConfirmation
+                    model.deleteCallHistory(ids: pendingDeletion)
+                    pendingDeletion = []
+                    selectedGroupIDs = []
+                    showingClearConfirmation = false
+                    showingBatchDeleteConfirmation = false
+                    if wasClearAll || model.callHistory.isEmpty {
+                        editing = false
+                    }
+                }
+                Button(L10n.t("Cancel"), role: .cancel) {
+                    pendingDeletion = []
+                    showingClearConfirmation = false
+                    showingBatchDeleteConfirmation = false
+                }
+            } message: {
+                Text(
+                    showingClearConfirmation
+                        ? dashboardText(
+                            "Delete all recent call records inside iTamas on this iPhone only. Android call history is kept and can be re-imported.",
+                            "همه سوابق تماس اخیر فقط از iTamas روی این آیفون حذف می‌شوند. تاریخچه تماس اندروید حفظ می‌شود و قابل انتقال مجدد است."
+                        )
+                        : dashboardText(
+                            "Only remove selected records from iTamas history on this iPhone. Android call history is kept.",
+                            "فقط موارد انتخاب‌شده از تاریخچه iTamas روی این آیفون حذف می‌شوند. تاریخچه تماس اندروید حفظ می‌شود."
+                        )
+                )
+            }
             .navigationTitle(L10n.t("Recents"))
             .navigationDestination(for: RecentCallNotificationDestination.self) { destination in
                 let matchedRecords = destination.matchingRecords(in: model.callHistory)
@@ -1120,12 +1181,18 @@ struct RecentsView: View {
             .animation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.82), value: displayedGroups.map(\.id))
             .toolbar {
                 phoneMorphingToolbarItem(placement: .topBarLeading, id: "recents-edit") {
-                    Button { editing.toggle() } label: {
+                    Button {
+                        withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.85)) {
+                            editing.toggle()
+                            selectedGroupIDs = []
+                        }
+                    } label: {
                         Text(editing ? L10n.t("Done") : L10n.t("Edit"))
                             .font(.subheadline)
                             .lineLimit(1)
                             .fixedSize(horizontal: true, vertical: false)
                     }
+                    .disabled(displayedGroups.isEmpty && !editing)
                 }
                 ToolbarItem(placement: .principal) {
                     HStack(spacing: 2) {
@@ -1139,17 +1206,7 @@ struct RecentsView: View {
                     .accessibilityIdentifier("recents.filter")
                 }
                 ToolbarItem(placement: .topBarTrailing) {
-                    Menu {
-                        Button(L10n.t("All")) { missedOnly = false }
-                        Button(L10n.t("Missed")) { missedOnly = true }
-                        Button(L10n.t("Mark all missed calls as read"), systemImage: "checkmark.circle") {
-                            model.markMissedCallsSeen()
-                        }
-                        .disabled(model.unseenMissedCallIDs.isEmpty)
-                    } label: {
-                        Image(systemName: "line.3.horizontal.decrease")
-                    }
-                    .accessibilityLabel(L10n.t("Filter"))
+                    recentsActionsMenu(displayedGroups: displayedGroups)
                 }
             }
             .sheet(item: $newContactTarget, onDismiss: {
@@ -1236,37 +1293,173 @@ struct RecentsView: View {
                 }
         }.buttonStyle(.plain)
     }
-    private func recentRow(_ group: RecentCallGroup) -> some View {
-        HStack(spacing: 10) {
-            if editing {
-                Button(role: .destructive) {
-                    pendingDeletion = group.recordIDs
-                    confirmingDeletionGroupID = group.id
+    private func selectedRecordIDs(in displayedGroups: [RecentCallGroup]) -> Set<String> {
+        var ids: Set<String> = []
+        for group in displayedGroups where selectedGroupIDs.contains(group.id) {
+            ids.formUnion(group.recordIDs)
+        }
+        return ids
+    }
+
+    private func toggleSelection(for group: RecentCallGroup) {
+        if selectedGroupIDs.contains(group.id) {
+            selectedGroupIDs.remove(group.id)
+        } else {
+            selectedGroupIDs.insert(group.id)
+        }
+    }
+
+    private func recentsActionsMenu(displayedGroups: [RecentCallGroup]) -> some View {
+        let allSelected = !displayedGroups.isEmpty && displayedGroups.allSatisfy { selectedGroupIDs.contains($0.id) }
+        return Menu {
+            Section {
+                Button {
+                    missedOnly = false
                 } label: {
-                    Image(systemName: "minus.circle.fill").font(.title2).foregroundStyle(.red)
+                    if !missedOnly {
+                        Label(L10n.t("All"), systemImage: "checkmark")
+                    } else {
+                        Label(L10n.t("All"), systemImage: "phone")
+                    }
                 }
-                .buttonStyle(.plain)
-                .confirmationDialog(
-                    L10n.t("Delete all native call logs from that number?"),
-                    isPresented: Binding(
-                        get: { confirmingDeletionGroupID == group.id },
-                        set: { if !$0 && confirmingDeletionGroupID == group.id { confirmingDeletionGroupID = nil } }
-                    ),
-                    titleVisibility: .visible
-                ) {
-                    Button(L10n.t("Delete \(pendingDeletion.count) Record"), role: .destructive) {
-                        model.deleteCallHistory(ids: pendingDeletion)
-                        pendingDeletion = []
-                        confirmingDeletionGroupID = nil
+                Button {
+                    missedOnly = true
+                } label: {
+                    if missedOnly {
+                        Label(L10n.t("Missed"), systemImage: "checkmark")
+                    } else {
+                        Label(L10n.t("Missed"), systemImage: "phone.arrow.down.left")
                     }
-                    Button(L10n.t("Cancel"), role: .cancel) {
-                        confirmingDeletionGroupID = nil
+                }
+            }
+            Section {
+                Button {
+                    withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.85)) {
+                        editing.toggle()
+                        selectedGroupIDs = []
                     }
-                } message: { Text(L10n.t("Only remove this iPhone the iTamas History, does not operate Android records.")) }
+                } label: {
+                    Label(
+                        editing ? L10n.t("Done") : dashboardText("Select Calls", "انتخاب دسته‌ای تماس‌ها"),
+                        systemImage: editing ? "checkmark" : "checkmark.circle"
+                    )
+                }
+                .disabled(displayedGroups.isEmpty && !editing)
+                Button {
+                    model.markMissedCallsSeen()
+                } label: {
+                    Label(L10n.t("Mark all missed calls as read"), systemImage: "checkmark.circle")
+                }
+                .disabled(model.unseenMissedCallIDs.isEmpty)
+            }
+            Section {
+                if editing {
+                    Button {
+                        if allSelected {
+                            selectedGroupIDs = []
+                        } else {
+                            selectedGroupIDs = Set(displayedGroups.map(\.id))
+                        }
+                    } label: {
+                        Label(
+                            allSelected ? dashboardText("Deselect All", "لغو انتخاب همه") : dashboardText("Select All", "انتخاب همه"),
+                            systemImage: allSelected ? "circle" : "checkmark.circle.badge.plus"
+                        )
+                    }
+                    .disabled(displayedGroups.isEmpty)
+                    Button(role: .destructive) {
+                        let ids = selectedRecordIDs(in: displayedGroups)
+                        guard !ids.isEmpty else { return }
+                        pendingDeletion = ids
+                        showingBatchDeleteConfirmation = true
+                    } label: {
+                        Label(dashboardText("Delete Selected Calls", "حذف تماس‌های انتخاب‌شده"), systemImage: "trash")
+                    }
+                    .disabled(selectedGroupIDs.isEmpty)
+                }
+                Button(role: .destructive) {
+                    pendingDeletion = Set(model.callHistory.map(\.id))
+                    showingClearConfirmation = true
+                } label: {
+                    Label(dashboardText("Clear All Recent Call", "پاک کردن همه تماس‌های اخیر"), systemImage: "trash")
+                }
+                .disabled(model.callHistory.isEmpty)
+                .accessibilityIdentifier("recents-clear-all")
+            }
+        } label: {
+            Image(systemName: "line.3.horizontal.decrease")
+                .font(.system(size: 17, weight: .regular))
+                .frame(width: 36, height: 36)
+        }
+        .accessibilityLabel(L10n.t("Filter"))
+        .accessibilityIdentifier("recents-list-actions")
+    }
+
+    private func recentsBatchActionBar(displayedGroups: [RecentCallGroup]) -> some View {
+        let allSelected = !displayedGroups.isEmpty && displayedGroups.allSatisfy { selectedGroupIDs.contains($0.id) }
+        let selectedCount = selectedRecordIDs(in: displayedGroups).count
+        return VStack(spacing: 0) {
+            Divider()
+            HStack(spacing: 12) {
+                Button {
+                    if allSelected {
+                        selectedGroupIDs = []
+                    } else {
+                        selectedGroupIDs = Set(displayedGroups.map(\.id))
+                    }
+                } label: {
+                    Text(allSelected ? dashboardText("Deselect All", "لغو انتخاب همه") : dashboardText("Select All", "انتخاب همه"))
+                        .font(.subheadline.weight(.medium))
+                        .lineLimit(1)
+                }
+                .disabled(displayedGroups.isEmpty)
+                Spacer(minLength: 8)
+                Text(selectedCount == 0
+                    ? dashboardText("Select calls", "تماس‌ها را انتخاب کنید")
+                    : dashboardText("\(selectedCount) selected", "\(selectedCount) مورد انتخاب شده"))
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                Spacer(minLength: 8)
+                Button(role: .destructive) {
+                    let ids = selectedRecordIDs(in: displayedGroups)
+                    guard !ids.isEmpty else { return }
+                    pendingDeletion = ids
+                    showingBatchDeleteConfirmation = true
+                } label: {
+                    Text(selectedCount > 0
+                        ? dashboardText("Delete (\(selectedCount))", "حذف (\(selectedCount))")
+                        : dashboardText("Delete", "حذف"))
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(1)
+                }
+                .disabled(selectedCount == 0)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 11)
+            .background(.regularMaterial)
+        }
+        .accessibilityIdentifier("recents-batch-bar")
+    }
+
+    private func recentRow(_ group: RecentCallGroup) -> some View {
+        let isSelected = selectedGroupIDs.contains(group.id)
+        return HStack(spacing: 10) {
+            if editing {
+                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                    .font(.title3)
+                    .foregroundStyle(isSelected ? Color.blue : Color.secondary)
+                    .frame(width: 26, height: 26)
+                    .accessibilityHidden(true)
             }
             Button {
-                if let number = RecentCallDialPolicy.numberToDial(group.latest.number) { onCall(number) }
-                else { notificationPath.append(RecentCallNotificationDestination(CallNotificationTruth.info(group.latest))) }
+                if editing {
+                    toggleSelection(for: group)
+                } else if let number = RecentCallDialPolicy.numberToDial(group.latest.number) {
+                    onCall(number)
+                } else {
+                    notificationPath.append(RecentCallNotificationDestination(CallNotificationTruth.info(group.latest)))
+                }
             } label: { recentButtonLabel(group) }
                 .buttonStyle(.plain)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -1276,17 +1469,19 @@ struct RecentsView: View {
                 .lineLimit(1)
                 .minimumScaleFactor(0.85)
                 .frame(width: PhoneListMetrics.timeColumnWidth, height: 42, alignment: .topTrailing)
-            Button {
-                notificationPath.append(RecentCallNotificationDestination(CallNotificationTruth.info(group.latest)))
-            } label: {
-                Image(systemName: "info")
-                    .font(.system(size: 19, weight: .semibold, design: .rounded))
-                    .foregroundStyle(.blue)
-                    .frame(width: 38, height: 38)
-                    .background(Color(uiColor: .secondarySystemGroupedBackground), in: Circle())
+            if !editing {
+                Button {
+                    notificationPath.append(RecentCallNotificationDestination(CallNotificationTruth.info(group.latest)))
+                } label: {
+                    Image(systemName: "info")
+                        .font(.system(size: 19, weight: .semibold, design: .rounded))
+                        .foregroundStyle(.blue)
+                        .frame(width: 38, height: 38)
+                        .background(Color(uiColor: .secondarySystemGroupedBackground), in: Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(L10n.t("Call Details"))
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(L10n.t("Call Details"))
         }
         .contentShape(Rectangle())
         .contextMenu {
@@ -1338,7 +1533,7 @@ struct RecentsView: View {
                 Label(dashboardText("Delete", "حذف"), systemImage: "trash")
             }
         }
-        .listRowBackground(Color.clear)
+        .listRowBackground(editing && isSelected ? Color.blue.opacity(0.08) : Color.clear)
         .listRowInsets(.init(top: 0, leading: PhoneListMetrics.horizontalInset,
                              bottom: 0, trailing: PhoneListMetrics.horizontalInset))
         .alignmentGuide(.listRowSeparatorLeading) { _ in PhoneListMetrics.separatorLeading }

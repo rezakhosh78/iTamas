@@ -142,8 +142,10 @@ public final class iTamasInCallService extends InCallService {
             BridgeLog.info("local_mic_remuted_after_audio_state_change");
         }
         updateLocalAudioPolicy();
-        // Reassert privileged output silence only when speaker or virtual headset route changes.
-        if (speakerActive || virtualHeadsetReady) {
+        // Reassert privileged output silence on speaker leak, or on Android 10-12
+        // when virtual headset route appears. On Android 13+, avoid redundant IPC
+        // during incoming answer that contends with MODE_CALL_REDIRECT startup.
+        if (speakerActive || (!usesPstnRedirection && virtualHeadsetReady)) {
             localAudio.reassertIfSilencing();
         }
     }
@@ -354,24 +356,12 @@ public final class iTamasInCallService extends InCallService {
                 MAIN.postDelayed(this::updateLocalAudioPolicy, RemoteOutputTail.MAX_MILLIS);
             }
         } else if (!terminal) { scheduledTailDeadline = 0; }
-        // Pre-attach the virtual wired headphone while an incoming call is still ringing
-        // in `remote_silent` mode with an authenticated iPhone connected: by the time the
-        // user taps Answer on iPhone, AudioPolicyService is idle so MODE_CALL_REDIRECT
-        // opens in ~0.5s with ZERO earpiece leak from millisecond 0! Answering locally on
-        // Android or hangup immediately clears `preSilenceRinging` and restores audio.
-        boolean preSilenceRinging = !shouldSilence && !terminal && !anyLocallyOwned
-                && sole != null && sole.getState() == Call.STATE_RINGING
-                && AppConfig.MODE_REMOTE_SILENT.equals(AppConfig.mode(this))
-                && com.itamas.voble.VoBLEGatewayService.isAuthenticated();
-        boolean wantOutputSilence = shouldSilence || preSilenceRinging;
-        String effectiveTransport = preSilenceRinging
-                ? PrivilegedBridgeProtocol.TRANSPORT_VOBLE : policyTransport;
-        // Start the output worker before asking Telecom to change its route.
-        localAudio.update(wantOutputSilence, effectiveTransport);
+        // Never attach virtual headset during STATE_RINGING: mutating AudioPolicy
+        // before Telecom answers breaks CALL_REDIRECT_PSTN uplink on incoming calls.
+        localAudio.update(shouldSilence, policyTransport);
         if (shouldSilence && !terminal) enforceSilentCallAudioRoute();
         BridgeLog.info("local_audio_policy mode=" + AppConfig.mode(this)
-                + " silence=" + shouldSilence
-                + (preSilenceRinging ? " pre_silence=true" : ""));
+                + " silence=" + shouldSilence);
         // On Android 13+ (API 33+), NEVER call Telecom setMuted(true) during incoming answer
         // or call setup: on MediaTek IMS/VoLTE HALs, toggling Telecom TX mute across RINGING ->
         // ACTIVE can leave modem TX muted and block iPhone's CALL_REDIRECT_PSTN uplink!
@@ -556,6 +546,17 @@ public final class iTamasInCallService extends InCallService {
                 active.updateLocalAudioPolicy();
                 if (android.os.Build.VERSION.SDK_INT < 33) {
                     active.localAudio.reassertIfSilencing();
+                } else {
+                    // Stage 2 silencing on Android 13+: now that MODE_CALL_REDIRECT is live
+                    // and two-way audio is already streaming (~0.5s after answer, zero delay),
+                    // attach the virtual wired headset after a brief settle for 100% physical
+                    // earpiece/speaker silence without contending with call startup.
+                    MAIN.postDelayed(() -> {
+                        if (instance == active && callId.equals(active.pstnMediaActiveCallId)
+                                && active.localAudio != null) {
+                            active.localAudio.forceReassertIfSilencing();
+                        }
+                    }, 700L);
                 }
             });
         }
@@ -596,7 +597,8 @@ public final class iTamasInCallService extends InCallService {
             if (audioState == null) return;
             int supported = audioState.getSupportedRouteMask();
             int route = audioState.getRoute();
-            if ((supported & android.telecom.CallAudioState.ROUTE_WIRED_HEADSET) != 0) {
+            boolean redirectLive = android.os.Build.VERSION.SDK_INT >= 33 && !pstnMediaActiveCallId.isEmpty();
+            if (!redirectLive && (supported & android.telecom.CallAudioState.ROUTE_WIRED_HEADSET) != 0) {
                 if (route != android.telecom.CallAudioState.ROUTE_WIRED_HEADSET) {
                     setAudioRoute(android.telecom.CallAudioState.ROUTE_WIRED_HEADSET);
                     BridgeLog.info("local_route_switched_to_virtual_headphone");

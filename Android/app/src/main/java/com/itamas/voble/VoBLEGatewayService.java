@@ -2089,9 +2089,10 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                 InetSocketAddress endpoint = RuntimeMode.isStandalone(this)
                         ? VoBLEPCMBackendResolver.resolve(VoBLEPCMBackendResolver.Runtime.STANDALONE, "")
                         : VoBLEPCMBackendResolver.resolve(VoBLEPCMBackendResolver.Runtime.AVF, URI.create(AppConfig.endpoint(this)).getHost());
+                boolean incomingRelayCall = CallRepository.isIncoming(callId);
                 VoBLEPCMBridgeSession opened;
                 try {
-                    opened = VoBLEPCMBridgeSession.open(endpoint, VoBLEPCMBridgeSession.socketConnector(), false);
+                    opened = VoBLEPCMBridgeSession.open(endpoint, VoBLEPCMBridgeSession.socketConnector(), false, incomingRelayCall);
                 } catch (java.net.ConnectException pcmDown) {
                     BridgeLog.info("remote_relay_media_reviving_pcm_bridge");
                     com.itamas.ItamasBridgeManager.ensureAudioBridgeReady(this);
@@ -2101,7 +2102,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                         try { Thread.sleep(350L); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); throw pcmDown; }
                         if (attempt == 4) com.itamas.ItamasBridgeManager.ensureAudioBridgeReady(this);
                         try {
-                            revived = VoBLEPCMBridgeSession.open(endpoint, VoBLEPCMBridgeSession.socketConnector(), false);
+                            revived = VoBLEPCMBridgeSession.open(endpoint, VoBLEPCMBridgeSession.socketConnector(), false, incomingRelayCall);
                             break;
                         } catch (java.net.ConnectException retryErr) {
                             lastErr = retryErr;
@@ -2288,14 +2289,16 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                 boolean batchAudio = false;
                 boolean earlyKeepalive = early && body != null && body.optBoolean("early_media_keepalive_v1", false);
                 gatt.setAudioBatching(deviceId, batchAudio);
+                boolean incomingCall = !early && CallRepository.isIncoming(envelope.callId());
                 BridgeLog.info("voble_media_transport receive_only=" + early
+                        + " incoming=" + incomingCall
                         + " notification_batch=" + batchAudio
                         + " early_keepalive=" + earlyKeepalive
                         + " mtu=" + gatt.negotiatedMtu(deviceId));
                 VoBLEMediaSession next = new VoBLEMediaSession(
                         endpoint,
                         address -> VoBLEPCMBridgeSession.open(
-                                address, VoBLEPCMBridgeSession.socketConnector(early), early),
+                                address, VoBLEPCMBridgeSession.socketConnector(early), early, incomingCall),
                         packet -> gatt.notifyAudioPacket(deviceId, packet),
                         failed -> {
                             if (early && "capture_gate".equals(failed.failurePhase())) {

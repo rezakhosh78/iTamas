@@ -111,6 +111,10 @@ final class PstnAudioEndpoints implements AutoCloseable {
     }
 
     static PstnAudioEndpoints open(boolean receiveOnly) throws Exception {
+        return open(receiveOnly, false);
+    }
+
+    static PstnAudioEndpoints open(boolean receiveOnly, boolean incomingCall) throws Exception {
         if (Build.VERSION.SDK_INT < 33 || Process.myUid() != 2000)
             throw new UnsupportedOperationException("PSTN redirection requires Android 13+ shell");
         AudioManager manager = shellManager;
@@ -118,7 +122,7 @@ final class PstnAudioEndpoints implements AutoCloseable {
         if (manager == null || context == null)
             throw new IllegalStateException("Shell audio context unavailable");
         synchronized (PSTN_LIFECYCLE_LOCK) {
-            return openWithShellAttribution(manager, context, receiveOnly);
+            return openWithShellAttribution(manager, context, receiveOnly, incomingCall);
         }
     }
 
@@ -142,21 +146,22 @@ final class PstnAudioEndpoints implements AutoCloseable {
      * methods create AudioRecord.Builder internally without this shell Context in app_process.
      */
     private static PstnAudioEndpoints openWithShellAttribution(
-            AudioManager manager, Context context, boolean receiveOnly) throws Exception {
+            AudioManager manager, Context context, boolean receiveOnly, boolean incomingCall) throws Exception {
         // Cancel any pending delayed MODE_NORMAL release from a just-ended early-media session.
         long myGeneration = MODE_GENERATION.incrementAndGet();
         if (!Boolean.TRUE.equals(invoke(manager, "isPstnCallAudioInterceptable")))
             throw new UnsupportedOperationException("PSTN redirection not supported by device");
 
+        long openStartNanos = System.nanoTime();
         int initialMode = manager.getMode();
         boolean waitedForCallMode = (initialMode != 2 && initialMode != 4 && initialMode != 5);
-        // On incoming call answers, STATE_ACTIVE fires 200-500ms BEFORE Telecom finishes
-        // transitioning MODE_RINGTONE (1) -> MODE_IN_CALL (2) and opening the modem speech path.
-        // Forcing MODE_CALL_REDIRECT early races with Telecom's SpeechOn() and leaves Android's
-        // built-in mic attached to Modem TX. On outgoing calls mode is already 2 (0ms wait).
+        // On incoming call answers, STATE_ACTIVE fires 200-500ms BEFORE Telecom/IMS finishes
+        // transitioning MODE_RINGTONE -> MODE_IN_CALL and opening the modem speech path (SpeechOn).
+        // Even if AudioManager already reports MODE_IN_CALL (2), Modem TX audio patch is still
+        // initializing; ensure at least 450ms settle on incoming calls (0ms overhead on outgoing).
         long waitMs = 1_200L;
         long pollMs = receiveOnly ? 25L : 15L;
-        long modeWaitDeadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(waitMs);
+        long modeWaitDeadline = openStartNanos + TimeUnit.MILLISECONDS.toNanos(waitMs);
         while (initialMode != 2 && initialMode != 4 && initialMode != 5
                 && System.nanoTime() < modeWaitDeadline) {
             try { Thread.sleep(pollMs); }
@@ -167,9 +172,11 @@ final class PstnAudioEndpoints implements AutoCloseable {
             initialMode = manager.getMode();
         }
         if (!receiveOnly && waitedForCallMode && (initialMode == 2 || initialMode == 4)) {
-            // Let MediaTek/IMS SpeechOn() finish initializing before MODE_IN_CALL -> MODE_CALL_REDIRECT.
-            try { Thread.sleep(180L); }
+            // Brief settle only when AudioManager just transitioned from MODE_RINGTONE ->
+            // MODE_IN_CALL; incoming_tx_rebound atomically locks Modem TX once SpeechOn completes.
+            try { Thread.sleep(80L); }
             catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
+            initialMode = manager.getMode();
         }
         if (receiveOnly && initialMode != 2 && initialMode != 4 && initialMode != 5) {
             // Early media must not force MODE_CALL_REDIRECT before Telecom enters a call mode.
@@ -378,6 +385,9 @@ final class PstnAudioEndpoints implements AutoCloseable {
                 }
             } catch (RuntimeException ignored) { }
         }
+        // Do NOT call setPreferredDevice(TYPE_TELEPHONY) on CALL_REDIRECT_PSTN tracks:
+        // on MediaTek/OEM HALs where TYPE_TELEPHONY only accepts 48kHz stereo ("conversion"),
+        // overriding the preferred device bypasses AOSP's 8kHz mono PSTN redirection mixer.
         return built;
     }
 
@@ -483,20 +493,20 @@ final class PstnAudioEndpoints implements AutoCloseable {
                     try {
                         if (manager.getMode() == MODE_CALL_REDIRECT) {
                             manager.setMode(AudioManager.MODE_IN_CALL);
-                            try { Thread.sleep(120L); }
+                            try { Thread.sleep(80L); }
                             catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
                         }
                         manager.setMode(MODE_CALL_REDIRECT);
                     } catch (Throwable ignored) { }
                     if (!deferModeRelease) {
+                        AudioFormat outputFormat = format(AudioFormat.CHANNEL_OUT_MONO);
+                        int trackBuffer = recommendedTrackBuffer(
+                                AudioTrack.getMinBufferSize(SAMPLE_RATE, AudioFormat.CHANNEL_OUT_MONO,
+                                        AudioFormat.ENCODING_PCM_16BIT));
+                        AudioTrack freshTrack = buildUplinkTrack(context, outputFormat, trackBuffer);
+                        freshTrack.play();
+                        this.track = freshTrack;
                         try {
-                            AudioFormat outputFormat = format(AudioFormat.CHANNEL_OUT_MONO);
-                            int trackBuffer = recommendedTrackBuffer(
-                                    AudioTrack.getMinBufferSize(SAMPLE_RATE, AudioFormat.CHANNEL_OUT_MONO,
-                                            AudioFormat.ENCODING_PCM_16BIT));
-                            AudioTrack freshTrack = buildUplinkTrack(context, outputFormat, trackBuffer);
-                            freshTrack.play();
-                            this.track = freshTrack;
                             if (manager.isMicrophoneMute()) manager.setMicrophoneMute(false);
                         } catch (Throwable ignored) { }
                     }
