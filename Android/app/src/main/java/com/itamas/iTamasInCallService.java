@@ -354,11 +354,24 @@ public final class iTamasInCallService extends InCallService {
                 MAIN.postDelayed(this::updateLocalAudioPolicy, RemoteOutputTail.MAX_MILLIS);
             }
         } else if (!terminal) { scheduledTailDeadline = 0; }
+        // Pre-attach the virtual wired headphone while an incoming call is still ringing
+        // in `remote_silent` mode with an authenticated iPhone connected: by the time the
+        // user taps Answer on iPhone, AudioPolicyService is idle so MODE_CALL_REDIRECT
+        // opens in ~0.5s with ZERO earpiece leak from millisecond 0! Answering locally on
+        // Android or hangup immediately clears `preSilenceRinging` and restores audio.
+        boolean preSilenceRinging = !shouldSilence && !terminal && !anyLocallyOwned
+                && sole != null && sole.getState() == Call.STATE_RINGING
+                && AppConfig.MODE_REMOTE_SILENT.equals(AppConfig.mode(this))
+                && com.itamas.voble.VoBLEGatewayService.isAuthenticated();
+        boolean wantOutputSilence = shouldSilence || preSilenceRinging;
+        String effectiveTransport = preSilenceRinging
+                ? PrivilegedBridgeProtocol.TRANSPORT_VOBLE : policyTransport;
         // Start the output worker before asking Telecom to change its route.
-        localAudio.update(shouldSilence, policyTransport);
+        localAudio.update(wantOutputSilence, effectiveTransport);
         if (shouldSilence && !terminal) enforceSilentCallAudioRoute();
         BridgeLog.info("local_audio_policy mode=" + AppConfig.mode(this)
-                + " silence=" + shouldSilence);
+                + " silence=" + shouldSilence
+                + (preSilenceRinging ? " pre_silence=true" : ""));
         // On Android 13+ (API 33+), mute Android's hardware mic IMMEDIATELY when iPhone answers
         // (so ZERO room noise leaks during call setup), then once PhoneAudioBridge enters
         // MODE_CALL_REDIRECT (onRemoteMediaStarted), MODE_CALL_REDIRECT hardware-decouples Android's

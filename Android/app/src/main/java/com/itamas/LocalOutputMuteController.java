@@ -144,7 +144,7 @@ final class LocalOutputMuteController {
                     try { minVol = Math.max(1, backend.minimumVolume()); } catch (Exception ignored) { }
                     try { maxVol = Math.max(minVol, backend.maxVolume()); } catch (Exception ignored) { }
                     int captureVol = Math.min(maxVol, Math.max(2, minVol));
-                    if (backend.volume() < captureVol) backend.setVolume(captureVol);
+                    if (backend.volume() != captureVol) backend.setVolume(captureVol);
                     if (backend.isMuted()) backend.setMuted(false);
                 } catch (Exception ignored) { }
                 try { backend.applyOutputMute(); } catch (Exception ignored) { }
