@@ -6733,11 +6733,11 @@ struct CompactSIMSelectionPanel: View {
     static func title(for slot: AndroidSIMSlot) -> String {
         let custom = SIMCustomNameStore.customName(for: slot)
         if !custom.isEmpty { return custom }
-        let card = slot.slotIndex.map { L10n.t("SIM \($0 + 1)") } ?? slot.label
-        if let carrier = slot.carrierName?.trimmingCharacters(in: .whitespacesAndNewlines), !carrier.isEmpty {
+        let card = slot.slotIndex.map { L10n.t("SIM \($0 + 1)") } ?? slot.cleanLabel
+        if let carrier = slot.cleanCarrierName {
             return L10n.t("\(card) · \(carrier)")
         }
-        return slot.label.isEmpty ? card : slot.label
+        return slot.cleanLabel.isEmpty ? card : slot.cleanLabel
     }
 
     private var rows: some View {
@@ -6771,23 +6771,22 @@ struct CompactSIMSelectionPanel: View {
                 .accessibilityAddTraits(selectedID == slot.id ? .isSelected : [])
                 if index < slots.count - 1 { Divider().padding(.leading, 42).padding(.trailing, 12) }
             }
-        }.padding(.vertical, title == nil ? 4 : 0)
+        }.padding(.vertical, title == nil ? 6 : 2)
+            .padding(.horizontal, 4)
             .padding(.bottom, title == nil ? 0 : 4)
-            .frame(width: dynamicTypeSize.isAccessibilitySize ? 300 : 232)
+            .frame(width: dynamicTypeSize.isAccessibilitySize ? 300 : 236)
     }
     var body: some View {
-        if #available(iOS 26.0, *) {
-            rows.glassEffect(.regular, in: RoundedRectangle(cornerRadius: 18))
-        } else {
-            rows.background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
-        }
+        // Native .popover already provides the single system Liquid Glass / material bubble;
+        // wrapping rows in a second .glassEffect or .background creates two overlapping bubbles.
+        rows
     }
 }
 
 extension View {
     @ViewBuilder func compactSIMPopoverPresentation() -> some View {
         if #available(iOS 16.4, *) {
-            self.presentationCompactAdaptation(.popover).presentationBackground(.clear)
+            self.presentationCompactAdaptation(.popover)
         } else { self }
     }
 }

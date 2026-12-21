@@ -236,7 +236,7 @@ public final class SimSlotJson {
                 values.put(new JSONObject()
                         .put("id", "radio:" + sub)
                         .put("label", "SIM " + (info.getSimSlotIndex() + 1))
-                        .put("carrier_name", info.getCarrierName() == null ? "" : info.getCarrierName().toString())
+                        .put("carrier_name", DefaultCallAccount.cleanCarrierName(context, info, sub, ""))
                         .put("slot_index", info.getSimSlotIndex())
                         .put("sub_id", sub)
                         .put("in_service", inService)

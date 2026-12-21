@@ -404,11 +404,11 @@ final class iTamasNotificationDelegate: NSObject, UIApplicationDelegate, @precon
         }
         if info["event"] as? String == "call_owner" {
             IncomingCallNotifier.shared.reconcilePush(info)
-            completionHandler(CallNotificationTruth.isMissedPush(info) ? [.banner, .list] : [])
+            completionHandler(CallNotificationTruth.isMissedPush(info) ? [.banner, .list, .badge] : [])
             return
         }
         if info["event"] as? String == "missed_call" {
-            completionHandler([.banner, .list]); return
+            completionHandler([.banner, .list, .badge]); return
         }
         if notification.request.content.userInfo["event"] as? String == "other_android_incoming" {
             completionHandler([.banner, .list]); return
@@ -423,7 +423,7 @@ final class iTamasNotificationDelegate: NSObject, UIApplicationDelegate, @precon
             }
         }
         if info["event"] as? String == "incoming_sms_local" {
-            completionHandler([.banner, .list, .sound])
+            completionHandler([.banner, .list, .sound, .badge])
             return
         }
         guard info["event"] as? String == "incoming_sms" else {
@@ -434,7 +434,7 @@ final class iTamasNotificationDelegate: NSObject, UIApplicationDelegate, @precon
             SMSNotificationCoordinator.shared.markPush(agentID: pushed.agentID,
                                                         deliveryID: pushed.deliveryID)
         }
-        completionHandler([.banner, .list, .sound])
+        completionHandler([.banner, .list, .sound, .badge])
     }
 
     func userNotificationCenter(
@@ -490,6 +490,7 @@ final class iTamasNotificationDelegate: NSObject, UIApplicationDelegate, @precon
                       }) {
                 historyStore.markMessagesRead([message])
             }
+            syncApplicationIconBadgeFromHistory()
             NotificationCenter.default.post(name: .airsimRemoteSMSReceived, object: nil)
             // Encrypted pushes carry no plaintext sender; the decrypted one opens the conversation.
             let sender = (pushed?.sender ?? info["sender"] as? String)?
@@ -597,7 +598,19 @@ final class iTamasNotificationDelegate: NSObject, UIApplicationDelegate, @precon
             }
         }
         if store.save(snapshot) { WidgetCenter.shared.reloadTimelines(ofKind: iTamasWidgetSnapshot.kind) }
+        syncApplicationIconBadgeFromHistory(precomputedUnread: unread.count)
         return true
+    }
+
+    private func syncApplicationIconBadgeFromHistory(precomputedUnread: Int? = nil) {
+        let unreadCount = precomputedUnread ?? historyStore.unreadMessageIDs(in: historyStore.loadMessages()).count
+        let missedCount = historyStore.unseenMissedCallIDs(in: historyStore.loadCallHistory()).count
+        let total = max(0, unreadCount + missedCount)
+        if #available(iOS 16.0, *) {
+            UNUserNotificationCenter.current().setBadgeCount(total) { _ in }
+        } else {
+            UIApplication.shared.applicationIconBadgeNumber = total
+        }
     }
 }
 
@@ -999,7 +1012,7 @@ final class IncomingCallNotifier {
 
     func requestAuthorization() {
         IncomingCallNotification.registerCategory()
-        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { granted, error in
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { granted, error in
 #if DEBUG
             if let error {
                 print(String(describing: "[iTamas APNs] Notice of Authorization Failure:\(error.localizedDescription)").replacingOccurrences(of: "[\\x{2E80}-\\x{9FFF}\\x{F900}-\\x{FAFF}\\x{20000}-\\x{323AF}]+", with: "[external text]", options: .regularExpression))
@@ -1048,7 +1061,12 @@ final class IncomingCallNotifier {
         }
     }
 
-    func reconcileHistory(_ records: [CallRecord], previous: [CallRecord], callerName: (String?) -> String) {
+    func reconcileHistory(
+        _ records: [CallRecord],
+        previous: [CallRecord],
+        callerName: (String?) -> String,
+        badgeCount: (@MainActor () -> Int)? = nil
+    ) {
         let old = Dictionary(previous.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         for call in records where call.isTerminal && old[call.id] != call {
             let info = CallNotificationTruth.info(call)
@@ -1083,6 +1101,9 @@ final class IncomingCallNotifier {
                 content.body = body
                 content.userInfo = info.merging(["event": "missed_call"]) { _, new in new }
                 content.categoryIdentifier = "AIRSIM_MISSED_CALL"
+                if let count = badgeCount?() {
+                    content.badge = NSNumber(value: max(0, count))
+                }
                 // No second ring. Cloud's later alert replaces this local record.
                 do {
                     try await UNUserNotificationCenter.current().add(UNNotificationRequest(
@@ -1247,11 +1268,11 @@ final class SMSNotificationCoordinator {
 @MainActor
 final class IncomingSMSNotifier {
 
-    func notify(message: SMSMessage, displayName: String) {
-        post(message: message, displayName: displayName)
+    func notify(message: SMSMessage, displayName: String, badgeCount: Int? = nil) {
+        post(message: message, displayName: displayName, badgeCount: badgeCount)
     }
 
-    private func post(message: SMSMessage, displayName: String) {
+    private func post(message: SMSMessage, displayName: String, badgeCount: Int?) {
         guard !ThreadAlerts.muted(message.sender) else {
             Task {
                 await AgentVerboseTraceRecorder.shared.recordEvent(
@@ -1273,6 +1294,9 @@ final class IncomingSMSNotifier {
         content.subtitle = ""
         content.body = message.content
         content.categoryIdentifier = "itamas.incoming_sms"
+        if let badgeCount {
+            content.badge = NSNumber(value: max(0, badgeCount))
+        }
         var info = ["event": "incoming_sms_local", "sender": message.sender]
         info["delivery_id"] = message.deliveryID
         info["agent_id"] = message.sourceAgentID

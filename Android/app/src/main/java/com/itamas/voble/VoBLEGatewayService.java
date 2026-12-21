@@ -2316,7 +2316,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                                         if (!early && !destroyed
                                                 && CallRepository.state(envelope.callId()) == android.telecom.Call.STATE_ACTIVE
                                                 && calls.ownsCall(envelope.callId(), envelope.generation())
-                                                && vobleMediaRecoverCount.incrementAndGet() <= 3) {
+                                                && vobleMediaRecoverCount.incrementAndGet() <= 6) {
                                             BridgeLog.info("voble_media_auto_recovering attempt=" + vobleMediaRecoverCount.get());
                                             mainHandler.postDelayed(() -> {
                                                 if (!destroyed && media == null

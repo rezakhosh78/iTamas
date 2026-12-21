@@ -29,7 +29,60 @@ public final class DefaultCallAccount {
     private static volatile SubscriptionResolver subscriptionResolver;
     static void setSubscriptionResolver(SubscriptionResolver resolver) { subscriptionResolver = resolver; }
     private static final String SYSTEM = "Follow System Default";
+    private static final java.util.concurrent.ConcurrentHashMap<Integer, String> LAST_GOOD_CARRIER_NAMES =
+            new java.util.concurrent.ConcurrentHashMap<>();
     private DefaultCallAccount() {}
+
+    public static boolean isTransientNoServiceText(String text) {
+        if (text == null) return true;
+        String trimmed = text.trim();
+        if (trimmed.isEmpty()) return true;
+        String lower = trimmed.toLowerCase(java.util.Locale.ROOT);
+        return lower.equals("no service")
+                || lower.contains("no service")
+                || lower.contains("emergency calls only")
+                || lower.equals("emergency only")
+                || lower.contains("out of service")
+                || lower.equals("searching")
+                || lower.contains("searching for service")
+                || lower.contains("بدون سرویس")
+                || lower.contains("فقط تماس اضطراری");
+    }
+
+    public static String cleanCarrierName(Context context, SubscriptionInfo info, int subId, String fallbackLabel) {
+        String candidate = (info != null && info.getCarrierName() != null) ? info.getCarrierName().toString().trim() : "";
+        if (!isTransientNoServiceText(candidate)) {
+            if (subId >= 0) LAST_GOOD_CARRIER_NAMES.put(subId, candidate);
+            return candidate;
+        }
+        String displayName = (info != null && info.getDisplayName() != null) ? info.getDisplayName().toString().trim() : "";
+        if (!isTransientNoServiceText(displayName)) {
+            if (subId >= 0) LAST_GOOD_CARRIER_NAMES.put(subId, displayName);
+            return displayName;
+        }
+        if (context != null && subId >= 0) {
+            try {
+                TelephonyManager tm = context.getSystemService(TelephonyManager.class);
+                if (tm != null) {
+                    TelephonyManager scoped = tm.createForSubscriptionId(subId);
+                    if (scoped != null) {
+                        String simOp = scoped.getSimOperatorName();
+                        if (!isTransientNoServiceText(simOp)) {
+                            String trimmed = simOp.trim();
+                            LAST_GOOD_CARRIER_NAMES.put(subId, trimmed);
+                            return trimmed;
+                        }
+                    }
+                }
+            } catch (Throwable ignored) { }
+        }
+        if (subId >= 0) {
+            String cached = LAST_GOOD_CARRIER_NAMES.get(subId);
+            if (!isTransientNoServiceText(cached)) return cached;
+        }
+        if (!isTransientNoServiceText(fallbackLabel)) return fallbackLabel.trim();
+        return "";
+    }
 
     private static SharedPreferences preferences(Context context) {
         return context.getSharedPreferences("default_call_account", Context.MODE_PRIVATE);
@@ -69,11 +122,13 @@ public final class DefaultCallAccount {
                         if (info != null) {
                             slotIndex = info.getSimSlotIndex();
                             embedded = info.isEmbedded();
-                            CharSequence carrier = info.getCarrierName();
-                            carrierName = carrier == null ? "" : carrier.toString();
+                            String cleanFallback = isTransientNoServiceText(label) ? "" : label;
+                            carrierName = cleanCarrierName(context, info, subscriptionId, cleanFallback);
                             String slot = slotIndex >= 0 ? " " + (slotIndex + 1) : "";
-                            label = (embedded ? "eSIM" : "SIM") + slot + " · "
-                                    + (carrierName.isEmpty() ? label : carrierName);
+                            String baseSlot = (embedded ? "eSIM" : "SIM") + slot;
+                            String suffix = !carrierName.isEmpty() ? carrierName : cleanFallback;
+                            label = suffix.isEmpty() || suffix.equalsIgnoreCase(baseSlot)
+                                    ? baseSlot : (baseSlot + " · " + suffix);
                             defaultVoice = subscriptionId == SubscriptionManager.getDefaultVoiceSubscriptionId();
                             // Resolved by SimSlotJson (Android-only) without
                             // pulling SmsManager into the JVM core test classpath.

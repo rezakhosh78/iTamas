@@ -23,7 +23,7 @@ struct VoBLEPairingView: View {
                 VStack(spacing: 14) {
                     VoBLEPairingHeroGraphic(
                         state: model.vobleHub.pairingState,
-                        bluetoothPoweredOn: model.vobleHub.radio.poweredOn,
+                        bluetoothPoweredOff: model.vobleHub.radio.isBluetoothPoweredOff,
                         statusTitle: dashboardText(stateTitleEN, stateTitleFA)
                     )
 
@@ -564,8 +564,8 @@ struct VoBLEPairingView: View {
 
     private var stateTitleEN: String {
         switch model.vobleHub.pairingState {
-        case .stopped: "Disconnected"
-        case .bluetoothUnavailable: "Bluetooth Off"
+        case .stopped: "Devices Not Connected"
+        case .bluetoothUnavailable: model.vobleHub.radio.isBluetoothPoweredOff ? "iPhone Bluetooth is Off" : "Devices Not Connected"
         case .scanning: "Ready to Pair"
         case .connecting, .connected: "Connecting…"
         case .authenticating: "Verifying Code…"
@@ -576,8 +576,8 @@ struct VoBLEPairingView: View {
 
     private var stateTitleFA: String {
         switch model.vobleHub.pairingState {
-        case .stopped: "متصل نیست"
-        case .bluetoothUnavailable: "بلوتوث خاموش است"
+        case .stopped: "دستگاه‌ها متصل نیستند"
+        case .bluetoothUnavailable: model.vobleHub.radio.isBluetoothPoweredOff ? "بلوتوث آیفون خاموش است" : "دستگاه‌ها متصل نیستند"
         case .scanning: "آماده جفت‌سازی"
         case .connecting, .connected: "در حال اتصال…"
         case .authenticating: "در حال تأیید امنیتی…"
@@ -645,22 +645,21 @@ struct VoBLEPairingView: View {
 
 private struct VoBLEPairingHeroGraphic: View {
     let state: VoBLEConnectionState
-    let bluetoothPoweredOn: Bool
+    let bluetoothPoweredOff: Bool
     let statusTitle: String
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var visualMode: AndroidBridgeVisualMode {
+        if bluetoothPoweredOff { return .bluetoothOff }
         switch state {
         case .ready:
             return .connected
         case .scanning, .connecting, .connected, .authenticating:
             return .connecting
-        case .bluetoothUnavailable:
-            return .bluetoothOff
-        case .stopped, .failed:
-            return bluetoothPoweredOn ? .offline : .bluetoothOff
+        case .bluetoothUnavailable, .stopped, .failed:
+            return .offline
         }
     }
 
@@ -685,7 +684,7 @@ private struct VoBLEPairingHeroGraphic: View {
             if case .failed = state {
                 return Color(red: 244 / 255, green: 63 / 255, blue: 94 / 255)
             }
-            return Color(red: 148 / 255, green: 163 / 255, blue: 184 / 255)
+            return Color(red: 56 / 255, green: 189 / 255, blue: 248 / 255)
         }
     }
 

@@ -284,8 +284,43 @@ struct AndroidSIMSlot: Codable, Equatable, Identifiable, Sendable {
         let value = number?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return value.isEmpty ? nil : value
     }
+    static func isTransientNoServiceText(_ text: String?) -> Bool {
+        guard let raw = text?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            return true
+        }
+        let lower = raw.lowercased()
+        return lower.contains("no service")
+            || lower.contains("emergency calls only")
+            || lower == "emergency only"
+            || lower.contains("out of service")
+            || lower == "searching"
+            || lower.contains("searching for service")
+            || lower.contains("بدون سرویس")
+            || lower.contains("فقط تماس اضطراری")
+    }
+    var cleanCarrierName: String? {
+        guard let raw = carrierName?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !Self.isTransientNoServiceText(raw) else { return nil }
+        return raw
+    }
+    var cleanLabel: String {
+        let card = slotIndex.map { L10n.t("SIM \($0 + 1)") } ?? "SIM"
+        let trimmed = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty || Self.isTransientNoServiceText(trimmed) {
+            if let carrier = cleanCarrierName { return "\(card) · \(carrier)" }
+            return card
+        }
+        let parts = trimmed.components(separatedBy: "·").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        let kept = parts.filter { !Self.isTransientNoServiceText($0) }
+        if kept.isEmpty {
+            if let carrier = cleanCarrierName { return "\(card) · \(carrier)" }
+            return card
+        }
+        return kept.joined(separator: " · ")
+    }
     var effectiveLabel: String {
-        SIMCustomNameStore.displayName(for: self)
+        let custom = SIMCustomNameStore.customName(for: self)
+        return custom.isEmpty ? cleanLabel : custom
     }
     var displayName: String {
         let base = effectiveLabel
@@ -294,12 +329,11 @@ struct AndroidSIMSlot: Codable, Equatable, Identifiable, Sendable {
     }
     var detail: String? {
         var values: [String] = []
-        if isEmbedded == true, !label.localizedCaseInsensitiveContains("eSIM") {
+        if isEmbedded == true, !cleanLabel.localizedCaseInsensitiveContains("eSIM") {
             values.append("eSIM")
         }
-        if let carrierName = carrierName?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !carrierName.isEmpty, !label.localizedCaseInsensitiveContains(carrierName) {
-            values.append(carrierName)
+        if let carrier = cleanCarrierName, !cleanLabel.localizedCaseInsensitiveContains(carrier) {
+            values.append(carrier)
         }
         if isDefaultVoice == true { values.append("Default voice") }
         if isDefaultSMS == true { values.append("Default SMS") }

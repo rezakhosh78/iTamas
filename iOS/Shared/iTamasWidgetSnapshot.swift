@@ -234,6 +234,9 @@ enum iTamasDarwinStateBridge {
         var airplane: Bool = false
         var mobileData: Bool = false
         var hotspot: Bool = false
+        var airplaneKnown: Bool = false
+        var mobileDataKnown: Bool = false
+        var hotspotKnown: Bool = false
         var dataSimSlot: Int = 0        // 0=unknown, 1=SIM 1, 2=SIM 2
         var networkCode: Int = 0        // 0=none, 1=2G, 2=3G, 3=LTE, 4=LTE+, 5=5G, 6=5G+
         var ackSeq: UInt8 = 0
@@ -270,6 +273,9 @@ enum iTamasDarwinStateBridge {
             if mobileData { v |= (1 << 2) }
             if hotspot { v |= (1 << 3) }
             if ackOK { v |= (1 << 4) }
+            if airplaneKnown { v |= (1 << 5) }
+            if mobileDataKnown { v |= (1 << 6) }
+            if hotspotKnown { v |= (1 << 7) }
             v |= (UInt64(max(0, min(15, dataSimSlot))) << 8)
             v |= (UInt64(max(0, min(15, networkCode))) << 12)
             v |= (UInt64(ackSeq) << 16)
@@ -282,6 +288,9 @@ enum iTamasDarwinStateBridge {
                 airplane: (v & (1 << 1)) != 0,
                 mobileData: (v & (1 << 2)) != 0,
                 hotspot: (v & (1 << 3)) != 0,
+                airplaneKnown: (v & (1 << 5)) != 0,
+                mobileDataKnown: (v & (1 << 6)) != 0,
+                hotspotKnown: (v & (1 << 7)) != 0,
                 dataSimSlot: Int((v >> 8) & 0xF),
                 networkCode: Int((v >> 12) & 0xF),
                 ackSeq: UInt8((v >> 16) & 0xFF),
@@ -365,11 +374,14 @@ struct iTamasAirplaneControlStore: Sendable {
         self.fileURL = iTamasSharedGroupContainer.containerURL()?.appendingPathComponent("airplane-control-v1.json")
     }
     func load() -> iTamasAirplaneControlState {
+        let darwin = iTamasDarwinStateBridge.read()
+        if darwin.valid && darwin.airplaneKnown {
+            return iTamasAirplaneControlState(enabled: darwin.airplane, updatedAt: Date())
+        }
         if let fileURL, let data = try? Data(contentsOf: fileURL), data.count < 8_192,
            let state = try? JSONDecoder().decode(iTamasAirplaneControlState.self, from: data) {
             return state
         }
-        let darwin = iTamasDarwinStateBridge.read()
         if darwin.valid {
             return iTamasAirplaneControlState(enabled: darwin.airplane, updatedAt: Date())
         }
@@ -436,11 +448,17 @@ struct iTamasMobileDataControlStore: Sendable {
         self.fileURL = iTamasSharedGroupContainer.containerURL()?.appendingPathComponent("mobile-data-control-v1.json")
     }
     func load() -> iTamasMobileDataControlState {
+        let darwin = iTamasDarwinStateBridge.read()
         if let fileURL, let data = try? Data(contentsOf: fileURL), data.count < 32_768,
-           let state = try? JSONDecoder().decode(iTamasMobileDataControlState.self, from: data) {
+           var state = try? JSONDecoder().decode(iTamasMobileDataControlState.self, from: data) {
+            if darwin.valid && darwin.mobileDataKnown {
+                state.enabled = darwin.mobileData
+                if !darwin.networkModeLabel.isEmpty {
+                    state.activeNetworkMode = darwin.networkModeLabel
+                }
+            }
             return state
         }
-        let darwin = iTamasDarwinStateBridge.read()
         if darwin.valid {
             let simLabel = darwin.dataSimSlot > 0 ? "SIM \(darwin.dataSimSlot)" : ""
             return iTamasMobileDataControlState(
@@ -481,11 +499,14 @@ struct iTamasHotspotControlStore: Sendable {
         self.fileURL = iTamasSharedGroupContainer.containerURL()?.appendingPathComponent("hotspot-control-v1.json")
     }
     func load() -> iTamasHotspotControlState {
+        let darwin = iTamasDarwinStateBridge.read()
+        if darwin.valid && darwin.hotspotKnown {
+            return iTamasHotspotControlState(enabled: darwin.hotspot, updatedAt: Date())
+        }
         if let fileURL, let data = try? Data(contentsOf: fileURL), data.count < 8_192,
            let state = try? JSONDecoder().decode(iTamasHotspotControlState.self, from: data) {
             return state
         }
-        let darwin = iTamasDarwinStateBridge.read()
         if darwin.valid {
             return iTamasHotspotControlState(enabled: darwin.hotspot, updatedAt: Date())
         }

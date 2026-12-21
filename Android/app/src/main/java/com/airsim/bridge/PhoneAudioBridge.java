@@ -313,23 +313,11 @@ public final class PhoneAudioBridge {
     }
 
     private static void streamEarlyAudio(Socket client, long started, BridgeStats stats) throws Exception {
-        // The shell may expose call redirection while legacy VOICE_DOWNLINK is
-        // unable to enter RECORDSTATE_RECORDING. Use the same viable capture
-        // endpoint for early audio and the answered call.
-        if (directAudioEnabled()) {
-            Map<String, Object> probe = PstnAudioEndpoints.probeFields();
-            emit(started, "pstn_probe", probe);
-            if (streamRedirectedAudio(client, started, stats, true)) return;
-            if (!"no".equals(probe.get("pstn_interceptable")) && !"unsupported".equals(probe.get("pstn_interceptable"))) {
-                try { Thread.sleep(300L); }
-                catch (InterruptedException interrupted) {
-                    Thread.currentThread().interrupt();
-                    throw interrupted;
-                }
-                emit(started, "pstn_retry", PstnAudioEndpoints.probeFields());
-                if (streamRedirectedAudio(client, started, stats, true)) return;
-            }
-        }
+        // NEVER enter MODE_CALL_REDIRECT during outgoing STATE_DIALING early media!
+        // On Android 13-15 MediaTek/VoLTE HALs, switching AudioManager into MODE_CALL_REDIRECT
+        // before Telecom reaches STATE_ACTIVE wedges the modem downlink capture tap (rx_peak=0
+        // after answer even though uplink works). Use passive TYPE_TELEPHONY capture during
+        // dialing so Telecom stays in clean MODE_IN_CALL until answer — identical to incoming calls.
         String phase="select_capture_route";
         try {
             AudioDeviceInfo rx=findTelephonyDevice(true);
@@ -690,7 +678,7 @@ public final class PhoneAudioBridge {
         long nextRouteProbe = 0;
         boolean everHeardDownlink = false;
         boolean volumeHealAttempted = false;
-        boolean inPlaceReopenAttempted = false;
+        int inPlaceReopenAttempts = 0;
         int silentFramesAtStart = 0;
         int clientSilencedProbes = 0;
         final boolean fullDuplexCall = !awaitAudibleFrame;
@@ -743,27 +731,37 @@ public final class PhoneAudioBridge {
                         if (!volumeHealAttempted && silentFramesAtStart == 10) {
                             volumeHealAttempted = true;
                             healSilentDownlinkGain();
-                        } else if (!inPlaceReopenAttempted && silentFramesAtStart == 18 && pstnEndpoints != null) {
-                            // Stage 2 (~360ms of pure zeros): reopen ONLY the PSTN downlink AudioRecord
-                            // in-place without closing TCP or resetting BLE sequence numbers!
-                            inPlaceReopenAttempted = true;
+                        } else if (pstnEndpoints != null
+                                && ((inPlaceReopenAttempts == 0 && silentFramesAtStart == 25)
+                                    || (inPlaceReopenAttempts == 1 && silentFramesAtStart == 70)
+                                    || (inPlaceReopenAttempts == 2 && silentFramesAtStart == 115))) {
+                            // Escalating 3-stage in-place downlink self-healing without dropping TCP/VoBLE:
+                            //   Attempt 1 (0.5s): brief track pause + MODE_IN_CALL -> 120ms -> MODE_CALL_REDIRECT + VOICE_DOWNLINK (PSTN)
+                            //   Attempt 2 (1.4s): direct VOICE_DOWNLINK (3) bound to TYPE_TELEPHONY (no CALL_REDIRECT_PSTN)
+                            //   Attempt 3 (2.3s): direct VOICE_CALL (4) capture via shell CAPTURE_AUDIO_OUTPUT
+                            inPlaceReopenAttempts++;
+                            String strategy = inPlaceReopenAttempts == 1 ? "pstn_bounce"
+                                    : (inPlaceReopenAttempts == 2 ? "telephony_rx" : "voice_call");
                             try {
-                                AudioRecord fresh = pstnEndpoints.reopenDownlinkRecord();
+                                AudioRecord fresh = pstnEndpoints.reopenDownlinkRecord(
+                                        inPlaceReopenAttempts, findTelephonyDeviceBestEffort(true));
                                 startRecordingCompat(fresh, SystemClock.elapsedRealtime());
                                 if (awaitRecording(fresh, ENDPOINT_START_TIMEOUT_MS)) {
                                     recorder = fresh;
-                                    emit(0, "downlink_inplace_reopened", Map.of("silent_frames", silentFramesAtStart));
+                                    emit(0, "downlink_inplace_reopened", Map.of(
+                                            "silent_frames", silentFramesAtStart,
+                                            "attempt", inPlaceReopenAttempts,
+                                            "strategy", strategy));
                                 } else {
-                                    throw new IOException("Reopened PSTN capture did not enter recording state");
+                                    emit(0, "downlink_inplace_reopen_failed", Map.of(
+                                            "error_class", "NotRecording",
+                                            "strategy", strategy));
                                 }
                             } catch (Throwable reopenErr) {
-                                emit(0, "downlink_inplace_reopen_failed", Map.of("error_class", reopenErr.getClass().getSimpleName()));
-                                throw new IOException("In-place PSTN downlink reopen failed", reopenErr);
+                                emit(0, "downlink_inplace_reopen_failed", Map.of(
+                                        "error_class", reopenErr.getClass().getSimpleName(),
+                                        "strategy", strategy));
                             }
-                        } else if (silentFramesAtStart == 60) {
-                            // Stage 3 (~1.2s of pure zeros even after in-place reopen): fall back to full recovery.
-                            emit(0, "downlink_zero_reopen", Map.of("silent_frames", silentFramesAtStart));
-                            throw new IOException("Downlink capture remained all-zero — reopening PSTN endpoints");
                         }
                     }
                 }
@@ -998,6 +996,11 @@ public final class PhoneAudioBridge {
 
     private static AudioDeviceInfo findTelephonyTxDevice() {
         return findTelephonyDevice(false);
+    }
+
+    private static AudioDeviceInfo findTelephonyDeviceBestEffort(boolean input) {
+        try { return findTelephonyDevice(input); }
+        catch (Throwable ignored) { return null; }
     }
 
     private static AudioDeviceInfo findTelephonyDevice(boolean input) {

@@ -77,10 +77,14 @@ struct iTamasAirplaneModeControl: ControlWidget {
 
     var body: some ControlWidgetConfiguration {
         StaticControlConfiguration(kind: Self.kind, provider: iTamasAirplaneModeControlProvider()) { isEnabled in
-            ControlWidgetButton(action: ToggleAndroidAirplaneModeIntent()) {
-                Label(Self.statusLabel(isEnabled), systemImage: "airplane")
+            ControlWidgetToggle(
+                Self.controlTitle,
+                isOn: isEnabled,
+                action: ToggleAndroidAirplaneModeIntent()
+            ) { isOn in
+                Label(Self.statusLabel(isOn), systemImage: "airplane")
             }
-            .tint(isEnabled ? .orange : .secondary)
+            .tint(.orange)
         }
         .displayName("Airplane Mode")
         .description("Toggle Android phone Airplane Mode from Control Center.")
@@ -132,10 +136,14 @@ struct iTamasMobileDataControl: ControlWidget {
 
     var body: some ControlWidgetConfiguration {
         StaticControlConfiguration(kind: Self.kind, provider: iTamasMobileDataControlProvider()) { value in
-            ControlWidgetButton(action: ToggleAndroidMobileDataIntent()) {
-                Label(Self.statusLabel(for: value, isOn: value.isOn), systemImage: "antenna.radiowaves.left.and.right")
+            ControlWidgetToggle(
+                Self.controlTitle,
+                isOn: value.isOn,
+                action: ToggleAndroidMobileDataIntent()
+            ) { isOn in
+                Label(Self.statusLabel(for: value, isOn: isOn), systemImage: "antenna.radiowaves.left.and.right")
             }
-            .tint(value.isOn ? .green : .secondary)
+            .tint(.green)
         }
         .displayName("Mobile Data")
         .description("Turn Android Mobile Data on or off from Control Center.")
@@ -209,10 +217,14 @@ struct iTamasHotspotControl: ControlWidget {
 
     var body: some ControlWidgetConfiguration {
         StaticControlConfiguration(kind: Self.kind, provider: iTamasHotspotControlProvider()) { isEnabled in
-            ControlWidgetButton(action: ToggleAndroidHotspotIntent()) {
-                Label(Self.statusLabel(isEnabled), systemImage: "personalhotspot")
+            ControlWidgetToggle(
+                Self.controlTitle,
+                isOn: isEnabled,
+                action: ToggleAndroidHotspotIntent()
+            ) { isOn in
+                Label(Self.statusLabel(isOn), systemImage: "personalhotspot")
             }
-            .tint(isEnabled ? .green : .secondary)
+            .tint(.green)
         }
         .displayName("Hotspot")
         .description("Toggle Android phone Hotspot from Control Center.")

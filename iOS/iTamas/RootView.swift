@@ -390,8 +390,10 @@ struct RootView: View {
     }
 
     private func dial(_ number: String) {
+        // Always obey Default Call SIM from Settings when tapping a number in Contacts/Recents/Dashboard.
+        // Only fall back to the SIM chooser if multiple SIMs exist and no default SIM could be resolved.
         let agentID = AndroidAgentBindingPreference.selected() ?? model.currentAndroidAgent?.id
-        if let agentID {
+        if let agentID, model.selectedSIMSlotID(for: agentID) == nil {
             let slots = model.simSlots(for: agentID)
             if slots.count > 1 {
                 callbackSIMRequest = .init(agentID: agentID, number: number, slots: slots)

@@ -108,8 +108,8 @@ struct BridgeDashboardView: View {
     private var heroVisualMode: AndroidBridgeVisualMode {
         let remoteUp = model.remoteRelay.enabled && model.remoteRelay.isConnected && !model.remoteRelay.isReadyForCommands
         if online { return .connected }
+        if model.vobleHub.radio.isBluetoothPoweredOff && !remoteUp { return .bluetoothOff }
         if connecting || remoteUp { return .connecting }
-        if !model.vobleHub.radio.poweredOn { return .bluetoothOff }
         return .offline
     }
 
@@ -142,7 +142,7 @@ struct BridgeDashboardView: View {
             case .bluetoothOff:
                 return Color(red: 244 / 255, green: 63 / 255, blue: 94 / 255)
             case .offline:
-                return Color(red: 148 / 255, green: 163 / 255, blue: 184 / 255)
+                return Color(red: 56 / 255, green: 189 / 255, blue: 248 / 255)
             }
         }()
         let statusTitle: String = {
@@ -158,9 +158,9 @@ struct BridgeDashboardView: View {
                 }
                 return dashboardText("Connecting…", "در حال اتصال…")
             case .bluetoothOff:
-                return dashboardText("Bluetooth is Off", "بلوتوث خاموش است")
+                return dashboardText("iPhone Bluetooth is Off", "بلوتوث آیفون خاموش است")
             case .offline:
-                return dashboardText("Not Connected", "اتصال برقرار نیست")
+                return dashboardText("Devices Not Connected", "دستگاه‌ها متصل نیستند")
             }
         }()
 
@@ -752,9 +752,9 @@ struct AndroidSyncedBridgeHeroCard: View {
 
                     HStack(spacing: 7) {
                         ZStack {
-                            if mode == .connected || mode == .connecting {
+                            if mode == .connected || mode == .connecting || mode == .offline {
                                 Circle()
-                                    .fill(statusTint.opacity(0.28 + 0.16 * sin(linkPhase * .pi * 2)))
+                                    .fill(statusTint.opacity((mode == .offline ? 0.22 : 0.28) + 0.16 * sin(linkPhase * .pi * 2)))
                                     .frame(width: 13, height: 13)
                             }
                             Circle()
@@ -910,7 +910,8 @@ struct AndroidSyncedBridgeHeroCard: View {
             let floatA: CGFloat = (mode == .connected || mode == .connecting)
                 ? CGFloat(sin(phase * .pi * 2.0)) * 2.4 : 0
             let floatB: CGFloat = (mode == .connected || mode == .connecting)
-                ? CGFloat(sin(phase * .pi * 2.0 + .pi)) * 2.4 : 0
+                ? CGFloat(sin(phase * .pi * 2.0 + .pi)) * 2.4
+                : (mode == .offline ? CGFloat(sin(phase * .pi * 2.0)) * 1.4 : 0)
 
             // 1. Subtle floating sparkles when connected or connecting
             if mode == .connected || mode == .connecting {
@@ -928,11 +929,17 @@ struct AndroidSyncedBridgeHeroCard: View {
 
             // 2. Ambient radial auras behind both phones
             let auraR = phoneH * 0.72
-            let auraAlpha = darkMode
-                ? (mode == .connected ? 0.24 : 0.14)
-                : (mode == .connected ? 0.13 : 0.08)
-            drawRadialOrb(ctx: &ctx, center: CGPoint(x: leftX, y: cy + floatA), radius: auraR, color: accentA, alpha: auraAlpha)
-            drawRadialOrb(ctx: &ctx, center: CGPoint(x: rightX, y: cy + floatB), radius: auraR, color: accentB, alpha: auraAlpha)
+            let leftAuraColor = (mode == .offline)
+                ? Color(red: 100 / 255, green: 116 / 255, blue: 139 / 255)
+                : accentA
+            let leftAuraAlpha = darkMode
+                ? (mode == .connected ? 0.24 : (mode == .offline ? 0.10 : 0.14))
+                : (mode == .connected ? 0.13 : (mode == .offline ? 0.06 : 0.08))
+            let rightAuraAlpha = darkMode
+                ? (mode == .connected ? 0.24 : (mode == .offline ? 0.22 : 0.14))
+                : (mode == .connected ? 0.13 : (mode == .offline ? 0.14 : 0.08))
+            drawRadialOrb(ctx: &ctx, center: CGPoint(x: leftX, y: cy + floatA), radius: auraR, color: leftAuraColor, alpha: leftAuraAlpha)
+            drawRadialOrb(ctx: &ctx, center: CGPoint(x: rightX, y: cy + floatB), radius: auraR, color: (mode == .offline ? accentA : accentB), alpha: rightAuraAlpha)
 
             // 3. Transport-specific & Disconnection-specific bridge animation
             let linkStart = leftX + phoneW * 0.56
@@ -954,7 +961,7 @@ struct AndroidSyncedBridgeHeroCard: View {
             case .bluetoothOff:
                 drawBluetoothOff(ctx: &ctx, x1: linkStart, x2: linkEnd, midX: midX, cy: cy, pulse: pulse, c1: accentA)
             case .offline:
-                drawOfflineMagnetic(ctx: &ctx, x1: linkStart, x2: linkEnd, midX: midX, cy: cy, pulse: pulse)
+                drawDisconnectedStandby(ctx: &ctx, x1: linkStart, x2: linkEnd, midX: midX, cy: cy, rightX: rightX, phoneH: phoneH, phase: phase, pulse: pulse, c1: accentA, c2: accentB)
             }
 
             // 4. Sculpted Flagship Smartphones (Android Left, iPhone Right)
@@ -968,7 +975,7 @@ struct AndroidSyncedBridgeHeroCard: View {
             let androidLabel = isPersian ? "اندروید" : "Android"
             let iphoneLabel = isPersian ? "آیفون" : "iPhone"
             drawDeviceCaption(ctx: &ctx, text: androidLabel, cx: leftX, y: h - 10, accent: accentA, active: mode == .connected)
-            drawDeviceCaption(ctx: &ctx, text: iphoneLabel, cx: rightX, y: h - 10, accent: accentB, active: mode == .connected)
+            drawDeviceCaption(ctx: &ctx, text: iphoneLabel, cx: rightX, y: h - 10, accent: (mode == .offline ? accentA : accentB), active: mode == .connected || mode == .offline)
         }
     }
 
@@ -1168,26 +1175,69 @@ struct AndroidSyncedBridgeHeroCard: View {
                    with: .color(c1.opacity(0.18 + Double(pulse) * 0.28)), lineWidth: 1.5)
     }
 
-    // --- 4. Offline Magnetic Standby ---
-    private func drawOfflineMagnetic(ctx: inout GraphicsContext, x1: CGFloat, x2: CGFloat, midX: CGFloat, cy: CGFloat, pulse: CGFloat) {
-        let slate = darkMode ? Color(red: 148 / 255, green: 163 / 255, blue: 184 / 255) : Color(red: 100 / 255, green: 116 / 255, blue: 139 / 255)
-        let gap = 24 + pulse * 3.5
-        var left = Path()
-        left.move(to: CGPoint(x: x1, y: cy))
-        left.addLine(to: CGPoint(x: midX - gap, y: cy))
-        var right = Path()
-        right.move(to: CGPoint(x: midX + gap, y: cy))
-        right.addLine(to: CGPoint(x: x2, y: cy))
-        let style = StrokeStyle(lineWidth: 1.7, lineCap: .round, dash: [4, 5])
-        ctx.stroke(left, with: .color(slate.opacity(darkMode ? 0.42 : 0.34)), style: style)
-        ctx.stroke(right, with: .color(slate.opacity(darkMode ? 0.42 : 0.34)), style: style)
+    // --- 4. Disconnected Standby (iPhone Bluetooth ON, Paired Android Not Connected) ---
+    private func drawDisconnectedStandby(ctx: inout GraphicsContext, x1: CGFloat, x2: CGFloat, midX: CGFloat, cy: CGFloat, rightX: CGFloat, phoneH: CGFloat, phase: Double, pulse: CGFloat, c1: Color, c2: Color) {
+        let slate = darkMode
+            ? Color(red: 148 / 255, green: 163 / 255, blue: 184 / 255)
+            : Color(red: 100 / 255, green: 116 / 255, blue: 139 / 255)
 
-        ctx.fill(Path(ellipseIn: CGRect(x: midX - gap - 2.3, y: cy - 2.3, width: 4.6, height: 4.6)), with: .color(slate.opacity(0.65)))
-        ctx.fill(Path(ellipseIn: CGRect(x: midX + gap - 2.3, y: cy - 2.3, width: 4.6, height: 4.6)), with: .color(slate.opacity(0.65)))
+        // 1. Expanding Bluetooth-ready arc waves radiating leftward from the awake iPhone
+        for i in 0..<3 {
+            let wp = (phase + Double(i) / 3.0).truncatingRemainder(dividingBy: 1.0)
+            let rad = phoneH * 0.34 + CGFloat(wp) * phoneH * 0.46
+            let alpha = (1.0 - wp) * (darkMode ? 0.50 : 0.36)
+            var waveArc = Path()
+            waveArc.addArc(
+                center: CGPoint(x: rightX - 4, y: cy),
+                radius: rad,
+                startAngle: .degrees(142),
+                endAngle: .degrees(218),
+                clockwise: false
+            )
+            ctx.stroke(waveArc, with: .color(c1.opacity(alpha)), style: StrokeStyle(lineWidth: 1.65, lineCap: .round))
+        }
 
-        let sr = 21 + pulse * 3
-        ctx.stroke(Path(ellipseIn: CGRect(x: midX - sr, y: cy - sr, width: sr * 2, height: sr * 2)),
-                   with: .color(slate.opacity(0.14 + Double(pulse) * 0.14)), lineWidth: 1.2)
+        let leftGap: CGFloat = 26 + pulse * 2.5
+        let rightGap: CGFloat = 24 + pulse * 2.0
+
+        // 2. Left (Android side): dormant cool-slate dashed stub ending in an open hollow ring
+        let leftEnd = max(x1 + 6, midX - leftGap)
+        var leftStub = Path()
+        leftStub.move(to: CGPoint(x: x1, y: cy))
+        leftStub.addLine(to: CGPoint(x: leftEnd, y: cy))
+        ctx.stroke(leftStub, with: .color(slate.opacity(darkMode ? 0.38 : 0.30)),
+                   style: StrokeStyle(lineWidth: 1.6, lineCap: .round, dash: [3.5, 5]))
+        ctx.stroke(Path(ellipseIn: CGRect(x: leftEnd - 3.0, y: cy - 3.0, width: 6.0, height: 6.0)),
+                   with: .color(slate.opacity(darkMode ? 0.58 : 0.48)), lineWidth: 1.4)
+
+        // 3. Right (iPhone side): live sky-blue Bluetooth probe line stopping short of the hub
+        let rightStart = min(x2 - 6, midX + rightGap)
+        var rightLine = Path()
+        rightLine.move(to: CGPoint(x: x2, y: cy))
+        rightLine.addLine(to: CGPoint(x: rightStart, y: cy))
+        ctx.stroke(rightLine, with: .linearGradient(
+            Gradient(colors: [c1.opacity(darkMode ? 0.85 : 0.72), c2.opacity(darkMode ? 0.48 : 0.38)]),
+            startPoint: CGPoint(x: x2, y: cy),
+            endPoint: CGPoint(x: rightStart, y: cy)
+        ), style: StrokeStyle(lineWidth: 1.9, lineCap: .round))
+
+        // Open luminous terminal dot on iPhone's side
+        drawRadialOrb(ctx: &ctx, center: CGPoint(x: rightStart, y: cy), radius: 6.0, color: c1, alpha: darkMode ? 0.48 : 0.32)
+        ctx.fill(Path(ellipseIn: CGRect(x: rightStart - 2.3, y: cy - 2.3, width: 4.6, height: 4.6)), with: .color(c1))
+
+        // 4. Slow probe packet gliding out from iPhone toward the gap and fading gently (unanswered)
+        let probeT = CGFloat(phase)
+        let probeX = x2 - (x2 - rightStart) * probeT
+        let probeFade = sin(Double(probeT) * .pi)
+        drawRadialOrb(ctx: &ctx, center: CGPoint(x: probeX, y: cy), radius: 7.5, color: c1, alpha: probeFade * (darkMode ? 0.65 : 0.42))
+        ctx.fill(Path(ellipseIn: CGRect(x: probeX - 2.2, y: cy - 2.2, width: 4.4, height: 4.4)),
+                 with: .color(Color.white.opacity(probeFade * 0.92)))
+
+        // 5. Subtle cool breathing halo around the center unlinked hub
+        let haloR = 21 + pulse * 3.5
+        ctx.stroke(Path(ellipseIn: CGRect(x: midX - haloR, y: cy - haloR, width: haloR * 2, height: haloR * 2)),
+                   with: .color(c2.opacity(0.16 + Double(pulse) * 0.16)),
+                   style: StrokeStyle(lineWidth: 1.25, dash: [4, 4]))
     }
 
     // --- 5. Center Glass Hub Orb with Exact Transport / Status Vector Glyph ---
@@ -1353,8 +1403,14 @@ struct AndroidSyncedBridgeHeroCard: View {
             startPoint: CGPoint(x: left, y: top),
             endPoint: CGPoint(x: left + pw, y: top + ph)
         ))
+        let chassisStroke: Color = {
+            if mode == .connected { return primary.opacity(0.55) }
+            if mode == .offline && !isAndroid { return primary.opacity(0.48) }
+            if mode == .bluetoothOff && !isAndroid { return primary.opacity(0.42) }
+            return Color.white.opacity(darkMode ? 0.22 : 0.32)
+        }()
         ctx.stroke(Path(roundedRect: bodyRect, cornerRadius: cornerR),
-                   with: .color(mode == .connected ? primary.opacity(0.55) : Color.white.opacity(darkMode ? 0.22 : 0.32)),
+                   with: .color(chassisStroke),
                    lineWidth: 1.1)
 
         // Recessed OLED glass screen
@@ -1412,12 +1468,54 @@ struct AndroidSyncedBridgeHeroCard: View {
                 sl.move(to: CGPoint(x: scrRect.minX + 3, y: scanY))
                 sl.addLine(to: CGPoint(x: scrRect.maxX - 3, y: scanY))
                 scr.stroke(sl, with: .color(primary), lineWidth: 1.5)
+            } else if mode == .offline {
+                if !isAndroid {
+                    // iPhone screen: active blue Bluetooth standby badge (shows iPhone BT is ON)
+                    let btPulse = 0.55 + 0.45 * sin(phase * .pi * 2.0)
+                    let ringR = scrRect.width * 0.30
+                    scr.fill(Path(ellipseIn: CGRect(x: scrRect.midX - ringR, y: scrRect.midY - ringR, width: ringR * 2, height: ringR * 2)),
+                             with: .color(primary.opacity(0.16 + 0.10 * btPulse)))
+                    scr.stroke(Path(ellipseIn: CGRect(x: scrRect.midX - ringR, y: scrRect.midY - ringR, width: ringR * 2, height: ringR * 2)),
+                               with: .color(primary.opacity(0.45 + 0.30 * btPulse)), lineWidth: 1.1)
+                    let s = scrRect.width * 0.115
+                    var bt = Path()
+                    bt.move(to: CGPoint(x: scrRect.midX - s * 0.72, y: scrRect.midY - s * 0.55))
+                    bt.addLine(to: CGPoint(x: scrRect.midX + s * 0.72, y: scrRect.midY + s * 0.58))
+                    bt.addLine(to: CGPoint(x: scrRect.midX, y: scrRect.midY + s * 1.28))
+                    bt.addLine(to: CGPoint(x: scrRect.midX, y: scrRect.midY - s * 1.28))
+                    bt.addLine(to: CGPoint(x: scrRect.midX + s * 0.72, y: scrRect.midY - s * 0.58))
+                    bt.addLine(to: CGPoint(x: scrRect.midX - s * 0.72, y: scrRect.midY + s * 0.55))
+                    scr.stroke(bt, with: .color(primary.opacity(0.95)), style: StrokeStyle(lineWidth: 1.35, lineCap: .round, lineJoin: .round))
+                } else {
+                    // Android screen: dormant/unlinked hollow dashed emblem
+                    let sleepClr = Color(red: 148 / 255, green: 163 / 255, blue: 184 / 255)
+                    let ringR = scrRect.width * 0.24
+                    scr.stroke(Path(ellipseIn: CGRect(x: scrRect.midX - ringR, y: scrRect.midY - ringR - 2, width: ringR * 2, height: ringR * 2)),
+                               with: .color(sleepClr.opacity(0.36)),
+                               style: StrokeStyle(lineWidth: 1.1, dash: [2.5, 2.5]))
+                    let w2 = scrRect.width * 0.36
+                    scr.fill(Path(roundedRect: CGRect(x: scrRect.midX - w2 / 2, y: scrRect.midY + ringR + 3, width: w2, height: 2.4), cornerRadius: 1.2),
+                             with: .color(sleepClr.opacity(0.24)))
+                }
             } else {
+                // Bluetooth Off: subtle crimson BT-off emblem on iPhone, dim bars on Android
                 let standbyClr = Color(red: 148 / 255, green: 163 / 255, blue: 184 / 255)
-                let w1 = scrRect.width * 0.54
-                let w2 = scrRect.width * 0.36
-                scr.fill(Path(roundedRect: CGRect(x: scrRect.midX - w1 / 2, y: scrRect.midY - 5, width: w1, height: 2.8), cornerRadius: 1.4), with: .color(standbyClr.opacity(0.32)))
-                scr.fill(Path(roundedRect: CGRect(x: scrRect.midX - w2 / 2, y: scrRect.midY + 2, width: w2, height: 2.8), cornerRadius: 1.4), with: .color(standbyClr.opacity(0.22)))
+                if !isAndroid {
+                    let ringR = scrRect.width * 0.28
+                    scr.fill(Path(ellipseIn: CGRect(x: scrRect.midX - ringR, y: scrRect.midY - ringR, width: ringR * 2, height: ringR * 2)),
+                             with: .color(primary.opacity(0.18)))
+                    var slash = Path()
+                    slash.move(to: CGPoint(x: scrRect.midX - ringR * 0.52, y: scrRect.midY - ringR * 0.52))
+                    slash.addLine(to: CGPoint(x: scrRect.midX + ringR * 0.52, y: scrRect.midY + ringR * 0.52))
+                    slash.move(to: CGPoint(x: scrRect.midX + ringR * 0.52, y: scrRect.midY - ringR * 0.52))
+                    slash.addLine(to: CGPoint(x: scrRect.midX - ringR * 0.52, y: scrRect.midY + ringR * 0.52))
+                    scr.stroke(slash, with: .color(primary.opacity(0.85)), style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
+                } else {
+                    let w1 = scrRect.width * 0.54
+                    let w2 = scrRect.width * 0.36
+                    scr.fill(Path(roundedRect: CGRect(x: scrRect.midX - w1 / 2, y: scrRect.midY - 5, width: w1, height: 2.8), cornerRadius: 1.4), with: .color(standbyClr.opacity(0.32)))
+                    scr.fill(Path(roundedRect: CGRect(x: scrRect.midX - w2 / 2, y: scrRect.midY + 2, width: w2, height: 2.8), cornerRadius: 1.4), with: .color(standbyClr.opacity(0.22)))
+                }
             }
 
             // Top bezel signature: punch-hole for Android, Dynamic Island (with active glow!) for iPhone
@@ -1432,9 +1530,9 @@ struct AndroidSyncedBridgeHeroCard: View {
                 let diH = max(3.6, scrRect.height * 0.055)
                 let diRect = CGRect(x: scrRect.midX - diW / 2, y: scrRect.minY + 3.2, width: diW, height: diH)
                 scr.fill(Path(roundedRect: diRect, cornerRadius: diH / 2), with: .color(.black))
-                if mode == .connected || mode == .connecting {
+                if mode == .connected || mode == .connecting || mode == .offline {
                     let dotR = diH * 0.28
-                    let dotA = 0.65 + 0.35 * sin(phase * .pi * 4.0)
+                    let dotA = 0.55 + 0.45 * sin(phase * .pi * (mode == .offline ? 2.0 : 4.0))
                     scr.fill(Path(ellipseIn: CGRect(x: diRect.maxX - diH * 0.5 - dotR, y: diRect.midY - dotR, width: dotR * 2, height: dotR * 2)),
                              with: .color(primary.opacity(dotA)))
                 }

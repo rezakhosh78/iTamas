@@ -23,6 +23,10 @@ protocol VoBLERadioIO: AnyObject {
 }
 
 extension VoBLERadioIO {
+    var bluetoothState: CBManagerState {
+        if let manager { return manager.state }
+        return poweredOn ? .poweredOn : .unknown
+    }
     func observe(_ peripheral: CBPeripheral) {}
     func clearObserved() {}
     func connect(_ id: UUID, enableAutoReconnect: Bool) { connect(id) }
@@ -107,7 +111,16 @@ final class VoBLERadioController: NSObject, ObservableObject {
     private var backgroundWakeTaskID: UIBackgroundTaskIdentifier = .invalid
     private var backgroundWakeReleaseTask: Task<Void, Never>?
     @Published private(set) var scanning = false
+    @Published private(set) var bluetoothState: CBManagerState = .unknown
     var poweredOn: Bool { io.poweredOn }
+    /// True ONLY when iPhone's Bluetooth radio is explicitly powered off (.poweredOff).
+    /// Never treats .unknown, .resetting, or an uninitialized manager as "Bluetooth Off".
+    var isBluetoothPoweredOff: Bool {
+        if let liveState = io.manager?.state {
+            return liveState == .poweredOff
+        }
+        return bluetoothState == .poweredOff
+    }
     var manager: CBCentralManager? { io.manager }
 
     init(io: (any VoBLERadioIO)? = nil) { self.io = io ?? VoBLESystemRadioIO(); super.init() }
@@ -119,6 +132,10 @@ final class VoBLERadioController: NSObject, ObservableObject {
         enabled = true
         activateAccessorySetupIfAvailable()
         io.start(delegate: self)
+        let currentState = io.bluetoothState
+        if bluetoothState != currentState {
+            bluetoothState = currentState
+        }
         // iOS may stop a scan without a state callback while the app is
         // suspended. Re-arm once per foreground transition instead of trusting
         // the in-memory flag; otherwise the UI can sit at "discovering" forever.
@@ -268,6 +285,9 @@ final class VoBLERadioController: NSObject, ObservableObject {
 
 extension VoBLERadioController: @preconcurrency CBCentralManagerDelegate {
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
+        if bluetoothState != central.state {
+            bluetoothState = central.state
+        }
         if central.state != .poweredOn {
             scanning = false
             io.clearObserved()

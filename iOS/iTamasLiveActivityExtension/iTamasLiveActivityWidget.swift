@@ -106,9 +106,9 @@ struct iTamasLiveActivityWidget: Widget {
                     }
                 }
             } compactLeading: {
-                compactNotificationView(state)
-            } compactTrailing: {
                 compactSignalView(state)
+            } compactTrailing: {
+                EmptyView()
             } minimal: {
                 minimalSignalView(state)
             }
@@ -828,21 +828,6 @@ struct iTamasLiveActivityWidget: Widget {
         .environment(\.layoutDirection, .leftToRight)
     }
 
-    @ViewBuilder
-    private func compactNotificationView(_ state: iTamasCallActivityAttributes.ContentState) -> some View {
-        let hasSMS = state.latestSMSName != nil || state.lastEvent == .sms
-        let hasMissedCall = (state.missedCallCount ?? 0) > 0
-        if state.phase == .offline {
-            BluetoothSlashedIcon()
-        } else if hasSMS || hasMissedCall {
-            HStack(spacing: 3) {
-                if hasSMS { Image(systemName: "message.fill").foregroundStyle(.green) }
-                if hasMissedCall { Image(systemName: "phone.down.fill").foregroundStyle(.red) }
-            }
-            .font(.system(size: 11, weight: .semibold))
-        }
-    }
-
     private func resolvedSignalAssetName(_ state: iTamasCallActivityAttributes.ContentState) -> String {
         let sims = state.cellularSIMs ?? []
         let levels = state.cellLevels ?? []
@@ -869,13 +854,16 @@ struct iTamasLiveActivityWidget: Widget {
             .interpolation(.high)
             .resizable()
             .scaledToFit()
-            .frame(width: 22, height: 18)
+            .frame(width: 20, height: 16.5)
+            .fixedSize()
+            .opacity(state.phase == .offline ? 0.55 : 1.0)
             .environment(\.layoutDirection, .leftToRight)
             .accessibilityLabel(PresentationLocalizer.t(state.phase == .offline ? "Offline" : "Cellular signal"))
     }
 
-    /// Minimal circular bubble shown when another Dynamic Island app (Music, Timer, Maps, etc.)
-    /// occupies the main island: displays ONLY the cellular antenna bars cleanly centered.
+    /// Minimal circular bubble shown when one or more other Dynamic Island apps (Music, Sports, Timer, Maps, etc.)
+    /// occupy the main island: renders as a tight perfect circle containing ONLY the cellular antenna icon
+    /// with no greedy maxWidth expansion and no wasted black space beside the signal bars.
     @ViewBuilder
     private func minimalSignalView(_ state: iTamasCallActivityAttributes.ContentState) -> some View {
         let assetName = resolvedSignalAssetName(state)
@@ -883,8 +871,8 @@ struct iTamasLiveActivityWidget: Widget {
             .interpolation(.high)
             .resizable()
             .scaledToFit()
-            .frame(width: 18, height: 15)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+            .frame(width: 20, height: 16.5)
+            .fixedSize()
             .opacity(state.phase == .offline ? 0.55 : 1.0)
             .environment(\.layoutDirection, .leftToRight)
             .accessibilityLabel(PresentationLocalizer.t(state.phase == .offline ? "Offline" : "Cellular signal"))

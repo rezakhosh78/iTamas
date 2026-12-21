@@ -76,6 +76,9 @@ public final class ItamasBridgeUserService extends Binder {
     private static final String USSD_DUMP_PATH = "/data/local/tmp/itamas_ussd_ui.xml";
     private static final int DEVICE_OUT_WIRED_HEADSET = 0x4;
     private static final int DEVICE_OUT_WIRED_HEADPHONE = 0x8;
+    private static final int DEVICE_IN_WIRED_HEADSET = 0x80000010;
+    private static final int ROLE_INPUT = 1;
+    private static final int ROLE_OUTPUT = 2;
     private static final String VIRTUAL_HEADPHONE_NAME = "iTamas";
     private volatile boolean micMutedByBridge;
     private volatile boolean virtualHeadphoneActive;
@@ -84,6 +87,7 @@ public final class ItamasBridgeUserService extends Binder {
     private volatile int activeVirtualSysDevice = 0;
     private volatile String activeVirtualAddress = "";
     private volatile boolean activeVirtualViaAudioSystem;
+    private volatile boolean activeVirtualInputConnected;
     private final PCMHealthEvidence pcmEvidence = new PCMHealthEvidence();
 
     public ItamasBridgeUserService() {
@@ -751,6 +755,17 @@ public final class ItamasBridgeUserService extends Binder {
                     }
                 }
             }
+            // Also disconnect any orphan virtual wired headset mic input left from a prior crash.
+            for (android.media.AudioDeviceInfo inDev : audio.getDevices(AudioManager.GET_DEVICES_INPUTS)) {
+                if (inDev.getType() == android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET) {
+                    CharSequence product = inDev.getProductName();
+                    if (product != null && VIRTUAL_HEADPHONE_NAME.contentEquals(product)) {
+                        String addr = "";
+                        try { String a = inDev.getAddress(); if (a != null) addr = a; } catch (Throwable ignored) { }
+                        setVirtualHeadsetMicInput(audio, addr, false);
+                    }
+                }
+            }
             setAudioForceUse(FOR_COMMUNICATION, FORCE_NONE);
         } catch (Throwable ignored) { }
     }
@@ -827,9 +842,11 @@ public final class ItamasBridgeUserService extends Binder {
                         return "already_wired";
                     }
                 }
+                // Prefer TYPE_WIRED_HEADSET (3) first so AudioPolicy ALSO switches cellular TX
+                // input from Android's built-in mic to the empty wired headset jack (zero room pickup).
                 Object[][] candidates = {
-                    {android.media.AudioDeviceInfo.TYPE_WIRED_HEADPHONES, DEVICE_OUT_WIRED_HEADPHONE, ""},
                     {android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET, DEVICE_OUT_WIRED_HEADSET, ""},
+                    {android.media.AudioDeviceInfo.TYPE_WIRED_HEADPHONES, DEVICE_OUT_WIRED_HEADPHONE, ""},
                     {android.media.AudioDeviceInfo.TYPE_USB_HEADSET, DEVICE_OUT_USB_HEADSET, "card=99;device=0"},
                     {android.media.AudioDeviceInfo.TYPE_USB_HEADSET, DEVICE_OUT_USB_HEADSET, ""}
                 };
@@ -848,8 +865,11 @@ public final class ItamasBridgeUserService extends Binder {
                             activeVirtualAddress = addr;
                             activeVirtualViaAudioSystem = false;
                             virtualHeadphoneActive = true;
+                            if (devType == android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET) {
+                                activeVirtualInputConnected = setVirtualHeadsetMicInput(audio, addr, true);
+                            }
                             routeToVirtualHeadphone(audio);
-                            return "ok_ias_" + devType;
+                            return "ok_ias_" + devType + (activeVirtualInputConnected ? "_mic" : "");
                         }
                         if (errs.length() < 160) errs.append("ias").append(devType).append("=unobs;");
                     } catch (Throwable err) {
@@ -867,8 +887,11 @@ public final class ItamasBridgeUserService extends Binder {
                             activeVirtualAddress = addr;
                             activeVirtualViaAudioSystem = true;
                             virtualHeadphoneActive = true;
+                            if (devType == android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET) {
+                                activeVirtualInputConnected = setVirtualHeadsetMicInput(audio, addr, true);
+                            }
                             routeToVirtualHeadphone(audio);
-                            return "ok_as_" + devType;
+                            return "ok_as_" + devType + (activeVirtualInputConnected ? "_mic" : "");
                         }
                         if (errs.length() < 160) errs.append("as").append(devType).append("=unobs;");
                     } catch (Throwable err) {
@@ -885,8 +908,11 @@ public final class ItamasBridgeUserService extends Binder {
                             activeVirtualAddress = addr;
                             activeVirtualViaAudioSystem = false;
                             virtualHeadphoneActive = true;
+                            if (devType == android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET) {
+                                activeVirtualInputConnected = setVirtualHeadsetMicInput(audio, addr, true);
+                            }
                             routeToVirtualHeadphone(audio);
-                            return "ok_am_" + devType;
+                            return "ok_am_" + devType + (activeVirtualInputConnected ? "_mic" : "");
                         }
                     } catch (Throwable ignored) { }
                 }
@@ -901,6 +927,9 @@ public final class ItamasBridgeUserService extends Binder {
                 setAudioForceUse(FOR_COMMUNICATION, FORCE_NONE);
                 if (Build.VERSION.SDK_INT >= 31) {
                     try { audio.clearCommunicationDevice(); } catch (Throwable ignored) { }
+                }
+                if (activeVirtualInputConnected || devType == android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET) {
+                    setVirtualHeadsetMicInput(audio, addr, false);
                 }
                 try {
                     if (activeVirtualViaAudioSystem) {
@@ -918,6 +947,7 @@ public final class ItamasBridgeUserService extends Binder {
                 activeVirtualSysDevice = 0;
                 activeVirtualAddress = "";
                 activeVirtualViaAudioSystem = false;
+                activeVirtualInputConnected = false;
                 return "disconnected";
             }
         } catch (Throwable error) {
@@ -1016,22 +1046,110 @@ public final class ItamasBridgeUserService extends Binder {
     }
 
     private static Object createWiredHeadphoneAttributes(Class<?> attrsClass, int deviceInfoType, String address) throws Exception {
+        return createWiredDeviceAttributes(attrsClass, ROLE_OUTPUT, deviceInfoType, address);
+    }
+
+    private static Object createWiredDeviceAttributes(Class<?> attrsClass, int role, int deviceInfoType, String address) throws Exception {
         String safeAddr = address == null ? "" : address;
-        // ROLE_OUTPUT = 2; try named constructor first so getProductName() returns "iTamas".
+        // Try named constructor first so getProductName() returns "iTamas".
         try {
             var ctor = attrsClass.getDeclaredConstructor(int.class, int.class, String.class, String.class,
                     java.util.List.class, java.util.List.class);
             ctor.setAccessible(true);
-            return ctor.newInstance(2, deviceInfoType, safeAddr,
+            return ctor.newInstance(role, deviceInfoType, safeAddr,
                     VIRTUAL_HEADPHONE_NAME, java.util.Collections.emptyList(), java.util.Collections.emptyList());
         } catch (NoSuchMethodException ignored) { }
         try {
             var ctor = attrsClass.getDeclaredConstructor(int.class, int.class, String.class, String.class);
             ctor.setAccessible(true);
-            return ctor.newInstance(2, deviceInfoType, safeAddr, VIRTUAL_HEADPHONE_NAME);
+            return ctor.newInstance(role, deviceInfoType, safeAddr, VIRTUAL_HEADPHONE_NAME);
         } catch (NoSuchMethodException ignored) { }
         var ctor = attrsClass.getConstructor(int.class, int.class, String.class);
-        return ctor.newInstance(2, deviceInfoType, safeAddr);
+        return ctor.newInstance(role, deviceInfoType, safeAddr);
+    }
+
+    /**
+     * Connects/disconnects virtual DEVICE_IN_WIRED_HEADSET (ROLE_INPUT=1, TYPE_WIRED_HEADSET=3)
+     * so Android switches cellular TX hardware mic off the built-in mic onto the empty headset jack.
+     */
+    private boolean setVirtualHeadsetMicInput(AudioManager audio, String address, boolean connect) {
+        int state = connect ? 1 : 0;
+        String safeAddr = address == null ? "" : address;
+        boolean ok = false;
+        try {
+            Class<?> audioSystem = Class.forName("android.media.AudioSystem");
+            for (java.lang.reflect.Method m : allMethods(audioSystem)) {
+                if (!"setDeviceConnectionState".equals(m.getName())) continue;
+                m.setAccessible(true);
+                Class<?>[] pts = m.getParameterTypes();
+                if (pts.length >= 2 && "android.media.AudioDeviceAttributes".equals(pts[0].getName()) && pts[1] == int.class) {
+                    Object attrs = createWiredDeviceAttributes(pts[0], ROLE_INPUT, android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET, safeAddr);
+                    Object[] args = new Object[pts.length];
+                    args[0] = attrs;
+                    args[1] = state;
+                    boolean matched = true;
+                    for (int i = 2; i < pts.length; i++) {
+                        if (pts[i] == int.class) args[i] = 0;
+                        else if (pts[i] == boolean.class) args[i] = Boolean.FALSE;
+                        else if (pts[i] == String.class) args[i] = VIRTUAL_HEADPHONE_NAME;
+                        else { matched = false; break; }
+                    }
+                    if (matched) {
+                        Object rc = m.invoke(null, args);
+                        if (!(rc instanceof Number n) || n.intValue() == 0) {
+                            ok = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (!ok) {
+                try {
+                    var m5 = audioSystem.getDeclaredMethod("setDeviceConnectionState",
+                            int.class, int.class, String.class, String.class, int.class);
+                    m5.setAccessible(true);
+                    Object rc = m5.invoke(null, DEVICE_IN_WIRED_HEADSET, state, safeAddr, VIRTUAL_HEADPHONE_NAME, 0);
+                    if (!(rc instanceof Number n) || n.intValue() == 0) ok = true;
+                } catch (Throwable ignored) { }
+            }
+        } catch (Throwable ignored) { }
+        if (!ok) {
+            try {
+                Class<?> sm = Class.forName("android.os.ServiceManager");
+                IBinder binder = (IBinder) sm.getMethod("getService", String.class).invoke(null, "audio");
+                if (binder != null) {
+                    Class<?> stubClass = Class.forName("android.media.IAudioService$Stub");
+                    Object service = stubClass.getMethod("asInterface", IBinder.class).invoke(null, binder);
+                    String caller = Process.myUid() == 0 ? "android" : "com.android.shell";
+                    if (service != null) {
+                        for (java.lang.reflect.Method method : allMethods(service.getClass())) {
+                            if (!"setWiredDeviceConnectionState".equals(method.getName())) continue;
+                            method.setAccessible(true);
+                            Class<?>[] pts = method.getParameterTypes();
+                            if (pts.length >= 2 && "android.media.AudioDeviceAttributes".equals(pts[0].getName()) && pts[1] == int.class) {
+                                Object attrs = createWiredDeviceAttributes(pts[0], ROLE_INPUT, android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET, safeAddr);
+                                Object[] args = new Object[pts.length];
+                                args[0] = attrs;
+                                args[1] = state;
+                                boolean matched = true;
+                                for (int i = 2; i < pts.length; i++) {
+                                    if (pts[i] == String.class) args[i] = caller;
+                                    else if (pts[i] == boolean.class) args[i] = Boolean.TRUE;
+                                    else if (pts[i] == int.class) args[i] = 0;
+                                    else { matched = false; break; }
+                                }
+                                if (matched) {
+                                    method.invoke(service, args);
+                                    ok = true;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            } catch (Throwable ignored) { }
+        }
+        return ok;
     }
 
     /**
@@ -3207,7 +3325,7 @@ public final class ItamasBridgeUserService extends Binder {
                 values.put(new JSONObject()
                         .put("id", "radio:" + sub)
                         .put("label", "SIM " + (info.getSimSlotIndex() + 1))
-                        .put("carrier_name", info.getCarrierName() == null ? "" : info.getCarrierName().toString())
+                        .put("carrier_name", DefaultCallAccount.cleanCarrierName(shell, info, sub, ""))
                         .put("slot_index", info.getSimSlotIndex())
                         .put("sub_id", sub)
                         .put("in_service", inService)

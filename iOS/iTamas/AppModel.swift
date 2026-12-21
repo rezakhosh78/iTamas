@@ -330,7 +330,11 @@ final class AppModel: ObservableObject {
         refreshHistoryAttention()
         incomingNotifier.reconcileHistory(callHistory.filter { $0.importedFromAndroid != true },
             previous: oldValue.filter { $0.importedFromAndroid != true },
-            callerName: { contacts.displayName(for: $0) })
+            callerName: { contacts.displayName(for: $0) },
+            badgeCount: { [weak self] in
+                guard let self else { return 0 }
+                return self.unreadMessageIDs.count + self.unseenMissedCallIDs.count
+            })
     } }
     @Published var messages: [SMSMessage] = [] { didSet {
         refreshHistoryAttention()
@@ -422,6 +426,9 @@ final class AppModel: ObservableObject {
     private var lastSyncedAirplaneCC: Bool?
     private var lastSyncedHotspotCC: Bool?
     private var lastSyncedMobileDataSignature: String?
+    private var explicitAirplaneCCOverride: (value: Bool, until: Date)?
+    private var explicitMobileDataCCOverride: (value: Bool, until: Date)?
+    private var explicitHotspotCCOverride: (value: Bool, until: Date)?
 
     private var pollingTask: Task<Void, Never>?
     private let callUpdateWork = CallUpdateWorkScheduler()
@@ -2062,9 +2069,15 @@ final class AppModel: ObservableObject {
         for notif in [
             iTamasControlIPC.darwinNotificationName,
             iTamasControlIPC.cmdAirplaneToggle,
+            iTamasControlIPC.cmdAirplaneOn,
+            iTamasControlIPC.cmdAirplaneOff,
             iTamasControlIPC.cmdMobileDataToggle,
+            iTamasControlIPC.cmdMobileDataOn,
+            iTamasControlIPC.cmdMobileDataOff,
             iTamasControlIPC.cmdDataSIMNext,
             iTamasControlIPC.cmdHotspotToggle,
+            iTamasControlIPC.cmdHotspotOn,
+            iTamasControlIPC.cmdHotspotOff,
         ] {
             CFNotificationCenterAddObserver(
                 darwinCenter,
@@ -2523,6 +2536,8 @@ final class AppModel: ObservableObject {
         backgroundStandby.setEnabled(storedValue ?? false)
         // Load your phone copy first, then start polling to avoid the interface showing up empty when the module is temporarily offline.
         restoreLocalHistory()
+        updateApplicationIconBadge()
+        if sceneIsActive { ensureBadgeAuthorizationIfNeeded() }
         Task { await flushSeen() }
         Task { await contacts.loadIfAuthorized() }
         if IncomingCallPresentationRequest.isPending() { presentCurrentCallInApp() }
@@ -2555,6 +2570,7 @@ final class AppModel: ObservableObject {
             refreshVoBLELiveActivity(force: true)
         }
         vobleHub.setApplicationIsBackground(false)
+        ensureBadgeAuthorizationIfNeeded()
         updateApplicationIconBadge()
         if voble.state == .ready { Task { await voble.refreshDeviceInformation() } }
         remoteRelay.startIfEnabled()
@@ -2622,6 +2638,7 @@ final class AppModel: ObservableObject {
 
     func didEnterBackground() {
         appIsActive = false
+        updateApplicationIconBadge()
         Task {
             await AgentVerboseTraceRecorder.shared.recordEvent(
                 source: "ios", category: "lifecycle", phase: "background",
@@ -4334,7 +4351,14 @@ final class AppModel: ObservableObject {
             && UnknownSendersPreference.isSilenceNotificationsEnabled()
             && contacts.contact(for: message.sender) == nil
         if !silenceUnknown && historyStore.canNotifyBeforeIngestion(message) {
-            incomingSMSNotifier.notify(message: message, displayName: contacts.displayName(for: message.sender))
+            let pendingBadge = unreadMessageIDs.count
+                + (unreadMessageIDs.contains(message.id) ? 0 : 1)
+                + unseenMissedCallIDs.count
+            incomingSMSNotifier.notify(
+                message: message,
+                displayName: contacts.displayName(for: message.sender),
+                badgeCount: pendingBadge
+            )
         }
         let saved = PairedAndroidDeviceStore.withSMSIdentitySnapshot(
             localAgentIDs: localDevices.agentIDs, defaults: pairedDeviceDefaults
@@ -4343,9 +4367,11 @@ final class AppModel: ObservableObject {
         guard let saved else { return }
         if let incoming = saved.newMessages.first {
             if !silenceUnknown {
+                let nextBadge = historyStore.unreadMessageIDs(in: saved.messages).count + unseenMissedCallIDs.count
                 incomingSMSNotifier.notify(
                     message: incoming,
-                    displayName: contacts.displayName(for: incoming.sender)
+                    displayName: contacts.displayName(for: incoming.sender),
+                    badgeCount: nextBadge
                 )
             }
             let elapsedMS = Int((ProcessInfo.processInfo.systemUptime - started) * 1_000)
@@ -4413,10 +4439,12 @@ final class AppModel: ObservableObject {
             // Android's delivery acknowledgment. The Messages screen can update
             // immediately, so the notification must not be held behind that RTT.
             if notifyIfBackground {
+                let totalBadge = unreadMessageIDs.count + unseenMissedCallIDs.count
                 for message in historyStore.visibleMessages(newlyReceived).filter { !$0.isOutgoing && $0.importedFromAndroid != true }.suffix(3) {
                     incomingSMSNotifier.notify(
                         message: message,
-                        displayName: contacts.displayName(for: message.sender)
+                        displayName: contacts.displayName(for: message.sender),
+                        badgeCount: totalBadge
                     )
                 }
             }
@@ -6311,8 +6339,30 @@ extension AppModel {
         updateApplicationIconBadge()
     }
 
+    private func ensureBadgeAuthorizationIfNeeded() {
+        let key = "itamas.notifications.badge_auth_requested.v1"
+        guard !UserDefaults.standard.bool(forKey: key) else { return }
+        let center = UNUserNotificationCenter.current()
+        center.getNotificationSettings { [weak self] settings in
+            guard settings.authorizationStatus != .denied else { return }
+            if settings.badgeSetting == .enabled {
+                UserDefaults.standard.set(true, forKey: key)
+                Task { @MainActor [weak self] in
+                    self?.updateApplicationIconBadge()
+                }
+                return
+            }
+            center.requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in
+                UserDefaults.standard.set(true, forKey: key)
+                Task { @MainActor [weak self] in
+                    self?.updateApplicationIconBadge()
+                }
+            }
+        }
+    }
+
     func updateApplicationIconBadge() {
-        let total = unreadMessageIDs.count + unseenMissedCallIDs.count
+        let total = max(0, unreadMessageIDs.count + unseenMissedCallIDs.count)
         if #available(iOS 16.0, *) {
             UNUserNotificationCenter.current().setBadgeCount(total) { _ in }
         } else {
@@ -7098,25 +7148,57 @@ extension AppModel {
     }
 
     private func syncHotspotControlCenterState(explicit: Bool? = nil) {
+        let now = Date()
         let agentID = currentAndroidAgent?.id ?? boundAgentID ?? pairedAndroidAgents.first?.id
-        guard let current = explicit ?? agentID.flatMap({ androidHotspotEnabled(for: $0) }) else { return }
+        let observed = agentID.flatMap { androidHotspotEnabled(for: $0) }
+        let current: Bool
+        if let explicit {
+            explicitHotspotCCOverride = (explicit, now.addingTimeInterval(6.0))
+            current = explicit
+        } else if let hold = explicitHotspotCCOverride, now < hold.until {
+            if observed == hold.value {
+                explicitHotspotCCOverride = nil
+            }
+            current = hold.value
+        } else {
+            explicitHotspotCCOverride = nil
+            guard let observed else { return }
+            current = observed
+        }
         guard explicit != nil || lastSyncedHotspotCC != current else { return }
         lastSyncedHotspotCC = current
-        let nextState = iTamasHotspotControlState(enabled: current, updatedAt: Date())
-        Task.detached(priority: .utility) {
-            iTamasHotspotControlStore().save(nextState)
-            iTamasDarwinStateBridge.update { $0.hotspot = current }
-            if #available(iOS 18.0, *) {
-                ControlCenter.shared.reloadControls(ofKind: iTamasHotspotControlState.kind)
-            }
+        let nextState = iTamasHotspotControlState(enabled: current, updatedAt: now)
+        // Update atomic Darwin state & store synchronously BEFORE intent completion so
+        // iOS Control Center currentValue() immediately reads the confirmed ON/OFF state.
+        iTamasDarwinStateBridge.update {
+            $0.hotspot = current
+            $0.hotspotKnown = true
+        }
+        iTamasHotspotControlStore().save(nextState)
+        if #available(iOS 18.0, *) {
+            ControlCenter.shared.reloadControls(ofKind: iTamasHotspotControlState.kind)
         }
     }
 
     private func syncMobileDataControlCenterState(explicitEnabled: Bool? = nil, explicitSubID: Int? = nil) {
+        let now = Date()
         let agentID = currentAndroidAgent?.id ?? boundAgentID ?? pairedAndroidAgents.first?.id
         guard let agentID, !agentID.isEmpty else { return }
         let slots = radioSlots(for: agentID).sorted { ($0.slotIndex ?? 99) < ($1.slotIndex ?? 99) }
-        let enabled = explicitEnabled ?? androidMobileDataEnabled(for: agentID)
+        let observed = androidMobileDataEnabled(for: agentID)
+        let enabled: Bool?
+        if let explicitEnabled {
+            explicitMobileDataCCOverride = (explicitEnabled, now.addingTimeInterval(6.0))
+            enabled = explicitEnabled
+        } else if let hold = explicitMobileDataCCOverride, now < hold.until {
+            if observed == hold.value {
+                explicitMobileDataCCOverride = nil
+            }
+            enabled = hold.value
+        } else {
+            explicitMobileDataCCOverride = nil
+            enabled = observed
+        }
         guard enabled != nil || !slots.isEmpty else { return }
         let resolvedEnabled = enabled ?? false
         let options: [iTamasMobileDataControlState.SIMOption] = slots.compactMap { slot in
@@ -7141,38 +7223,55 @@ extension AppModel {
             activeSIMLabel: activeSIM?.label ?? "",
             activeNetworkMode: activeSIM?.networkMode ?? "",
             sims: options,
-            updatedAt: Date()
+            updatedAt: now
         )
         let signature = next.visualSignature
         guard explicitEnabled != nil || explicitSubID != nil || lastSyncedMobileDataSignature != signature else { return }
         lastSyncedMobileDataSignature = signature
         let simSlotNum = (activeSIM?.slotIndex ?? -1) + 1
         let netCode = iTamasDarwinStateBridge.Snapshot.encodeNetworkMode(next.activeNetworkMode)
-        Task.detached(priority: .utility) {
-            iTamasMobileDataControlStore().save(next)
-            iTamasDarwinStateBridge.update { snap in
+        iTamasDarwinStateBridge.update { snap in
+            if enabled != nil {
                 snap.mobileData = next.enabled
-                if simSlotNum > 0 { snap.dataSimSlot = simSlotNum }
-                snap.networkCode = netCode
+                snap.mobileDataKnown = true
             }
-            if #available(iOS 18.0, *) {
-                ControlCenter.shared.reloadControls(ofKind: iTamasMobileDataControlState.kind)
-                ControlCenter.shared.reloadControls(ofKind: iTamasMobileDataControlState.simSwitchKind)
-            }
+            if simSlotNum > 0 { snap.dataSimSlot = simSlotNum }
+            snap.networkCode = netCode
+        }
+        iTamasMobileDataControlStore().save(next)
+        if #available(iOS 18.0, *) {
+            ControlCenter.shared.reloadControls(ofKind: iTamasMobileDataControlState.kind)
+            ControlCenter.shared.reloadControls(ofKind: iTamasMobileDataControlState.simSwitchKind)
         }
     }
 
     private func syncAirplaneControlCenterState(explicit: Bool? = nil) {
-        guard let current = explicit ?? androidAirplaneMode else { return }
+        let now = Date()
+        let observed = androidAirplaneMode
+        let current: Bool
+        if let explicit {
+            explicitAirplaneCCOverride = (explicit, now.addingTimeInterval(6.0))
+            current = explicit
+        } else if let hold = explicitAirplaneCCOverride, now < hold.until {
+            if observed == hold.value {
+                explicitAirplaneCCOverride = nil
+            }
+            current = hold.value
+        } else {
+            explicitAirplaneCCOverride = nil
+            guard let observed else { return }
+            current = observed
+        }
         guard explicit != nil || lastSyncedAirplaneCC != current else { return }
         lastSyncedAirplaneCC = current
-        let nextState = iTamasAirplaneControlState(enabled: current, updatedAt: Date())
-        Task.detached(priority: .utility) {
-            iTamasAirplaneControlStore().save(nextState)
-            iTamasDarwinStateBridge.update { $0.airplane = current }
-            if #available(iOS 18.0, *) {
-                ControlCenter.shared.reloadControls(ofKind: iTamasAirplaneControlState.kind)
-            }
+        let nextState = iTamasAirplaneControlState(enabled: current, updatedAt: now)
+        iTamasDarwinStateBridge.update {
+            $0.airplane = current
+            $0.airplaneKnown = true
+        }
+        iTamasAirplaneControlStore().save(nextState)
+        if #available(iOS 18.0, *) {
+            ControlCenter.shared.reloadControls(ofKind: iTamasAirplaneControlState.kind)
         }
     }
 
@@ -7221,9 +7320,15 @@ extension AppModel {
         let directAction: (String, String)?
         switch name {
         case iTamasControlIPC.cmdAirplaneToggle: directAction = ("airplane", "toggle")
+        case iTamasControlIPC.cmdAirplaneOn: directAction = ("airplane", "on")
+        case iTamasControlIPC.cmdAirplaneOff: directAction = ("airplane", "off")
         case iTamasControlIPC.cmdMobileDataToggle: directAction = ("mobile_data", "toggle")
+        case iTamasControlIPC.cmdMobileDataOn: directAction = ("mobile_data", "on")
+        case iTamasControlIPC.cmdMobileDataOff: directAction = ("mobile_data", "off")
         case iTamasControlIPC.cmdDataSIMNext: directAction = ("data_sim", "next")
         case iTamasControlIPC.cmdHotspotToggle: directAction = ("hotspot", "toggle")
+        case iTamasControlIPC.cmdHotspotOn: directAction = ("hotspot", "on")
+        case iTamasControlIPC.cmdHotspotOff: directAction = ("hotspot", "off")
         default: directAction = nil
         }
         let pendingReq = iTamasControlIPC.consumePendingRequest()
@@ -7242,7 +7347,7 @@ extension AppModel {
             return
         }
         if !hasStarted { start(sceneIsActive: UIApplication.shared.applicationState == .active) }
-        vobleHub.radio.extendBackgroundWake(seconds: 8.0)
+        vobleHub.radio.extendBackgroundWake(seconds: 10.0)
         let ok = await performWidgetControl(action: action, expected: expected, target: target)
         iTamasDarwinStateBridge.writeAck(ok: ok)
         if let pendingReq {

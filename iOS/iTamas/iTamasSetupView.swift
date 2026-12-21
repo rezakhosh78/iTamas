@@ -1095,10 +1095,7 @@ struct iTamasSettingsView: View {
     }
 
     private func simSlotDisplayTitle(_ slot: AndroidSIMSlot) -> String {
-        if let carrier = slot.carrierName, !carrier.isEmpty {
-            return "\(slot.label) · \(carrier)"
-        }
-        return slot.label
+        CompactSIMSelectionPanel.title(for: slot)
     }
 
     @ViewBuilder
@@ -1313,8 +1310,8 @@ struct iTamasSettingsView: View {
                             if sms { model.selectSMSSlot(slot.id, for: agent.id) }
                             else { model.selectSIMSlot(slot.id, for: agent.id) }
                         }) {
-                            Text(L10n.t(slots.first { $0.id == (sms ? model.selectedSMSSlotID(for: agent.id)
-                                : model.selectedSIMSlotID(for: agent.id)) }?.label ?? "Switch SIM"))
+                            Text(slots.first { $0.id == (sms ? model.selectedSMSSlotID(for: agent.id)
+                                : model.selectedSIMSlotID(for: agent.id)) }.map { CompactSIMSelectionPanel.title(for: $0) } ?? L10n.t("Switch SIM"))
                                 .font(.caption.bold()).foregroundStyle(.blue)
                                 .padding(6).background(Color.blue.opacity(0.09), in: Capsule())
                         }

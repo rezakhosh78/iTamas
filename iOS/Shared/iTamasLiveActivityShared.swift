@@ -467,16 +467,28 @@ struct HangUpiTamasCallIntent: LiveActivityIntent {
 enum iTamasControlIPC {
     static let darwinNotificationName = "com.itamas.control.command"
     static let cmdAirplaneToggle = "com.itamas.cc.cmd.airplane.toggle"
+    static let cmdAirplaneOn = "com.itamas.cc.cmd.airplane.on"
+    static let cmdAirplaneOff = "com.itamas.cc.cmd.airplane.off"
     static let cmdMobileDataToggle = "com.itamas.cc.cmd.mobile_data.toggle"
+    static let cmdMobileDataOn = "com.itamas.cc.cmd.mobile_data.on"
+    static let cmdMobileDataOff = "com.itamas.cc.cmd.mobile_data.off"
     static let cmdDataSIMNext = "com.itamas.cc.cmd.data_sim.next"
     static let cmdHotspotToggle = "com.itamas.cc.cmd.hotspot.toggle"
+    static let cmdHotspotOn = "com.itamas.cc.cmd.hotspot.on"
+    static let cmdHotspotOff = "com.itamas.cc.cmd.hotspot.off"
 
-    static func directDarwinName(action: String) -> String? {
-        switch action {
-        case "airplane": return cmdAirplaneToggle
-        case "mobile_data": return cmdMobileDataToggle
-        case "data_sim": return cmdDataSIMNext
-        case "hotspot": return cmdHotspotToggle
+    static func directDarwinName(action: String, target: String = "toggle") -> String? {
+        switch (action, target) {
+        case ("airplane", "on"), ("airplane", "true"), ("airplane", "1"): return cmdAirplaneOn
+        case ("airplane", "off"), ("airplane", "false"), ("airplane", "0"): return cmdAirplaneOff
+        case ("airplane", _): return cmdAirplaneToggle
+        case ("mobile_data", "on"), ("mobile_data", "true"), ("mobile_data", "1"): return cmdMobileDataOn
+        case ("mobile_data", "off"), ("mobile_data", "false"), ("mobile_data", "0"): return cmdMobileDataOff
+        case ("mobile_data", _): return cmdMobileDataToggle
+        case ("data_sim", _): return cmdDataSIMNext
+        case ("hotspot", "on"), ("hotspot", "true"), ("hotspot", "1"): return cmdHotspotOn
+        case ("hotspot", "off"), ("hotspot", "false"), ("hotspot", "0"): return cmdHotspotOff
+        case ("hotspot", _): return cmdHotspotToggle
         default: return nil
         }
     }
@@ -512,13 +524,13 @@ enum iTamasControlIPC {
                 wroteAppGroup = true
             }
         }
-        // Always post the action-specific Darwin notification — works with ZERO App Group on sideloaded IPAs!
-        if let directName = directDarwinName(action: action) {
+        // Always post the action+state-specific Darwin notification — works with ZERO App Group on sideloaded IPAs!
+        if let directName = directDarwinName(action: action, target: target) {
             iTamasDarwinStateBridge.postNotification(directName)
         } else if wroteAppGroup {
             iTamasDarwinStateBridge.postNotification(darwinNotificationName)
         }
-        for _ in 0..<40 {
+        for _ in 0..<55 {
             guard !Task.isCancelled else { return false }
             try? await Task.sleep(for: .milliseconds(150))
             let afterSnap = iTamasDarwinStateBridge.read()
@@ -599,16 +611,29 @@ struct iTamasWidgetSwitchIntent: LiveActivityIntent {
 /// Conforms to LiveActivityIntent so iOS executes directly in the Host App in background,
 /// with automatic Zero-AppGroup Darwin IPC fallback when sideloaded.
 @available(iOS 18.0, *)
-struct ToggleAndroidAirplaneModeIntent: LiveActivityIntent {
+struct ToggleAndroidAirplaneModeIntent: SetValueIntent, LiveActivityIntent {
     static var title: LocalizedStringResource = "Airplane Mode"
     static var openAppWhenRun: Bool = false
     @available(iOS 26.0, *)
     static var supportedModes: IntentModes { .background }
 
-    init() {}
+    @Parameter(title: "Airplane Mode")
+    var value: Bool
+
+    init() {
+        self.value = false
+    }
+
+    init(value: Bool) {
+        self.value = value
+    }
 
     func perform() async throws -> some IntentResult {
-        _ = await iTamasWidgetControlBridge.perform(action: "airplane", expected: "", target: "toggle")
+        _ = await iTamasWidgetControlBridge.perform(
+            action: "airplane",
+            expected: "",
+            target: value ? "on" : "off"
+        )
         return .result()
     }
 }
@@ -678,16 +703,29 @@ struct iTamasMobileDataConfigurationIntent: ControlConfigurationIntent {
 
 /// Control Center & Shortcuts Mobile Data toggle (iOS 18+).
 @available(iOS 18.0, *)
-struct ToggleAndroidMobileDataIntent: LiveActivityIntent {
+struct ToggleAndroidMobileDataIntent: SetValueIntent, LiveActivityIntent {
     static var title: LocalizedStringResource = "Mobile Data"
     static var openAppWhenRun: Bool = false
     @available(iOS 26.0, *)
     static var supportedModes: IntentModes { .background }
 
-    init() {}
+    @Parameter(title: "Mobile Data")
+    var value: Bool
+
+    init() {
+        self.value = false
+    }
+
+    init(value: Bool) {
+        self.value = value
+    }
 
     func perform() async throws -> some IntentResult {
-        _ = await iTamasWidgetControlBridge.perform(action: "mobile_data", expected: "", target: "toggle")
+        _ = await iTamasWidgetControlBridge.perform(
+            action: "mobile_data",
+            expected: "",
+            target: value ? "on" : "off"
+        )
         return .result()
     }
 }
@@ -710,16 +748,29 @@ struct SwitchAndroidDataSIMIntent: LiveActivityIntent {
 
 /// Control Center & Shortcuts Hotspot toggle (iOS 18+).
 @available(iOS 18.0, *)
-struct ToggleAndroidHotspotIntent: LiveActivityIntent {
+struct ToggleAndroidHotspotIntent: SetValueIntent, LiveActivityIntent {
     static var title: LocalizedStringResource = "Hotspot"
     static var openAppWhenRun: Bool = false
     @available(iOS 26.0, *)
     static var supportedModes: IntentModes { .background }
 
-    init() {}
+    @Parameter(title: "Hotspot")
+    var value: Bool
+
+    init() {
+        self.value = false
+    }
+
+    init(value: Bool) {
+        self.value = value
+    }
 
     func perform() async throws -> some IntentResult {
-        _ = await iTamasWidgetControlBridge.perform(action: "hotspot", expected: "", target: "toggle")
+        _ = await iTamasWidgetControlBridge.perform(
+            action: "hotspot",
+            expected: "",
+            target: value ? "on" : "off"
+        )
         return .result()
     }
 }
