@@ -587,7 +587,7 @@ final class VoBLECallCoordinator {
                 let preKey = try central.mediaKey(callID: identity.callID, generation: identity.generation)
                 try media.start(identity: identity.mediaIdentity,
                                 mediaKey: preKey,
-                                receiveOnly: false, earlyKeepalive: false)
+                                receiveOnly: false, earlyKeepalive: false, waitForBridge: true)
                 if !alreadyPrewarmed {
                     audio.setMediaReady(true)
                 }
@@ -597,7 +597,8 @@ final class VoBLECallCoordinator {
                 command: receiveOnly ? "start_early_media" : "start_media", callID: identity.callID,
                 generation: identity.generation, number: receiveOnly ? nonce : "")
             guard mediaRequestVersion == version, reducer.current == identity, reducer.mediaRequested != receiveOnly else {
-                if preArmedFullDuplex {
+                // A newer attempt may own the same call ID. Never stop its engine.
+                if mediaRequestVersion == version && preArmedFullDuplex {
                     audio.setMediaReady(false)
                     media.stop(identity: identity.mediaIdentity)
                 }
@@ -616,7 +617,9 @@ final class VoBLECallCoordinator {
                 throw VoBLECentralError.bluetooth(
                     response.detail.isEmpty ? response.code : response.detail)
             }
-            if !preArmedFullDuplex {
+            if preArmedFullDuplex {
+                media.confirmBridge(identity.mediaIdentity)
+            } else {
                 let key = try central.mediaKey(callID: identity.callID, generation: identity.generation)
                 try media.start(identity: identity.mediaIdentity,
                                 mediaKey: receiveOnly ? VoBLEGATTMediaTransport.earlyMediaKey(key, nonce: nonce) : key,
@@ -632,11 +635,19 @@ final class VoBLECallCoordinator {
             }
             mediaStartAttempts = 0
         } catch {
+            guard mediaRequestVersion == version, reducer.current == identity else { return }
+            // A lost control acknowledgement must not tear down a working call.
+            if case VoBLECentralError.commandTimedOut = error,
+               preArmedFullDuplex, reducer.mediaRequested, endingIdentity != identity,
+               mediaPermission(identity), audio.running,
+               media.hasLiveDownlink(for: identity.mediaIdentity) {
+                mediaStartAttempts = 0
+                return
+            }
             if preArmedFullDuplex {
                 audio.setMediaReady(false)
                 media.stop(identity: identity.mediaIdentity)
             }
-            guard mediaRequestVersion == version, reducer.current == identity else { return }
             if receiveOnly {
                 // Old agents reject the optional command. Keep waiting for Telecom;
                 // never retry dial, manufacture ACTIVE, or acquire a microphone.
@@ -665,11 +676,11 @@ final class VoBLECallCoordinator {
             default:
                 retryable = false
             }
-            guard retryable, mediaStartAttempts < 3,
+            guard mediaRequestVersion == version, retryable, mediaStartAttempts < 3,
                   reducer.current == identity, mediaPermission(identity) else { return }
             mediaStartAttempts += 1
             try? await Task.sleep(for: .milliseconds(200))
-            guard !Task.isCancelled, reducer.current == identity else { return }
+            guard !Task.isCancelled, mediaRequestVersion == version, reducer.current == identity else { return }
             await startMedia(for: identity)
         }
     }

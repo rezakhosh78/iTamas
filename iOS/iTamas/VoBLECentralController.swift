@@ -535,7 +535,7 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
             return syncedCallGenerationFloor
         }
         let response = try await send(command: "device_info", callID: "", generation: 0,
-                                      fields: ["number": ""], timeout: .seconds(7))
+                                      fields: ["number": "", "generation_only_v1": true], timeout: .seconds(7))
         guard state == .ready, authenticatedIdentity == identity, sessionID == session else {
             throw VoBLECentralError.disconnected
         }

@@ -53,7 +53,7 @@ public final class ItamasBridgeUserService extends Binder {
     private volatile LocalOutputMuteController outputMute;
     private volatile String outputStrategy = "vowlan";
     private volatile CallOutputPolicyMute callOutputPolicyMute;
-    static final int SERVICE_REVISION = 37;
+    static final int SERVICE_REVISION = 40;
     private static final java.util.concurrent.ExecutorService RADIO_POLL_EXEC =
             java.util.concurrent.Executors.newFixedThreadPool(2, r -> {
                 Thread t = new Thread(r, "itamas-radio-poll");
@@ -805,9 +805,8 @@ public final class ItamasBridgeUserService extends Binder {
 
         // Never call global IAudioService.setStreamVolume(0) / setVolumeIndexForAttributes(0),
         // because they zero the active virtual headphone sink and kill MediaTek VOICE_DOWNLINK capture!
-        try {
-            if (audio != null && audio.isSpeakerphoneOn()) audio.setSpeakerphoneOn(false);
-        } catch (Throwable ignored) { }
+        // Telecom handles speaker routing. Do not query the pending communication
+        // device here while the virtual headset is being connected.
     }
 
     private static void setAudioForceUse(int usage, int config) {

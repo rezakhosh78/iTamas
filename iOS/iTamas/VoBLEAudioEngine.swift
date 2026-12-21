@@ -231,6 +231,7 @@ final class VoBLEAudioEngine: ObservableObject {
         do {
             let engine = AVAudioEngine()
             let player = AVAudioPlayerNode()
+            let engineGeneration = UUID()
             let encoder = VoicePCMEncoder()
             encoder.setMuted(muted)
             try ObjCExceptionBridge.run {
@@ -290,7 +291,7 @@ final class VoBLEAudioEngine: ObservableObject {
                     }
                     let encoded = encoder.encodeSamples(copied, sampleRate: rate)
                     if !encoded.isEmpty {
-                        Task { @MainActor [weak self] in self?.acceptCaptured(encoded) }
+                        Task { @MainActor [weak self] in self?.acceptCaptured(encoded, generation: engineGeneration) }
                     }
                     return noErr
                 }
@@ -305,7 +306,7 @@ final class VoBLEAudioEngine: ObservableObject {
                 try installInputTap(input, nil) {
                     [weak self, weak encoder] buffer, _ in
                     guard let encoded = encoder?.encode(buffer), !encoded.isEmpty else { return }
-                    Task { @MainActor [weak self] in self?.acceptCaptured(encoded) }
+                    Task { @MainActor [weak self] in self?.acceptCaptured(encoded, generation: engineGeneration) }
                 }
                 captureInstalled = true
             }
@@ -332,7 +333,7 @@ final class VoBLEAudioEngine: ObservableObject {
             }
             startRetryTask?.cancel(); startRetryTask = nil
             startRetryCount = 0
-            playbackGeneration = UUID()
+            playbackGeneration = engineGeneration
             playbackQueue.reset()
             let nowUptime = ProcessInfo.processInfo.systemUptime
             engineStartedAt = nowUptime
@@ -433,8 +434,8 @@ final class VoBLEAudioEngine: ObservableObject {
         }
     }
 
-    private func acceptCaptured(_ data: Data) {
-        guard !receiveOnly else { return }
+    private func acceptCaptured(_ data: Data, generation: UUID) {
+        guard running, playbackGeneration == generation, !receiveOnly else { return }
         pendingCapture.append(data)
         while pendingCapture.count >= 320 {
             transport.enqueueCapturedPCM(Data(pendingCapture.prefix(320)))

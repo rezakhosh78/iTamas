@@ -6333,9 +6333,10 @@ extension AppModel {
         latestUnreadIslandSMS = unread.isEmpty ? nil : messages.lazy
             .filter { !$0.isOutgoing && unread.contains($0.id) }
             .max { $0.timestamp < $1.timestamp }
+        let missedChanged = unseenMissedCallIDs != missed
         if unreadMessageIDs != unread { unreadMessageIDs = unread }
-        if previousSMS != latestUnreadIslandSMS?.id { scheduleIslandAttentionRefresh() }
-        if unseenMissedCallIDs != missed { unseenMissedCallIDs = missed }
+        if missedChanged { unseenMissedCallIDs = missed }
+        if previousSMS != latestUnreadIslandSMS?.id || missedChanged { scheduleIslandAttentionRefresh() }
         updateApplicationIconBadge()
     }
 

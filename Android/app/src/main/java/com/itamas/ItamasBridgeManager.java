@@ -501,16 +501,40 @@ public final class ItamasBridgeManager {
     private DialerRoleCallback pendingRoleCallback;
     private boolean roleRequestInFlight;
 
+    // Serialize mute and restore, independently of status polling and ADB maintenance.
+    private final ExecutorService outputWorker = Executors.newSingleThreadExecutor(
+            task -> new Thread(task, "itamas-call-output"));
+
+    private void applyCallOutput(boolean muted, String transport) throws Exception {
+        boolean incoming = false;
+        if (muted && PrivilegedBridgeProtocol.TRANSPORT_VOBLE.equals(transport)) {
+            for (String id : CallRepository.callIDs()) {
+                if (CallRepository.isRemoteOwned(id) && !CallRepository.isOutgoing(id)) {
+                    incoming = true;
+                    break;
+                }
+            }
+        }
+        coordinator.setLocalOutputMuted(muted, transport, incoming);
+    }
+
     private ItamasBridgeManager(Context context) {
         app = context.getApplicationContext();
         try { coordinator.setOutputPolicy(AppConfig.callAudioVolumePolicy(app)); }
         catch (Exception error) { throw new IllegalStateException(error); }
         muteRetrier = new MuteRequestRetrier(new MuteRequestRetrier.Scheduler() {
-            @Override public void execute(Runnable task) { worker.execute(task); }
+            @Override public void execute(Runnable task) { outputWorker.execute(task); }
             @Override public void schedule(Runnable task, long delayMillis) {
-                mainHandler.postDelayed(() -> worker.execute(task), delayMillis);
+                mainHandler.postDelayed(() -> outputWorker.execute(task), delayMillis);
             }
-        }, coordinator::setLocalOutputMuted, (muted, error) -> {
+        }, new MuteRequestRetrier.Action() {
+            @Override public void apply(boolean muted) throws Exception {
+                applyCallOutput(muted, PrivilegedBridgeProtocol.TRANSPORT_VOWLAN);
+            }
+            @Override public void apply(boolean muted, String transport) throws Exception {
+                applyCallOutput(muted, transport);
+            }
+        }, (muted, error) -> {
             if (error != null) {
                 status = "Native call volume control failed";
                 BridgeLog.error("itamas_local_output_failed target_muted=" + muted, error);

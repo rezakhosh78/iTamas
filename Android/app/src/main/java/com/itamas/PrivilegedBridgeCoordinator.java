@@ -17,7 +17,7 @@ final class PrivilegedBridgeCoordinator {
         default String audioSnapshot() throws Exception { throw new java.io.IOException("snapshot unsupported"); }
     }
 
-    private Transport transport;
+    private volatile Transport transport;
     private volatile long connectionGeneration;
 
     long connectionGeneration() { return connectionGeneration; }
@@ -26,14 +26,14 @@ final class PrivilegedBridgeCoordinator {
     private boolean hasMuteIntent;
     private String desiredTransport = PrivilegedBridgeProtocol.TRANSPORT_VOWLAN;
     private String lastResult = "disconnected";
-    private String lastBridgeStatus = "disconnected";
+    private volatile String lastBridgeStatus = "disconnected";
 
     synchronized void connect(Transport value) throws Exception {
         connectionGeneration++;
         transport = value;
         lastBridgeStatus = value.startBridge();
         lastResult = lastBridgeStatus;
-        if (hasMuteIntent) lastResult = value.setLocalOutputMuted(desiredMuted, desiredTransport, outputPolicy);
+        if (hasMuteIntent) lastResult = value.setLocalOutputMuted(desiredMuted, desiredTransport, effectivePolicy());
     }
 
     synchronized void disconnect() {
@@ -43,18 +43,33 @@ final class PrivilegedBridgeCoordinator {
         lastBridgeStatus = "disconnected";
     }
 
+    private boolean incomingMute;
+
+    private String effectivePolicy() {
+        return incomingMute ? "mute" : outputPolicy;
+    }
+
     synchronized void setLocalOutputMuted(boolean muted) throws Exception {
         setLocalOutputMuted(muted, desiredTransport);
     }
 
     synchronized void setLocalOutputMuted(boolean muted, String transportTag) throws Exception {
+        setLocalOutputMuted(muted, transportTag, false);
+    }
+
+    synchronized void setLocalOutputMuted(boolean muted, String transportTag, boolean incoming) throws Exception {
+        incomingMute = muted && incoming;
         desiredMuted = muted;
         hasMuteIntent = hasMuteIntent || muted;
         desiredTransport = PrivilegedBridgeProtocol.TRANSPORT_VOBLE.equals(transportTag)
                 ? PrivilegedBridgeProtocol.TRANSPORT_VOBLE
                 : PrivilegedBridgeProtocol.TRANSPORT_VOWLAN;
         if (transport != null && hasMuteIntent) {
-            lastResult = transport.setLocalOutputMuted(muted, desiredTransport, outputPolicy);
+            lastResult = transport.setLocalOutputMuted(muted, desiredTransport, effectivePolicy());
+            // The vendor may clamp the stream while rejecting the device policy.
+            // Signal the asynchronous retrier without rolling back the saved volume.
+            if (incomingMute && lastResult != null && lastResult.startsWith("local_output_mute_clamped"))
+                throw new java.io.IOException("built-in call output suppression unverified");
         }
     }
 
@@ -64,7 +79,7 @@ final class PrivilegedBridgeCoordinator {
             throw new java.io.IOException("unsupported audio volume policy");
         outputPolicy = policy;
         if (transport != null && hasMuteIntent)
-            lastResult = transport.setLocalOutputMuted(desiredMuted, desiredTransport, outputPolicy);
+            lastResult = transport.setLocalOutputMuted(desiredMuted, desiredTransport, effectivePolicy());
     }
 
     synchronized boolean desiredMuted() {
@@ -82,26 +97,35 @@ final class PrivilegedBridgeCoordinator {
     synchronized void reassertLocalOutputMuted() throws Exception {
         if (!desiredMuted || !hasMuteIntent) throw new java.io.IOException("obsolete mute intent");
         if (transport == null) throw new java.io.IOException("privileged transport disconnected");
-        lastResult = transport.setLocalOutputMuted(true, desiredTransport, outputPolicy);
+        lastResult = transport.setLocalOutputMuted(true, desiredTransport, effectivePolicy());
     }
 
     synchronized String lastResult() {
         return lastResult;
     }
 
-    synchronized String refreshStatus() throws Exception {
-        if (transport != null) {
-            lastBridgeStatus = transport.status();
-            lastResult = lastBridgeStatus;
+    String refreshStatus() throws Exception {
+        Transport current;
+        long generation;
+        synchronized (this) {
+            current = transport;
+            generation = connectionGeneration;
+            if (current == null) return lastResult;
         }
-        return lastResult;
+        String report = current.status();
+        synchronized (this) {
+            if (current != transport || generation != connectionGeneration) return lastBridgeStatus;
+            lastBridgeStatus = report;
+            if (!desiredMuted) lastResult = report;
+            return report;
+        }
     }
 
-    synchronized boolean bridgeRunning() {
+    boolean bridgeRunning() {
         return PCMBridgeStatus.isRunning(lastBridgeStatus);
     }
 
-    synchronized boolean connected() {
+    boolean connected() {
         return transport != null;
     }
 }

@@ -228,6 +228,7 @@ protocol VoBLEMediaWriting: AnyObject {
 /// SwiftUI and CallKit process every audio frame synchronously.
 private final class VoBLEMediaCodecWorker: @unchecked Sendable {
     struct Snapshot: Sendable {
+        var received = 0
         var dropped = 0
         var summary = "received=0 replay=0 late=0 invalid=0 skipped=0 concealed=0"
         var jitterTarget = 2
@@ -350,7 +351,7 @@ private final class VoBLEMediaCodecWorker: @unchecked Sendable {
     }
 
     private var snapshot: Snapshot {
-        Snapshot(dropped: dropped,
+        Snapshot(received: received, dropped: dropped,
                  summary: "received=\(received) replay=\(replayDrops) late=\(jitterDrops) invalid=\(invalidDrops) skipped=\(jitter.skippedFrames) concealed=\(concealed)",
                  jitterTarget: jitter.targetFrames)
     }
@@ -367,6 +368,15 @@ final class VoBLEGATTMediaTransport {
     private var identity: VoBLEMediaSessionIdentity?
     private var epoch: UInt64 = 0
     private var receiveOnly = false
+    private var awaitingBridge = false
+    private var lastAcceptedCount = 0
+    private var lastValidDownlink: TimeInterval?
+
+    func hasLiveDownlink(for candidate: VoBLEMediaSessionIdentity) -> Bool {
+        guard identity == candidate, !receiveOnly, !awaitingBridge,
+              let lastValidDownlink else { return false }
+        return ProcessInfo.processInfo.systemUptime - lastValidDownlink < 0.35
+    }
     private var keepaliveTask: Task<Void, Never>?
     private var keepaliveCount = 0
     private var queued: [QueuedFrame] = []
@@ -403,7 +413,7 @@ final class VoBLEGATTMediaTransport {
         Data(HMAC<SHA256>.authenticationCode(for: Data(("airsim-early-media-v1:" + nonce).utf8), using: SymmetricKey(data: key)))
     }
 
-    func start(identity: VoBLEMediaSessionIdentity, mediaKey: Data, receiveOnly: Bool = false, earlyKeepalive: Bool = false) throws {
+    func start(identity: VoBLEMediaSessionIdentity, mediaKey: Data, receiveOnly: Bool = false, earlyKeepalive: Bool = false, waitForBridge: Bool = false) throws {
         guard !identity.callID.isEmpty, identity.generation > 0, mediaKey.count == 32 else {
             throw VoBLEPairingError.invalidKey
         }
@@ -411,6 +421,9 @@ final class VoBLEGATTMediaTransport {
         epoch &+= 1
         self.identity = identity
         self.receiveOnly = receiveOnly
+        lastAcceptedCount = 0
+        lastValidDownlink = nil
+        awaitingBridge = waitForBridge && !receiveOnly
         queued.removeAll(); captured.removeAll(); downlink.removeAll(); playback.removeAll()
         localDroppedFrameCount = 0; diagnostics = .init()
         notificationCount = 0; batchedNotificationCount = 0; keepaliveCount = 0
@@ -454,6 +467,8 @@ final class VoBLEGATTMediaTransport {
         keepaliveTask?.cancel(); keepaliveTask = nil
         codec.stop(identity: candidate, epoch: epoch)
         epoch &+= 1
+        lastAcceptedCount = 0
+        lastValidDownlink = nil
         identity = nil; queued.removeAll(); captured.removeAll(); downlink.removeAll(); playback.removeAll()
     }
 
@@ -469,7 +484,15 @@ final class VoBLEGATTMediaTransport {
         encodeNext()
     }
 
+    // Keep at most the existing four frames while Android opens the PCM socket.
+    func confirmBridge(_ candidate: VoBLEMediaSessionIdentity) {
+        guard identity == candidate, awaitingBridge else { return }
+        awaitingBridge = false
+        encodeNext()
+    }
+
     private func encodeNext() {
+        guard !awaitingBridge else { return }
         guard !encoding, let identity, !captured.isEmpty else { return }
         let frame = captured.removeFirst()
         let epoch = epoch
@@ -520,7 +543,14 @@ final class VoBLEGATTMediaTransport {
                 guard let self else { return }
                 self.receiving = false
                 if self.identity == identity, self.epoch == epoch {
-                    if let snapshot { self.diagnostics = snapshot }
+                    if let snapshot {
+                        self.diagnostics = snapshot
+                        if snapshot.received > self.lastAcceptedCount {
+                            self.lastAcceptedCount = snapshot.received
+                            self.lastValidDownlink = ProcessInfo.processInfo.systemUptime
+                            self.confirmBridge(identity)
+                        }
+                    }
                     self.requestPlayback()
                 }
                 self.receiveNext()

@@ -63,9 +63,13 @@ public final class VoBLEPCMBridgeSession implements Closeable {
     }
 
     public static Connector socketConnector() {
+        return socketConnector(false);
+    }
+
+    public static Connector socketConnector(boolean early) {
         return endpoint -> {
             Socket socket = new Socket();
-            socket.connect(endpoint, 1_200);
+            socket.connect(endpoint, early ? 400 : 1_200);
             socket.setTcpNoDelay(true);
             socket.setKeepAlive(true);
             try {
@@ -74,7 +78,7 @@ public final class VoBLEPCMBridgeSession implements Closeable {
             } catch (IOException ignored) { }
             // Keep handshake timeout bounded at 1.2s so a transient handoff retries
             // immediately instead of creating 5 seconds of dead silence on answer.
-            socket.setSoTimeout(1_200);
+            socket.setSoTimeout(early ? 400 : 1_200);
             return new Duplex() {
                 @Override public InputStream input() throws IOException { return socket.getInputStream(); }
                 @Override public OutputStream output() throws IOException { return socket.getOutputStream(); }

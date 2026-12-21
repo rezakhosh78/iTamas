@@ -27,6 +27,7 @@ public final class iTamasInCallService extends InCallService {
     private final RemoteOutputTail outputTail = new RemoteOutputTail();
     private long scheduledTailDeadline;
     private boolean remoteMicMutedByService;
+    private long releaseMuteUntil;
     private String lastSleptCallId = "";
     private String lastActiveReassertCallId = "";
     private volatile String pstnMediaActiveCallId = "";
@@ -114,13 +115,19 @@ public final class iTamasInCallService extends InCallService {
     @Override public void onCallAudioStateChanged(android.telecom.CallAudioState state) {
         super.onCallAudioStateChanged(state);
         if (instance != this || localAudio == null) return;
-        boolean micUnexpectedlyUnmuted = remoteMicMutedByService && state != null && !state.isMuted();
+        boolean redirectReady = android.os.Build.VERSION.SDK_INT >= 33 && !pstnMediaActiveCallId.isEmpty();
+        boolean micUnexpectedlyUnmuted = remoteMicMutedByService && !redirectReady
+                && state != null && !state.isMuted();
+        // A delayed Telecom mute acknowledgement may arrive after PCM startup,
+        // even if the route itself never changes.
+        boolean lateMute = redirectReady && state != null && state.isMuted()
+                && android.os.SystemClock.elapsedRealtime() < releaseMuteUntil;
         boolean speakerActive = state != null && state.getRoute() == android.telecom.CallAudioState.ROUTE_SPEAKER;
         boolean virtualHeadsetReady = state != null
                 && (state.getSupportedRouteMask() & android.telecom.CallAudioState.ROUTE_WIRED_HEADSET) != 0
                 && state.getRoute() != android.telecom.CallAudioState.ROUTE_WIRED_HEADSET;
         if (state != null && state.getRoute() == lastAudioRoute && !micUnexpectedlyUnmuted
-                && !speakerActive && !virtualHeadsetReady) return;
+                && !speakerActive && !virtualHeadsetReady && !lateMute) return;
         if (state != null) lastAudioRoute = state.getRoute();
         if (micUnexpectedlyUnmuted) {
             try { setMuted(true); } catch (RuntimeException ignored) { }
@@ -247,6 +254,7 @@ public final class iTamasInCallService extends InCallService {
 		updateLocalAudioPolicy();
         Call.Callback callback = callbacks.remove(call);
         if (callback != null) call.unregisterCallback(callback);
+        cachedSlots.remove(call);
         CallRepository.remove(call);
         BridgeNotification.clearCall(this, callId);
         super.onCallRemoved(call);
@@ -271,8 +279,6 @@ public final class iTamasInCallService extends InCallService {
         String callId = CallRepository.id(call);
         String callDirection = direction(call);
         String callNumber = number(call);
-        BridgeNotification.showCall(this, callId, callDirection,
-                AppConfig.mode(this), wireState, callNumber);
         Call.Details details = call.getDetails();
         DisconnectCause disconnect = details == null ? null : details.getDisconnectCause();
         BridgeLog.debug("telecom_state_changed call_id=" + DebugRedactor.safeIdentifier(callId)
@@ -289,6 +295,8 @@ public final class iTamasInCallService extends InCallService {
 			emit(callId, callDirection, wireState, callNumber, slotIndex(call), missed,
                     disconnectCode, disconnectReason);
 		}
+        BridgeNotification.showCall(this, callId, callDirection,
+                AppConfig.mode(this), wireState, callNumber);
     }
 
 	private void updateLocalAudioPolicy() {
@@ -341,13 +349,11 @@ public final class iTamasInCallService extends InCallService {
                 MAIN.postDelayed(this::updateLocalAudioPolicy, RemoteOutputTail.MAX_MILLIS);
             }
         } else if (!terminal) { scheduledTailDeadline = 0; }
+        // Start the output worker before asking Telecom to change its route.
+        localAudio.update(shouldSilence, policyTransport);
+        if (shouldSilence && !terminal) enforceSilentCallAudioRoute();
         BridgeLog.info("local_audio_policy mode=" + AppConfig.mode(this)
                 + " silence=" + shouldSilence);
-        if (shouldSilence && !terminal) {
-            enforceSilentCallAudioRoute();
-            applyInstantLocalOutputSilence();
-        }
-        localAudio.update(shouldSilence, policyTransport);
         // On Android 13+ (API 33+), mute Android's hardware mic IMMEDIATELY when iPhone answers
         // (so ZERO room noise leaks during call setup), then once PhoneAudioBridge enters
         // MODE_CALL_REDIRECT (onRemoteMediaStarted), MODE_CALL_REDIRECT hardware-decouples Android's
@@ -364,10 +370,16 @@ public final class iTamasInCallService extends InCallService {
             // is unmuted so iPhone's injected voice is heard cleanly by the remote party.
             try {
                 android.telecom.CallAudioState curAudio = getCallAudioState();
-                if (curAudio != null && curAudio.isMuted()) setMuted(false);
+                if (remoteMicMutedByService) {
+                    // This is a deadline for correcting late acknowledgements, never a wait.
+                    releaseMuteUntil = android.os.SystemClock.elapsedRealtime() + 1200L;
+                    setMuted(false);
+                } else if (curAudio != null && curAudio.isMuted()
+                        && android.os.SystemClock.elapsedRealtime() < releaseMuteUntil) {
+                    setMuted(false);
+                }
             } catch (RuntimeException ignored) { }
             if (remoteMicMutedByService) {
-                if (!usesPstnRedirection) localAudio.setMicMuted(false);
                 remoteMicMutedByService = false;
                 BridgeLog.info("local_mic_unmuted_for_pstn_redirect");
             }
@@ -497,9 +509,19 @@ public final class iTamasInCallService extends InCallService {
         if (active == null) return;
         MAIN.post(() -> {
             try {
+                active.releaseMuteUntil = 0L;
                 boolean next = !isLocalMicMuted();
                 active.setMuted(next);
             } catch (RuntimeException ignored) { }
+        });
+    }
+
+    public static void onRemoteMediaStopped(String id) {
+        iTamasInCallService active = instance;
+        if (active == null || id == null || !id.equals(active.pstnMediaActiveCallId)) return;
+        active.pstnMediaActiveCallId = "";
+        MAIN.postAtFrontOfQueue(() -> {
+            if (instance == active && active.pstnMediaActiveCallId.isEmpty()) active.updateLocalAudioPolicy();
         });
     }
 
@@ -508,8 +530,13 @@ public final class iTamasInCallService extends InCallService {
         if (active == null) return;
         if (callId != null && !callId.isEmpty()) {
             active.pstnMediaActiveCallId = callId;
+            MAIN.postAtFrontOfQueue(() -> {
+                if (instance != active || !callId.equals(active.pstnMediaActiveCallId)
+                        || active.localAudio == null) return;
+                active.updateLocalAudioPolicy();
+                active.localAudio.reassertIfSilencing();
+            });
         }
-        reassertAudioSilence();
     }
 
     public static void reassertAudioSilence() {
@@ -518,22 +545,27 @@ public final class iTamasInCallService extends InCallService {
         Runnable reapply = () -> {
             if (instance != active || active.localAudio == null) return;
             active.updateLocalAudioPolicy();
-            active.enforceSilentCallAudioRoute();
-            active.applyInstantLocalOutputSilence();
+
             active.localAudio.reassertIfSilencing();
         };
         MAIN.post(reapply);
         MAIN.postDelayed(reapply, 450L);
     }
 
-    private void applyInstantLocalOutputSilence() {
+    static void armBluetoothAnswer(String id) {
+        iTamasInCallService active = instance;
+        if (active == null || !CallRepository.isRemoteOwned(id)) return;
         try {
-            android.media.AudioManager am = getSystemService(android.media.AudioManager.class);
-            if (am == null) return;
-            // Force built-in speakerphone OFF immediately without muting global STREAM_VOICE_CALL
-            // (muting global STREAM_VOICE_CALL zeroes MediaTek VOICE_DOWNLINK capture!).
-            if (am.isSpeakerphoneOn()) am.setSpeakerphoneOn(false);
-        } catch (Throwable ignored) { }
+            active.updateLocalAudioPolicy();
+        } catch (RuntimeException error) {
+            BridgeLog.error("voble_answer_audio_retry", error);
+            MAIN.post(() -> {
+                if (instance == active && CallRepository.isRemoteOwned(id)) {
+                    try { active.updateLocalAudioPolicy(); }
+                    catch (RuntimeException retry) { BridgeLog.error("voble_answer_audio_failed", retry); }
+                }
+            });
+        }
     }
 
     private void enforceSilentCallAudioRoute() {
@@ -554,9 +586,18 @@ public final class iTamasInCallService extends InCallService {
         } catch (RuntimeException ignored) { }
     }
 
+    private final Map<Call, android.util.Pair<android.telecom.PhoneAccountHandle, Integer>> cachedSlots =
+            new java.util.IdentityHashMap<>();
+
     private int slotIndex(Call call) {
         Call.Details details = call.getDetails();
-        return details == null ? -1 : DefaultCallAccount.slotIndex(this, details.getAccountHandle());
+        if (details == null || details.getAccountHandle() == null) return -1;
+        android.telecom.PhoneAccountHandle handle = details.getAccountHandle();
+        android.util.Pair<android.telecom.PhoneAccountHandle, Integer> cached = cachedSlots.get(call);
+        if (cached != null && handle.equals(cached.first)) return cached.second;
+        int slot = DefaultCallAccount.slotIndex(this, handle);
+        if (slot >= 0) cachedSlots.put(call, android.util.Pair.create(handle, slot));
+        return slot;
     }
 
     private void emit(String callId, String direction, String state, String number, int slotIndex) {

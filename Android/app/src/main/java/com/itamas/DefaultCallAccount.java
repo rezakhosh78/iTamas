@@ -243,16 +243,28 @@ public final class DefaultCallAccount {
     }
 
     /** Optional per-call override from the paired iPhone; empty keeps the app default. */
+    // Validate the same opaque Telecom key without requesting phone numbers,
+    // radio status, carrier labels or subscription metadata on the dial path.
+    private static PhoneAccountHandle findDialAccount(TelecomManager telecom, String key) {
+        for (PhoneAccountHandle handle : telecom.getCallCapablePhoneAccounts()) {
+            String candidate = handle.getComponentName().flattenToString() + "\n"
+                    + handle.getId() + "\n" + handle.getUserHandle();
+            if (!key.equals(candidate)) continue;
+            PhoneAccount account = telecom.getPhoneAccount(handle);
+            if (account != null && account.hasCapabilities(PhoneAccount.CAPABILITY_SIM_SUBSCRIPTION))
+                return handle;
+        }
+        return null;
+    }
+
     public static PhoneAccountHandle resolveDefaultDialHandle(Context context) {
         try {
             TelecomManager telecom = context.getSystemService(TelecomManager.class);
             if (telecom == null) return null;
             String key = selectedKey(context);
             if (!key.isEmpty()) {
-                Snapshot snap = snapshot(context);
-                for (Account account : snap.accounts()) {
-                    if (key.equals(account.key())) return account.handle();
-                }
+                PhoneAccountHandle chosen = findDialAccount(telecom, key);
+                if (chosen != null) return chosen;
             }
             PhoneAccountHandle sysDefault = telecom.getDefaultOutgoingPhoneAccount("tel");
             if (sysDefault != null) return sysDefault;
@@ -287,13 +299,14 @@ public final class DefaultCallAccount {
             }
             return extras;
         }
-        Snapshot snapshot = snapshot(context);
-        if (!snapshot.error().isEmpty()) throw new IllegalStateException(snapshot.error());
-        for (Account account : snapshot.accounts()) {
-            if (key.equals(account.key())) {
-                extras.putParcelable(TelecomManager.EXTRA_PHONE_ACCOUNT_HANDLE, account.handle());
-                return extras;
-            }
+        if (context.checkSelfPermission(Manifest.permission.READ_PHONE_STATE) != PackageManager.PERMISSION_GRANTED)
+            throw new IllegalStateException("Please select the call card after authorization.");
+        TelecomManager telecom = context.getSystemService(TelecomManager.class);
+        if (telecom == null) throw new IllegalStateException("System phone service not available");
+        PhoneAccountHandle chosen = findDialAccount(telecom, key);
+        if (chosen != null) {
+            extras.putParcelable(TelecomManager.EXTRA_PHONE_ACCOUNT_HANDLE, chosen);
+            return extras;
         }
         throw new IllegalStateException("The selected call card is turned off or removed, reselect it on your iPhone");
     }

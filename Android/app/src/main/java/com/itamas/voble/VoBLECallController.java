@@ -37,6 +37,31 @@ public final class VoBLECallController {
         this.gateway = gateway;
     }
 
+    private final Set<String> mediaRequests = new HashSet<>();
+
+    // Never hold the call-state monitor across a blocking PCM handshake.
+    public Result executeMediaOnce(Request request, boolean authenticated, Gateway operation) {
+        if (!authenticated) return Result.failure("authentication_failed");
+        if (request == null || request.requestId == null || request.requestId.isBlank()
+                || operation == null) return Result.failure("invalid_request");
+        synchronized (this) {
+            Result cached = results.get(request.requestId);
+            if (cached != null) return cached;
+            if (!mediaRequests.add(request.requestId)) return Result.failure("request_in_progress");
+        }
+        Result result;
+        try {
+            result = operation.execute(request);
+            if (result == null) result = Result.failure("gateway_failed");
+        } catch (RuntimeException error) {
+            result = Result.failure("gateway_failed", error.getClass().getSimpleName());
+        }
+        synchronized (this) {
+            mediaRequests.remove(request.requestId);
+            return remember(request.requestId, result);
+        }
+    }
+
     public synchronized Result execute(Request request, boolean authenticated) {
         if (!authenticated) return Result.failure("authentication_failed");
         if (request == null || request.requestId == null || request.requestId.isBlank()
@@ -45,6 +70,7 @@ public final class VoBLECallController {
         }
         Result cached = results.get(request.requestId);
         if (cached != null) return cached;
+        if (mediaRequests.contains(request.requestId)) return Result.failure("request_in_progress");
         // Telecom may publish the terminal event before the BLE hangup arrives.
         // A known ended identity is already satisfied. Never invoke Telecom or
         // use the current call as a fallback for this delayed request.
@@ -89,6 +115,7 @@ public final class VoBLECallController {
                 || operation == null) return Result.failure("invalid_request");
         Result cached = results.get(request.requestId);
         if (cached != null) return cached;
+        if (mediaRequests.contains(request.requestId)) return Result.failure("request_in_progress");
         Result result;
         try {
             result = operation.execute(request);

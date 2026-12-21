@@ -92,6 +92,13 @@ public final class VoBLEMediaSession implements Closeable {
 
     public synchronized void start(Identity call, byte[] key, long initialSequence, long initialTimestamp) throws IOException {
         if (running && call.equals(identity)) return;
+        prepare(call, key, initialSequence, initialTimestamp);
+        activate();
+    }
+
+    // Open PCM off the lifecycle lock. No frames may flow until the gateway
+    // has rechecked this exact call and peer after the socket handshake.
+    synchronized void prepare(Identity call, byte[] key, long initialSequence, long initialTimestamp) throws IOException {
         stop();
         if (key == null || key.length != 32) throw new IOException("media key is invalid");
         nextDownlinkSequence.set(initialSequence & 0xffff_ffffL);
@@ -108,6 +115,15 @@ public final class VoBLEMediaSession implements Closeable {
         uplinkQueue.clear();
         uplinkSequences.clear();
         bridge = opened;
+    }
+
+    synchronized boolean prepared() {
+        return !running && identity != null && bridge != null && bridge.ready();
+    }
+
+    synchronized void activate() throws IOException {
+        if (!prepared()) throw new IOException("PCM session no longer prepared");
+        VoBLEPCMBridgeSession opened = bridge;
         running = true;
         pumps = Executors.newFixedThreadPool(2, runnable -> {
             Thread thread = new Thread(runnable, "airsim-voble-media");
@@ -166,8 +182,15 @@ public final class VoBLEMediaSession implements Closeable {
     }
 
     public boolean matches(Identity call) { return running && call != null && call.equals(identity); }
-    public boolean receiveOnly() { return bridge != null && bridge.receiveOnly(); }
-    public boolean ready() { return running && bridge != null && bridge.ready(); }
+    public boolean receiveOnly() {
+        VoBLEPCMBridgeSession current = bridge;
+        return current != null && current.receiveOnly();
+    }
+
+    public boolean ready() {
+        VoBLEPCMBridgeSession current = bridge;
+        return running && current != null && current.ready();
+    }
     public String failurePhase() { return failurePhase; }
     public String failureClass() { return failureClass; }
     public Stats stats() {

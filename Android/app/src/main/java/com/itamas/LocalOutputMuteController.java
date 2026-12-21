@@ -103,8 +103,8 @@ final class LocalOutputMuteController {
             started = true;
         }
         try {
-            try { backend.setSpeakerphoneOff(); } catch (Exception ignored) { }
             if (usesMinimumVolume()) {
+                try { backend.setSpeakerphoneOff(); } catch (Exception ignored) { }
                 verifiedMinimum = false;
                 // Lowest NONZERO unmuted stream fallback for capture-coupled HALs.
                 backend.setVolume(targetMinimum);
@@ -123,9 +123,15 @@ final class LocalOutputMuteController {
             // via virtual wired headphone (iTell method) and zero OUT_EARPIECE + OUT_SPEAKER indices.
             // When virtual_hp=ok, keep STREAM_VOICE_CALL unmuted at level 1 on the unconnected
             // virtual headphone sink so capture-coupled MediaTek HALs deliver full VOICE_DOWNLINK.
+            // Snapshot is complete. Suppress built-in sinks before any slow route IPC.
+            // Avoid selecting the earpiece as an intermediate communication device.
+            try { backend.applyOutputMute(); } catch (Exception ignored) { }
             String virtualHp = "unused";
             try { virtualHp = backend.enableVirtualHeadphone(); } catch (Exception ignored) { virtualHp = "err"; }
             boolean virtualOk = virtualHp != null && virtualHp.startsWith("ok");
+            if (!virtualOk) {
+                try { backend.setSpeakerphoneOff(); } catch (Exception ignored) { }
+            }
             if (virtualOk) {
                 // Virtual headphone/USB sink active: physically routes cellular DAC away from built-in
                 // earpiece & speaker (100% silent on Android) while keeping STREAM_VOICE_CALL unmuted

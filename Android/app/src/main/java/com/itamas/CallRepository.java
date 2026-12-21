@@ -51,6 +51,11 @@ public final class CallRepository {
         return callId != null && !callId.isEmpty() && LOCAL_ANDROID_CALLS.contains(callId);
     }
 
+    public static void cancelRemoteAnswer(String id) {
+        REMOTE_OWNED_CALLS.remove(id);
+        iTamasInCallService.refreshAudioPolicy();
+    }
+
     public static boolean isRemoteOwned(String callId) {
         return callId != null && !callId.isEmpty() && REMOTE_OWNED_CALLS.contains(callId);
     }
@@ -278,6 +283,14 @@ public final class CallRepository {
     }
 
     public static ActionResult execute(Context context, AgentCommand command) {
+        return execute(context, command, false);
+    }
+
+    public static ActionResult dispatchBluetoothAnswer(Context context, String requestId, String id) {
+        return execute(context, new AgentCommand(requestId, "answer", id, ""), true);
+    }
+
+    private static ActionResult execute(Context context, AgentCommand command, boolean dispatchOnly) {
         if (!command.isSupported()) return ActionResult.failure("unsupported action");
         if ("dial".equals(command.action)) {
             if (command.number.isEmpty()) return ActionResult.failure("number missing");
@@ -301,6 +314,9 @@ public final class CallRepository {
                         // disturb the established audio route.
                         int state = call.getState();
                         if (state == Call.STATE_RINGING) {
+                            if (dispatchOnly && (!isRemoteOwned(command.callId) || CALLS.get(command.callId) != call))
+                                throw new IllegalStateException("answer ownership changed");
+                            if (dispatchOnly) iTamasInCallService.armBluetoothAnswer(command.callId);
                             call.answer(VideoProfile.STATE_AUDIO_ONLY);
                         }
                         else if (state != Call.STATE_ACTIVE && state != Call.STATE_HOLDING)
@@ -340,7 +356,8 @@ public final class CallRepository {
 				Throwable error = invocationError.get();
 				return ActionResult.failure(error.getClass().getSimpleName() + ": " + error.getMessage());
 			}
-            if ("dtmf".equals(command.action)) return ActionResult.success();
+            // BLE reports activation independently through the Telecom state callback.
+            if (dispatchOnly || "dtmf".equals(command.action)) return ActionResult.success();
             int expected = "answer".equals(command.action) ? Call.STATE_ACTIVE : Call.STATE_DISCONNECTED;
             long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
             while (System.nanoTime() < deadline) {

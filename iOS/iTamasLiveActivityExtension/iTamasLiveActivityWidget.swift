@@ -108,7 +108,11 @@ struct iTamasLiveActivityWidget: Widget {
             } compactLeading: {
                 compactSignalView(state)
             } compactTrailing: {
-                EmptyView()
+                if hasCompactAlert(state) {
+                    compactAlertView(state)
+                } else {
+                    EmptyView()
+                }
             } minimal: {
                 minimalSignalView(state)
             }
@@ -847,6 +851,31 @@ struct iTamasLiveActivityWidget: Widget {
         return "signal_single_\(topLevel)"
     }
 
+    private func hasCompactAlert(_ state: iTamasCallActivityAttributes.ContentState) -> Bool {
+        let hasSMS = state.latestSMSName != nil || state.lastEvent == .sms
+        let hasMissedCall = (state.missedCallCount ?? 0) > 0
+        return hasSMS || hasMissedCall
+    }
+
+    @ViewBuilder
+    private func compactAlertView(_ state: iTamasCallActivityAttributes.ContentState) -> some View {
+        let hasSMS = state.latestSMSName != nil || state.lastEvent == .sms
+        let hasMissedCall = (state.missedCallCount ?? 0) > 0
+        HStack(spacing: 3) {
+            if hasSMS {
+                Image(systemName: "message.fill")
+                    .foregroundStyle(.green)
+            }
+            if hasMissedCall {
+                Image(systemName: "phone.down.fill")
+                    .foregroundStyle(.red)
+            }
+        }
+        .font(.system(size: 11, weight: .semibold))
+        .fixedSize()
+        .environment(\.layoutDirection, .leftToRight)
+    }
+
     @ViewBuilder
     private func compactSignalView(_ state: iTamasCallActivityAttributes.ContentState) -> some View {
         let assetName = resolvedSignalAssetName(state)
@@ -854,7 +883,7 @@ struct iTamasLiveActivityWidget: Widget {
             .interpolation(.high)
             .resizable()
             .scaledToFit()
-            .frame(width: 20, height: 16.5)
+            .frame(width: 18, height: 15)
             .fixedSize()
             .opacity(state.phase == .offline ? 0.55 : 1.0)
             .environment(\.layoutDirection, .leftToRight)
