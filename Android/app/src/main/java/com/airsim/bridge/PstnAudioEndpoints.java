@@ -43,8 +43,10 @@ final class PstnAudioEndpoints implements AutoCloseable {
     private static volatile AudioManager shellManager;
     private static volatile Context shellContext;
     static Context shellContextBestEffort() { return shellContext; }
+    final Object trackLock = new Object();
     volatile AudioRecord record;
-    final AudioTrack track;
+    volatile AudioTrack track;
+    AudioTrack currentTrack() { return track; }
     final int initialMode;
     final int effectiveMode;
     final boolean modeRedirectApplied;
@@ -147,9 +149,12 @@ final class PstnAudioEndpoints implements AutoCloseable {
             throw new UnsupportedOperationException("PSTN redirection not supported by device");
 
         int initialMode = manager.getMode();
-        // On answered full-duplex calls (!receiveOnly), Telecom has ALREADY confirmed STATE_ACTIVE.
-        // Do not burn 1,800ms waiting for MODE_RINGTONE/MODE_NORMAL to settle before entering MODE_CALL_REDIRECT.
-        long waitMs = receiveOnly ? 1200L : 120L;
+        boolean waitedForCallMode = (initialMode != 2 && initialMode != 4 && initialMode != 5);
+        // On incoming call answers, STATE_ACTIVE fires 200-500ms BEFORE Telecom finishes
+        // transitioning MODE_RINGTONE (1) -> MODE_IN_CALL (2) and opening the modem speech path.
+        // Forcing MODE_CALL_REDIRECT early races with Telecom's SpeechOn() and leaves Android's
+        // built-in mic attached to Modem TX. On outgoing calls mode is already 2 (0ms wait).
+        long waitMs = 1_200L;
         long pollMs = receiveOnly ? 25L : 15L;
         long modeWaitDeadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(waitMs);
         while (initialMode != 2 && initialMode != 4 && initialMode != 5
@@ -160,6 +165,11 @@ final class PstnAudioEndpoints implements AutoCloseable {
                 break;
             }
             initialMode = manager.getMode();
+        }
+        if (!receiveOnly && waitedForCallMode && (initialMode == 2 || initialMode == 4)) {
+            // Let MediaTek/IMS SpeechOn() finish initializing before MODE_IN_CALL -> MODE_CALL_REDIRECT.
+            try { Thread.sleep(180L); }
+            catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
         }
         if (receiveOnly && initialMode != 2 && initialMode != 4 && initialMode != 5) {
             // Early media must not force MODE_CALL_REDIRECT before Telecom enters a call mode.
@@ -278,34 +288,7 @@ final class PstnAudioEndpoints implements AutoCloseable {
             // During receive-only early media (ringback), do not allocate or start an unused
             // CALL_REDIRECT_PSTN uplink AudioTrack; an empty playing track can stall OEM call mixers.
             if (!receiveOnly) {
-                AudioAttributes.Builder injectionAttributes = new AudioAttributes.Builder()
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH);
-                invoke(injectionAttributes, "setSystemUsage",
-                        new Class<?>[] {int.class}, USAGE_CALL_ASSISTANT);
-                AudioTrack.Builder trackBuilder = new AudioTrack.Builder()
-                        .setAudioAttributes(injectionAttributes.build())
-                        .setAudioFormat(outputFormat)
-                        .setTransferMode(AudioTrack.MODE_STREAM)
-                        .setBufferSizeInBytes(trackBuffer);
-                if (Build.VERSION.SDK_INT >= 26) {
-                    try { trackBuilder.setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY); }
-                    catch (RuntimeException ignored) { }
-                }
-                setBuilderContext(trackBuilder, context);
-                invoke(trackBuilder, "setCallRedirectionMode",
-                        new Class<?>[] {int.class}, CALL_REDIRECT_PSTN);
-                track = trackBuilder.build();
-                if (track == null || track.getState() != AudioTrack.STATE_INITIALIZED)
-                    throw new IllegalStateException("PSTN uplink initialization failed");
-                if (Build.VERSION.SDK_INT >= 31) {
-                    try {
-                        int cap = track.getBufferCapacityInFrames();
-                        if (cap > 0) {
-                            track.setStartThresholdInFrames(Math.min(cap, 160));
-                            track.setBufferSizeInFrames(Math.min(cap, 320));
-                        }
-                    } catch (RuntimeException ignored) { }
-                }
+                track = buildUplinkTrack(context, outputFormat, trackBuffer);
             }
             return new PstnAudioEndpoints(
                     record,
@@ -364,6 +347,38 @@ final class PstnAudioEndpoints implements AutoCloseable {
             catch (RuntimeException secondary) { error.addSuppressed(secondary); }
             throw error;
         }
+    }
+
+    private static AudioTrack buildUplinkTrack(Context context, AudioFormat outputFormat, int trackBuffer) throws Exception {
+        AudioAttributes.Builder injectionAttributes = new AudioAttributes.Builder()
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH);
+        invoke(injectionAttributes, "setSystemUsage",
+                new Class<?>[] {int.class}, USAGE_CALL_ASSISTANT);
+        AudioTrack.Builder trackBuilder = new AudioTrack.Builder()
+                .setAudioAttributes(injectionAttributes.build())
+                .setAudioFormat(outputFormat)
+                .setTransferMode(AudioTrack.MODE_STREAM)
+                .setBufferSizeInBytes(trackBuffer);
+        if (Build.VERSION.SDK_INT >= 26) {
+            try { trackBuilder.setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY); }
+            catch (RuntimeException ignored) { }
+        }
+        setBuilderContext(trackBuilder, context);
+        invoke(trackBuilder, "setCallRedirectionMode",
+                new Class<?>[] {int.class}, CALL_REDIRECT_PSTN);
+        AudioTrack built = trackBuilder.build();
+        if (built == null || built.getState() != AudioTrack.STATE_INITIALIZED)
+            throw new IllegalStateException("PSTN uplink initialization failed");
+        if (Build.VERSION.SDK_INT >= 31) {
+            try {
+                int cap = built.getBufferCapacityInFrames();
+                if (cap > 0) {
+                    built.setStartThresholdInFrames(Math.min(cap, 160));
+                    built.setBufferSizeInFrames(Math.min(cap, 320));
+                }
+            } catch (RuntimeException ignored) { }
+        }
+        return built;
     }
 
     private static void setBuilderContext(Object builder, Context context) throws Exception {
@@ -448,27 +463,43 @@ final class PstnAudioEndpoints implements AutoCloseable {
                 try { previous.release(); } catch (RuntimeException ignored) { }
             }
             if (attempt <= 1) {
-                // Briefly pause the uplink track across the 120ms MODE_IN_CALL -> MODE_CALL_REDIRECT
-                // bounce so AudioPolicyManager actually rebuilds the telephony RX/TX patch.
-                boolean pausedTrack = false;
-                if (this.track != null) {
-                    try {
-                        if (this.track.getPlayState() == AudioTrack.PLAYSTATE_PLAYING) {
-                            this.track.pause();
-                            pausedTrack = true;
-                        }
-                    } catch (Throwable ignored) { }
+                // Bouncing MODE_CALL_REDIRECT -> MODE_IN_CALL -> MODE_CALL_REDIRECT tears down
+                // the CALL_REDIRECT_PSTN TX patch in MediaTek HALs. Always release and rebuild
+                // the uplink AudioTrack atomically under trackLock so iPhone uplink stays routed
+                // to Modem TX and Android's physical microphone stays decoupled!
+                AudioTrack oldTrack = this.track;
+                if (oldTrack != null) {
+                    try { if (oldTrack.getPlayState() == AudioTrack.PLAYSTATE_PLAYING) oldTrack.stop(); }
+                    catch (Throwable ignored) { }
                 }
-                try {
-                    if (manager.getMode() == MODE_CALL_REDIRECT) {
-                        manager.setMode(AudioManager.MODE_IN_CALL);
-                        try { Thread.sleep(120L); }
-                        catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
+                synchronized (trackLock) {
+                    AudioTrack toRelease = this.track;
+                    this.track = null;
+                    if (toRelease != null) {
+                        try { if (toRelease.getPlayState() == AudioTrack.PLAYSTATE_PLAYING) toRelease.stop(); }
+                        catch (Throwable ignored) { }
+                        try { toRelease.release(); } catch (Throwable ignored) { }
                     }
-                    manager.setMode(MODE_CALL_REDIRECT);
-                } catch (Throwable ignored) { }
-                if (pausedTrack && this.track != null) {
-                    try { this.track.play(); } catch (Throwable ignored) { }
+                    try {
+                        if (manager.getMode() == MODE_CALL_REDIRECT) {
+                            manager.setMode(AudioManager.MODE_IN_CALL);
+                            try { Thread.sleep(120L); }
+                            catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
+                        }
+                        manager.setMode(MODE_CALL_REDIRECT);
+                    } catch (Throwable ignored) { }
+                    if (!deferModeRelease) {
+                        try {
+                            AudioFormat outputFormat = format(AudioFormat.CHANNEL_OUT_MONO);
+                            int trackBuffer = recommendedTrackBuffer(
+                                    AudioTrack.getMinBufferSize(SAMPLE_RATE, AudioFormat.CHANNEL_OUT_MONO,
+                                            AudioFormat.ENCODING_PCM_16BIT));
+                            AudioTrack freshTrack = buildUplinkTrack(context, outputFormat, trackBuffer);
+                            freshTrack.play();
+                            this.track = freshTrack;
+                            if (manager.isMicrophoneMute()) manager.setMicrophoneMute(false);
+                        } catch (Throwable ignored) { }
+                    }
                 }
             }
             AudioFormat inputFormat = format(AudioFormat.CHANNEL_IN_MONO);
@@ -514,9 +545,18 @@ final class PstnAudioEndpoints implements AutoCloseable {
         closed = true;
         try {
             try {
-                if (track != null) {
-                    try { if (track.getPlayState() == AudioTrack.PLAYSTATE_PLAYING) track.stop(); }
-                    finally { track.release(); }
+                AudioTrack liveTrack = this.track;
+                if (liveTrack != null) {
+                    try { if (liveTrack.getPlayState() == AudioTrack.PLAYSTATE_PLAYING) liveTrack.stop(); }
+                    catch (RuntimeException ignored) { }
+                }
+                synchronized (trackLock) {
+                    AudioTrack cur = this.track;
+                    this.track = null;
+                    if (cur != null) {
+                        try { if (cur.getPlayState() == AudioTrack.PLAYSTATE_PLAYING) cur.stop(); }
+                        finally { cur.release(); }
+                    }
                 }
             } finally {
                 if (record != null) {

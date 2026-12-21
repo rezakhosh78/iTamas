@@ -648,7 +648,7 @@ public final class PhoneAudioBridge {
                     : new Thread(() -> {
                         try { Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO); } catch (Throwable ignored) { }
                         playUplink(endpoints.track, PlaybackRoute.PSTN_REDIRECTION,
-                                false, false, client, started, stats, running, stop);
+                                false, false, client, started, stats, running, stop, endpoints);
                     }, "itamas-pstn-uplink");
             Thread reporter = new Thread(() -> reportStats(started, stats, running), "itamas-pstn-stats");
             try {
@@ -736,20 +736,23 @@ public final class PhoneAudioBridge {
                     everHeardDownlink = true;
                     emit(0, "early_media_signal_observed", Map.of("direction", "recvonly"));
                 } else if (!everHeardDownlink) {
-                    if (hasSignal(frame, evenCount)) {
+                    // On a live full-duplex call, carrier line noise (e.g. peak=17) proves the
+                    // downlink AudioRecord IS live; only pure digital zeros (abs <= 3) indicate
+                    // an unpatched/dead capture stream. Never mode-bounce on a quiet caller!
+                    if (hasNonZeroPcm(frame, evenCount)) {
                         everHeardDownlink = true;
                         silentFramesAtStart = 0;
                     } else {
                         silentFramesAtStart++;
-                        // Stage 1 (~200ms of pure zeros on a live call): unmute & bump capture-safe
-                        // STREAM_VOICE_CALL while keeping built-in speaker/earpiece zeroed!
-                        if (!volumeHealAttempted && silentFramesAtStart == 10) {
+                        // Stage 1 (~300ms of pure digital zeros on a live call): unmute & bump
+                        // capture-safe STREAM_VOICE_CALL while keeping earpiece/speaker zeroed.
+                        if (!volumeHealAttempted && silentFramesAtStart == 15) {
                             volumeHealAttempted = true;
                             healSilentDownlinkGain();
                         } else if (pstnEndpoints != null
-                                && ((inPlaceReopenAttempts == 0 && silentFramesAtStart == 25)
-                                    || (inPlaceReopenAttempts == 1 && silentFramesAtStart == 70)
-                                    || (inPlaceReopenAttempts == 2 && silentFramesAtStart == 115))) {
+                                && ((inPlaceReopenAttempts == 0 && silentFramesAtStart == 60)
+                                    || (inPlaceReopenAttempts == 1 && silentFramesAtStart == 110)
+                                    || (inPlaceReopenAttempts == 2 && silentFramesAtStart == 160))) {
                             // Escalating 3-stage in-place downlink self-healing without dropping TCP/VoBLE:
                             //   Attempt 1 (0.5s): brief track pause + MODE_IN_CALL -> 120ms -> MODE_CALL_REDIRECT + VOICE_DOWNLINK (PSTN)
                             //   Attempt 2 (1.4s): direct VOICE_DOWNLINK (3) bound to TYPE_TELEPHONY (no CALL_REDIRECT_PSTN)
@@ -851,6 +854,17 @@ public final class PhoneAudioBridge {
         return false;
     }
 
+    static boolean hasNonZeroPcm(byte[] frame, int count) {
+        int nonZero = 0;
+        for (int i = 0; i + 1 < count; i += 2) {
+            int sample = (short) ((frame[i] & 255) | (frame[i + 1] << 8));
+            if (sample >= 4 || sample <= -4) {
+                if (++nonZero >= 4) return true;
+            }
+        }
+        return false;
+    }
+
     private static void playUplink(
             AudioTrack track,
             PlaybackRoute playbackRoute,
@@ -861,6 +875,21 @@ public final class PhoneAudioBridge {
             BridgeStats stats,
             AtomicBoolean running,
             Runnable stop) {
+        playUplink(track, playbackRoute, strictTelephony, convertUplink,
+                client, started, stats, running, stop, null);
+    }
+
+    private static void playUplink(
+            AudioTrack initialTrack,
+            PlaybackRoute playbackRoute,
+            boolean strictTelephony,
+            boolean convertUplink,
+            Socket client,
+            long started,
+            BridgeStats stats,
+            AtomicBoolean running,
+            Runnable stop,
+            PstnAudioEndpoints pstnEndpoints) {
         byte[] frame = new byte[BridgeProtocol.FRAME_BYTES];
         byte[] nativeFrame = convertUplink ? new byte[BridgeProtocol.FRAME_BYTES * 12] : frame;
         PCM8kTo48kStereo converter = convertUplink ? new PCM8kTo48kStereo() : null;
@@ -905,17 +934,38 @@ public final class PhoneAudioBridge {
                 }
                 uplinkFrameCounter++;
                 boolean checkRoute = strictTelephony || uplinkFrameCounter <= 5 || (uplinkFrameCounter % 25 == 0);
-                AudioDeviceInfo beforeWrite = strictTelephony ? track.getRoutedDevice() : null;
-                if (beforeWrite != null && beforeWrite.getType() != AudioDeviceInfo.TYPE_TELEPHONY)
-                    throw new IOException("playback is not routed to Telephony Tx");
                 int nativeCount = converter == null ? count : converter.convert(frame, count, nativeFrame);
-                writeTrackFrame(track, nativeFrame, nativeCount);
+                AudioDeviceInfo routed = null;
+                if (pstnEndpoints != null) {
+                    synchronized (pstnEndpoints.trackLock) {
+                        AudioTrack cur = pstnEndpoints.currentTrack();
+                        if (cur == null) {
+                            if (!running.get()) return;
+                            continue;
+                        }
+                        AudioDeviceInfo beforeWrite = strictTelephony ? cur.getRoutedDevice() : null;
+                        if (beforeWrite != null && beforeWrite.getType() != AudioDeviceInfo.TYPE_TELEPHONY)
+                            throw new IOException("playback is not routed to Telephony Tx");
+                        try {
+                            writeTrackFrame(cur, nativeFrame, nativeCount);
+                        } catch (IOException | IllegalStateException writeErr) {
+                            if (running.get() && pstnEndpoints.currentTrack() != cur) continue;
+                            throw writeErr;
+                        }
+                        if (checkRoute) routed = cur.getRoutedDevice();
+                    }
+                } else {
+                    AudioDeviceInfo beforeWrite = strictTelephony ? initialTrack.getRoutedDevice() : null;
+                    if (beforeWrite != null && beforeWrite.getType() != AudioDeviceInfo.TYPE_TELEPHONY)
+                        throw new IOException("playback is not routed to Telephony Tx");
+                    writeTrackFrame(initialTrack, nativeFrame, nativeCount);
+                    if (checkRoute) routed = initialTrack.getRoutedDevice();
+                }
                 stats.recordUplink(frame, count);
                 if (firstPlaybackAt == 0) {
                     firstPlaybackAt = SystemClock.elapsedRealtime();
                 }
                 if (!checkRoute) continue;
-                AudioDeviceInfo routed = track.getRoutedDevice();
                 int routedID = routed == null ? -1 : routed.getId();
                 int routedType = routed == null ? -1 : routed.getType();
                 if (routedID != observedRouteID || routedType != observedRouteType) {
