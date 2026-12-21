@@ -2355,15 +2355,6 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                 }
                 try {
                     next.prepare(identity, mediaKey, resumeSeq, resumeTs);
-                } catch (java.net.SocketTimeoutException timeout) {
-                    // A timed-out early handshake must not monopolize the media queue
-                    // across activation. Full duplex still gets a fresh connection.
-                    if (early) return VoBLECallController.Result.failure("early_media_not_ready");
-                    if (destroyed || !calls.ownsCall(envelope.callId(), envelope.generation())
-                            || CallRepository.state(envelope.callId()) != android.telecom.Call.STATE_ACTIVE)
-                        throw timeout;
-                    BridgeLog.info("voble_pcm_handshake_timeout retry=active");
-                    next.prepare(identity, mediaKey, resumeSeq, resumeTs);
                 } catch (java.net.ConnectException pcmDown) {
                     if (early) {
                         networkQueue.execute(() -> com.itamas.ItamasBridgeManager.ensureAudioBridgeReady(this));
@@ -2390,16 +2381,20 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                 } catch (java.io.IOException handoffBusy) {
                     // Ringback retries are scheduled by iOS. Never delay full duplex behind them.
                     if (early) return VoBLECallController.Result.failure("early_media_not_ready");
-                    // Fast bounded retry (2 attempts, 80ms spacing) when PhoneAudioBridge's session
-                    // gate or PSTN audio mode is still settling right after answer/early-media.
+                    // Unified bounded retry for SocketTimeoutException & SocketException (Connection reset)
+                    // while PhoneAudioBridge's session gate or PSTN audio mode finishes settling on answer.
                     BridgeLog.info("voble_media_handoff_retry reason=" + handoffBusy.getClass().getSimpleName());
                     java.io.IOException lastIo = handoffBusy;
                     boolean started = false;
-                    for (int attempt = 1; attempt <= 2; attempt++) {
-                        try { Thread.sleep(80L); }
+                    long[] delaysMs = {120L, 250L, 450L};
+                    for (long delayMs : delaysMs) {
+                        try { Thread.sleep(delayMs); }
                         catch (InterruptedException ie) { Thread.currentThread().interrupt(); throw handoffBusy; }
                         if (destroyed || !calls.ownsCall(envelope.callId(), envelope.generation())
-                                || CallRepository.isLocallyOwnedOnAndroid(envelope.callId())) throw handoffBusy;
+                                || CallRepository.isLocallyOwnedOnAndroid(envelope.callId())
+                                || CallRepository.state(envelope.callId()) != android.telecom.Call.STATE_ACTIVE) {
+                            throw handoffBusy;
+                        }
                         try {
                             next.prepare(identity, mediaKey, resumeSeq, resumeTs);
                             started = true;

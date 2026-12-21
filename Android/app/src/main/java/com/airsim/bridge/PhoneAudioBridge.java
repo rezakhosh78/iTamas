@@ -243,7 +243,7 @@ public final class PhoneAudioBridge {
                     while (!server.isClosed()) {
                         Socket client = server.accept();
                         try { client.setTcpNoDelay(true); } catch (IOException ignored) { }
-                        if (!gate.awaitAcquire(client, 800L)) {
+                        if (!gate.awaitAcquire(client, 2_500L)) {
                             stats.recordRejectedClient();
                             emit(started, "client_rejected", statsFields(stats.snapshot()));
                             client.close();
@@ -386,10 +386,16 @@ public final class PhoneAudioBridge {
             if (!"no".equals(probe.get("pstn_interceptable")) && !"unsupported".equals(probe.get("pstn_interceptable"))) {
                 long[] retryDelays = {60L, 120L, 200L, 300L};
                 for (long delayMs : retryDelays) {
+                    if (client.isClosed() || client.isInputShutdown() || client.isOutputShutdown()) {
+                        return;
+                    }
                     try { Thread.sleep(delayMs); }
                     catch (InterruptedException interrupted) {
                         Thread.currentThread().interrupt();
                         throw interrupted;
+                    }
+                    if (client.isClosed() || client.isInputShutdown() || client.isOutputShutdown()) {
+                        return;
                     }
                     emit(started, "pstn_retry", PstnAudioEndpoints.probeFields());
                     if (streamRedirectedAudio(client, started, stats, false)) return;

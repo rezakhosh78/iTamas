@@ -5,6 +5,7 @@ final class LocalCallAudioController {
     private final ItamasBridgeManager privilegedBridge;
     private boolean silencing;
     private String transport = PrivilegedBridgeProtocol.TRANSPORT_VOWLAN;
+    private long lastSilenceDispatchAtMs;
 
     LocalCallAudioController(Context context) {
         privilegedBridge = ItamasBridgeManager.get(context);
@@ -20,9 +21,22 @@ final class LocalCallAudioController {
                 : PrivilegedBridgeProtocol.TRANSPORT_VOWLAN;
         boolean transportChanged = !next.equals(this.transport);
         this.transport = next;
-        // Re-apply when the transport swaps policies even if silence stays requested.
-        if (shouldSilence == silencing && !transportChanged) return;
+        // Re-apply when the transport swaps policies even if silence stays requested,
+        // except back-to-back vowlan->voble transitions within 1s on Android 13+ where
+        // both transports share the same mute/virtual-headset policy (avoids AudioService contention).
+        if (shouldSilence == silencing) {
+            if (!transportChanged) return;
+            if (shouldSilence && android.os.Build.VERSION.SDK_INT >= 33
+                    && (android.os.SystemClock.elapsedRealtime() - lastSilenceDispatchAtMs) < 1_000L) {
+                return;
+            }
+        }
         silencing = shouldSilence;
+        if (shouldSilence) {
+            lastSilenceDispatchAtMs = android.os.SystemClock.elapsedRealtime();
+        } else {
+            lastSilenceDispatchAtMs = 0L;
+        }
         privilegedBridge.setLocalOutputMuted(shouldSilence, next);
 
         BridgeLog.info("local_call_output_requested target_suppressed=" + shouldSilence
@@ -36,7 +50,11 @@ final class LocalCallAudioController {
     }
 
     synchronized void reassertIfSilencing() {
-        if (silencing) privilegedBridge.setLocalOutputMuted(true, transport);
+        if (!silencing) return;
+        long now = android.os.SystemClock.elapsedRealtime();
+        if (android.os.Build.VERSION.SDK_INT >= 33 && (now - lastSilenceDispatchAtMs) < 600L) return;
+        lastSilenceDispatchAtMs = now;
+        privilegedBridge.setLocalOutputMuted(true, transport);
     }
 
     void setMicMuted(boolean muted) {

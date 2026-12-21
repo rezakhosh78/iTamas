@@ -671,12 +671,13 @@ final class VoBLECallCoordinator {
                 retryable = true
             case VoBLECentralError.bluetooth(let detail):
                 let low = detail.lowercased()
-                retryable = low.contains("connectexception") || low.contains("pcm_unavailable")
-                    || low.contains("ioexception") || low.contains("timeout")
+                retryable = low.contains("connectexception") || low.contains("socketexception")
+                    || low.contains("pcm_unavailable") || low.contains("ioexception")
+                    || low.contains("timeout") || low.contains("reset")
             default:
                 retryable = false
             }
-            guard mediaRequestVersion == version, retryable, mediaStartAttempts < 3,
+            guard mediaRequestVersion == version, retryable, mediaStartAttempts < 4,
                   reducer.current == identity, mediaPermission(identity) else { return }
             mediaStartAttempts += 1
             try? await Task.sleep(for: .milliseconds(200))

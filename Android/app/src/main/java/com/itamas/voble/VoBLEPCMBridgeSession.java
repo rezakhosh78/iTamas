@@ -69,16 +69,17 @@ public final class VoBLEPCMBridgeSession implements Closeable {
     public static Connector socketConnector(boolean early) {
         return endpoint -> {
             Socket socket = new Socket();
-            socket.connect(endpoint, early ? 400 : 1_200);
+            socket.connect(endpoint, early ? 400 : 2_000);
             socket.setTcpNoDelay(true);
             socket.setKeepAlive(true);
             try {
                 socket.setSendBufferSize(4096);
                 socket.setReceiveBufferSize(4096);
             } catch (IOException ignored) { }
-            // Keep handshake timeout bounded at 1.2s so a transient handoff retries
-            // immediately instead of creating 5 seconds of dead silence on answer.
-            socket.setSoTimeout(early ? 400 : 1_200);
+            // Incoming call answer overlaps with Telecom MODE_RINGTONE -> MODE_IN_CALL ->
+            // MODE_CALL_REDIRECT and virtual headset attach on Android 13-15 (1.3-2.2s);
+            // 1.2s caused premature SocketTimeoutException -> Connection reset cascades.
+            socket.setSoTimeout(early ? 400 : 3_500);
             return new Duplex() {
                 @Override public InputStream input() throws IOException { return socket.getInputStream(); }
                 @Override public OutputStream output() throws IOException { return socket.getOutputStream(); }

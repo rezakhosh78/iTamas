@@ -88,6 +88,7 @@ public final class ItamasBridgeUserService extends Binder {
     private volatile String activeVirtualAddress = "";
     private volatile boolean activeVirtualViaAudioSystem;
     private volatile boolean activeVirtualInputConnected;
+    private volatile boolean preferAudioSystemWired;
     private final PCMHealthEvidence pcmEvidence = new PCMHealthEvidence();
 
     public ItamasBridgeUserService() {
@@ -854,6 +855,28 @@ public final class ItamasBridgeUserService extends Binder {
                     int devType = (Integer) cand[0];
                     int sysDev = (Integer) cand[1];
                     String addr = (String) cand[2];
+                    // Fast path when Path B (AudioSystem) already succeeded on this ROM:
+                    // avoids burning 120ms + AudioService Binder lock on every incoming answer.
+                    if (preferAudioSystemWired) {
+                        try {
+                            invokeAudioSystemDeviceState(devType, sysDev, addr, 1);
+                            if (awaitWiredOutputDevice(audio, devType, 120L) != null) {
+                                activeVirtualDeviceType = devType;
+                                activeVirtualSysDevice = sysDev;
+                                activeVirtualAddress = addr;
+                                activeVirtualViaAudioSystem = true;
+                                virtualHeadphoneActive = true;
+                                if (devType == android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET) {
+                                    activeVirtualInputConnected = setVirtualHeadsetMicInput(audio, addr, true);
+                                }
+                                routeToVirtualHeadphone(audio);
+                                return "ok_as_" + devType + (activeVirtualInputConnected ? "_mic" : "");
+                            }
+                            preferAudioSystemWired = false;
+                        } catch (Throwable err) {
+                            preferAudioSystemWired = false;
+                        }
+                    }
                     // Path A (preferred on Android 12-16): IAudioService.setWiredDeviceConnectionState
                     // notifies AudioService, Telecom CallAudioRouteStateMachine, AND native AudioPolicyService!
                     try {
@@ -885,6 +908,7 @@ public final class ItamasBridgeUserService extends Binder {
                             activeVirtualSysDevice = sysDev;
                             activeVirtualAddress = addr;
                             activeVirtualViaAudioSystem = true;
+                            preferAudioSystemWired = true;
                             virtualHeadphoneActive = true;
                             if (devType == android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET) {
                                 activeVirtualInputConnected = setVirtualHeadsetMicInput(audio, addr, true);
