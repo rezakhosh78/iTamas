@@ -857,9 +857,15 @@ public final class ItamasBridgeUserService extends Binder {
                         return "already_wired";
                     }
                 }
-                // Prefer TYPE_WIRED_HEADSET (3) first so AudioPolicy ALSO switches cellular TX
-                // input from Android's built-in mic to the empty wired headset jack (zero room pickup).
-                Object[][] candidates = {
+                // On Android 13+ (MODE_CALL_REDIRECT), prefer output-only TYPE_WIRED_HEADPHONES (4)
+                // first so cellular downlink DAC is silenced 100% with ZERO headset-mic TX side-effects
+                // on MediaTek/VoLTE speech drivers. On older Android, keep TYPE_WIRED_HEADSET (3) first.
+                Object[][] candidates = skipMicJack ? new Object[][] {
+                    {android.media.AudioDeviceInfo.TYPE_WIRED_HEADPHONES, DEVICE_OUT_WIRED_HEADPHONE, ""},
+                    {android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET, DEVICE_OUT_WIRED_HEADSET, ""},
+                    {android.media.AudioDeviceInfo.TYPE_USB_HEADSET, DEVICE_OUT_USB_HEADSET, "card=99;device=0"},
+                    {android.media.AudioDeviceInfo.TYPE_USB_HEADSET, DEVICE_OUT_USB_HEADSET, ""}
+                } : new Object[][] {
                     {android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET, DEVICE_OUT_WIRED_HEADSET, ""},
                     {android.media.AudioDeviceInfo.TYPE_WIRED_HEADPHONES, DEVICE_OUT_WIRED_HEADPHONE, ""},
                     {android.media.AudioDeviceInfo.TYPE_USB_HEADSET, DEVICE_OUT_USB_HEADSET, "card=99;device=0"},
@@ -1015,19 +1021,28 @@ public final class ItamasBridgeUserService extends Binder {
     }
 
     private void routeToVirtualHeadphone(AudioManager audio) {
-        setAudioForceUse(FOR_COMMUNICATION, FORCE_HEADPHONES);
-        if (Build.VERSION.SDK_INT < 31) return;
+        // Never fire setForceUse / setCommunicationDevice into an already-active
+        // MODE_CALL_REDIRECT (5) session — it can re-evaluate and break CALL_REDIRECT_PSTN TX!
         try {
-            android.media.AudioDeviceInfo current = audio.getCommunicationDevice();
-            if (current != null) {
-                int ct = current.getType();
-                if (ct == android.media.AudioDeviceInfo.TYPE_WIRED_HEADPHONES
-                        || ct == android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET
-                        || ct == android.media.AudioDeviceInfo.TYPE_USB_HEADSET) {
-                    return;
-                }
+            if (Build.VERSION.SDK_INT >= 33 && audio.getMode() == 5 /* MODE_CALL_REDIRECT */) {
+                return;
             }
         } catch (Throwable ignored) { }
+        if (Build.VERSION.SDK_INT >= 31) {
+            try {
+                android.media.AudioDeviceInfo current = audio.getCommunicationDevice();
+                if (current != null) {
+                    int ct = current.getType();
+                    if (ct == android.media.AudioDeviceInfo.TYPE_WIRED_HEADPHONES
+                            || ct == android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET
+                            || ct == android.media.AudioDeviceInfo.TYPE_USB_HEADSET) {
+                        return;
+                    }
+                }
+            } catch (Throwable ignored) { }
+        }
+        setAudioForceUse(FOR_COMMUNICATION, FORCE_HEADPHONES);
+        if (Build.VERSION.SDK_INT < 31) return;
         int targetType = activeVirtualDeviceType > 0
                 ? activeVirtualDeviceType : android.media.AudioDeviceInfo.TYPE_WIRED_HEADPHONES;
         try {
@@ -1320,6 +1335,7 @@ public final class ItamasBridgeUserService extends Binder {
                 + " volume=" + (outputMute != null && outputMute.usesMinimumVolume()
                     ? audibleCallVolume(audio) : audio.getStreamVolume(AudioManager.STREAM_VOICE_CALL))
                 + " mode=" + audio.getMode() + " speaker=" + isSpeakerOutputActive(audio)
+                + " mic_muted=" + audio.isMicrophoneMute()
                 + " virtual_hp=" + virtualHeadphoneActive
                 + " pcm=" + pcmRunning + " output_transport=" + outputStrategy + " output_policy="
                 + outputPolicyDiagnostic()

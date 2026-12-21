@@ -119,12 +119,12 @@ public final class iTamasInCallService extends InCallService {
         for (Call c : callStates.keySet()) {
             if (c.getState() == Call.STATE_ACTIVE) { anyActiveCall = true; break; }
         }
-        boolean redirectReady = android.os.Build.VERSION.SDK_INT >= 33
+        boolean usesPstnRedirection = android.os.Build.VERSION.SDK_INT >= 33;
+        boolean redirectReady = usesPstnRedirection
                 && (!pstnMediaActiveCallId.isEmpty() || anyActiveCall);
-        boolean micUnexpectedlyUnmuted = remoteMicMutedByService && !redirectReady
+        boolean micUnexpectedlyUnmuted = !usesPstnRedirection && remoteMicMutedByService
                 && state != null && !state.isMuted();
-        // A delayed Telecom mute acknowledgement may arrive after STATE_ACTIVE / PCM startup,
-        // even if the route itself never changes. Keep correcting it while remote audio owns the call.
+        // On Android 13+, never let a stale Telecom mute silence CALL_REDIRECT_PSTN uplink.
         boolean lateMute = redirectReady && state != null && state.isMuted()
                 && (remoteMicMutedByService || releaseMuteUntil > 0L);
         boolean speakerActive = state != null && state.getRoute() == android.telecom.CallAudioState.ROUTE_SPEAKER;
@@ -372,37 +372,25 @@ public final class iTamasInCallService extends InCallService {
         BridgeLog.info("local_audio_policy mode=" + AppConfig.mode(this)
                 + " silence=" + shouldSilence
                 + (preSilenceRinging ? " pre_silence=true" : ""));
-        // On Android 13+ (API 33+), mute Android's hardware mic IMMEDIATELY when iPhone answers
-        // (so ZERO room noise leaks during call setup), then once PhoneAudioBridge enters
-        // MODE_CALL_REDIRECT (onRemoteMediaStarted), MODE_CALL_REDIRECT hardware-decouples Android's
-        // physical mic and routes ONLY iPhone's injected voice — at that exact moment release
-        // Telecom TX mute so iPhone's voice goes through cleanly while Android's mic stays isolated!
+        // On Android 13+ (API 33+), NEVER call Telecom setMuted(true) during incoming answer
+        // or call setup: on MediaTek IMS/VoLTE HALs, toggling Telecom TX mute across RINGING ->
+        // ACTIVE can leave modem TX muted and block iPhone's CALL_REDIRECT_PSTN uplink!
+        // MODE_CALL_REDIRECT opens within ~300ms of STATE_ACTIVE and hardware-decouples Android's
+        // physical microphone directly; keep Telecom TX unmuted so iPhone voice always goes through.
         boolean usesPstnRedirection = android.os.Build.VERSION.SDK_INT >= 33;
-        String currentCallForMic = sole != null ? CallRepository.id(sole) : (liveCalls.isEmpty() ? "" : liveCalls.get(0));
-        boolean soleActiveNow = sole != null && sole.getState() == Call.STATE_ACTIVE;
-        // On Android 13+, release Telecom TX mute as soon as the call reaches STATE_ACTIVE OR
-        // PhoneAudioBridge enters MODE_CALL_REDIRECT — never fight PstnAudioEndpoints' unmute
-        // with a late Telecom setMuted(true) that can leave iPhone uplink permanently muted!
-        boolean pstnRedirectActiveNow = usesPstnRedirection
-                && !currentCallForMic.isEmpty()
-                && (currentCallForMic.equals(pstnMediaActiveCallId) || soleActiveNow);
-        boolean wantMicMute = shouldSilence && !terminal && !pstnRedirectActiveNow;
-        if (pstnRedirectActiveNow && shouldSilence && !terminal) {
-            // MODE_CALL_REDIRECT hardware-decouples Android's physical mic; ensure cellular TX
-            // is unmuted so iPhone's injected voice is always heard cleanly by the remote party.
+        boolean wantMicMute = !usesPstnRedirection && shouldSilence && !terminal;
+        if (usesPstnRedirection && shouldSilence && !terminal) {
             try {
                 android.telecom.CallAudioState curAudio = getCallAudioState();
-                if (remoteMicMutedByService) {
+                if (remoteMicMutedByService || (curAudio != null && curAudio.isMuted())) {
                     releaseMuteUntil = android.os.SystemClock.elapsedRealtime() + 5_000L;
                     setMuted(false);
-                } else if (curAudio != null && curAudio.isMuted() && releaseMuteUntil > 0L) {
-                    setMuted(false);
+                    if (remoteMicMutedByService) {
+                        remoteMicMutedByService = false;
+                    }
+                    BridgeLog.info("local_mic_unmuted_for_pstn_redirect");
                 }
             } catch (RuntimeException ignored) { }
-            if (remoteMicMutedByService) {
-                remoteMicMutedByService = false;
-                BridgeLog.info("local_mic_unmuted_for_pstn_redirect");
-            }
         } else if (wantMicMute && !remoteMicMutedByService) {
             try { setMuted(true); } catch (RuntimeException ignored) { }
             if (!usesPstnRedirection) localAudio.setMicMuted(true);
@@ -436,9 +424,11 @@ public final class iTamasInCallService extends InCallService {
                         if (!usesPstnRedirection) {
                             try { setMuted(true); } catch (RuntimeException ignored) { }
                             localAudio.setMicMuted(true);
+                            enforceSilentCallAudioRoute();
+                            localAudio.reassertIfSilencing();
+                        } else if (pstnMediaActiveCallId.isEmpty()) {
+                            enforceSilentCallAudioRoute();
                         }
-                        enforceSilentCallAudioRoute();
-                        localAudio.reassertIfSilencing();
                     }
                 }, 1_400L);
             }
