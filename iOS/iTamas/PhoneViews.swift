@@ -2059,22 +2059,35 @@ enum SMSConversationFilter: String, CaseIterable, Identifiable {
 }
 
 struct SMSConversationListState {
+    struct DeleteConfirmation: Equatable {
+        enum Kind: Equatable {
+            case clearAll
+            case selected
+        }
+        let kind: Kind
+        let ids: Set<String>
+    }
+
     var searchText = ""
     var activeFilter: SMSConversationFilter = .all
     var showingComposer = false
-    var showingClearConfirmation = false
     var editMode: EditMode = .inactive
     var selectedConversations: Set<String> = []
     var pinnedSenders = SMSConversationPinStore.load()
-    var pendingDeletion: Set<String> = []
-    var showingDeleteConfirmation = false
-    var deleteAnchorConversationKey: String? = nil
+    var deleteConfirmation: DeleteConfirmation? = nil
+    var lastDeleteKind: DeleteConfirmation.Kind = .clearAll
 
     mutating func requestDelete(_ ids: Set<String>, anchorConversationKey: String? = nil) {
         guard !ids.isEmpty else { return }
-        pendingDeletion = ids
-        deleteAnchorConversationKey = anchorConversationKey
-        showingDeleteConfirmation = true
+        _ = anchorConversationKey
+        lastDeleteKind = .selected
+        deleteConfirmation = DeleteConfirmation(kind: .selected, ids: ids)
+    }
+
+    mutating func requestClearAll(_ ids: Set<String>) {
+        guard !ids.isEmpty else { return }
+        lastDeleteKind = .clearAll
+        deleteConfirmation = DeleteConfirmation(kind: .clearAll, ids: ids)
     }
 
     mutating func togglePin(_ sender: String) {
@@ -2170,8 +2183,7 @@ struct SMSConversationListToolbar: ToolbarContent {
                         .disabled(state.selectedConversations.isEmpty)
                     }
                     Button(role: .destructive) {
-                        state.pendingDeletion = Set(model.messages.map(\.id))
-                        state.showingClearConfirmation = true
+                        state.requestClearAll(Set(model.messages.map(\.id)))
                     } label: {
                         Label(L10n.t("Clear all SMS"), systemImage: "trash")
                     }
@@ -2184,48 +2196,6 @@ struct SMSConversationListToolbar: ToolbarContent {
             }
             .accessibilityLabel(L10n.t("Filter"))
             .accessibilityIdentifier("sms-list-actions")
-            .confirmationDialog(
-                state.showingClearConfirmation
-                    ? L10n.t("Clear all SMS")
-                    : L10n.t("Delete text message records?"),
-                isPresented: Binding(
-                    get: {
-                        state.showingClearConfirmation
-                            || (state.showingDeleteConfirmation && state.deleteAnchorConversationKey == nil)
-                    },
-                    set: {
-                        if !$0 {
-                            state.showingClearConfirmation = false
-                            if state.deleteAnchorConversationKey == nil {
-                                state.showingDeleteConfirmation = false
-                                state.pendingDeletion = []
-                            }
-                        }
-                    }
-                ),
-                titleVisibility: .visible
-            ) {
-                Button(L10n.t("Delete"), role: .destructive) {
-                    model.deleteMessages(ids: state.pendingDeletion)
-                    if !state.showingClearConfirmation {
-                        state.selectedConversations = []
-                    }
-                    state.pendingDeletion = []
-                    state.showingClearConfirmation = false
-                    state.showingDeleteConfirmation = false
-                }
-                Button(L10n.t("Cancel"), role: .cancel) {
-                    state.pendingDeletion = []
-                    state.showingClearConfirmation = false
-                    state.showingDeleteConfirmation = false
-                }
-            } message: {
-                Text(
-                    state.showingClearConfirmation
-                        ? L10n.t("Delete only the SMS record inside iTamas on this iPhone, not Android SMS, cannot be recovered.")
-                        : L10n.t("Delete only the selected record on this iPhone, not Android SMS. Newly received text messages are unaffected.")
-                )
-            }
         }
     }
     private var actionsMenu: UIMenu {
@@ -2260,8 +2230,7 @@ struct SMSConversationListToolbar: ToolbarContent {
         }
         management.append(UIAction(title: L10n.t("Clear all SMS"), image: UIImage(systemName: "trash"),
                                    attributes: model.messages.isEmpty ? [.destructive, .disabled] : [.destructive]) { _ in
-            state.pendingDeletion = Set(model.messages.map(\.id))
-            state.showingClearConfirmation = true
+            state.requestClearAll(Set(model.messages.map(\.id)))
         })
         var menuChildren: [UIMenuElement] = []
         if UnknownSendersPreference.isFilterEnabled() {
@@ -2453,33 +2422,6 @@ struct MessagesView: View {
                                 } preview: {
                                     SMSConversationPreviewView(messages: conversation.messages, locale: presentationLocale)
                                 }
-                                .confirmationDialog(
-                                    L10n.t("Delete text message records?"),
-                                    isPresented: Binding(
-                                        get: { state.showingDeleteConfirmation && state.deleteAnchorConversationKey == conversation.key },
-                                        set: {
-                                            if !$0 && state.deleteAnchorConversationKey == conversation.key {
-                                                state.showingDeleteConfirmation = false
-                                                state.deleteAnchorConversationKey = nil
-                                                state.pendingDeletion = []
-                                            }
-                                        }
-                                    ),
-                                    titleVisibility: .visible
-                                ) {
-                                    Button(L10n.t("Delete"), role: .destructive) {
-                                        model.deleteMessages(ids: state.pendingDeletion)
-                                        state.selectedConversations = []
-                                        state.pendingDeletion = []
-                                        state.deleteAnchorConversationKey = nil
-                                    }
-                                    Button(L10n.t("Cancel"), role: .cancel) {
-                                        state.pendingDeletion = []
-                                        state.deleteAnchorConversationKey = nil
-                                    }
-                                } message: {
-                                    Text(L10n.t("Delete only the selected record on this iPhone, not Android SMS. Newly received text messages are unaffected."))
-                                }
                             }
                         }.listRowSeparator(.hidden).listRowBackground(Color.clear)
                     }
@@ -2562,33 +2504,6 @@ struct MessagesView: View {
                         } preview: {
                             SMSConversationPreviewView(messages: conversation.messages, locale: presentationLocale)
                         }
-                        .confirmationDialog(
-                            L10n.t("Delete text message records?"),
-                            isPresented: Binding(
-                                get: { state.showingDeleteConfirmation && state.deleteAnchorConversationKey == conversation.key },
-                                set: {
-                                    if !$0 && state.deleteAnchorConversationKey == conversation.key {
-                                        state.showingDeleteConfirmation = false
-                                        state.deleteAnchorConversationKey = nil
-                                        state.pendingDeletion = []
-                                    }
-                                }
-                            ),
-                            titleVisibility: .visible
-                        ) {
-                            Button(L10n.t("Delete"), role: .destructive) {
-                                model.deleteMessages(ids: state.pendingDeletion)
-                                state.selectedConversations = []
-                                state.pendingDeletion = []
-                                state.deleteAnchorConversationKey = nil
-                            }
-                            Button(L10n.t("Cancel"), role: .cancel) {
-                                state.pendingDeletion = []
-                                state.deleteAnchorConversationKey = nil
-                            }
-                        } message: {
-                            Text(L10n.t("Delete only the selected record on this iPhone, not Android SMS. Newly received text messages are unaffected."))
-                        }
                     }
                 }
             }
@@ -2625,6 +2540,39 @@ struct MessagesView: View {
                 }
                 .presentationDetents([.large])
                 .presentationDragIndicator(.visible)
+            }
+            // Single stable confirmationDialog hosted on MessagesView (never inside ToolbarItem Menu
+            // or ForEach rows) so deleting SMS never causes SwiftUI to re-present the dialog in a loop.
+            .confirmationDialog(
+                (state.deleteConfirmation?.kind ?? state.lastDeleteKind) == .clearAll
+                    ? L10n.t("Clear all SMS")
+                    : L10n.t("Delete text message records?"),
+                isPresented: Binding(
+                    get: { state.deleteConfirmation != nil },
+                    set: { if !$0 { state.deleteConfirmation = nil } }
+                ),
+                titleVisibility: .visible,
+                presenting: state.deleteConfirmation
+            ) { confirmation in
+                Button(L10n.t("Delete"), role: .destructive) {
+                    let ids = confirmation.ids
+                    let wasClearAll = confirmation.kind == .clearAll
+                    state.deleteConfirmation = nil
+                    state.selectedConversations = []
+                    if wasClearAll {
+                        state.editMode = .inactive
+                    }
+                    model.deleteMessages(ids: ids)
+                }
+                Button(L10n.t("Cancel"), role: .cancel) {
+                    state.deleteConfirmation = nil
+                }
+            } message: { confirmation in
+                Text(
+                    confirmation.kind == .clearAll
+                        ? L10n.t("Delete only the SMS record inside iTamas on this iPhone, not Android SMS, cannot be recovered.")
+                        : L10n.t("Delete only the selected record on this iPhone, not Android SMS. Newly received text messages are unaffected.")
+                )
             }
 
 
