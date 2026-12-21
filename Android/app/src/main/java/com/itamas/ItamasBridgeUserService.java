@@ -89,6 +89,7 @@ public final class ItamasBridgeUserService extends Binder {
     private volatile boolean activeVirtualViaAudioSystem;
     private volatile boolean activeVirtualInputConnected;
     private volatile boolean preferAudioSystemWired;
+    private volatile Boolean pstnRedirectSupportedCache;
     private final PCMHealthEvidence pcmEvidence = new PCMHealthEvidence();
 
     public ItamasBridgeUserService() {
@@ -817,9 +818,29 @@ public final class ItamasBridgeUserService extends Binder {
         } catch (Throwable ignored) { }
     }
 
+    private boolean isPstnRedirectionSupported(AudioManager audio) {
+        if (Build.VERSION.SDK_INT < 33 || audio == null) return false;
+        Boolean cached = pstnRedirectSupportedCache;
+        if (cached != null) return cached;
+        boolean supported = false;
+        try {
+            Object rc = AudioManager.class.getMethod("isPstnCallAudioInterceptable").invoke(audio);
+            supported = Boolean.TRUE.equals(rc);
+        } catch (Throwable ignored) { }
+        pstnRedirectSupportedCache = supported;
+        return supported;
+    }
+
     private String setVirtualHeadphoneState(AudioManager audio, boolean connect) {
         try {
             if (connect) {
+                if (isPstnRedirectionSupported(audio)) {
+                    // Android 13+ PSTN call redirection (MODE_CALL_REDIRECT) + per-device
+                    // CallOutputPolicyMute already decouple earpiece/speaker & hardware mic
+                    // in <15ms. Hot-plugging virtual TYPE_WIRED_HEADSET during incoming answer
+                    // stalls MediaTek AudioPolicyService/AudioFlinger for 3-5 seconds.
+                    return "skipped_pstn_redirect";
+                }
                 if (virtualHeadphoneActive) {
                     routeToVirtualHeadphone(audio);
                     return "ok_reassert_" + activeVirtualDeviceType;

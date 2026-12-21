@@ -576,6 +576,15 @@ public final class PhoneAudioBridge {
                 phase = "verify_playback";
                 if (!awaitPlaying(opened.track, ENDPOINT_START_TIMEOUT_MS))
                     throw new IOException("PSTN uplink did not enter playback state");
+                // Re-verify hardware/framework mic mute is cleared after CALL_REDIRECT_PSTN
+                // playback starts so late Telecom answer mute never blocks iPhone uplink.
+                try {
+                    android.content.Context shellCtx = PstnAudioEndpoints.shellContextBestEffort();
+                    AudioManager shellAm = shellCtx == null ? null : shellCtx.getSystemService(AudioManager.class);
+                    if (shellAm != null && shellAm.isMicrophoneMute()) {
+                        shellAm.setMicrophoneMute(false);
+                    }
+                } catch (Throwable ignored) { }
             }
         } catch (Exception | LinkageError unavailable) {
             if (opened != null) {

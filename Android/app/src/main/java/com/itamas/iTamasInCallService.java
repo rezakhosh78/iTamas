@@ -115,13 +115,18 @@ public final class iTamasInCallService extends InCallService {
     @Override public void onCallAudioStateChanged(android.telecom.CallAudioState state) {
         super.onCallAudioStateChanged(state);
         if (instance != this || localAudio == null) return;
-        boolean redirectReady = android.os.Build.VERSION.SDK_INT >= 33 && !pstnMediaActiveCallId.isEmpty();
+        boolean anyActiveCall = false;
+        for (Call c : callStates.keySet()) {
+            if (c.getState() == Call.STATE_ACTIVE) { anyActiveCall = true; break; }
+        }
+        boolean redirectReady = android.os.Build.VERSION.SDK_INT >= 33
+                && (!pstnMediaActiveCallId.isEmpty() || anyActiveCall);
         boolean micUnexpectedlyUnmuted = remoteMicMutedByService && !redirectReady
                 && state != null && !state.isMuted();
-        // A delayed Telecom mute acknowledgement may arrive after PCM startup,
-        // even if the route itself never changes.
+        // A delayed Telecom mute acknowledgement may arrive after STATE_ACTIVE / PCM startup,
+        // even if the route itself never changes. Keep correcting it while remote audio owns the call.
         boolean lateMute = redirectReady && state != null && state.isMuted()
-                && android.os.SystemClock.elapsedRealtime() < releaseMuteUntil;
+                && (remoteMicMutedByService || releaseMuteUntil > 0L);
         boolean speakerActive = state != null && state.getRoute() == android.telecom.CallAudioState.ROUTE_SPEAKER;
         boolean virtualHeadsetReady = state != null
                 && (state.getSupportedRouteMask() & android.telecom.CallAudioState.ROUTE_WIRED_HEADSET) != 0
@@ -361,21 +366,23 @@ public final class iTamasInCallService extends InCallService {
         // Telecom TX mute so iPhone's voice goes through cleanly while Android's mic stays isolated!
         boolean usesPstnRedirection = android.os.Build.VERSION.SDK_INT >= 33;
         String currentCallForMic = sole != null ? CallRepository.id(sole) : (liveCalls.isEmpty() ? "" : liveCalls.get(0));
+        boolean soleActiveNow = sole != null && sole.getState() == Call.STATE_ACTIVE;
+        // On Android 13+, release Telecom TX mute as soon as the call reaches STATE_ACTIVE OR
+        // PhoneAudioBridge enters MODE_CALL_REDIRECT — never fight PstnAudioEndpoints' unmute
+        // with a late Telecom setMuted(true) that can leave iPhone uplink permanently muted!
         boolean pstnRedirectActiveNow = usesPstnRedirection
                 && !currentCallForMic.isEmpty()
-                && currentCallForMic.equals(pstnMediaActiveCallId);
+                && (currentCallForMic.equals(pstnMediaActiveCallId) || soleActiveNow);
         boolean wantMicMute = shouldSilence && !terminal && !pstnRedirectActiveNow;
         if (pstnRedirectActiveNow && shouldSilence && !terminal) {
-            // MODE_CALL_REDIRECT is actively decoupling Android's physical mic; ensure cellular TX
-            // is unmuted so iPhone's injected voice is heard cleanly by the remote party.
+            // MODE_CALL_REDIRECT hardware-decouples Android's physical mic; ensure cellular TX
+            // is unmuted so iPhone's injected voice is always heard cleanly by the remote party.
             try {
                 android.telecom.CallAudioState curAudio = getCallAudioState();
                 if (remoteMicMutedByService) {
-                    // This is a deadline for correcting late acknowledgements, never a wait.
-                    releaseMuteUntil = android.os.SystemClock.elapsedRealtime() + 1200L;
+                    releaseMuteUntil = android.os.SystemClock.elapsedRealtime() + 5_000L;
                     setMuted(false);
-                } else if (curAudio != null && curAudio.isMuted()
-                        && android.os.SystemClock.elapsedRealtime() < releaseMuteUntil) {
+                } else if (curAudio != null && curAudio.isMuted() && releaseMuteUntil > 0L) {
                     setMuted(false);
                 }
             } catch (RuntimeException ignored) { }
@@ -408,7 +415,7 @@ public final class iTamasInCallService extends InCallService {
                             localAudio.setMicMuted(true);
                         }
                         enforceSilentCallAudioRoute();
-                        localAudio.reassertIfSilencing();
+                        if (!usesPstnRedirection) localAudio.reassertIfSilencing();
                     }
                 }, 350L);
                 MAIN.postDelayed(() -> {
@@ -425,7 +432,7 @@ public final class iTamasInCallService extends InCallService {
             if (sole != null && sole.getState() == Call.STATE_ACTIVE
                     && !activeCallId.isEmpty() && !activeCallId.equals(lastActiveReassertCallId)) {
                 lastActiveReassertCallId = activeCallId;
-                reassertAudioSilence();
+                if (!usesPstnRedirection) reassertAudioSilence();
             }
         } else if (!shouldSilence || terminal) {
             lastSleptCallId = "";
@@ -533,8 +540,20 @@ public final class iTamasInCallService extends InCallService {
             MAIN.postAtFrontOfQueue(() -> {
                 if (instance != active || !callId.equals(active.pstnMediaActiveCallId)
                         || active.localAudio == null) return;
+                if (android.os.Build.VERSION.SDK_INT >= 33) {
+                    // Guarantee Telecom TX is unmuted now that MODE_CALL_REDIRECT is live.
+                    try {
+                        android.telecom.CallAudioState st = active.getCallAudioState();
+                        if (st != null && st.isMuted()) {
+                            active.releaseMuteUntil = android.os.SystemClock.elapsedRealtime() + 5_000L;
+                            active.setMuted(false);
+                        }
+                    } catch (RuntimeException ignored) { }
+                }
                 active.updateLocalAudioPolicy();
-                active.localAudio.reassertIfSilencing();
+                if (android.os.Build.VERSION.SDK_INT < 33) {
+                    active.localAudio.reassertIfSilencing();
+                }
             });
         }
     }

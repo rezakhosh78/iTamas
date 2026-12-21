@@ -129,20 +129,22 @@ final class LocalOutputMuteController {
             String virtualHp = "unused";
             try { virtualHp = backend.enableVirtualHeadphone(); } catch (Exception ignored) { virtualHp = "err"; }
             boolean virtualOk = virtualHp != null && virtualHp.startsWith("ok");
-            if (!virtualOk) {
+            boolean pstnRedirectFast = "skipped_pstn_redirect".equals(virtualHp);
+            if (!virtualOk && !pstnRedirectFast) {
                 try { backend.setSpeakerphoneOff(); } catch (Exception ignored) { }
             }
-            if (virtualOk) {
-                // Virtual headphone/USB sink active: physically routes cellular DAC away from built-in
-                // earpiece & speaker (100% silent on Android) while keeping STREAM_VOICE_CALL unmuted
-                // at level 2 so MediaTek & Qualcomm VOICE_DOWNLINK capture stays at full volume!
+            if (virtualOk || (pstnRedirectFast && android.os.Build.VERSION.SDK_INT >= 33)) {
+                // Keep STREAM_VOICE_CALL unmuted at level >= 2 so MediaTek & Qualcomm
+                // VOICE_DOWNLINK capture stays at full volume while per-device OUT_EARPIECE /
+                // OUT_SPEAKER / OUT_SPEAKER_SAFE indices remain zeroed (and MODE_CALL_REDIRECT
+                // hardware-decouples built-in earpiece/speaker + mic).
                 try {
                     int minVol = 1;
                     int maxVol = 7;
                     try { minVol = Math.max(1, backend.minimumVolume()); } catch (Exception ignored) { }
                     try { maxVol = Math.max(minVol, backend.maxVolume()); } catch (Exception ignored) { }
                     int captureVol = Math.min(maxVol, Math.max(2, minVol));
-                    backend.setVolume(captureVol);
+                    if (backend.volume() < captureVol) backend.setVolume(captureVol);
                     if (backend.isMuted()) backend.setMuted(false);
                 } catch (Exception ignored) { }
                 try { backend.applyOutputMute(); } catch (Exception ignored) { }
