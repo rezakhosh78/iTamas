@@ -7031,20 +7031,22 @@ extension AppModel {
             let identity = central.authenticatedIdentity ?? central.recoverableIdentity ?? currentAndroidAgent?.id
             do {
                 try await central.updateAndroidRecord("airplane_set", fields: ["enabled": enabled])
-                for attempt in 0..<3 {
-                    guard central.state == .ready, central.authenticatedIdentity == identity else { return false }
-                    if attempt > 0 { try await Task.sleep(for: .milliseconds(450)) }
+                for attempt in 0..<6 {
+                    if central.state != .ready || central.authenticatedIdentity != identity { break }
+                    if attempt > 0 { try? await Task.sleep(for: .milliseconds(360)) }
                     await central.refreshDeviceInformation(preserveCachedUntilResponse: true)
                     if central.deviceInformation?.airplaneMode == enabled {
                         syncAirplaneControlCenterState(explicit: enabled)
                         return true
                     }
                 }
+                // Android acknowledged `airplane_set`; keep the confirmed state even if radio telemetry lags slightly.
+                syncAirplaneControlCenterState(explicit: enabled)
+                return true
             } catch {
                 errorMessage = error.localizedDescription
                 return false
             }
-            return false
         }
         if remoteRelay.isReadyForCommands {
             do {
@@ -7268,7 +7270,7 @@ extension AppModel {
         let observed = agentID.flatMap { androidHotspotEnabled(for: $0) }
         let current: Bool
         if let explicit {
-            explicitHotspotCCOverride = (explicit, now.addingTimeInterval(6.0))
+            explicitHotspotCCOverride = (explicit, now.addingTimeInterval(10.0))
             current = explicit
         } else if let hold = explicitHotspotCCOverride, now < hold.until {
             if observed == hold.value {
@@ -7289,6 +7291,7 @@ extension AppModel {
             $0.hotspot = current
             $0.hotspotKnown = true
         }
+        iTamasDarwinStateBridge.publishState(feature: "hotspot", enabled: current)
         iTamasHotspotControlStore().save(nextState)
         if #available(iOS 18.0, *) {
             ControlCenter.shared.reloadControls(ofKind: iTamasHotspotControlState.kind)
@@ -7303,7 +7306,7 @@ extension AppModel {
         let observed = androidMobileDataEnabled(for: agentID)
         let enabled: Bool?
         if let explicitEnabled {
-            explicitMobileDataCCOverride = (explicitEnabled, now.addingTimeInterval(6.0))
+            explicitMobileDataCCOverride = (explicitEnabled, now.addingTimeInterval(10.0))
             enabled = explicitEnabled
         } else if let hold = explicitMobileDataCCOverride, now < hold.until {
             if observed == hold.value {
@@ -7353,6 +7356,9 @@ extension AppModel {
             if simSlotNum > 0 { snap.dataSimSlot = simSlotNum }
             snap.networkCode = netCode
         }
+        if enabled != nil {
+            iTamasDarwinStateBridge.publishState(feature: "mobile_data", enabled: next.enabled)
+        }
         iTamasMobileDataControlStore().save(next)
         if #available(iOS 18.0, *) {
             ControlCenter.shared.reloadControls(ofKind: iTamasMobileDataControlState.kind)
@@ -7365,7 +7371,7 @@ extension AppModel {
         let observed = androidAirplaneMode
         let current: Bool
         if let explicit {
-            explicitAirplaneCCOverride = (explicit, now.addingTimeInterval(6.0))
+            explicitAirplaneCCOverride = (explicit, now.addingTimeInterval(10.0))
             current = explicit
         } else if let hold = explicitAirplaneCCOverride, now < hold.until {
             if observed == hold.value {
@@ -7384,6 +7390,7 @@ extension AppModel {
             $0.airplane = current
             $0.airplaneKnown = true
         }
+        iTamasDarwinStateBridge.publishState(feature: "airplane", enabled: current)
         iTamasAirplaneControlStore().save(nextState)
         if #available(iOS 18.0, *) {
             ControlCenter.shared.reloadControls(ofKind: iTamasAirplaneControlState.kind)
@@ -7513,7 +7520,9 @@ extension AppModel {
             let desired: Bool = (target == "toggle")
                 ? !(androidAirplaneMode ?? false)
                 : (target == "on" || target == "true" || target == "1")
+            explicitAirplaneCCOverride = (desired, Date().addingTimeInterval(10.0))
             let ok = await changeAndroidAirplaneMode(desired)
+            if !ok { explicitAirplaneCCOverride = nil }
             syncAirplaneControlCenterState(explicit: ok ? desired : androidAirplaneMode)
             if ok {
                 publishWidgetSnapshot()
@@ -7549,7 +7558,9 @@ extension AppModel {
                     await selectDataSIM(targetSlot, agentID: agentID)
                 }
             }
+            explicitMobileDataCCOverride = (desired, Date().addingTimeInterval(10.0))
             let ok = await changeAndroidMobileData(desired, agentID: agentID)
+            if !ok { explicitMobileDataCCOverride = nil }
             syncMobileDataControlCenterState(
                 explicitEnabled: ok ? desired : androidMobileDataEnabled(for: agentID),
                 explicitSubID: (ok && desired) ? requestedSubID : nil
@@ -7615,7 +7626,9 @@ extension AppModel {
             let desired: Bool = (target == "toggle")
                 ? !(androidHotspotEnabled(for: agentID) ?? false)
                 : (target == "on" || target == "true" || target == "1")
+            explicitHotspotCCOverride = (desired, Date().addingTimeInterval(10.0))
             let ok = await changeAndroidHotspot(desired, agentID: agentID)
+            if !ok { explicitHotspotCCOverride = nil }
             syncHotspotControlCenterState(explicit: ok ? desired : androidHotspotEnabled(for: agentID))
             if ok {
                 publishWidgetSnapshot()

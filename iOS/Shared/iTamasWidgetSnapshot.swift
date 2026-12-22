@@ -299,27 +299,189 @@ enum iTamasDarwinStateBridge {
         }
     }
 
-    static func read() -> Snapshot {
+    static let stateAirplaneOn = "com.itamas.cc.state.airplane.on"
+    static let stateAirplaneOff = "com.itamas.cc.state.airplane.off"
+    static let stateMobileDataOn = "com.itamas.cc.state.mobile_data.on"
+    static let stateMobileDataOff = "com.itamas.cc.state.mobile_data.off"
+    static let stateHotspotOn = "com.itamas.cc.state.hotspot.on"
+    static let stateHotspotOff = "com.itamas.cc.state.hotspot.off"
+    static let ackOkNotification = "com.itamas.cc.ack.ok"
+    static let ackFailNotification = "com.itamas.cc.ack.fail"
+
+    static let fallbackAirplaneKey = "itamas.cc.fallback.airplane"
+    static let fallbackMobileDataKey = "itamas.cc.fallback.mobiledata"
+    static let fallbackHotspotKey = "itamas.cc.fallback.hotspot"
+
+    private static let lock = NSLock()
+    private static var persistentStateToken: Int32 = -1
+    private static var observerInstalled = false
+    private static var localAckSeq: UInt64 = 0
+    private static var localAckResult = false
+    private static var remoteStateCallback: (@Sendable (String) -> Void)?
+
+    static func setRemoteStateCallback(_ callback: @escaping @Sendable (String) -> Void) {
+        lock.lock()
+        remoteStateCallback = callback
+        lock.unlock()
+        ensureStateObserverInstalled()
+    }
+
+    /// Pin an open notifyd token for the lifetime of this process so notifyd NEVER
+    /// destroys and zeroes the 64-bit state register between host writes and extension reads.
+    private static func ensurePersistentTokenLocked() -> Int32? {
+        if persistentStateToken >= 0 { return persistentStateToken }
         var token: Int32 = 0
         guard stateChannel.withCString({ itamas_notify_register_check($0, &token) }) == 0 else {
-            return Snapshot()
+            return nil
         }
-        defer { _ = itamas_notify_cancel(token) }
+        persistentStateToken = token
+        return token
+    }
+
+    static func ensureStateObserverInstalled() {
+        lock.lock()
+        _ = ensurePersistentTokenLocked()
+        let shouldInstall = !observerInstalled
+        if shouldInstall { observerInstalled = true }
+        lock.unlock()
+        guard shouldInstall else { return }
+
+        let center = CFNotificationCenterGetDarwinNotifyCenter()
+        let callback: CFNotificationCallback = { _, _, name, _, _ in
+            let notifName = (name?.rawValue as String?) ?? ""
+            iTamasDarwinStateBridge.handleIncomingStateNotification(notifName)
+        }
+        for notif in [
+            stateAirplaneOn, stateAirplaneOff,
+            stateMobileDataOn, stateMobileDataOff,
+            stateHotspotOn, stateHotspotOff,
+            ackOkNotification, ackFailNotification
+        ] {
+            CFNotificationCenterAddObserver(
+                center,
+                nil,
+                callback,
+                notif as CFString,
+                nil,
+                .deliverImmediately
+            )
+        }
+    }
+
+    private static func handleIncomingStateNotification(_ name: String) {
+        let changedFeature: String?
+        switch name {
+        case stateAirplaneOn:
+            UserDefaults.standard.set(true, forKey: fallbackAirplaneKey)
+            changedFeature = "airplane"
+        case stateAirplaneOff:
+            UserDefaults.standard.set(false, forKey: fallbackAirplaneKey)
+            changedFeature = "airplane"
+        case stateMobileDataOn:
+            UserDefaults.standard.set(true, forKey: fallbackMobileDataKey)
+            changedFeature = "mobile_data"
+        case stateMobileDataOff:
+            UserDefaults.standard.set(false, forKey: fallbackMobileDataKey)
+            changedFeature = "mobile_data"
+        case stateHotspotOn:
+            UserDefaults.standard.set(true, forKey: fallbackHotspotKey)
+            changedFeature = "hotspot"
+        case stateHotspotOff:
+            UserDefaults.standard.set(false, forKey: fallbackHotspotKey)
+            changedFeature = "hotspot"
+        case ackOkNotification:
+            lock.lock()
+            localAckSeq &+= 1
+            localAckResult = true
+            lock.unlock()
+            changedFeature = nil
+        case ackFailNotification:
+            lock.lock()
+            localAckSeq &+= 1
+            localAckResult = false
+            lock.unlock()
+            changedFeature = nil
+        default:
+            changedFeature = nil
+        }
+        if let feature = changedFeature {
+            lock.lock()
+            let cb = remoteStateCallback
+            lock.unlock()
+            cb?(feature)
+        }
+    }
+
+    static func localAckSnapshot() -> (seq: UInt64, ok: Bool) {
+        lock.lock()
+        defer { lock.unlock() }
+        return (localAckSeq, localAckResult)
+    }
+
+    static func publishState(feature: String, enabled: Bool) {
+        let notif: String?
+        switch (feature, enabled) {
+        case ("airplane", true):
+            UserDefaults.standard.set(true, forKey: fallbackAirplaneKey)
+            notif = stateAirplaneOn
+        case ("airplane", false):
+            UserDefaults.standard.set(false, forKey: fallbackAirplaneKey)
+            notif = stateAirplaneOff
+        case ("mobile_data", true):
+            UserDefaults.standard.set(true, forKey: fallbackMobileDataKey)
+            notif = stateMobileDataOn
+        case ("mobile_data", false):
+            UserDefaults.standard.set(false, forKey: fallbackMobileDataKey)
+            notif = stateMobileDataOff
+        case ("hotspot", true):
+            UserDefaults.standard.set(true, forKey: fallbackHotspotKey)
+            notif = stateHotspotOn
+        case ("hotspot", false):
+            UserDefaults.standard.set(false, forKey: fallbackHotspotKey)
+            notif = stateHotspotOff
+        default:
+            notif = nil
+        }
+        if let notif {
+            postNotification(notif)
+        }
+    }
+
+    static func read() -> Snapshot {
+        ensureStateObserverInstalled()
+        lock.lock()
+        defer { lock.unlock() }
+        guard let token = ensurePersistentTokenLocked() else { return Snapshot() }
         var raw: UInt64 = 0
-        guard itamas_notify_get_state(token, &raw) == 0 else { return Snapshot() }
+        if itamas_notify_get_state(token, &raw) != 0 {
+            persistentStateToken = -1
+            guard let retryToken = ensurePersistentTokenLocked(),
+                  itamas_notify_get_state(retryToken, &raw) == 0 else {
+                return Snapshot()
+            }
+        }
         return Snapshot.unpack(raw)
     }
 
     static func update(_ mutate: (inout Snapshot) -> Void) {
-        var token: Int32 = 0
-        guard stateChannel.withCString({ itamas_notify_register_check($0, &token) }) == 0 else { return }
-        defer { _ = itamas_notify_cancel(token) }
-        var raw: UInt64 = 0
-        _ = itamas_notify_get_state(token, &raw)
-        var snap = Snapshot.unpack(raw)
-        snap.valid = true
-        mutate(&snap)
-        _ = itamas_notify_set_state(token, snap.packed)
+        ensureStateObserverInstalled()
+        lock.lock()
+        var snap = Snapshot()
+        if let token = ensurePersistentTokenLocked() {
+            var raw: UInt64 = 0
+            if itamas_notify_get_state(token, &raw) == 0 {
+                snap = Snapshot.unpack(raw)
+            }
+            snap.valid = true
+            mutate(&snap)
+            if itamas_notify_set_state(token, snap.packed) != 0 {
+                persistentStateToken = -1
+                if let retryToken = ensurePersistentTokenLocked() {
+                    _ = itamas_notify_set_state(retryToken, snap.packed)
+                }
+            }
+        }
+        lock.unlock()
         _ = stateChannel.withCString { itamas_notify_post($0) }
     }
 
@@ -329,6 +491,7 @@ enum iTamasDarwinStateBridge {
             if snap.ackSeq == 0 { snap.ackSeq = 1 }
             snap.ackOK = ok
         }
+        postNotification(ok ? ackOkNotification : ackFailNotification)
     }
 
     static func postNotification(_ name: String) {
@@ -385,10 +548,17 @@ struct iTamasAirplaneControlStore: Sendable {
         if darwin.valid {
             return iTamasAirplaneControlState(enabled: darwin.airplane, updatedAt: Date())
         }
+        if UserDefaults.standard.object(forKey: iTamasDarwinStateBridge.fallbackAirplaneKey) != nil {
+            return iTamasAirplaneControlState(
+                enabled: UserDefaults.standard.bool(forKey: iTamasDarwinStateBridge.fallbackAirplaneKey),
+                updatedAt: Date()
+            )
+        }
         return .defaultState
     }
     @discardableResult
     func save(_ state: iTamasAirplaneControlState) -> Bool {
+        UserDefaults.standard.set(state.enabled, forKey: iTamasDarwinStateBridge.fallbackAirplaneKey)
         guard let fileURL else { return false }
         do {
             let data = try JSONEncoder().encode(state)
@@ -459,6 +629,28 @@ struct iTamasMobileDataControlStore: Sendable {
             }
             return state
         }
+        if darwin.valid && darwin.mobileDataKnown {
+            let simLabel = darwin.dataSimSlot > 0 ? "SIM \(darwin.dataSimSlot)" : ""
+            return iTamasMobileDataControlState(
+                enabled: darwin.mobileData,
+                activeSubID: nil,
+                activeSIMLabel: simLabel,
+                activeNetworkMode: darwin.networkModeLabel,
+                sims: [],
+                updatedAt: Date()
+            )
+        }
+        if UserDefaults.standard.object(forKey: iTamasDarwinStateBridge.fallbackMobileDataKey) != nil {
+            let simLabel = darwin.dataSimSlot > 0 ? "SIM \(darwin.dataSimSlot)" : ""
+            return iTamasMobileDataControlState(
+                enabled: UserDefaults.standard.bool(forKey: iTamasDarwinStateBridge.fallbackMobileDataKey),
+                activeSubID: nil,
+                activeSIMLabel: simLabel,
+                activeNetworkMode: darwin.networkModeLabel,
+                sims: [],
+                updatedAt: Date()
+            )
+        }
         if darwin.valid {
             let simLabel = darwin.dataSimSlot > 0 ? "SIM \(darwin.dataSimSlot)" : ""
             return iTamasMobileDataControlState(
@@ -474,6 +666,7 @@ struct iTamasMobileDataControlStore: Sendable {
     }
     @discardableResult
     func save(_ state: iTamasMobileDataControlState) -> Bool {
+        UserDefaults.standard.set(state.enabled, forKey: iTamasDarwinStateBridge.fallbackMobileDataKey)
         guard let fileURL else { return false }
         do {
             let data = try JSONEncoder().encode(state)
@@ -510,10 +703,17 @@ struct iTamasHotspotControlStore: Sendable {
         if darwin.valid {
             return iTamasHotspotControlState(enabled: darwin.hotspot, updatedAt: Date())
         }
+        if UserDefaults.standard.object(forKey: iTamasDarwinStateBridge.fallbackHotspotKey) != nil {
+            return iTamasHotspotControlState(
+                enabled: UserDefaults.standard.bool(forKey: iTamasDarwinStateBridge.fallbackHotspotKey),
+                updatedAt: Date()
+            )
+        }
         return .defaultState
     }
     @discardableResult
     func save(_ state: iTamasHotspotControlState) -> Bool {
+        UserDefaults.standard.set(state.enabled, forKey: iTamasDarwinStateBridge.fallbackHotspotKey)
         guard let fileURL else { return false }
         do {
             let data = try JSONEncoder().encode(state)

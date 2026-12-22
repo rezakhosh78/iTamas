@@ -515,7 +515,9 @@ enum iTamasControlIPC {
     private static var resURL: URL? { containerURL?.appendingPathComponent("control-ipc-res.json") }
 
     static func sendAndWait(action: String, expected: String, target: String) async -> Bool {
+        iTamasDarwinStateBridge.ensureStateObserverInstalled()
         let beforeAck = iTamasDarwinStateBridge.read().ackSeq
+        let beforeLocalAck = iTamasDarwinStateBridge.localAckSnapshot().seq
         let reqID = UUID().uuidString
         var wroteAppGroup = false
         if let reqURL,
@@ -536,6 +538,10 @@ enum iTamasControlIPC {
             let afterSnap = iTamasDarwinStateBridge.read()
             if afterSnap.valid && afterSnap.ackSeq != beforeAck {
                 return afterSnap.ackOK
+            }
+            let localAck = iTamasDarwinStateBridge.localAckSnapshot()
+            if localAck.seq != beforeLocalAck {
+                return localAck.ok
             }
             if wroteAppGroup, let resURL,
                let resData = try? Data(contentsOf: resURL),
@@ -629,11 +635,22 @@ struct ToggleAndroidAirplaneModeIntent: SetValueIntent, LiveActivityIntent {
     }
 
     func perform() async throws -> some IntentResult {
-        _ = await iTamasWidgetControlBridge.perform(
+        let desired = value
+        let ok = await iTamasWidgetControlBridge.perform(
             action: "airplane",
             expected: "",
-            target: value ? "on" : "off"
+            target: desired ? "on" : "off"
         )
+        if ok {
+            iTamasDarwinStateBridge.update {
+                $0.airplane = desired
+                $0.airplaneKnown = true
+            }
+            iTamasDarwinStateBridge.publishState(feature: "airplane", enabled: desired)
+            iTamasAirplaneControlStore().save(.init(enabled: desired, updatedAt: Date()))
+        }
+        ControlCenter.shared.reloadControls(ofKind: iTamasAirplaneControlState.kind)
+        try? await Task.sleep(for: .milliseconds(80))
         return .result()
     }
 }
@@ -721,11 +738,25 @@ struct ToggleAndroidMobileDataIntent: SetValueIntent, LiveActivityIntent {
     }
 
     func perform() async throws -> some IntentResult {
-        _ = await iTamasWidgetControlBridge.perform(
+        let desired = value
+        let ok = await iTamasWidgetControlBridge.perform(
             action: "mobile_data",
             expected: "",
-            target: value ? "on" : "off"
+            target: desired ? "on" : "off"
         )
+        if ok {
+            iTamasDarwinStateBridge.update {
+                $0.mobileData = desired
+                $0.mobileDataKnown = true
+            }
+            iTamasDarwinStateBridge.publishState(feature: "mobile_data", enabled: desired)
+            var current = iTamasMobileDataControlStore().load()
+            current.enabled = desired
+            current.updatedAt = Date()
+            iTamasMobileDataControlStore().save(current)
+        }
+        ControlCenter.shared.reloadControls(ofKind: iTamasMobileDataControlState.kind)
+        try? await Task.sleep(for: .milliseconds(80))
         return .result()
     }
 }
@@ -766,11 +797,22 @@ struct ToggleAndroidHotspotIntent: SetValueIntent, LiveActivityIntent {
     }
 
     func perform() async throws -> some IntentResult {
-        _ = await iTamasWidgetControlBridge.perform(
+        let desired = value
+        let ok = await iTamasWidgetControlBridge.perform(
             action: "hotspot",
             expected: "",
-            target: value ? "on" : "off"
+            target: desired ? "on" : "off"
         )
+        if ok {
+            iTamasDarwinStateBridge.update {
+                $0.hotspot = desired
+                $0.hotspotKnown = true
+            }
+            iTamasDarwinStateBridge.publishState(feature: "hotspot", enabled: desired)
+            iTamasHotspotControlStore().save(.init(enabled: desired, updatedAt: Date()))
+        }
+        ControlCenter.shared.reloadControls(ofKind: iTamasHotspotControlState.kind)
+        try? await Task.sleep(for: .milliseconds(80))
         return .result()
     }
 }

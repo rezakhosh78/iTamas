@@ -53,11 +53,30 @@ private struct iTamasDeviceWidgetEntryView: View {
 
 
 @available(iOS 18.0, *)
+private enum iTamasControlExtensionSync {
+    static func registerIfNeeded() {
+        iTamasDarwinStateBridge.setRemoteStateCallback { feature in
+            switch feature {
+            case "airplane":
+                ControlCenter.shared.reloadControls(ofKind: iTamasAirplaneControlState.kind)
+            case "mobile_data":
+                ControlCenter.shared.reloadControls(ofKind: iTamasMobileDataControlState.kind)
+            case "hotspot":
+                ControlCenter.shared.reloadControls(ofKind: iTamasHotspotControlState.kind)
+            default:
+                ControlCenter.shared.reloadAllControls()
+            }
+        }
+    }
+}
+
+@available(iOS 18.0, *)
 struct iTamasAirplaneModeControlProvider: ControlValueProvider {
     var previewValue: Bool { false }
 
     func currentValue() async throws -> Bool {
-        iTamasAirplaneControlStore().load().enabled
+        iTamasControlExtensionSync.registerIfNeeded()
+        return iTamasAirplaneControlStore().load().enabled
     }
 }
 
@@ -105,6 +124,7 @@ struct iTamasMobileDataControlProvider: ControlValueProvider {
     }
 
     func currentValue() async throws -> iTamasMobileDataControlValue {
+        iTamasControlExtensionSync.registerIfNeeded()
         let state = iTamasMobileDataControlStore().load()
         return iTamasMobileDataControlValue(
             isOn: state.enabled,
@@ -197,7 +217,8 @@ struct iTamasHotspotControlProvider: ControlValueProvider {
     var previewValue: Bool { false }
 
     func currentValue() async throws -> Bool {
-        iTamasHotspotControlStore().load().enabled
+        iTamasControlExtensionSync.registerIfNeeded()
+        return iTamasHotspotControlStore().load().enabled
     }
 }
 
