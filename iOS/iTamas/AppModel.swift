@@ -5190,7 +5190,7 @@ final class AppModel: ObservableObject {
                 || event.source == .app
                 || event.source == .callKit
                 || wasCallLocallyEnded(key: presentedDeviceCall, callID: event.callID)
-            let wasConnectedCall = previous.state == .active || previous.state == .held || hadConnectedTimestamp
+            let wasConnectedCall = previous.state == .active || hadConnectedTimestamp
             let shouldNotify = endFeedback.consume(uuid: event.callUUID,
                 previousState: previous.state, outgoing: direction == "outgoing",
                 locallyEnded: locallyEndedCall,
