@@ -1,6 +1,7 @@
 import AudioToolbox
 import SwiftUI
 import AVFoundation
+import AVKit
 import UIKit
 import ContactsUI
 import LinkPresentation
@@ -6481,20 +6482,13 @@ struct ActiveCallView: View {
         }()
 
         if hasExternal {
-            Menu {
-                ForEach(model.audio.availableAudioRoutes) { option in
-                    Toggle(isOn: Binding(
-                        get: { option.isActive },
-                        set: { _ in model.selectAudioRoute(option.kind) }
-                    )) {
-                        Label(option.title, systemImage: option.systemImage)
-                    }
+            callSurfaceLabel(presentation.title, presentation.symbol, size: size, selected: presentation.selected)
+                .overlay {
+                    SystemCallAudioRoutePickerOverlay()
                 }
-            } label: {
-                callSurfaceLabel(presentation.title, presentation.symbol, size: size, selected: presentation.selected)
-            }
-            .frame(maxWidth: .infinity)
-            .accessibilityLabel(dashboardText("Audio route", "مسیر صدا"))
+                .contentShape(Rectangle())
+                .frame(maxWidth: .infinity)
+                .accessibilityLabel(dashboardText("Audio route", "مسیر صدا"))
         } else {
             callSurfaceButton(presentation.title, presentation.symbol, size: size, selected: presentation.selected, action: model.toggleSpeaker)
         }
@@ -6718,27 +6712,21 @@ private struct SpeakerRouteButton: View {
                 }
             }()
             let highlight = audio.activeAudioRoute != .receiver
-            Menu {
-                ForEach(audio.availableAudioRoutes) { option in
-                    Toggle(isOn: Binding(
-                        get: { option.isActive },
-                        set: { _ in selectRoute(option.kind) }
-                    )) {
-                        Label(option.title, systemImage: option.systemImage)
-                    }
-                }
-            } label: {
-                VStack(spacing: 8) {
-                    Image(systemName: icon)
-                        .font(.system(size: 22, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .frame(width: size, height: size)
-                        .background(highlight ? Color.blue : Color.white.opacity(0.16), in: Circle())
-                    Text(dashboardText("Audio", "صدا"))
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(.white.opacity(0.86))
-                }
+            VStack(spacing: 8) {
+                Image(systemName: icon)
+                    .font(.system(size: 22, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: size, height: size)
+                    .background(highlight ? Color.blue : Color.white.opacity(0.16), in: Circle())
+                Text(dashboardText("Audio", "صدا"))
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.white.opacity(0.86))
             }
+            .overlay {
+                SystemCallAudioRoutePickerOverlay()
+            }
+            .contentShape(Rectangle())
+            .accessibilityLabel(dashboardText("Audio route", "مسیر صدا"))
         } else {
             CallCircleButton(
                 title: L10n.t("Speaker"),
@@ -6749,6 +6737,39 @@ private struct SpeakerRouteButton: View {
                 action: action
             )
         }
+    }
+}
+
+private final class FullBoundsAVRoutePickerView: AVRoutePickerView {
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        for subview in subviews where subview is UIButton {
+            subview.frame = bounds
+        }
+    }
+
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        guard bounds.contains(point), !isHidden, alpha > 0.01, isUserInteractionEnabled else { return nil }
+        if let button = subviews.first(where: { $0 is UIButton }) {
+            return button
+        }
+        return super.hitTest(point, with: event)
+    }
+}
+
+private struct SystemCallAudioRoutePickerOverlay: UIViewRepresentable {
+    func makeUIView(context: Context) -> FullBoundsAVRoutePickerView {
+        let picker = FullBoundsAVRoutePickerView()
+        picker.prioritizesVideoDevices = false
+        picker.tintColor = .clear
+        picker.activeTintColor = .clear
+        picker.backgroundColor = .clear
+        picker.alpha = 0.02
+        return picker
+    }
+
+    func updateUIView(_ uiView: FullBoundsAVRoutePickerView, context: Context) {
+        uiView.prioritizesVideoDevices = false
     }
 }
 

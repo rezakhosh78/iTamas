@@ -31,6 +31,8 @@ struct RemoteRelayCallEvent: Equatable, Sendable {
     let number: String
     let slotIndex: Int
     let generation: UInt64
+    var disconnectCode: Int? = nil
+    var disconnectReason: String? = nil
 }
 
 /// Low-latency 8 kHz full-duplex AVAudioEngine for Remote Server voice calls (CallKit-compatible).
@@ -973,13 +975,17 @@ final class RemoteRelayController: ObservableObject {
             } else if cmd == "call_state" {
                 let callID = envelope["call_id"] as? String ?? ""
                 let gen = (envelope["generation"] as? NSNumber)?.uint64Value ?? 0
+                let dcCode = (body["disconnect_code"] as? NSNumber)?.intValue
+                let dcReason = (body["disconnect_reason"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
                 let event = RemoteRelayCallEvent(
                     callID: callID,
                     direction: body["direction"] as? String ?? "incoming",
                     state: body["state"] as? String ?? "",
                     number: body["number"] as? String ?? "",
                     slotIndex: (body["slot_index"] as? NSNumber)?.intValue ?? -1,
-                    generation: gen
+                    generation: gen,
+                    disconnectCode: dcCode,
+                    disconnectReason: dcReason?.isEmpty == false ? dcReason : nil
                 )
                 onCallState?(event)
             }

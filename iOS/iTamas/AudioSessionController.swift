@@ -653,7 +653,10 @@ final class AudioSessionController: ObservableObject {
                 guard !Task.isCancelled, requestedAudioRoute == target else { return }
                 do {
                     try applyAudioRoute(target)
-                    try? await Task.sleep(for: .seconds(SpeakerRoutePolicy.routeVerificationDelay))
+                    let verifyDelay = (target.isBluetooth || activeAudioRoute.isBluetooth)
+                        ? 0.35
+                        : SpeakerRoutePolicy.routeVerificationDelay
+                    try? await Task.sleep(for: .seconds(verifyDelay))
                     guard !Task.isCancelled, requestedAudioRoute == target else { return }
                     refreshRouteDescription()
                     if audioRouteMatches(target, observed: activeAudioRoute) {
@@ -679,16 +682,20 @@ final class AudioSessionController: ObservableObject {
             }
             try applySpeakerOverride(true)
         case .receiver:
-            // Explicitly pin built-in mic + clear speaker override so CoreAudio switches
-            // to iPhone's earpiece even while a Bluetooth headset remains connected.
-            try applySpeakerOverride(false)
+            // Only clear speaker override if currently routed to speaker; calling
+            // overrideOutputAudioPort(.none) unnecessarily can snap iPhone back to BT HFP.
+            if observesSpeakerOutput() {
+                try applySpeakerOverride(false)
+            }
             if let builtIn = session.availableInputs?.first(where: { $0.portType == .builtInMic }) {
                 try session.setPreferredInput(builtIn)
             } else {
                 try session.setPreferredInput(nil)
             }
         case let .bluetooth(uid, name):
-            try applySpeakerOverride(false)
+            if observesSpeakerOutput() {
+                try applySpeakerOverride(false)
+            }
             let inputs = session.availableInputs ?? []
             let match = inputs.first(where: { $0.uid == uid })
                 ?? inputs.first(where: { $0.portName == name && ($0.portType == .bluetoothHFP || $0.portType == .carAudio) })
@@ -699,7 +706,9 @@ final class AudioSessionController: ObservableObject {
                 try session.setPreferredInput(nil)
             }
         case let .wiredHeadset(uid, name):
-            try applySpeakerOverride(false)
+            if observesSpeakerOutput() {
+                try applySpeakerOverride(false)
+            }
             let inputs = session.availableInputs ?? []
             let match = inputs.first(where: { $0.uid == uid })
                 ?? inputs.first(where: { $0.portName == name && $0.portType == .headsetMic })
@@ -778,6 +787,13 @@ final class AudioSessionController: ObservableObject {
                 guard !Task.isCancelled, requestedSpeakerOverride == requested else { return }
                 if delay > 0 { try? await Task.sleep(for: .seconds(delay)) }
                 guard !Task.isCancelled, requestedSpeakerOverride == requested else { return }
+                // Never call overrideOutputAudioPort(.none) when speaker is already off:
+                // doing so resets a user-selected iPhone Receiver route back to Bluetooth HFP.
+                if !requested && !observesSpeakerOutput() {
+                    refreshRouteDescription()
+                    recordSpeakerRoute("confirmed")
+                    return
+                }
                 do {
                     try applySpeakerOverride(requested)
                     // API The return only indicates that the system accepted the request;currentRoute The switching is asynchronous.

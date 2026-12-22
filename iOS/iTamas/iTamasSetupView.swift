@@ -403,7 +403,7 @@ private struct RemoteDirectSettingsView: View {
 enum iTamasSettingsPage: Hashable, Identifiable {
     case home, advanced, local, connections, mode, add, pairAuto, pairManual, pairDomain, pairingQR
     case device(String), deviceInfo(String)
-    case androidHotspot(String), androidWifi(String)
+    case androidHotspot(String), androidWifi(String), androidMobileData(String)
     case status, network, prefixes, bluetooth, bluetoothPair, bluetoothStatus, relay, remoteRelay, tls, tlsGuide
     case audioBuffer, importCallHistory, importSMSHistory
     case calls, background, widgets, order, widgetGuide, islandGuide
@@ -416,6 +416,7 @@ enum iTamasSettingsPage: Hashable, Identifiable {
         case .deviceInfo(let id): return "deviceInfo-\(id)"
         case .androidHotspot(let id): return "androidHotspot-\(id)"
         case .androidWifi(let id): return "androidWifi-\(id)"
+        case .androidMobileData(let id): return "androidMobileData-\(id)"
         default: return String(describing: self)
         }
     }
@@ -435,6 +436,7 @@ enum iTamasSettingsPage: Hashable, Identifiable {
         case .deviceInfo: return L10n.t("Address and Matchmaking Information")
         case .androidHotspot: return dashboardText("Hotspot", "هات‌اسپات")
         case .androidWifi: return dashboardText("Wi-Fi", "وای‌فای")
+        case .androidMobileData: return dashboardText("Mobile Data", "اینترنت همراه")
         case .status: return L10n.t("Current Connection Details")
         case .network: return L10n.t("Local Area Network and VPN")
         case .prefixes: return L10n.t("Custom Private Network Segment")
@@ -746,6 +748,7 @@ struct iTamasSettingsView: View {
         case .remoteRelay: RemoteRelaySettingsView(relay: model.remoteRelay)
         case .androidHotspot(let agentID): AndroidHotspotSettingsView(agentID: agentID).environmentObject(model)
         case .androidWifi(let agentID): AndroidWiFiListView(agentID: agentID).environmentObject(model)
+        case .androidMobileData(let agentID): AndroidMobileDataSettingsView(agentID: agentID).environmentObject(model)
         case .tls: RemoteDirectSettingsView()
         case .tlsGuide: RemoteDirectGuideView(context: .firstPairing, embedded: true)
         case .logs: AgentVerboseTraceView(api: model.verboseDiagnosticsAPI)
@@ -1085,8 +1088,8 @@ struct iTamasSettingsView: View {
     private var cellularControlsSection: some View {
         let airplaneOn = airplanePendingState ?? (model.androidAirplaneMode ?? false)
         let columns = [
-            GridItem(.flexible(), spacing: 11),
-            GridItem(.flexible(), spacing: 11)
+            GridItem(.flexible(), spacing: 9),
+            GridItem(.flexible(), spacing: 9)
         ]
 
         if let agent = model.currentAndroidAgent {
@@ -1101,7 +1104,8 @@ struct iTamasSettingsView: View {
                 guard mobileDataOn else { return nil }
                 let slots = model.radioSlots(for: agentID)
                 guard let dataSlot = slots.first(where: { $0.defaultData == true }) ?? slots.first else { return nil }
-                let net = dataSlot.networkMode?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let rawNet = SIMPreferredNetworkStore.resolvedNetworkMode(for: dataSlot)
+                let net = rawNet == "LTE" ? "4G" : rawNet
                 let carrier = SIMCustomNameStore.customName(for: dataSlot)
                 let fallbackCarrier = dataSlot.carrierName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 let label = !carrier.isEmpty ? carrier : fallbackCarrier
@@ -1110,7 +1114,7 @@ struct iTamasSettingsView: View {
                 return label.isEmpty ? nil : label
             }()
 
-            LazyVGrid(columns: columns, spacing: 11) {
+            LazyVGrid(columns: columns, spacing: 9) {
                 CellularControlWidgetTile(
                     title: dashboardText("Airplane Mode", "حالت پرواز"),
                     symbol: "airplane",
@@ -1119,7 +1123,6 @@ struct iTamasSettingsView: View {
                     isOn: airplaneOn,
                     isBusy: airplaneBusy,
                     canToggle: model.canChangeAndroidAirplaneMode,
-                    isAirplane: true,
                     onToggle: {
                         let target = !(model.androidAirplaneMode ?? false)
                         airplanePendingState = target
@@ -1131,51 +1134,6 @@ struct iTamasSettingsView: View {
                             airplanePendingState = nil
                             airplaneBusy = false
                         }
-                    }
-                )
-
-                CellularControlWidgetTile(
-                    title: dashboardText("Mobile Data", "اینترنت همراه"),
-                    subtitle: activeDataSummary,
-                    symbol: "antenna.radiowaves.left.and.right",
-                    accentColor: .green,
-                    secondaryGlow: .teal,
-                    isOn: mobileDataOn,
-                    isBusy: mobileDataBusy,
-                    canToggle: canControlNetwork,
-                    onToggle: {
-                        let target = !(model.androidMobileDataEnabled(for: agentID) ?? false)
-                        mobileDataPendingState = target
-                        mobileDataBusy = true
-                        Task {
-                            _ = await model.changeAndroidMobileData(target, agentID: agentID)
-                            mobileDataPendingState = nil
-                            mobileDataBusy = false
-                        }
-                    }
-                )
-
-                CellularControlWidgetTile(
-                    title: dashboardText("Wi-Fi", "وای‌فای"),
-                    subtitle: wifiOn ? connectedWifiSSID : nil,
-                    symbol: "wifi",
-                    accentColor: .blue,
-                    secondaryGlow: .cyan,
-                    isOn: wifiOn,
-                    isBusy: wifiBusy,
-                    canToggle: canControlNetwork,
-                    onToggle: {
-                        let target = !(model.androidWifiEnabled(for: agentID) ?? false)
-                        wifiPendingState = target
-                        wifiBusy = true
-                        Task {
-                            _ = await model.changeAndroidWifi(target, agentID: agentID)
-                            wifiPendingState = nil
-                            wifiBusy = false
-                        }
-                    },
-                    onLongPress: {
-                        path.append(.androidWifi(agentID))
                     }
                 )
 
@@ -1198,8 +1156,56 @@ struct iTamasSettingsView: View {
                             hotspotBusy = false
                         }
                     },
-                    onLongPress: {
+                    onOpenDetail: {
                         path.append(.androidHotspot(agentID))
+                    }
+                )
+
+                CellularControlWidgetTile(
+                    title: dashboardText("Wi-Fi", "وای‌فای"),
+                    subtitle: wifiOn ? connectedWifiSSID : nil,
+                    symbol: "wifi",
+                    accentColor: .blue,
+                    secondaryGlow: .cyan,
+                    isOn: wifiOn,
+                    isBusy: wifiBusy,
+                    canToggle: canControlNetwork,
+                    onToggle: {
+                        let target = !(model.androidWifiEnabled(for: agentID) ?? false)
+                        wifiPendingState = target
+                        wifiBusy = true
+                        Task {
+                            _ = await model.changeAndroidWifi(target, agentID: agentID)
+                            wifiPendingState = nil
+                            wifiBusy = false
+                        }
+                    },
+                    onOpenDetail: {
+                        path.append(.androidWifi(agentID))
+                    }
+                )
+
+                CellularControlWidgetTile(
+                    title: dashboardText("Mobile Data", "اینترنت همراه"),
+                    subtitle: activeDataSummary,
+                    symbol: "antenna.radiowaves.left.and.right",
+                    accentColor: .green,
+                    secondaryGlow: .teal,
+                    isOn: mobileDataOn,
+                    isBusy: mobileDataBusy,
+                    canToggle: canControlNetwork,
+                    onToggle: {
+                        let target = !(model.androidMobileDataEnabled(for: agentID) ?? false)
+                        mobileDataPendingState = target
+                        mobileDataBusy = true
+                        Task {
+                            _ = await model.changeAndroidMobileData(target, agentID: agentID)
+                            mobileDataPendingState = nil
+                            mobileDataBusy = false
+                        }
+                    },
+                    onOpenDetail: {
+                        path.append(.androidMobileData(agentID))
                     }
                 )
             }
@@ -1226,7 +1232,6 @@ struct iTamasSettingsView: View {
                 isOn: airplaneOn,
                 isBusy: airplaneBusy,
                 canToggle: model.canChangeAndroidAirplaneMode,
-                isAirplane: true,
                 onToggle: {
                     let target = !(model.androidAirplaneMode ?? false)
                     airplanePendingState = target
@@ -2837,7 +2842,7 @@ private struct AndroidSIMPreferredNetworkView: View {
                                 applyNetwork(mode)
                             } label: {
                                 HStack {
-                                    Text(mode.uppercased())
+                                    Text(mode == "lte" ? "4G (LTE)" : mode.uppercased())
                                         .font(.body)
                                         .foregroundStyle(.primary)
                                     Spacer()
@@ -3223,9 +3228,9 @@ private struct AndroidSIMAPNEditView: View {
 private struct CellularWidgetTileButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .scaleEffect(configuration.isPressed ? 0.945 : 1.0)
-            .brightness(configuration.isPressed ? -0.025 : 0.0)
-            .animation(.spring(response: 0.22, dampingFraction: 0.72), value: configuration.isPressed)
+            .scaleEffect(configuration.isPressed ? 0.955 : 1.0)
+            .brightness(configuration.isPressed ? -0.02 : 0.0)
+            .animation(.spring(response: 0.20, dampingFraction: 0.74), value: configuration.isPressed)
     }
 }
 
@@ -3250,9 +3255,8 @@ private struct CellularControlWidgetTile: View {
     let isOn: Bool
     let isBusy: Bool
     let canToggle: Bool
-    let isAirplane: Bool
     let onToggle: () -> Void
-    let onLongPress: (() -> Void)?
+    let onOpenDetail: (() -> Void)?
 
     @State private var togglePulse = 0
     @State private var iconBounce = false
@@ -3269,9 +3273,8 @@ private struct CellularControlWidgetTile: View {
         isOn: Bool,
         isBusy: Bool,
         canToggle: Bool,
-        isAirplane: Bool = false,
         onToggle: @escaping () -> Void,
-        onLongPress: (() -> Void)? = nil
+        onOpenDetail: (() -> Void)? = nil
     ) {
         self.title = title
         self.subtitle = subtitle
@@ -3281,9 +3284,8 @@ private struct CellularControlWidgetTile: View {
         self.isOn = isOn
         self.isBusy = isBusy
         self.canToggle = canToggle
-        self.isAirplane = isAirplane
         self.onToggle = onToggle
-        self.onLongPress = onLongPress
+        self.onOpenDetail = onOpenDetail
     }
 
     private var statusText: String {
@@ -3297,6 +3299,7 @@ private struct CellularControlWidgetTile: View {
     }
 
     var body: some View {
+        let isDark = colorScheme == .dark
         let baseButton = Button {
             guard ProcessInfo.processInfo.systemUptime >= suppressTapUntil else { return }
             guard canToggle, !isBusy else { return }
@@ -3307,17 +3310,49 @@ private struct CellularControlWidgetTile: View {
         }
         .buttonStyle(CellularWidgetTileButtonStyle())
 
-        Group {
-            if let onLongPress {
+        ZStack(alignment: .topTrailing) {
+            if let onOpenDetail {
                 baseButton
                     .simultaneousGesture(
-                        LongPressGesture(minimumDuration: 0.40, maximumDistance: 18)
+                        LongPressGesture(minimumDuration: 0.38, maximumDistance: 18)
                             .onEnded { _ in
                                 suppressTapUntil = ProcessInfo.processInfo.systemUptime + 0.85
                                 UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                                onLongPress()
+                                onOpenDetail()
                             }
                     )
+
+                if !isBusy {
+                    Button {
+                        suppressTapUntil = ProcessInfo.processInfo.systemUptime + 0.35
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        onOpenDetail()
+                    } label: {
+                        Image(systemName: "ellipsis")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(isOn ? accentColor : Color.secondary.opacity(0.75))
+                            .frame(width: 22, height: 22)
+                            .background(
+                                isOn
+                                    ? accentColor.opacity(isDark ? 0.24 : 0.14)
+                                    : Color.primary.opacity(isDark ? 0.10 : 0.06),
+                                in: Circle()
+                            )
+                            .overlay {
+                                Circle()
+                                    .strokeBorder(
+                                        isOn ? accentColor.opacity(0.32) : Color.primary.opacity(0.06),
+                                        lineWidth: 0.7
+                                    )
+                            }
+                            .frame(width: 30, height: 30)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.top, 2)
+                    .padding(.trailing, 2)
+                    .accessibilityLabel(dashboardText("\(title) settings", "تنظیمات \(title)"))
+                }
             } else {
                 baseButton
             }
@@ -3325,22 +3360,15 @@ private struct CellularControlWidgetTile: View {
         .onChange(of: isOn) { _ in
             fireStateAnimation()
         }
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(title)
-        .accessibilityValue(statusText)
-        .accessibilityHint(
-            onLongPress != nil
-                ? dashboardText("Tap to toggle. Press and hold for settings.", "برای تغییر وضعیت لمس کنید. برای تنظیمات نگه دارید.")
-                : dashboardText("Tap to toggle.", "برای تغییر وضعیت لمس کنید.")
-        )
+        .accessibilityElement(children: .contain)
     }
 
     private var tileSurface: some View {
         let isDark = colorScheme == .dark
-        let offStart = Color.primary.opacity(isDark ? 0.085 : 0.045)
+        let offStart = Color.primary.opacity(isDark ? 0.08 : 0.045)
         let offEnd = Color.primary.opacity(isDark ? 0.05 : 0.025)
-        let onStart = accentColor.opacity(isDark ? 0.34 : 0.21)
-        let onEnd = secondaryGlow.opacity(isDark ? 0.14 : 0.08)
+        let onStart = accentColor.opacity(isDark ? 0.30 : 0.19)
+        let onEnd = secondaryGlow.opacity(isDark ? 0.12 : 0.07)
         let iconOffBg = Color.primary.opacity(isDark ? 0.15 : 0.085)
         let iconForeground: Color = isOn
             ? Color.white
@@ -3349,196 +3377,503 @@ private struct CellularControlWidgetTile: View {
         let borderGradient = isOn
             ? LinearGradient(
                 colors: [
-                    accentColor.opacity(isDark ? 0.72 : 0.52),
-                    secondaryGlow.opacity(isDark ? 0.32 : 0.22)
+                    accentColor.opacity(isDark ? 0.68 : 0.48),
+                    secondaryGlow.opacity(isDark ? 0.30 : 0.20)
                 ],
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
             )
             : LinearGradient(
                 colors: [
-                    Color.primary.opacity(isDark ? 0.14 : 0.08),
+                    Color.primary.opacity(isDark ? 0.13 : 0.08),
                     Color.primary.opacity(isDark ? 0.06 : 0.04)
                 ],
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
             )
 
-        return ZStack(alignment: .topLeading) {
+        return ZStack(alignment: .leading) {
             if isOn {
                 Circle()
                     .fill(
                         RadialGradient(
                             colors: [
-                                accentColor.opacity(isDark ? 0.30 : 0.20),
+                                accentColor.opacity(isDark ? 0.26 : 0.16),
                                 Color.clear
                             ],
                             center: .center,
                             startRadius: 2,
-                            endRadius: 56
+                            endRadius: 40
                         )
                     )
-                    .frame(width: 96, height: 96)
-                    .offset(x: -14, y: -14)
+                    .frame(width: 68, height: 68)
+                    .offset(x: -10)
                     .allowsHitTesting(false)
             }
 
-            VStack(alignment: .leading, spacing: 11) {
-                HStack(alignment: .top, spacing: 8) {
-                    ZStack {
-                        Circle()
-                            .stroke(
-                                accentColor.opacity(rippleVisible ? (rippleExpanded ? 0.0 : 0.68) : 0.0),
-                                lineWidth: 2.4
-                            )
-                            .frame(width: 50, height: 50)
-                            .scaleEffect(rippleExpanded ? 1.46 : 0.88)
+            HStack(spacing: 9) {
+                ZStack {
+                    Circle()
+                        .stroke(
+                            accentColor.opacity(rippleVisible ? (rippleExpanded ? 0.0 : 0.65) : 0.0),
+                            lineWidth: 2.0
+                        )
+                        .frame(width: 36, height: 36)
+                        .scaleEffect(rippleExpanded ? 1.42 : 0.88)
 
-                        Circle()
-                            .fill(
-                                isOn
-                                    ? LinearGradient(
-                                        colors: [accentColor, secondaryGlow.opacity(0.84)],
+                    Circle()
+                        .fill(
+                            isOn
+                                ? LinearGradient(
+                                    colors: [accentColor, secondaryGlow.opacity(0.84)],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                )
+                                : LinearGradient(
+                                    colors: [iconOffBg, iconOffBg],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                )
+                        )
+                        .frame(width: 36, height: 36)
+                        .overlay {
+                            Circle()
+                                .strokeBorder(
+                                    LinearGradient(
+                                        colors: [
+                                            Color.white.opacity(isOn ? 0.40 : (isDark ? 0.14 : 0.45)),
+                                            Color.clear
+                                        ],
                                         startPoint: .topLeading,
                                         endPoint: .bottomTrailing
-                                    )
-                                    : LinearGradient(
-                                        colors: [iconOffBg, iconOffBg],
-                                        startPoint: .topLeading,
-                                        endPoint: .bottomTrailing
-                                    )
-                            )
-                            .frame(width: 50, height: 50)
-                            .overlay {
-                                Circle()
-                                    .strokeBorder(
-                                        LinearGradient(
-                                            colors: [
-                                                Color.white.opacity(isOn ? 0.42 : (isDark ? 0.14 : 0.45)),
-                                                Color.clear
-                                            ],
-                                            startPoint: .topLeading,
-                                            endPoint: .bottomTrailing
-                                        ),
-                                        lineWidth: 1
-                                    )
-                            }
-                            .shadow(
-                                color: isOn ? accentColor.opacity(isDark ? 0.50 : 0.32) : Color.clear,
-                                radius: isOn ? 9 : 0,
-                                y: isOn ? 3 : 0
-                            )
+                                    ),
+                                    lineWidth: 0.9
+                                )
+                        }
+                        .shadow(
+                            color: isOn ? accentColor.opacity(isDark ? 0.45 : 0.28) : Color.clear,
+                            radius: isOn ? 6 : 0,
+                            y: isOn ? 2 : 0
+                        )
 
-                        Image(systemName: symbol)
-                            .font(.system(size: 22, weight: .semibold))
-                            .foregroundStyle(iconForeground)
-                            .rotationEffect(.degrees(isAirplane ? (isOn ? 0 : -15) : 0))
-                            .scaleEffect(iconBounce ? 1.20 : 1.0)
-                            .modifier(CellularSymbolBounceEffect(trigger: togglePulse))
-                    }
-
-                    Spacer(minLength: 4)
-
-                    if isBusy {
-                        ProgressView()
-                            .controlSize(.mini)
-                            .tint(isOn ? accentColor : Color.secondary)
-                            .padding(.top, 4)
-                    } else if onLongPress != nil {
-                        Image(systemName: "ellipsis")
-                            .font(.system(size: 11, weight: .bold))
-                            .foregroundStyle(isOn ? accentColor : Color.secondary.opacity(0.70))
-                            .frame(width: 26, height: 26)
-                            .background(
-                                isOn
-                                    ? accentColor.opacity(isDark ? 0.24 : 0.14)
-                                    : Color.primary.opacity(isDark ? 0.09 : 0.055),
-                                in: Circle()
-                            )
-                            .overlay {
-                                Circle()
-                                    .strokeBorder(
-                                        isOn ? accentColor.opacity(0.32) : Color.primary.opacity(0.06),
-                                        lineWidth: 0.75
-                                    )
-                            }
-                    } else {
-                        Circle()
-                            .fill(isOn ? accentColor : Color.primary.opacity(isDark ? 0.18 : 0.12))
-                            .frame(width: 8, height: 8)
-                            .shadow(color: isOn ? accentColor.opacity(0.65) : Color.clear, radius: 4)
-                            .padding(.top, 6)
-                            .padding(.trailing, 3)
-                    }
+                    Image(systemName: symbol)
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(iconForeground)
+                        .scaleEffect(iconBounce ? 1.18 : 1.0)
+                        .modifier(CellularSymbolBounceEffect(trigger: togglePulse))
                 }
 
-                VStack(alignment: .leading, spacing: 3) {
+                VStack(alignment: .leading, spacing: 2) {
                     Text(title)
-                        .font(.system(size: 14.5, weight: .semibold, design: .rounded))
+                        .font(.system(size: 13, weight: .semibold, design: .rounded))
                         .foregroundStyle(Color.primary)
                         .lineLimit(1)
-                        .minimumScaleFactor(0.82)
+                        .minimumScaleFactor(0.78)
 
                     HStack(spacing: 4) {
-                        if isOn && !isBusy {
+                        if isBusy {
+                            ProgressView()
+                                .controlSize(.mini)
+                                .tint(isOn ? accentColor : Color.secondary)
+                        } else if isOn {
                             Circle()
                                 .fill(accentColor)
                                 .frame(width: 5, height: 5)
                         }
                         Text(statusText)
-                            .font(.system(size: 11.5, weight: .medium))
+                            .font(.system(size: 11, weight: .medium))
                             .foregroundStyle(statusForeground)
                             .lineLimit(1)
                             .truncationMode(.tail)
                     }
                 }
+                .padding(.trailing, onOpenDetail != nil ? 18 : 2)
+
+                Spacer(minLength: 0)
             }
-            .padding(.horizontal, 13)
-            .padding(.vertical, 13)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 10)
         }
-        .frame(maxWidth: .infinity, minHeight: 108, alignment: .leading)
+        .frame(maxWidth: .infinity, minHeight: 58, alignment: .leading)
         .background(
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .fill(
                     isOn
                         ? LinearGradient(colors: [onStart, onEnd], startPoint: .topLeading, endPoint: .bottomTrailing)
                         : LinearGradient(colors: [offStart, offEnd], startPoint: .topLeading, endPoint: .bottomTrailing)
                 )
         )
-        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .strokeBorder(borderGradient, lineWidth: isOn ? 1.25 : 0.9)
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(borderGradient, lineWidth: isOn ? 1.15 : 0.85)
                 .allowsHitTesting(false)
         }
         .shadow(
-            color: isOn ? accentColor.opacity(isDark ? 0.22 : 0.13) : Color.clear,
-            radius: isOn ? 12 : 0,
-            y: isOn ? 5 : 0
+            color: isOn ? accentColor.opacity(isDark ? 0.18 : 0.10) : Color.clear,
+            radius: isOn ? 8 : 0,
+            y: isOn ? 3 : 0
         )
         .opacity(canToggle ? 1.0 : 0.56)
-        .animation(.spring(response: 0.34, dampingFraction: 0.74), value: isOn)
-        .contentShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .animation(.spring(response: 0.30, dampingFraction: 0.74), value: isOn)
+        .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 
     private func fireStateAnimation() {
         togglePulse &+= 1
         rippleVisible = true
         rippleExpanded = false
-        withAnimation(.spring(response: 0.25, dampingFraction: 0.50)) {
+        withAnimation(.spring(response: 0.24, dampingFraction: 0.52)) {
             iconBounce = true
         }
-        withAnimation(.easeOut(duration: 0.44)) {
+        withAnimation(.easeOut(duration: 0.40)) {
             rippleExpanded = true
         }
         Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(165))
-            withAnimation(.spring(response: 0.28, dampingFraction: 0.68)) {
+            try? await Task.sleep(for: .milliseconds(155))
+            withAnimation(.spring(response: 0.26, dampingFraction: 0.68)) {
                 iconBounce = false
             }
-            try? await Task.sleep(for: .milliseconds(285))
+            try? await Task.sleep(for: .milliseconds(265))
             rippleVisible = false
             rippleExpanded = false
+        }
+    }
+}
+
+struct AndroidMobileDataSettingsView: View {
+    @EnvironmentObject private var model: AppModel
+    let agentID: String
+
+    @State private var togglingData = false
+    @State private var pendingDataEnabled: Bool?
+    @State private var switchingSubID: Int?
+    @State private var pendingDataSubID: Int?
+    @State private var networkBusySlots = Set<String>()
+    @State private var networkStatusBySlot: [String: String] = [:]
+    @State private var networkRevision = 0
+
+    var body: some View {
+        let _ = networkRevision
+        let canControl = model.canChangeAndroidHotspot(for: agentID)
+        let dataEnabled = pendingDataEnabled ?? (model.androidMobileDataEnabled(for: agentID) ?? false)
+        let dataSlots = model.radioSlots(for: agentID)
+        let currentDataSlot = dataSlots.first(where: { $0.defaultData == true })
+        let activeSubID = pendingDataSubID ?? currentDataSlot?.subID
+
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                VStack(alignment: .leading, spacing: 7) {
+                    Text(dashboardText("Mobile Data Status", "وضعیت اینترنت همراه"))
+                        .font(.caption.bold())
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 5)
+                        .accessibilityAddTraits(.isHeader)
+
+                    Toggle(isOn: Binding(
+                        get: { dataEnabled },
+                        set: { enabled in
+                            guard !togglingData else { return }
+                            pendingDataEnabled = enabled
+                            togglingData = true
+                            Task {
+                                _ = await model.changeAndroidMobileData(enabled, agentID: agentID)
+                                pendingDataEnabled = nil
+                                togglingData = false
+                            }
+                        }
+                    )) {
+                        HStack(spacing: 12) {
+                            DashboardIcon(symbol: "antenna.radiowaves.left.and.right", color: .green)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(dashboardText("Mobile Data", "اینترنت همراه"))
+                                    .font(.body)
+                                    .foregroundStyle(.primary)
+                                Text(dataEnabled
+                                    ? dashboardText("On", "روشن")
+                                    : dashboardText("Off", "خاموش"))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            if togglingData {
+                                Spacer(minLength: 4)
+                                ProgressView().controlSize(.small)
+                            }
+                        }
+                    }
+                    .disabled(!canControl || togglingData)
+                    .bridgeCard()
+                }
+
+                VStack(alignment: .leading, spacing: 7) {
+                    Text(dashboardText("Default Data SIM", "سیم‌کارت اینترنت همراه"))
+                        .font(.caption.bold())
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 5)
+                        .accessibilityAddTraits(.isHeader)
+
+                    if dataSlots.isEmpty {
+                        HStack(spacing: 10) {
+                            Image(systemName: "simcard")
+                                .foregroundStyle(.secondary)
+                            Text(dashboardText("No SIM cards detected on Android.", "سیم‌کارتی روی گوشی اندروید شناسایی نشد."))
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .bridgeCard()
+                    } else {
+                        VStack(alignment: .leading, spacing: 10) {
+                            ForEach(Array(dataSlots.enumerated()), id: \.element.id) { index, slot in
+                                if index > 0 {
+                                    Divider().padding(.leading, 42)
+                                }
+                                let isSelected = (activeSubID != nil && slot.subID == activeSubID)
+                                    || (activeSubID == nil && slot.defaultData == true)
+                                let isSwitchingThis = switchingSubID != nil && slot.subID == switchingSubID
+                                let slotTitle = CompactSIMSelectionPanel.title(for: slot)
+                                let resolvedMode = SIMPreferredNetworkStore.resolvedNetworkMode(for: slot)
+                                let detailParts: [String] = {
+                                    var parts: [String] = []
+                                    if !resolvedMode.isEmpty {
+                                        parts.append(resolvedMode == "LTE" ? "4G / LTE" : resolvedMode)
+                                    }
+                                    if let num = slot.number?.trimmingCharacters(in: .whitespacesAndNewlines), !num.isEmpty {
+                                        parts.append(num)
+                                    }
+                                    return parts
+                                }()
+
+                                Button {
+                                    guard canControl, switchingSubID == nil, !isSelected, let sub = slot.subID else { return }
+                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                    pendingDataSubID = sub
+                                    switchingSubID = sub
+                                    Task {
+                                        await model.selectDataSIM(slot, agentID: agentID)
+                                        pendingDataSubID = nil
+                                        switchingSubID = nil
+                                    }
+                                } label: {
+                                    HStack(spacing: 12) {
+                                        DashboardIcon(
+                                            symbol: "simcard.fill",
+                                            color: isSelected ? .teal : .gray
+                                        )
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(slotTitle)
+                                                .font(.subheadline.weight(.semibold))
+                                                .foregroundStyle(.primary)
+                                            if !detailParts.isEmpty {
+                                                Text(detailParts.joined(separator: " · "))
+                                                    .font(.caption)
+                                                    .foregroundStyle(.secondary)
+                                                    .lineLimit(1)
+                                            }
+                                        }
+                                        Spacer(minLength: 8)
+                                        if isSwitchingThis {
+                                            ProgressView().controlSize(.small)
+                                        } else if isSelected {
+                                            Image(systemName: "checkmark.circle.fill")
+                                                .font(.title3)
+                                                .foregroundStyle(.teal)
+                                        } else {
+                                            Image(systemName: "circle")
+                                                .font(.title3)
+                                                .foregroundStyle(.tertiary)
+                                        }
+                                    }
+                                    .frame(minHeight: 42)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(!canControl || switchingSubID != nil)
+                            }
+                        }
+                        .bridgeCard()
+                    }
+
+                    Text(dashboardText(
+                        "Synced with Default Data SIM in Cellular settings and Android mobile data.",
+                        "به‌صورت خودکار با گزینه Default Data SIM در تنظیمات و سیم‌کارت اینترنت اندروید هماهنگ است."
+                    ))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 6)
+                }
+
+                if !dataSlots.isEmpty {
+                    ForEach(dataSlots) { slot in
+                        simNetworkAndAPNCard(
+                            slot: slot,
+                            isActiveDataSIM: (activeSubID != nil && slot.subID == activeSubID)
+                                || (activeSubID == nil && slot.defaultData == true),
+                            canControl: canControl
+                        )
+                    }
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+        }
+        .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
+        .navigationTitle(dashboardText("Mobile Data", "اینترنت همراه"))
+        .navigationBarTitleDisplayMode(.inline)
+        .task { await model.refreshPairedDeviceInformation() }
+    }
+
+    @ViewBuilder
+    private func simNetworkAndAPNCard(slot: AndroidSIMSlot, isActiveDataSIM: Bool, canControl: Bool) -> some View {
+        let slotTitle = CompactSIMSelectionPanel.title(for: slot)
+        let currentMode = SIMPreferredNetworkStore.resolvedNetworkMode(for: slot)
+        let isBusy = networkBusySlots.contains(slot.id)
+        let modes: [(id: String, label: String)] = [
+            ("5g", "5G"),
+            ("lte", "4G"),
+            ("3g", "3G")
+        ]
+
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 6) {
+                Text(slotTitle)
+                    .font(.caption.bold())
+                    .foregroundStyle(.secondary)
+                if isActiveDataSIM {
+                    Text(dashboardText("Active Data", "اینترنت فعال"))
+                        .font(.caption2.bold())
+                        .foregroundStyle(.teal)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(Color.teal.opacity(0.12), in: Capsule())
+                }
+            }
+            .padding(.horizontal, 5)
+            .accessibilityAddTraits(.isHeader)
+
+            VStack(alignment: .leading, spacing: 11) {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 10) {
+                        DashboardIcon(symbol: "antenna.radiowaves.left.and.right", color: .blue)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(dashboardText("Network Type", "نوع شبکه"))
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.primary)
+                            Text(currentMode.isEmpty
+                                ? dashboardText("Select 5G, 4G or 3G", "انتخاب 5G، 4G یا 3G")
+                                : (currentMode == "LTE" ? "4G / LTE" : currentMode))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength: 6)
+                        if isBusy {
+                            ProgressView().controlSize(.small)
+                        }
+                    }
+
+                    HStack(spacing: 8) {
+                        ForEach(modes, id: \.id) { item in
+                            let selected = isPreferredNetworkSelected(item.id, current: currentMode)
+                            Button {
+                                applyPreferredNetwork(item.id, for: slot)
+                            } label: {
+                                Text(item.label)
+                                    .font(.caption.bold())
+                                    .foregroundStyle(selected ? Color.white : Color.primary)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 8)
+                                    .background(
+                                        selected ? Color.blue : Color.primary.opacity(0.07),
+                                        in: RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(!canControl || isBusy || slot.subID == nil)
+                        }
+                    }
+                    .environment(\.layoutDirection, .leftToRight)
+
+                    if let statusMsg = networkStatusBySlot[slot.id], !statusMsg.isEmpty {
+                        Text(statusMsg)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                Divider().padding(.leading, 42)
+
+                NavigationLink {
+                    AndroidSIMAPNListView(slot: slot).environmentObject(model)
+                } label: {
+                    HStack(spacing: 12) {
+                        DashboardIcon(symbol: "network", color: .teal)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("APN")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.primary)
+                            Text(dashboardText("Access Point Names", "نام نقاط دسترسی"))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength: 8)
+                        Image(systemName: "chevron.forward")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.tertiary)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+            .bridgeCard()
+        }
+    }
+
+    private func isPreferredNetworkSelected(_ mode: String, current raw: String) -> Bool {
+        let current = raw.uppercased()
+        if mode == "5g" { return current.contains("NR") || current.contains("5G") }
+        if mode == "lte" { return (current.contains("LTE") || current.contains("4G")) && !current.contains("5G") && !current.contains("NR") }
+        return ["3G", "UMTS", "HSPA", "HSDPA", "HSUPA", "WCDMA"].contains { current.contains($0) }
+    }
+
+    private func applyPreferredNetwork(_ mode: String, for slot: AndroidSIMSlot) {
+        guard !networkBusySlots.contains(slot.id), slot.subID != nil else { return }
+        let target = mode == "5g" ? "5G" : mode.uppercased()
+        let previous = SIMPreferredNetworkStore.resolvedNetworkMode(for: slot)
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        SIMPreferredNetworkStore.save(target, for: slot)
+        networkRevision &+= 1
+        model.refreshAfterPreferredNetworkChange()
+        networkBusySlots.insert(slot.id)
+        networkStatusBySlot[slot.id] = nil
+
+        Task { @MainActor in
+            defer {
+                networkBusySlots.remove(slot.id)
+                networkRevision &+= 1
+            }
+            do {
+                _ = try await model.androidNetworkCommand("network_set", slot: slot, value: mode)
+                SIMPreferredNetworkStore.save(target, for: slot)
+                model.refreshAfterPreferredNetworkChange()
+                for delayMs in [1_200, 2_200] {
+                    try? await Task.sleep(for: .milliseconds(delayMs))
+                    if let central = model.vobleHub.session(for: agentID), central.state == .ready {
+                        await central.refreshDeviceInformation(preserveCachedUntilResponse: true)
+                    } else if model.remoteRelay.isReadyForCommands {
+                        await model.remoteRelay.refreshDeviceInformation()
+                    }
+                    model.refreshAfterPreferredNetworkChange()
+                }
+                networkStatusBySlot[slot.id] = dashboardText("Applied on Android", "روی اندروید اعمال شد")
+            } catch {
+                let msg = error.localizedDescription
+                if msg.localizedCaseInsensitiveContains("connect") && !previous.isEmpty {
+                    SIMPreferredNetworkStore.save(previous, for: slot)
+                    model.refreshAfterPreferredNetworkChange()
+                }
+                networkStatusBySlot[slot.id] = msg
+            }
         }
     }
 }

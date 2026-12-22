@@ -133,9 +133,10 @@ final class VoBLEAudioEngine: ObservableObject {
             let reason = AVAudioSession.RouteChangeReason(rawValue: reasonRaw)
             // Ignore internal category/override churn; react to actual device changes (AirPods, BT HFP, Speaker).
             let shouldCheckHFP = reason == .newDeviceAvailable || reason == .oldDeviceUnavailable
-                || reason == .override || reason == .categoryChange
+                || reason == .override || reason == .categoryChange || reason == .routeConfigurationChange
             guard shouldCheckHFP else { return }
-            let allowRestart = reason == .newDeviceAvailable || reason == .oldDeviceUnavailable || reason == .override
+            let allowRestart = reason == .newDeviceAvailable || reason == .oldDeviceUnavailable
+                || reason == .override || reason == .routeConfigurationChange
             Task { @MainActor [weak self] in
                 guard let self, self.gate.canStart, self.running else { return }
                 self.syncRouteCoexistenceProfile(notify: true)

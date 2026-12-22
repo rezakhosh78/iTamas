@@ -41,6 +41,8 @@ struct CallLifecycleEvent: Equatable, Sendable {
     let timestamp: Date
     let traceID: String?
     let failure: String?
+    var disconnectCode: Int? = nil
+    var disconnectReason: String? = nil
 }
 
 struct CallLifecycleSnapshot: Equatable, Sendable {
@@ -198,6 +200,28 @@ struct OutgoingDialIntentGate {
         return true
     }
     mutating func finish(_ id: UUID) { if inFlight == id { inFlight = nil } }
+}
+
+enum OutgoingCallEndClassification: Equatable, Sendable {
+    case rejected
+    case notConnected
+
+    /// Distinguish remote rejection/busy (Android DisconnectCause.REJECTED=6, BUSY=7, or
+    /// carrier SIP/GSM reason tokens like CALL_REJECTED, USER_BUSY, DECLINE, 603, 486)
+    /// from general unanswered/unreachable termination (e.g. CM_NORMAL_CALL_CLR).
+    static func classify(disconnectCode: Int?, disconnectReason: String?) -> Self {
+        if disconnectCode == 6 || disconnectCode == 7 {
+            return .rejected
+        }
+        let reason = (disconnectReason ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if !reason.isEmpty {
+            let tokens = ["reject", "decline", "busy", "603", "486", "600"]
+            if tokens.contains(where: { reason.contains($0) }) {
+                return .rejected
+            }
+        }
+        return .notConnected
+    }
 }
 
 struct OutgoingEndFeedbackPolicy {

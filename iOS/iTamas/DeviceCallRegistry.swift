@@ -18,6 +18,8 @@ struct DeviceCallEvent: Sendable {
     var direction: String = "incoming"
     var backendCallID: String? = nil
     var slotIndex: Int? = nil
+    var disconnectCode: Int? = nil
+    var disconnectReason: String? = nil
 }
 
 enum DeviceCallEffect: Equatable, Sendable {

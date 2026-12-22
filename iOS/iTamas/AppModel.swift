@@ -383,6 +383,7 @@ final class AppModel: ObservableObject {
     private var coldLaunchGraceUntil: Date = .distantPast
     private var endFeedback = OutgoingEndFeedbackPolicy()
     @Published var callEndNotice: String?
+    @Published var callEndNoticeIsRejection = false
     @Published private(set) var callEndFeedbackRevision: UInt64 = 0
     private var carrierEarlyMediaEnabled = CarrierRingbackPreference.isEnabled()
     @Published private(set) var carrierEarlyMediaNotice: String?
@@ -1018,7 +1019,8 @@ final class AppModel: ObservableObject {
         record.sourceAgentID = key.agentID
         record.connectedAt = ownedRecords[key]?.connectedAt ?? (state == .active ? (callConnectedAt ?? Date()) : nil)
         let lifecycleApplied = applyCallLifecycle(.init(callID: id, callUUID: route.systemUUID, generation: route.presentationGeneration ?? key.generation,
-            state: state, source: source, timestamp: Date(), traceID: nil, failure: nil))
+            state: state, source: source, timestamp: Date(), traceID: nil, failure: nil,
+            disconnectCode: event.disconnectCode, disconnectReason: event.disconnectReason))
         guard lifecycleApplied || state.isTerminal else { return false }
         if state.isTerminal {
             if source != .app || event.callID != key.callID {
@@ -2397,7 +2399,8 @@ final class AppModel: ObservableObject {
         _ = receiveOwnedCallEvent(.init(agentID: agentID, callID: identity.callID, state: .ended,
             transport: .bluetooth, transportEpoch: vobleHub.retainedBundle(for: agentID)?.central.transportEpoch ?? 0,
             backendGeneration: identity.generation, number: identity.number, direction: identity.direction,
-            slotIndex: identity.slotIndex))
+            slotIndex: identity.slotIndex, disconnectCode: identity.disconnectCode,
+            disconnectReason: identity.disconnectReason))
     }
 
     private func finishLegacyVoBLECall(_ identity: VoBLECallIdentity, agentID: String?) {
@@ -5150,8 +5153,15 @@ final class AppModel: ObservableObject {
                     guard let self, self.callLifecycleSnapshot.callUUID == event.callUUID,
                           self.callLifecycleSnapshot.state.isTerminal,
                           self.pendingOutgoingCall == nil else { return }
+                    let classification = OutgoingCallEndClassification.classify(
+                        disconnectCode: event.disconnectCode,
+                        disconnectReason: event.disconnectReason
+                    )
+                    self.callEndNoticeIsRejection = classification == .rejected
+                    self.callEndNotice = classification == .rejected
+                        ? dashboardText("Call Rejected", "تماس رد شد")
+                        : dashboardText("Call Not Connected", "تماس برقرار نشد")
                     self.callEndFeedbackRevision &+= 1
-                    self.callEndNotice = dashboardText("Call not connected", "تماس برقرار نشد")
                     self.audio.playOutgoingEndedTone()
                 }
             }
@@ -6481,7 +6491,9 @@ extension AppModel {
             _ = applyCallLifecycle(CallLifecycleEvent(
                 callID: endedCallID, callUUID: callUUID, generation: gen,
                 state: .ended, source: .relay, timestamp: now,
-                traceID: "remote-ended", failure: nil
+                traceID: "remote-ended", failure: nil,
+                disconnectCode: event.disconnectCode,
+                disconnectReason: event.disconnectReason
             ))
             audio.stopCallTone()
             callKit.reportCurrentCallEnded(reason: wasRinging && dir == "incoming" ? .unanswered : .remoteEnded)

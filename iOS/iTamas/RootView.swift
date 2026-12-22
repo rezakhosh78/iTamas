@@ -101,6 +101,8 @@ struct RootView: View {
     @AppStorage("airsim.first-connection-complete") private var firstConnectionComplete = false
     @State private var controlCenterBanner: String?
     @State private var controlCenterBannerIsError = false
+    @State private var controlCenterBannerIcon: String?
+    @State private var controlCenterBannerColor: Color?
     @State private var controlCenterBannerTask: Task<Void, Never>?
 
     private var presentedCall: CallRecord? {
@@ -244,8 +246,8 @@ struct RootView: View {
         .overlay(alignment: .top) {
             if let banner = controlCenterBanner {
                 HStack(spacing: 8) {
-                    Image(systemName: controlCenterBannerIsError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
-                        .foregroundStyle(controlCenterBannerIsError ? .orange : .green)
+                    Image(systemName: controlCenterBannerIcon ?? (controlCenterBannerIsError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill"))
+                        .foregroundStyle(controlCenterBannerColor ?? (controlCenterBannerIsError ? Color.orange : Color.green))
                     Text(banner)
                         .font(.subheadline.weight(.semibold))
                         .lineLimit(2)
@@ -273,7 +275,13 @@ struct RootView: View {
         .onChange(of: appUpdates.pendingUpdate) { _ in presentAppUpdateIfIdle() }
         .onChange(of: model.callEndFeedbackRevision) { _ in
             if let notice = model.callEndNotice, !notice.isEmpty {
-                showControlCenterBanner(notice, isError: false)
+                let rejected = model.callEndNoticeIsRejection
+                showControlCenterBanner(
+                    notice,
+                    isError: true,
+                    symbol: "phone.down.fill",
+                    color: rejected ? .red : .orange
+                )
                 model.callEndNotice = nil
             }
         }
@@ -458,10 +466,17 @@ struct RootView: View {
         showingConversation = true
     }
 
-    private func showControlCenterBanner(_ text: String, isError: Bool = false) {
+    private func showControlCenterBanner(
+        _ text: String,
+        isError: Bool = false,
+        symbol: String? = nil,
+        color: Color? = nil
+    ) {
         controlCenterBannerTask?.cancel()
         withAnimation(.spring(response: 0.3, dampingFraction: 0.82)) {
             controlCenterBannerIsError = isError
+            controlCenterBannerIcon = symbol
+            controlCenterBannerColor = color
             controlCenterBanner = text
         }
         controlCenterBannerTask = Task { @MainActor in

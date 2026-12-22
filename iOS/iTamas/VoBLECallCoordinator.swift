@@ -38,6 +38,8 @@ struct VoBLECallIdentity: Equatable, Sendable {
     let number: String?
     let isProvisional: Bool
     var slotIndex: Int? = nil
+    var disconnectCode: Int? = nil
+    var disconnectReason: String? = nil
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.callID == rhs.callID && lhs.generation == rhs.generation &&
@@ -88,6 +90,8 @@ struct VoBLECallLifecycleReducer: Sendable {
             mediaRequested = false
             var ended = current
             ended.slotIndex = event.slotIndex ?? current.slotIndex
+            ended.disconnectCode = event.disconnectCode
+            ended.disconnectReason = event.disconnectReason
             return .ended(ended)
         }
 

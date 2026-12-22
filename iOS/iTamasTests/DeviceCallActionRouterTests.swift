@@ -374,6 +374,30 @@ final class DeviceCallActionRouterTests: XCTestCase {
         XCTAssertNotEqual(route.key, replacement.key)
     }
 
+
+    func testOutgoingCallRejectionClassifiedSeparatelyFromNotConnected() async throws {
+        XCTAssertEqual(OutgoingCallEndClassification.classify(disconnectCode: 6, disconnectReason: nil), .rejected)
+        XCTAssertEqual(OutgoingCallEndClassification.classify(disconnectCode: 7, disconnectReason: nil), .rejected)
+        XCTAssertEqual(OutgoingCallEndClassification.classify(disconnectCode: 3, disconnectReason: "CM_USER_BUSY"), .rejected)
+        XCTAssertEqual(OutgoingCallEndClassification.classify(disconnectCode: 3, disconnectReason: "CALL_REJECTED"), .rejected)
+        XCTAssertEqual(OutgoingCallEndClassification.classify(disconnectCode: 3, disconnectReason: "CM_NORMAL_CALL_CLR, NORMAL"), .notConnected)
+        XCTAssertEqual(OutgoingCallEndClassification.classify(disconnectCode: nil, disconnectReason: nil), .notConnected)
+
+        let tone = FixtureToneOutput(), service = DeviceBackendProbe(id: "A")
+        let model = AppModel(audioController: AudioSessionController(toneOutput: tone), deviceBackend: { _, _ in service })
+        defer { model.stop() }
+        _ = try await model.deviceCallRouter.dial(agentID: "A", number: "fixture", mode: .bluetooth)
+        let rejected = DeviceCallEvent(
+            agentID: "A", callID: "shared", state: .ended,
+            transport: .bluetooth, transportEpoch: 1, backendGeneration: 1,
+            direction: "outgoing", disconnectCode: 6, disconnectReason: "REJECTED"
+        )
+        _ = model.receiveOwnedCallEvent(rejected)
+        await Task.yield()
+        XCTAssertTrue(model.callEndNoticeIsRejection)
+        XCTAssertTrue(model.callEndNotice == "Call Rejected" || model.callEndNotice == "تماس رد شد")
+    }
+
     func testR18LocalCancelDoesNotPlayFailureCue() async throws {
         let tone = FixtureToneOutput(), service = DeviceBackendProbe(id: "A")
         let model = AppModel(audioController: AudioSessionController(toneOutput: tone), deviceBackend: { _, _ in service })

@@ -131,6 +131,8 @@ struct VoBLEAndroidEvent: Equatable, Sendable {
     let state: String
     let number: String
     var slotIndex: Int? = nil
+    var disconnectCode: Int? = nil
+    var disconnectReason: String? = nil
 }
 
 struct VoBLEAndroidSMS: Equatable, Sendable {
@@ -1558,11 +1560,15 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
                         fields: fields
                     )
                 }
+                let dcCode = (body["disconnect_code"] as? NSNumber)?.intValue
+                let dcReason = (body["disconnect_reason"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
                 onEvent?(VoBLEAndroidEvent(
                     callID: envelope.callID, generation: envelope.generation,
                     direction: body["direction"] as? String ?? "", state: stateStr,
                     number: body["number"] as? String ?? "",
-                    slotIndex: (body["slot_index"] as? Int).flatMap { $0 >= 0 ? $0 : nil }))
+                    slotIndex: (body["slot_index"] as? Int).flatMap { $0 >= 0 ? $0 : nil },
+                    disconnectCode: dcCode,
+                    disconnectReason: dcReason?.isEmpty == false ? dcReason : nil))
             } else if envelope.command == "peer_disconnecting" {
                 radio.extendBackgroundWake(seconds: 5.0)
                 traceConnectionEvent(phase: "peer_disconnecting", title: "Android Bluetooth turning off")
