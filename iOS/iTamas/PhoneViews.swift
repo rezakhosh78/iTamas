@@ -6246,8 +6246,8 @@ struct CallSurfaceContent: Equatable {
 }
 
 enum CallProximityPolicy {
-    static func shouldMonitor(state: String, speakerEnabled: Bool) -> Bool {
-        guard !speakerEnabled else { return false }
+    static func shouldMonitor(state: String, speakerEnabled: Bool, externalRouteActive: Bool = false) -> Bool {
+        guard !speakerEnabled, !externalRouteActive else { return false }
         return ["dialing", "alerting", "connecting", "active", "held", "ending"].contains(state)
     }
 }
@@ -6336,9 +6336,16 @@ struct ActiveCallView: View {
 
         .environment(\.colorScheme, .dark)
         .preferredColorScheme(.dark)
-        .onAppear { updateProximityMonitoring() }
-        .onChange(of: call.state) { _ in updateProximityMonitoring() }
+        .onAppear {
+            model.audio.refreshAudioRoutes()
+            updateProximityMonitoring()
+        }
+        .onChange(of: call.state) { _ in
+            model.audio.refreshAudioRoutes()
+            updateProximityMonitoring()
+        }
         .onChange(of: model.audio.speakerEnabled) { _ in updateProximityMonitoring() }
+        .onChange(of: model.audio.activeAudioRoute) { _ in updateProximityMonitoring() }
         .onDisappear { UIDevice.current.isProximityMonitoringEnabled = false }
     }
 
@@ -6417,7 +6424,7 @@ struct ActiveCallView: View {
                     } else {
                         VStack(spacing: 24) {
                             HStack {
-                                callSurfaceButton("Speaker", "speaker.wave.2.fill", size: keySize, selected: model.audio.speakerEnabled, action: model.toggleSpeaker)
+                                callAudioRouteButton(size: keySize)
                                 callSurfaceButton("FaceTime", "video.fill", size: keySize, action: {}).disabled(true).opacity(0.4)
                                 callSurfaceButton("Mute", "mic.slash.fill", size: keySize, selected: model.isMuted) { Task { await model.toggleMute() } }
                             }
@@ -6436,6 +6443,60 @@ struct ActiveCallView: View {
                 .animation(reduceCallMotion ? nil : .spring(response: 0.35, dampingFraction: 0.88), value: showingKeypad)
                 .animation(reduceCallMotion ? nil : .easeInOut(duration: 0.2), value: model.isMuted)
                 .animation(reduceCallMotion ? nil : .easeInOut(duration: 0.2), value: model.audio.speakerEnabled)
+                .animation(reduceCallMotion ? nil : .easeInOut(duration: 0.2), value: model.audio.activeAudioRoute)
+        }
+    }
+
+    @ViewBuilder
+    private func callAudioRouteButton(size: CGFloat) -> some View {
+        let hasExternal = model.audio.hasExternalAudioRoute
+        let active = model.audio.activeAudioRoute
+        let presentation: (title: String, symbol: String, selected: Bool) = {
+            switch active {
+            case .speaker:
+                return (
+                    hasExternal ? dashboardText("Speaker", "اسپیکر") : "Speaker",
+                    "speaker.wave.2.fill",
+                    true
+                )
+            case let .bluetooth(_, name):
+                return (
+                    dashboardText("Audio", "صدا"),
+                    CallAudioRouteOption.bluetoothSymbol(for: name),
+                    true
+                )
+            case .wiredHeadset:
+                return (
+                    dashboardText("Audio", "صدا"),
+                    "headphones",
+                    true
+                )
+            case .receiver:
+                return (
+                    hasExternal ? dashboardText("Audio", "صدا") : "Speaker",
+                    "speaker.wave.2.fill",
+                    false
+                )
+            }
+        }()
+
+        if hasExternal {
+            Menu {
+                ForEach(model.audio.availableAudioRoutes) { option in
+                    Toggle(isOn: Binding(
+                        get: { option.isActive },
+                        set: { _ in model.selectAudioRoute(option.kind) }
+                    )) {
+                        Label(option.title, systemImage: option.systemImage)
+                    }
+                }
+            } label: {
+                callSurfaceLabel(presentation.title, presentation.symbol, size: size, selected: presentation.selected)
+            }
+            .frame(maxWidth: .infinity)
+            .accessibilityLabel(dashboardText("Audio route", "مسیر صدا"))
+        } else {
+            callSurfaceButton(presentation.title, presentation.symbol, size: size, selected: presentation.selected, action: model.toggleSpeaker)
         }
     }
 
@@ -6446,7 +6507,10 @@ struct ActiveCallView: View {
                 .foregroundStyle(selected ? .black : .white)
                 .background(red ? Color.red : selected ? Color.white : Color.white.opacity(0.16), in: Circle())
                 .overlay(Circle().strokeBorder(.white.opacity(0.25), lineWidth: 0.6))
-            Text(L10n.t(title)).font(.subheadline)
+            Text(L10n.t(title))
+                .font(.subheadline)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
         }
     }
 
@@ -6528,7 +6592,7 @@ struct ActiveCallView: View {
                         showingKeypad = true
                     }
                     }
-                    SpeakerRouteButton(audio: model.audio, size: controlSize, action: model.toggleSpeaker)
+                    SpeakerRouteButton(audio: model.audio, size: controlSize, action: model.toggleSpeaker, selectRoute: model.selectAudioRoute)
                 }
                 CallDecisionButton(title: L10n.t("End"), icon: "phone.down.fill", color: .red) {
                     Task { await model.hangup() }
@@ -6627,7 +6691,8 @@ struct ActiveCallView: View {
     private func updateProximityMonitoring() {
         UIDevice.current.isProximityMonitoringEnabled = CallProximityPolicy.shouldMonitor(
             state: call.state,
-            speakerEnabled: model.audio.speakerEnabled
+            speakerEnabled: model.audio.speakerEnabled,
+            externalRouteActive: model.audio.activeAudioRoute.isExternal
         )
     }
 }
@@ -6638,18 +6703,52 @@ private struct SpeakerRouteButton: View {
     @ObservedObject var audio: AudioSessionController
     let size: CGFloat
     let action: () -> Void
+    let selectRoute: (CallAudioRouteKind) -> Void
 
     var body: some View {
         let _ = presentationLocale
 
-        CallCircleButton(
-            title: L10n.t("Speaker"),
-            icon: audio.speakerEnabled ? "speaker.wave.2.fill" : "speaker.fill",
-            color: audio.speakerEnabled ? .blue : nil,
-            foregroundColor: .white,
-            size: size,
-            action: action
-        )
+        if audio.hasExternalAudioRoute {
+            let icon: String = {
+                switch audio.activeAudioRoute {
+                case .speaker: return "speaker.wave.2.fill"
+                case let .bluetooth(_, name): return CallAudioRouteOption.bluetoothSymbol(for: name)
+                case .wiredHeadset: return "headphones"
+                case .receiver: return "speaker.fill"
+                }
+            }()
+            let highlight = audio.activeAudioRoute != .receiver
+            Menu {
+                ForEach(audio.availableAudioRoutes) { option in
+                    Toggle(isOn: Binding(
+                        get: { option.isActive },
+                        set: { _ in selectRoute(option.kind) }
+                    )) {
+                        Label(option.title, systemImage: option.systemImage)
+                    }
+                }
+            } label: {
+                VStack(spacing: 8) {
+                    Image(systemName: icon)
+                        .font(.system(size: 22, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: size, height: size)
+                        .background(highlight ? Color.blue : Color.white.opacity(0.16), in: Circle())
+                    Text(dashboardText("Audio", "صدا"))
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.white.opacity(0.86))
+                }
+            }
+        } else {
+            CallCircleButton(
+                title: L10n.t("Speaker"),
+                icon: audio.speakerEnabled ? "speaker.wave.2.fill" : "speaker.fill",
+                color: audio.speakerEnabled ? .blue : nil,
+                foregroundColor: .white,
+                size: size,
+                action: action
+            )
+        }
     }
 }
 

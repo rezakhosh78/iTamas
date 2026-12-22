@@ -45,7 +45,15 @@ final class VoBLEAudioEngine: ObservableObject {
     private var earlyMediaAudibleObserved = false
     private var pendingEarlyFrames: [VoBLEPlaybackFrame] = []
     var onEarlyPlayback: (() -> Void)?
+    var onBluetoothHFPChanged: ((Bool) -> Void)?
+    private var lastObservedHFP = false
     private var recentDownlinkPeak: Int = 0
+
+    static func isBluetoothHFPRouteActive() -> Bool {
+        let route = AVAudioSession.sharedInstance().currentRoute
+        return route.outputs.contains(where: { $0.portType == .bluetoothHFP })
+            || route.inputs.contains(where: { $0.portType == .bluetoothHFP })
+    }
 #if DEBUG
     private var capturedFrames = 0
     private var playedFrames = 0
@@ -124,10 +132,14 @@ final class VoBLEAudioEngine: ObservableObject {
             let reasonRaw = (notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt) ?? 0
             let reason = AVAudioSession.RouteChangeReason(rawValue: reasonRaw)
             // Ignore internal category/override churn; react to actual device changes (AirPods, BT HFP, Speaker).
-            guard reason == .newDeviceAvailable || reason == .oldDeviceUnavailable || reason == .override else { return }
+            let shouldCheckHFP = reason == .newDeviceAvailable || reason == .oldDeviceUnavailable
+                || reason == .override || reason == .categoryChange
+            guard shouldCheckHFP else { return }
+            let allowRestart = reason == .newDeviceAvailable || reason == .oldDeviceUnavailable || reason == .override
             Task { @MainActor [weak self] in
                 guard let self, self.gate.canStart, self.running else { return }
-                if self.engine?.isRunning != true || self.player?.isPlaying != true {
+                self.syncRouteCoexistenceProfile(notify: true)
+                if allowRestart && (self.engine?.isRunning != true || self.player?.isPlaying != true) {
                     self.scheduleDebouncedRestart(reason: "route_change_\(reasonRaw)", delayMs: 120)
                 }
             }
@@ -335,6 +347,7 @@ final class VoBLEAudioEngine: ObservableObject {
             startRetryCount = 0
             playbackGeneration = engineGeneration
             playbackQueue.reset()
+            syncRouteCoexistenceProfile(notify: false)
             let nowUptime = ProcessInfo.processInfo.systemUptime
             engineStartedAt = nowUptime
             lastPlaybackCompletionAt = nowUptime
@@ -391,6 +404,7 @@ final class VoBLEAudioEngine: ObservableObject {
                             "queued_frames": String(self.transport.queuedFrameCount),
                             "dropped_frames": String(self.transport.droppedFrameCount),
                             "jitter_frames": String(self.transport.jitterTargetFrames),
+                            "hfp_codec": self.transport.hfpCoexistenceMode ? "ima_adpcm_40ms" : "g711_20ms",
                             "media": self.transport.diagnosticSummary,
                             "input_route": AVAudioSession.sharedInstance().currentRoute.inputs.map(\.portType.rawValue).joined(separator: ","),
                             "output_route": AVAudioSession.sharedInstance().currentRoute.outputs.map(\.portType.rawValue).joined(separator: ",")]
@@ -502,10 +516,24 @@ final class VoBLEAudioEngine: ObservableObject {
         }
     }
 
+    private func syncRouteCoexistenceProfile(notify: Bool) {
+        let isHFP = !receiveOnly && Self.isBluetoothHFPRouteActive()
+        playbackQueue.maximumFrames = isHFP ? 960 : 320
+        if isHFP != lastObservedHFP {
+            lastObservedHFP = isHFP
+            if notify {
+                onBluetoothHFPChanged?(isHFP)
+            }
+        }
+    }
+
     private func schedulePlayback(_ frame: VoBLEPlaybackFrame) {
         guard running, let player, engine?.isRunning == true else { return }
         if receiveOnly, Self.hasAudibleEnergy(frame.pcm) { onEarlyPlayback?() }
         let samples = frame.pcm.count / 2
+        if samples > 160, playbackQueue.maximumFrames < 960 {
+            playbackQueue.maximumFrames = 960
+        }
         guard let format = AVAudioFormat(
             commonFormat: .pcmFormatFloat32, sampleRate: 8_000,
             channels: 1, interleaved: false),
@@ -561,6 +589,8 @@ final class VoBLEAudioEngine: ObservableObject {
             configChangeObserver = nil
         }
         playbackGeneration = UUID()
+        lastObservedHFP = false
+        playbackQueue.maximumFrames = 320
         playbackQueue.reset()
         pendingCapture.removeAll(keepingCapacity: true)
         if let engine {

@@ -672,6 +672,16 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
     }
 
 
+    func sendAudioProfile(callID: String, generation: UInt64, bluetoothHFP: Bool) async {
+        _ = try? await send(
+            command: "audio_profile",
+            callID: callID,
+            generation: generation,
+            fields: ["bluetooth_hfp": bluetoothHFP],
+            timeout: .seconds(5)
+        )
+    }
+
     func updateAndroidRecord(_ command: String, fields: [String: Any]) async throws {
         let reply = try await send(command: command, callID: "", generation: 0, fields: fields, timeout: .seconds(12))
         if !reply.success { throw NSError(domain: "Android", code: 1, userInfo: [NSLocalizedDescriptionKey: reply.detail]) }
@@ -768,6 +778,12 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
         if command == "start_media" || command == "start_early_media" {
             // Authenticated opt-in; old Android peers ignore this additive field.
             body["audio_notification_batch_v1"] = true
+        }
+        if command == "start_media" {
+            body["audio_hfp_codec_v1"] = true
+            if body["bluetooth_hfp"] == nil {
+                body["bluetooth_hfp"] = VoBLEAudioEngine.isBluetoothHFPRouteActive()
+            }
         }
         if command == "start_early_media" { body["early_media_keepalive_v1"] = true }
         let payload = try JSONSerialization.data(withJSONObject: body)

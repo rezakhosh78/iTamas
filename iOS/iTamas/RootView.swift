@@ -271,6 +271,12 @@ struct RootView: View {
         }
         .onChange(of: appUpdates.needsNotes) { _ in presentAppUpdateIfIdle() }
         .onChange(of: appUpdates.pendingUpdate) { _ in presentAppUpdateIfIdle() }
+        .onChange(of: model.callEndFeedbackRevision) { _ in
+            if let notice = model.callEndNotice, !notice.isEmpty {
+                showControlCenterBanner(notice, isError: false)
+                model.callEndNotice = nil
+            }
+        }
         .onAppear { if selectedTab == .recents { model.markMissedCallsSeen() } }
         .onChange(of: selectedTabRawValue) { _ in
             if selectedTab == .recents { model.markMissedCallsSeen() }

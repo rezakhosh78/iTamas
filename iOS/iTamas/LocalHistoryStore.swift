@@ -622,8 +622,16 @@ final class LocalHistoryStore {
 
     private static let crossSourceTimestampTolerance: TimeInterval = 120
 
-    private static func isHistoryImportID(_ deliveryID: String?) -> Bool {
+    private static func isAndroidHistoryImportID(_ deliveryID: String?) -> Bool {
         deliveryID?.hasPrefix("android-history-sms:") == true
+    }
+
+    private static func isIPhoneHistoryImportID(_ deliveryID: String?) -> Bool {
+        deliveryID?.hasPrefix("iphone-history-sms:") == true
+    }
+
+    private static func isHistoryImportID(_ deliveryID: String?) -> Bool {
+        isAndroidHistoryImportID(deliveryID) || isIPhoneHistoryImportID(deliveryID)
     }
 
     private static func normalizedSenderKey(_ sender: String) -> String {
@@ -651,13 +659,21 @@ final class LocalHistoryStore {
         if !existingAgent.isEmpty, !incomingAgent.isEmpty, existingAgent != incomingAgent {
             return false
         }
-        // Two distinct Android SQLite rows (`android-history-sms:A` vs `:B`) are genuine
-        // separate SMS messages (e.g. identical OTPs sent twice) and must stay distinct.
-        let existingIsImport = isHistoryImportID(existing.deliveryID)
-        let incomingIsImport = isHistoryImportID(incoming.deliveryID)
-        if existingIsImport && incomingIsImport && existing.deliveryID != incoming.deliveryID {
+        // Two distinct rows from the SAME history export DB (both Android or both iPhone)
+        // are genuine separate SMS messages (e.g. identical OTPs sent twice) and must stay
+        // distinct. Cross-source imports (Android history vs iPhone Messages) CAN match!
+        let existingIsAndroidImport = isAndroidHistoryImportID(existing.deliveryID)
+        let incomingIsAndroidImport = isAndroidHistoryImportID(incoming.deliveryID)
+        let existingIsIPhoneImport = isIPhoneHistoryImportID(existing.deliveryID)
+        let incomingIsIPhoneImport = isIPhoneHistoryImportID(incoming.deliveryID)
+        if existingIsAndroidImport && incomingIsAndroidImport && existing.deliveryID != incoming.deliveryID {
             return false
         }
+        if existingIsIPhoneImport && incomingIsIPhoneImport && existing.deliveryID != incoming.deliveryID {
+            return false
+        }
+        let existingIsImport = existingIsAndroidImport || existingIsIPhoneImport
+        let incomingIsImport = incomingIsAndroidImport || incomingIsIPhoneImport
         // Two distinct live delivery IDs (neither from Android history export) must also stay distinct.
         let existingHasLiveID = !(existing.deliveryID ?? "").isEmpty && !existingIsImport
         let incomingHasLiveID = !(incoming.deliveryID ?? "").isEmpty && !incomingIsImport

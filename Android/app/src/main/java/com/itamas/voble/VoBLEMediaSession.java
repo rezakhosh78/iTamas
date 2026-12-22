@@ -48,7 +48,7 @@ public final class VoBLEMediaSession implements Closeable {
     private final java.util.function.Consumer<VoBLEMediaSession> onFailure;
     private VoBLEProtocol.AudioReassembler uplinkReassembler =
             new VoBLEProtocol.AudioReassembler();
-    private final VoBLEAudioQueue uplinkQueue = new VoBLEAudioQueue(2);
+    private final VoBLEAudioQueue uplinkQueue = new VoBLEAudioQueue(3);
     private final Map<Integer, Long> uplinkSequences = new HashMap<>();
     private final AtomicLong downlinkFrames = new AtomicLong();
     private final AtomicLong uplinkFrames = new AtomicLong();
@@ -65,8 +65,11 @@ public final class VoBLEMediaSession implements Closeable {
     private volatile String failureClass = "none";
     private java.util.function.BooleanSupplier captureAllowed = () -> true;
     private volatile boolean earlyKeepaliveEnabled;
+    private volatile boolean hfpCoexistenceMode;
     private final AtomicLong earlyKeepalives = new AtomicLong();
     public void setEarlyKeepaliveEnabled(boolean enabled) { earlyKeepaliveEnabled = enabled; }
+    public void setHfpCoexistenceMode(boolean enabled) { hfpCoexistenceMode = enabled; }
+    public boolean isHfpCoexistenceMode() { return hfpCoexistenceMode; }
     public long earlyKeepalives() { return earlyKeepalives.get(); }
     public void setCaptureAllowed(java.util.function.BooleanSupplier allowed) { captureAllowed = allowed; }
 
@@ -160,7 +163,7 @@ public final class VoBLEMediaSession implements Closeable {
                 return false;
             }
             Encrypted encrypted = new Encrypted(packet.payload(), packet.authenticationTag());
-            byte[] encoded = decrypt(encrypted, mediaKey, true, packet.streamId(),
+            byte[] encoded = decrypt(encrypted, mediaKey, true, packet.codec(), packet.streamId(),
                     packet.sequence(), packet.sampleTimestamp());
             // Stream 2 is negotiated early-media transport metadata, not PCM.
             // Authenticate and replay-check it under this call's nonce-derived key.
@@ -170,8 +173,14 @@ public final class VoBLEMediaSession implements Closeable {
                 earlyKeepalives.incrementAndGet();
                 return true;
             }
-            if (encoded.length != 160) return false;
-            byte[] pcm = decodeMuLaw(encoded);
+            final byte[] pcm;
+            if (packet.codec() == VoBLEProtocol.CODEC_IMA_ADPCM) {
+                if (encoded.length != 164) return false;
+                pcm = decodeImaAdpcm(encoded);
+            } else {
+                if (encoded.length != 160) return false;
+                pcm = decodeMuLaw(encoded);
+            }
             uplinkSequences.put(packet.streamId(), packet.sequence());
             uplinkQueue.offer(packet.sequence(), pcm);
             return true;
@@ -202,9 +211,19 @@ public final class VoBLEMediaSession implements Closeable {
         try { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO); } catch (Throwable ignored) { }
         long sequence = nextDownlinkSequence.get();
         long timestamp = nextDownlinkTimestamp.get();
+        ImaAdpcmEncoder downlinkAdpcm = new ImaAdpcmEncoder();
+        boolean lastHfp = false;
         try {
             while (running) {
-                byte[] pcm = readFrame(bridge.input(), 320);
+                boolean useHfp = !receiveOnly() && hfpCoexistenceMode;
+                if (useHfp != lastHfp) {
+                    downlinkAdpcm.reset();
+                    lastHfp = useHfp;
+                }
+                int pcmBytes = useHfp ? 640 : 320;
+                long sampleStep = useHfp ? 320L : 160L;
+                int codec = useHfp ? VoBLEProtocol.CODEC_IMA_ADPCM : VoBLEProtocol.CODEC_G711_MULAW;
+                byte[] pcm = readFrame(bridge.input(), pcmBytes);
                 if (!captureAllowed.getAsBoolean()) {
                     recordFailure("capture_gate", null);
                     if (receiveOnly()) {
@@ -213,22 +232,22 @@ public final class VoBLEMediaSession implements Closeable {
                     }
                     throw new IOException("call no longer permits capture");
                 }
-                byte[] encoded = encodeMuLaw(pcm);
+                byte[] encoded = useHfp ? downlinkAdpcm.encode(pcm) : encodeMuLaw(pcm);
                 long current = sequence & 0xffff_ffffL;
                 sequence = (sequence + 1L) & 0xffff_ffffL;
                 nextDownlinkSequence.set(sequence);
                 byte[] key = keySnapshot();
                 Encrypted encrypted;
                 try {
-                    encrypted = encrypt(encoded, key, false, 1, current, timestamp);
+                    encrypted = encrypt(encoded, key, false, codec, 1, current, timestamp);
                 } finally {
                     Arrays.fill(key, (byte) 0);
                 }
                 int flags = downlinkDiscontinuity ? VoBLEProtocol.FLAG_DISCONTINUITY : 0;
                 VoBLEProtocol.AudioPacket packet = new VoBLEProtocol.AudioPacket(
-                        flags, VoBLEProtocol.CODEC_G711_MULAW, 1, current, timestamp,
+                        flags, codec, 1, current, timestamp,
                         encrypted.payload(), encrypted.authenticationTag());
-                long deadline = System.nanoTime() + 25_000_000L;
+                long deadline = System.nanoTime() + (useHfp ? 45_000_000L : 25_000_000L);
                 boolean accepted = false;
                 while (running && System.nanoTime() < deadline && !(accepted = downlink.offer(packet))) {
                     Thread.sleep(2);
@@ -240,7 +259,7 @@ public final class VoBLEMediaSession implements Closeable {
                     droppedFrames.incrementAndGet();
                     downlinkDiscontinuity = true;
                 }
-                timestamp = (timestamp + 160L) & 0xffff_ffffL;
+                timestamp = (timestamp + sampleStep) & 0xffff_ffffL;
                 nextDownlinkTimestamp.set(timestamp);
             }
         } catch (EOFException ignored) {
@@ -318,7 +337,13 @@ public final class VoBLEMediaSession implements Closeable {
     public static Encrypted encrypt(
             byte[] plaintext, byte[] key, boolean uplink, int streamId,
             long sequence, long timestamp) throws GeneralSecurityException {
-        Cipher cipher = cipher(Cipher.ENCRYPT_MODE, key, uplink, streamId, sequence, timestamp);
+        return encrypt(plaintext, key, uplink, VoBLEProtocol.CODEC_G711_MULAW, streamId, sequence, timestamp);
+    }
+
+    public static Encrypted encrypt(
+            byte[] plaintext, byte[] key, boolean uplink, int codec, int streamId,
+            long sequence, long timestamp) throws GeneralSecurityException {
+        Cipher cipher = cipher(Cipher.ENCRYPT_MODE, key, uplink, codec, streamId, sequence, timestamp);
         byte[] joined = cipher.doFinal(plaintext);
         return new Encrypted(
                 Arrays.copyOf(joined, joined.length - VoBLEProtocol.AUTH_TAG_LENGTH),
@@ -328,7 +353,13 @@ public final class VoBLEMediaSession implements Closeable {
     public static byte[] decrypt(
             Encrypted encrypted, byte[] key, boolean uplink, int streamId,
             long sequence, long timestamp) throws GeneralSecurityException {
-        Cipher cipher = cipher(Cipher.DECRYPT_MODE, key, uplink, streamId, sequence, timestamp);
+        return decrypt(encrypted, key, uplink, VoBLEProtocol.CODEC_G711_MULAW, streamId, sequence, timestamp);
+    }
+
+    public static byte[] decrypt(
+            Encrypted encrypted, byte[] key, boolean uplink, int codec, int streamId,
+            long sequence, long timestamp) throws GeneralSecurityException {
+        Cipher cipher = cipher(Cipher.DECRYPT_MODE, key, uplink, codec, streamId, sequence, timestamp);
         byte[] joined = new byte[encrypted.payload.length + encrypted.authenticationTag.length];
         System.arraycopy(encrypted.payload, 0, joined, 0, encrypted.payload.length);
         System.arraycopy(encrypted.authenticationTag, 0, joined, encrypted.payload.length,
@@ -337,9 +368,9 @@ public final class VoBLEMediaSession implements Closeable {
     }
 
     private static Cipher cipher(
-            int mode, byte[] key, boolean uplink, int streamId,
+            int mode, byte[] key, boolean uplink, int codec, int streamId,
             long sequence, long timestamp) throws GeneralSecurityException {
-        if (key == null || key.length != 32 || (streamId & ~0xff) != 0
+        if (key == null || key.length != 32 || (codec & ~0xff) != 0 || (streamId & ~0xff) != 0
                 || (sequence & ~0xffff_ffffL) != 0 || (timestamp & ~0xffff_ffffL) != 0) {
             throw new GeneralSecurityException("invalid media cryptography inputs");
         }
@@ -347,12 +378,125 @@ public final class VoBLEMediaSession implements Closeable {
         nonce.put((byte) (uplink ? 1 : 2)).put((byte) streamId).putShort((short) 0)
                 .putInt((int) timestamp).putInt((int) sequence);
         ByteBuffer aad = ByteBuffer.allocate(11).order(ByteOrder.BIG_ENDIAN);
-        aad.put((byte) (uplink ? 1 : 2)).put((byte) VoBLEProtocol.CODEC_G711_MULAW)
+        aad.put((byte) (uplink ? 1 : 2)).put((byte) codec)
                 .put((byte) streamId).putInt((int) sequence).putInt((int) timestamp);
         Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
         cipher.init(mode, new SecretKeySpec(key, "AES"), new GCMParameterSpec(128, nonce.array()));
         cipher.updateAAD(aad.array());
         return cipher;
+    }
+
+    private static final int[] IMA_INDEX_TABLE = {
+            -1, -1, -1, -1, 2, 4, 6, 8,
+            -1, -1, -1, -1, 2, 4, 6, 8
+    };
+    private static final int[] IMA_STEP_TABLE = {
+            7, 8, 9, 10, 11, 12, 13, 14, 16, 17,
+            19, 21, 23, 25, 28, 31, 34, 37, 41, 45,
+            50, 55, 60, 66, 73, 80, 88, 97, 107, 118,
+            130, 143, 157, 173, 190, 209, 230, 253, 279, 307,
+            337, 371, 408, 449, 494, 544, 598, 658, 724, 796,
+            876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066,
+            2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358,
+            5894, 6484, 7132, 7845, 8630, 9493, 10442, 11487, 12635, 13899,
+            15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767
+    };
+
+    /** Stateful 4-bit IMA-ADPCM encoder emitting self-contained packets (4-byte header + nibbles). */
+    public static final class ImaAdpcmEncoder {
+        private int predictor;
+        private int stepIndex;
+
+        public void reset() {
+            predictor = 0;
+            stepIndex = 0;
+        }
+
+        public byte[] encode(byte[] pcm) {
+            if (pcm == null || (pcm.length & 3) != 0) {
+                throw new IllegalArgumentException("PCM16 LE with even sample count is required");
+            }
+            int sampleCount = pcm.length / 2;
+            byte[] out = new byte[4 + sampleCount / 2];
+            out[0] = (byte) (predictor & 0xff);
+            out[1] = (byte) ((predictor >>> 8) & 0xff);
+            out[2] = (byte) stepIndex;
+            out[3] = 0;
+            for (int i = 0; i < sampleCount; i += 2) {
+                int s0 = (short) ((pcm[i * 2] & 0xff) | (pcm[i * 2 + 1] << 8));
+                int s1 = (short) ((pcm[(i + 1) * 2] & 0xff) | (pcm[(i + 1) * 2 + 1] << 8));
+                int n0 = encodeSample(s0);
+                int n1 = encodeSample(s1);
+                out[4 + (i / 2)] = (byte) ((n0 & 0x0f) | ((n1 & 0x0f) << 4));
+            }
+            return out;
+        }
+
+        private int encodeSample(int sample) {
+            int step = IMA_STEP_TABLE[stepIndex];
+            int diff = sample - predictor;
+            int code = 0;
+            if (diff < 0) {
+                code = 8;
+                diff = -diff;
+            }
+            int vpdiff = step >> 3;
+            if (diff >= step) {
+                code |= 4;
+                diff -= step;
+                vpdiff += step;
+            }
+            step >>= 1;
+            if (diff >= step) {
+                code |= 2;
+                diff -= step;
+                vpdiff += step;
+            }
+            step >>= 1;
+            if (diff >= step) {
+                code |= 1;
+                vpdiff += step;
+            }
+            predictor = (code & 8) != 0 ? (predictor - vpdiff) : (predictor + vpdiff);
+            if (predictor > 32767) predictor = 32767;
+            else if (predictor < -32768) predictor = -32768;
+            stepIndex += IMA_INDEX_TABLE[code];
+            if (stepIndex < 0) stepIndex = 0;
+            else if (stepIndex > 88) stepIndex = 88;
+            return code;
+        }
+    }
+
+    public static byte[] decodeImaAdpcm(byte[] encoded) {
+        if (encoded == null || encoded.length < 4) {
+            throw new IllegalArgumentException("IMA-ADPCM block is required");
+        }
+        int predictor = (short) ((encoded[0] & 0xff) | (encoded[1] << 8));
+        int stepIndex = encoded[2] & 0xff;
+        if (stepIndex > 88) stepIndex = 88;
+        int nibbleBytes = encoded.length - 4;
+        byte[] pcm = new byte[nibbleBytes * 4];
+        int outOffset = 0;
+        for (int i = 0; i < nibbleBytes; i++) {
+            int packed = encoded[4 + i] & 0xff;
+            for (int shift = 0; shift <= 4; shift += 4) {
+                int code = (packed >>> shift) & 0x0f;
+                int step = IMA_STEP_TABLE[stepIndex];
+                int vpdiff = step >> 3;
+                if ((code & 4) != 0) vpdiff += step;
+                if ((code & 2) != 0) vpdiff += (step >> 1);
+                if ((code & 1) != 0) vpdiff += (step >> 2);
+                predictor = (code & 8) != 0 ? (predictor - vpdiff) : (predictor + vpdiff);
+                if (predictor > 32767) predictor = 32767;
+                else if (predictor < -32768) predictor = -32768;
+                stepIndex += IMA_INDEX_TABLE[code];
+                if (stepIndex < 0) stepIndex = 0;
+                else if (stepIndex > 88) stepIndex = 88;
+                pcm[outOffset++] = (byte) (predictor & 0xff);
+                pcm[outOffset++] = (byte) ((predictor >>> 8) & 0xff);
+            }
+        }
+        return pcm;
     }
 
     public static byte[] encodeMuLaw(byte[] pcm) {

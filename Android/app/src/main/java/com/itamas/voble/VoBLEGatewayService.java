@@ -206,6 +206,8 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
     private volatile ExecutorService remoteRelayMediaPumps;
     private final java.util.concurrent.atomic.AtomicInteger vobleMediaRecoverCount = new java.util.concurrent.atomic.AtomicInteger(0);
     private final java.util.concurrent.atomic.AtomicInteger remoteMediaRecoverCount = new java.util.concurrent.atomic.AtomicInteger(0);
+    private final java.util.concurrent.atomic.AtomicInteger earlyMediaIoFailures = new java.util.concurrent.atomic.AtomicInteger(0);
+    private volatile String earlyMediaFailCallId = "";
     private final java.util.concurrent.ArrayBlockingQueue<byte[]> remoteUplinkQueue =
             new java.util.concurrent.ArrayBlockingQueue<>(4);
     private volatile SessionContext session;
@@ -882,7 +884,8 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                     || "record_seen".equals(action) || "sms_ack".equals(action) || "local_mode_status".equals(action)
                     || "local_mode_set".equals(action) || "history_begin".equals(action)
                     || "history_chunk".equals(action) || "history_end".equals(action)
-                    || "ussd".equals(action) || "ussd_reply".equals(action) || "ussd_cancel".equals(action);
+                    || "ussd".equals(action) || "ussd_reply".equals(action) || "ussd_cancel".equals(action)
+                    || "audio_profile".equals(action);
             SessionContext previousSession = session;
             if (!nonCallAction || previousSession == null) {
                 session = new SessionContext(deviceId, envelope.sessionId(),
@@ -1109,6 +1112,20 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                     sendAsyncControlResponse(deviceId, envelope, requestId, stopReply);
                 });
                 return;
+            } else if ("audio_profile".equals(action)) {
+                boolean hfp = body != null && body.optBoolean("bluetooth_hfp", false);
+                VoBLEMediaSession active = media;
+                VoBLEMediaSession.Identity activeId = mediaIdentity;
+                if (active != null && activeId != null && !active.receiveOnly()
+                        && activeId.callId().equals(envelope.callId())
+                        && activeId.generation() == envelope.generation()) {
+                    active.setHfpCoexistenceMode(hfp);
+                    BridgeLog.info("voble_audio_profile_updated hfp=" + hfp
+                            + " generation=" + envelope.generation());
+                    result = VoBLECallController.Result.success(hfp ? "hfp_adpcm_40ms" : "g711_20ms");
+                } else {
+                    result = VoBLECallController.Result.success("ignored");
+                }
             } else if ("unpair".equals(action)) {
                 result = VoBLECallController.Result.success("unpaired");
                 revokeAfterResponse = true;
@@ -1343,6 +1360,8 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
         if (terminal) {
             vobleMediaRecoverCount.set(0);
             remoteMediaRecoverCount.set(0);
+            earlyMediaIoFailures.set(0);
+            earlyMediaFailCallId = "";
             if (CallRepository.callIDs().isEmpty()) releaseCallWakeLock();
             com.itamas.RemoteRelayBridge.onCallEnded(this, callId);
         }
@@ -2268,17 +2287,23 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                 mediaKey = derived;
             }
             try {
+                boolean hfpCodecSupported = !early && body != null && body.optBoolean("audio_hfp_codec_v1", false);
+                boolean hfpCoexistence = hfpCodecSupported && body.optBoolean("bluetooth_hfp", false);
                 VoBLEMediaSession.Identity targetIdentity = new VoBLEMediaSession.Identity(
                         envelope.callId(), envelope.generation());
                 VoBLEMediaSession existing = media;
                 if (!early && existing != null && !existing.receiveOnly()
                         && existing.matches(targetIdentity) && existing.ready()) {
-                    BridgeLog.info("voble_media_prestarted_hit call_generation=" + envelope.generation());
-                    return VoBLECallController.Result.success("media_ready");
+                    if (hfpCodecSupported) {
+                        existing.setHfpCoexistenceMode(hfpCoexistence);
+                    }
+                    BridgeLog.info("voble_media_prestarted_hit call_generation=" + envelope.generation()
+                            + " hfp=" + hfpCoexistence);
+                    return VoBLECallController.Result.success(hfpCodecSupported ? "media_ready_hfp_v1" : "media_ready");
                 }
                 // Keep Bluetooth media startup decoupled from independent RemoteRelayBridge calls.
                 stopMedia("", 0);
-                // Keep single-frame BLE downlink notifications (~186 bytes) to avoid Android 15
+                // Keep single-frame BLE downlink notifications (~186-198 bytes) to avoid Android 15
                 // MediaTek/OEM GATT stalls seen when batching >244 bytes in one notification.
                 if (channel.isReady(deviceId) && !channel.isAudioSubscribed(deviceId)) {
                     // Auto-heal audioDownlink subscription when iOS CoreBluetooth preserved
@@ -2292,6 +2317,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                 boolean incomingCall = !early && CallRepository.isIncoming(envelope.callId());
                 BridgeLog.info("voble_media_transport receive_only=" + early
                         + " incoming=" + incomingCall
+                        + " hfp=" + hfpCoexistence
                         + " notification_batch=" + batchAudio
                         + " early_keepalive=" + earlyKeepalive
                         + " mtu=" + gatt.negotiatedMtu(deviceId));
@@ -2345,6 +2371,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                         && CallRepository.earlyMediaEligible(envelope.callId())
                         && CallRepository.state(envelope.callId()) == android.telecom.Call.STATE_DIALING);
                 next.setEarlyKeepaliveEnabled(earlyKeepalive);
+                next.setHfpCoexistenceMode(hfpCoexistence);
                 long resumeSeq = 0L;
                 long resumeTs = 0L;
                 if (!early) {
@@ -2383,7 +2410,21 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                     if (!started) throw lastErr;
                 } catch (java.io.IOException handoffBusy) {
                     // Ringback retries are scheduled by iOS. Never delay full duplex behind them.
-                    if (early) return VoBLECallController.Result.failure("early_media_not_ready");
+                    // On Android 13-15 MediaTek HALs where passive VOICE_DOWNLINK cannot record
+                    // during STATE_DIALING, cap retries at 2 so BLE GATT isn't spammed 20+ times
+                    // and iOS immediately prewarms full-duplex audio for STATE_ACTIVE.
+                    if (early) {
+                        String cid = envelope.callId() == null ? "" : envelope.callId();
+                        if (!cid.equals(earlyMediaFailCallId)) {
+                            earlyMediaFailCallId = cid;
+                            earlyMediaIoFailures.set(0);
+                        }
+                        if (earlyMediaIoFailures.incrementAndGet() >= 2) {
+                            BridgeLog.info("voble_early_media_unavailable_after_io_failure call_generation=" + envelope.generation());
+                            return VoBLECallController.Result.failure("early_media_unavailable");
+                        }
+                        return VoBLECallController.Result.failure("early_media_not_ready");
+                    }
                     // Unified bounded retry for SocketTimeoutException & SocketException (Connection reset)
                     // while PhoneAudioBridge's session gate or PSTN audio mode finishes settling on answer.
                     BridgeLog.info("voble_media_handoff_retry reason=" + handoffBusy.getClass().getSimpleName());
@@ -2444,12 +2485,19 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                     }
                 }
                 diagnostics = new VoBLEDiagnostics.Snapshot(
-                        RuntimeMode.agentLabel(this), true, true, "G.711-mu/8000/mono",
+                        RuntimeMode.agentLabel(this), true, true,
+                        hfpCoexistence ? "IMA-ADPCM/8000/40ms" : "G.711-mu/8000/mono",
                         0, 0, 0, "");
                 publishDiagnostics();
-                if (early) com.itamas.iTamasInCallService.reassertAudioSilence();
-                BridgeLog.info("voble_media_started call_generation=" + envelope.generation());
-                return VoBLECallController.Result.success(early ? (earlyKeepalive ? "early_media_ready_keepalive_v1" : "early_media_ready_v1") : "media_ready");
+                if (early) {
+                    earlyMediaIoFailures.set(0);
+                    earlyMediaFailCallId = "";
+                    com.itamas.iTamasInCallService.reassertAudioSilence();
+                }
+                BridgeLog.info("voble_media_started call_generation=" + envelope.generation() + " hfp=" + hfpCoexistence);
+                return VoBLECallController.Result.success(
+                        early ? (earlyKeepalive ? "early_media_ready_keepalive_v1" : "early_media_ready_v1")
+                              : (hfpCodecSupported ? "media_ready_hfp_v1" : "media_ready"));
             } finally {
                 Arrays.fill(mediaKey, (byte) 0);
             }

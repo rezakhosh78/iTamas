@@ -29,12 +29,19 @@ actor AgentVerboseTraceRecorder {
     func receiveDownlinkFragment(_ data: Data) {}
     func peripheralIsReadyToSend() {}
     func stop(identity: VoBLEMediaSessionIdentity) { running = false }
-    func start(identity: VoBLEMediaSessionIdentity, mediaKey: Data, receiveOnly: Bool = false, earlyKeepalive: Bool = false) throws { running = true; self.earlyKeepalive = earlyKeepalive }
+    func start(identity: VoBLEMediaSessionIdentity, mediaKey: Data, receiveOnly: Bool = false, earlyKeepalive: Bool = false, waitForBridge: Bool = false) throws { running = true; self.earlyKeepalive = earlyKeepalive }
+    func confirmBridge(_ candidate: VoBLEMediaSessionIdentity) {}
+    func hasLiveDownlink(for candidate: VoBLEMediaSessionIdentity) -> Bool { false }
+    func setHfpCoexistenceMode(_ enabled: Bool) {}
     static func earlyMediaKey(_ key: Data, nonce: String) -> Data { key }
 }
 @MainActor final class VoBLEAudioEngine {
     var onEarlyPlayback: (() -> Void)?
+    var onBluetoothHFPChanged: ((Bool) -> Void)?
+    var running = false
     var receiveOnly = false
+    static func isBluetoothHFPRouteActive() -> Bool { false }
+    func discardPendingCapture() {}
     func setMediaReady(_ ready: Bool) {}
     func setCallKitAudioActive(_ active: Bool) {}
     func setMuted(_ muted: Bool) {}

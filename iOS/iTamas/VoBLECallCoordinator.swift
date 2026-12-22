@@ -15,11 +15,13 @@ protocol VoBLECallControlling: AnyObject {
     func mediaKey(callID: String, generation: UInt64) throws -> Data
     func synchronizeCallGeneration() async throws -> UInt64
     func ensureAudioSubscribed()
+    func sendAudioProfile(callID: String, generation: UInt64, bluetoothHFP: Bool) async
 }
 
 extension VoBLECallControlling {
     func synchronizeCallGeneration() async throws -> UInt64 { 0 }
     func ensureAudioSubscribed() {}
+    func sendAudioProfile(callID: String, generation: UInt64, bluetoothHFP: Bool) async {}
     func send(command: String, callID: String, generation: UInt64,
               number: String, simAccount: String?) async throws -> VoBLEControlResponse {
         try await send(command: command, callID: callID, generation: generation, number: number)
@@ -165,6 +167,7 @@ final class VoBLECallCoordinator {
     private var mediaStartIdentity: VoBLECallIdentity?
     private var prewarmedGeneration: UInt64?
     private var prewarmTask: Task<Void, Never>?
+    private var hfpCodecNegotiated = false
     private let generationKey = "airsim.voble.call-generation"
 
     init(
@@ -184,6 +187,9 @@ final class VoBLECallCoordinator {
                   let identity = self.reducer.current, self.mediaPermission(identity) else { return }
             self.earlyMediaAudible = true
             self.onEarlyPlayback?()
+        }
+        audio.onBluetoothHFPChanged = { [weak self] isHFP in
+            self?.handleBluetoothHFPChanged(isHFP)
         }
         central.onEvent = { [weak self] event in self?.receive(event) }
         central.onAudioDownlinkFragment = { [weak media] fragment in
@@ -370,6 +376,7 @@ final class VoBLECallCoordinator {
 
     func disconnect() {
         prewarmTask?.cancel(); prewarmTask = nil; prewarmedGeneration = nil
+        hfpCodecNegotiated = false
         earlyDeadlineTask?.cancel(); earlyDeadlineTask = nil
         mediaRequestVersion += 1; earlyMediaAudible = false
         pendingOutgoing = nil
@@ -435,6 +442,7 @@ final class VoBLECallCoordinator {
             if shouldStartMedia { Task { await startMedia(for: identity) } }
         case let .ended(identity):
             prewarmTask?.cancel(); prewarmTask = nil; prewarmedGeneration = nil
+            hfpCodecNegotiated = false
             earlyDeadlineTask?.cancel(); earlyDeadlineTask = nil
             mediaRequestVersion += 1; earlyMediaAudible = false; earlyAttempt = nil
             audio.stop()
@@ -609,21 +617,29 @@ final class VoBLECallCoordinator {
                 return
             }
             let earlyKeepalive = receiveOnly && response.detail == "early_media_ready_keepalive_v1"
+            let hfpNegotiated = !receiveOnly && response.detail == "media_ready_hfp_v1"
             let mediaReady = receiveOnly
                 ? (response.detail == "early_media_ready_v1" || earlyKeepalive)
-                : response.detail == "media_ready"
+                : (response.detail == "media_ready" || hfpNegotiated)
             guard response.success, mediaReady,
                   mediaPermission(identity) else {
                 throw VoBLECentralError.bluetooth(
                     response.detail.isEmpty ? response.code : response.detail)
             }
+            hfpCodecNegotiated = hfpNegotiated
             if preArmedFullDuplex {
+                if hfpNegotiated {
+                    media.setHfpCoexistenceMode(VoBLEAudioEngine.isBluetoothHFPRouteActive())
+                }
                 media.confirmBridge(identity.mediaIdentity)
             } else {
                 let key = try central.mediaKey(callID: identity.callID, generation: identity.generation)
                 try media.start(identity: identity.mediaIdentity,
                                 mediaKey: receiveOnly ? VoBLEGATTMediaTransport.earlyMediaKey(key, nonce: nonce) : key,
                                 receiveOnly: receiveOnly, earlyKeepalive: earlyKeepalive)
+                if hfpNegotiated {
+                    media.setHfpCoexistenceMode(VoBLEAudioEngine.isBluetoothHFPRouteActive())
+                }
                 audio.setMediaReady(true)
             }
             if receiveOnly {
@@ -683,6 +699,23 @@ final class VoBLECallCoordinator {
             try? await Task.sleep(for: .milliseconds(200))
             guard !Task.isCancelled, mediaRequestVersion == version, reducer.current == identity else { return }
             await startMedia(for: identity)
+        }
+    }
+
+    private func handleBluetoothHFPChanged(_ isHFP: Bool) {
+        guard hfpCodecNegotiated,
+              let identity = reducer.current,
+              reducer.mediaRequested,
+              endingIdentity != identity,
+              !audio.receiveOnly else { return }
+        media.setHfpCoexistenceMode(isHFP)
+        Task { [weak self] in
+            guard let self else { return }
+            await self.central.sendAudioProfile(
+                callID: identity.callID,
+                generation: identity.generation,
+                bluetoothHFP: isHFP
+            )
         }
     }
 

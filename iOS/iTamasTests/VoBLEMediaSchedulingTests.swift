@@ -126,6 +126,75 @@ final class VoBLEMediaSchedulingTests: XCTestCase {
         XCTAssertFalse(frame.concealed)
     }
 
+    @MainActor
+    func testHfpCoexistenceUses40msImaAdpcmWhileNormalModeStays20msG711() async throws {
+        let queue = DispatchQueue(label: "VoBLEMediaSchedulingTests.hfp")
+        let writer = SchedulingWriterProbe()
+        let transport = VoBLEGATTMediaTransport(writer: writer, codecQueue: queue)
+        let identity = VoBLEMediaSessionIdentity(callID: "call-hfp", generation: 1)
+        let key = Data(repeating: 9, count: 32)
+        try transport.start(identity: identity, mediaKey: key)
+
+        // 1. Default normal mode sends every 20ms (320B) as G.711 mu-law (codec 1).
+        XCTAssertFalse(transport.hfpCoexistenceMode)
+        transport.enqueueCapturedPCM(Data(repeating: 1, count: 320))
+        try await eventually { writer.writes.count == 1 }
+        var reassembler = VoBLEAudioReassembler()
+        let normalPacket = try XCTUnwrap(try reassembler.append(writer.writes[0]))
+        XCTAssertEqual(normalPacket.codec, .g711MuLaw)
+        XCTAssertEqual(normalPacket.payload.count, 160)
+
+        // 2. Switching to HFP coexistence mode accumulates 2x20ms = 40ms (640B) into one
+        //    164-byte IMA-ADPCM payload (198-byte total BLE packet, halving BLE packet rate).
+        transport.setHfpCoexistenceMode(true)
+        XCTAssertTrue(transport.hfpCoexistenceMode)
+        var sine40ms = Data(capacity: 640)
+        for i in 0..<320 {
+            let sample = Int16(clamping: Int(10_000.0 * sin(2.0 * Double.pi * 440.0 * Double(i) / 8_000.0)))
+            sine40ms.append(UInt8(truncatingIfNeeded: sample))
+            sine40ms.append(UInt8(truncatingIfNeeded: sample >> 8))
+        }
+        transport.enqueueCapturedPCM(Data(sine40ms.prefix(320)))
+        queue.sync {}
+        try await Task.sleep(for: .milliseconds(20))
+        XCTAssertEqual(writer.writes.count, 1, "First 20ms slice must accumulate to 40ms in HFP mode")
+        transport.enqueueCapturedPCM(Data(sine40ms.suffix(320)))
+        try await eventually { writer.writes.count == 2 }
+        XCTAssertEqual(writer.writes[1].count, 198, "18B header + 164B ADPCM + 16B GCM tag fits single BLE DLE packet")
+        let hfpPacket = try XCTUnwrap(try reassembler.append(writer.writes[1]))
+        XCTAssertEqual(hfpPacket.codec, .imaAdpcm)
+        XCTAssertEqual(hfpPacket.payload.count, 164)
+        let decryptedAdpcm = try VoBLEMediaCipher.open(
+            .init(payload: hfpPacket.payload, authenticationTag: hfpPacket.authenticationTag),
+            key: key, direction: .uplink, codec: .imaAdpcm, streamID: 1,
+            sequence: hfpPacket.sequence, timestamp: hfpPacket.sampleTimestamp)
+        XCTAssertEqual(decryptedAdpcm.count, 164)
+        let decodedPCM = VoBLEIMAADPCM.decode(decryptedAdpcm)
+        XCTAssertEqual(decodedPCM.count, 640)
+
+        // 3. Downlink IMA-ADPCM 40ms packets decode cleanly into 640-byte playback frames.
+        var dlEncoder = VoBLEIMAADPCMEncoder()
+        for seq in UInt32(0)..<UInt32(3) {
+            let encoded = dlEncoder.encode(sine40ms)
+            let ts = seq * 320
+            let sealed = try VoBLEMediaCipher.seal(
+                encoded, key: key, direction: .downlink, codec: .imaAdpcm,
+                streamID: 1, sequence: seq, timestamp: ts)
+            let pkt = VoBLEAudioPacket(
+                flags: [], codec: .imaAdpcm, streamID: 1, sequence: seq, sampleTimestamp: ts,
+                payload: sealed.payload, authenticationTag: sealed.authenticationTag)
+            let frag = try XCTUnwrap(pkt.encodedFragments(maximumPacketLength: 247).first)
+            transport.receiveDownlinkFragment(frag)
+        }
+        try await eventually { transport.diagnosticSummary.contains("received=3 ") }
+        queue.sync {}
+        try await Task.sleep(for: .milliseconds(15))
+        let played = try XCTUnwrap(transport.dequeuePlayback())
+        XCTAssertEqual(played.sequence, 0)
+        XCTAssertEqual(played.pcm.count, 640)
+        XCTAssertFalse(played.concealed)
+    }
+
     private func downlinkPacket(sequence: UInt32, key: Data) throws -> Data {
         let timestamp = sequence * 160
         // G.711 mu-law 0xff is exactly a zero-valued PCM sample.

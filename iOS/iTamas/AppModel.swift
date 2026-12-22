@@ -1,6 +1,8 @@
 import Combine
+import CryptoKit
 import Foundation
 import NetworkExtension
+import SQLite3
 import UIKit
 import WidgetKit
 
@@ -380,11 +382,14 @@ final class AppModel: ObservableObject {
     private var locallyEndedCallIDs: Set<String> = []
     private var coldLaunchGraceUntil: Date = .distantPast
     private var endFeedback = OutgoingEndFeedbackPolicy()
-    private var callEndFeedbackRevision: UInt64 = 0
+    @Published var callEndNotice: String?
+    @Published private(set) var callEndFeedbackRevision: UInt64 = 0
     private var carrierEarlyMediaEnabled = CarrierRingbackPreference.isEnabled()
     @Published private(set) var carrierEarlyMediaNotice: String?
     private var earlyMediaTask: Task<Void, Never>?
     private var earlyMediaAttempted = Set<UUID>()
+    @Published private var cachedHotspotSSIDs: [String: String] = [:]
+    private var hotspotSSIDFetchInFlight = Set<String>()
 
     let contacts: ContactStore
     let audio: AudioSessionController
@@ -4120,6 +4125,11 @@ final class AppModel: ObservableObject {
         errorMessage = nil
     }
 
+    func selectAudioRoute(_ route: CallAudioRouteKind) {
+        audio.selectAudioRoute(route)
+        errorMessage = nil
+    }
+
     func toggleRecording() async {
         let target = !isRecording
         do {
@@ -5141,7 +5151,7 @@ final class AppModel: ObservableObject {
                           self.callLifecycleSnapshot.state.isTerminal,
                           self.pendingOutgoingCall == nil else { return }
                     self.callEndFeedbackRevision &+= 1
-                    self.errorMessage = "The call is not connected and the call is over."
+                    self.callEndNotice = dashboardText("Call not connected", "تماس برقرار نشد")
                     self.audio.playOutgoingEndedTone()
                 }
             }
@@ -6667,15 +6677,58 @@ extension AppModel {
             ?? (remoteRelay.deviceInformation?.agentID == agentID ? remoteRelay.deviceInformation?.hotspotEnabled : nil)
     }
 
+    func androidHotspotSSID(for agentID: String) -> String? {
+        if let inMemory = cachedHotspotSSIDs[agentID]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !inMemory.isEmpty {
+            return inMemory
+        }
+        if let perAgent = UserDefaults.standard.string(forKey: "itamas.android_hotspot_ssid.\(agentID)")?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+           !perAgent.isEmpty {
+            return perAgent
+        }
+        if let legacy = UserDefaults.standard.string(forKey: "itamas.last_android_hotspot_ssid")?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+           !legacy.isEmpty {
+            return legacy
+        }
+        return nil
+    }
+
+    private func cacheAndroidHotspotSSID(_ raw: String?, for agentID: String) {
+        let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !trimmed.isEmpty else { return }
+        if cachedHotspotSSIDs[agentID] != trimmed {
+            cachedHotspotSSIDs[agentID] = trimmed
+        }
+        UserDefaults.standard.set(trimmed, forKey: "itamas.android_hotspot_ssid.\(agentID)")
+        UserDefaults.standard.set(trimmed, forKey: "itamas.last_android_hotspot_ssid")
+    }
+
+    func refreshAndroidHotspotSSIDIfNeeded(agentID: String) async {
+        guard androidHotspotEnabled(for: agentID) == true,
+              androidHotspotSSID(for: agentID) == nil,
+              canChangeAndroidHotspot(for: agentID),
+              hotspotSSIDFetchInFlight.insert(agentID).inserted else { return }
+        defer { hotspotSSIDFetchInFlight.remove(agentID) }
+        if let config = try? await fetchAndroidHotspotConfig(agentID: agentID) {
+            cacheAndroidHotspotSSID(config.ssid, for: agentID)
+        }
+    }
+
     func fetchAndroidHotspotConfig(agentID: String) async throws -> AndroidHotspotConfig {
         if let central = activeOrRecoveringBluetoothCentral(for: agentID) {
             let reply = try await central.androidNetworkCommand("hotspot_config_get", fields: [:])
-            return try JSONDecoder().decode(AndroidHotspotConfig.self, from: Data(reply.utf8))
+            let config = try JSONDecoder().decode(AndroidHotspotConfig.self, from: Data(reply.utf8))
+            cacheAndroidHotspotSSID(config.ssid, for: agentID)
+            return config
         }
         if remoteRelay.isReadyForCommands {
             let reply = try await remoteRelay.sendCommand("hotspot_config_get", timeout: 15)
             guard reply.ok else { throw RemoteRelayError.serverError(reply.detail) }
-            return try JSONDecoder().decode(AndroidHotspotConfig.self, from: Data(reply.detail.utf8))
+            let config = try JSONDecoder().decode(AndroidHotspotConfig.self, from: Data(reply.detail.utf8))
+            cacheAndroidHotspotSSID(config.ssid, for: agentID)
+            return config
         }
         throw NSError(domain: "AndroidNetwork", code: 1,
                       userInfo: [NSLocalizedDescriptionKey: L10n.t("Connect via Bluetooth")])
@@ -6688,12 +6741,16 @@ extension AppModel {
         }
         if let central = activeOrRecoveringBluetoothCentral(for: agentID) {
             let reply = try await central.androidNetworkCommand("hotspot_config_set", fields: ["config": json])
-            return try JSONDecoder().decode(AndroidHotspotConfig.self, from: Data(reply.utf8))
+            let saved = try JSONDecoder().decode(AndroidHotspotConfig.self, from: Data(reply.utf8))
+            cacheAndroidHotspotSSID(saved.ssid.isEmpty ? config.ssid : saved.ssid, for: agentID)
+            return saved
         }
         if remoteRelay.isReadyForCommands {
             let reply = try await remoteRelay.sendCommand("hotspot_config_set", body: ["config": json], timeout: 15)
             guard reply.ok else { throw RemoteRelayError.serverError(reply.detail) }
-            return try JSONDecoder().decode(AndroidHotspotConfig.self, from: Data(reply.detail.utf8))
+            let saved = try JSONDecoder().decode(AndroidHotspotConfig.self, from: Data(reply.detail.utf8))
+            cacheAndroidHotspotSSID(saved.ssid.isEmpty ? config.ssid : saved.ssid, for: agentID)
+            return saved
         }
         throw NSError(domain: "AndroidNetwork", code: 1,
                       userInfo: [NSLocalizedDescriptionKey: L10n.t("Connect via Bluetooth")])
@@ -6866,8 +6923,10 @@ extension AppModel {
                 return false
             }
 
+            if let ssid = parsedSSID, !ssid.isEmpty {
+                cacheAndroidHotspotSSID(ssid, for: agentID)
+            }
             if enabled, let ssid = parsedSSID, !ssid.isEmpty {
-                UserDefaults.standard.set(ssid, forKey: "itamas.last_android_hotspot_ssid")
                 // Auto-join via NEHotspotConfigurationManager is best-effort: sideloaded /
                 // free-account builds without the HotspotConfiguration entitlement return
                 // NEHotspotConfigurationErrorInternal ("internal error."), which must not
@@ -7838,3 +7897,569 @@ extension AppModel {
         center.add(request)
     }
 }
+
+extension AppModel {
+    func beginIPhoneSMSFileImport(from url: URL) {
+        guard historyTransferKind == nil else { return }
+        let kind = "iphone_sms"
+        historyTransferKind = kind
+        historyTransferProgress = 0.05
+        historyTransferStatus[kind] = nil
+        let targetAgentID = currentAndroidAgent?.id
+        historyTransferTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer {
+                self.historyTransferKind = nil
+                self.historyTransferTask = nil
+            }
+            let accessed = url.startAccessingSecurityScopedResource()
+            let tempURL = FileManager.default.temporaryDirectory
+                .appendingPathComponent("itamas-iphone-sms-\(UUID().uuidString)")
+            defer {
+                try? FileManager.default.removeItem(at: tempURL)
+                if accessed { url.stopAccessingSecurityScopedResource() }
+            }
+            do {
+                try FileManager.default.copyItem(at: url, to: tempURL)
+                try Task.checkCancellation()
+                self.historyTransferProgress = 0.30
+                let parsed = try await Task.detached(priority: .userInitiated) {
+                    try IPhoneMessagesFileParser.parse(fileURL: tempURL, sourceAgentID: targetAgentID)
+                }.value
+                try Task.checkCancellation()
+                guard !parsed.isEmpty else {
+                    let isPersian = PresentationLocalizer.selectedLanguage == "fa"
+                    self.historyTransferStatus[kind] = isPersian
+                        ? "هیچ پیامک معتبری در این فایل یافت نشد."
+                        : "No valid SMS messages were found in this file."
+                    self.historyTransferProgress = 1
+                    return
+                }
+                self.historyTransferProgress = 0.85
+                guard let summary = self.historyStore.importMessagesWithSummary(parsed) else {
+                    throw AndroidHistoryTransferError.saveFailed
+                }
+                self.messages = self.normalizedMessages(summary.messages)
+                self.historyTransferProgress = 1
+                let skippedCount = max(0, parsed.count - summary.addedCount)
+                let isPersian = PresentationLocalizer.selectedLanguage == "fa"
+                if summary.addedCount > 0 {
+                    if skippedCount > 0 {
+                        self.historyTransferStatus[kind] = isPersian
+                            ? "پیامک‌های آیفون منتقل شد · \(summary.addedCount) پیامک جدید (\(skippedCount) تکراری رد شد)"
+                            : "iPhone SMS imported · \(summary.addedCount) new (\(skippedCount) duplicates skipped)"
+                    } else {
+                        self.historyTransferStatus[kind] = isPersian
+                            ? "پیامک‌های آیفون منتقل شد · \(summary.addedCount) پیامک جدید"
+                            : "iPhone SMS imported · \(summary.addedCount) new"
+                    }
+                } else if summary.duplicatesRemoved > 0 {
+                    self.historyTransferStatus[kind] = isPersian
+                        ? "پیامک‌ها بروزرسانی شد · \(summary.duplicatesRemoved) پیامک تکراری حذف شد"
+                        : "SMS updated · \(summary.duplicatesRemoved) duplicates cleaned"
+                } else {
+                    self.historyTransferStatus[kind] = isPersian
+                        ? "همه \(parsed.count) پیامک قبلاً موجود بودند · پیامک جدیدی نبود"
+                        : "Up to date · All \(parsed.count) messages already exist"
+                }
+            } catch is CancellationError {
+                self.historyTransferStatus[kind] = L10n.t("Transfer cancelled")
+            } catch {
+                self.historyTransferStatus[kind] = error.localizedDescription
+            }
+        }
+    }
+}
+
+enum IPhoneMessagesFileParserError: LocalizedError {
+    case unreadableFile
+    case unsupportedFormat
+    case sqliteOpenFailed
+
+    var errorDescription: String? {
+        let fa = PresentationLocalizer.selectedLanguage == "fa"
+        switch self {
+        case .unreadableFile:
+            return fa ? "خواندن فایل انتخاب‌شده ممکن نشد." : "Could not read the selected file."
+        case .unsupportedFormat:
+            return fa
+                ? "فرمت فایل پشتیبانی نمی‌شود. لطفاً فایل sms.db (بکاپ آیفون)، CSV، JSON یا XML انتخاب کنید."
+                : "Unsupported file format. Please select an iPhone sms.db backup, CSV, JSON, or XML file."
+        case .sqliteOpenFailed:
+            return fa
+                ? "باز کردن دیتابیس پیامک آیفون (sms.db) ناموفق بود. اگر بکاپ رمزگذاری شده، ابتدا بکاپ بدون رمز بگیرید."
+                : "Could not open iPhone sms.db. If your iPhone backup is encrypted, create an unencrypted backup first."
+        }
+    }
+}
+
+enum IPhoneMessagesFileParser {
+    private static let sqliteMagic = Data("SQLite format 3\0".utf8)
+    private static let maxImportRecords = 20_000
+
+    static func parse(fileURL: URL, sourceAgentID: String?) throws -> [SMSMessage] {
+        guard let handle = try? FileHandle(forReadingFrom: fileURL) else {
+            throw IPhoneMessagesFileParserError.unreadableFile
+        }
+        let header = (try? handle.read(upToCount: 64)) ?? Data()
+        try? handle.close()
+        if header.count >= sqliteMagic.count && header.prefix(sqliteMagic.count) == sqliteMagic {
+            return try parseAppleSMSDatabase(at: fileURL, sourceAgentID: sourceAgentID)
+        }
+        guard let data = try? Data(contentsOf: fileURL), !data.isEmpty else {
+            throw IPhoneMessagesFileParserError.unreadableFile
+        }
+        return try parseTextData(data, sourceAgentID: sourceAgentID)
+    }
+
+    static func parseTextData(_ data: Data, sourceAgentID: String?) throws -> [SMSMessage] {
+        guard let rawText = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .utf16) else {
+            throw IPhoneMessagesFileParserError.unsupportedFormat
+        }
+        let text = rawText.hasPrefix("\u{FEFF}") ? String(rawText.dropFirst()) : rawText
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+        if trimmed.hasPrefix("[") || trimmed.hasPrefix("{") {
+            return try parseJSON(data: Data(trimmed.utf8), sourceAgentID: sourceAgentID)
+        }
+        if trimmed.hasPrefix("<") {
+            return parseXML(data: Data(trimmed.utf8), sourceAgentID: sourceAgentID)
+        }
+        return parseCSV(trimmed, sourceAgentID: sourceAgentID)
+    }
+
+    private static func parseAppleSMSDatabase(at url: URL, sourceAgentID: String?) throws -> [SMSMessage] {
+        var db: OpaquePointer?
+        guard sqlite3_open_v2(url.path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let db else {
+            if let db { sqlite3_close_v2(db) }
+            throw IPhoneMessagesFileParserError.sqliteOpenFailed
+        }
+        defer { sqlite3_close_v2(db) }
+
+        let messageColumns = tableColumns(db: db, table: "message")
+        guard messageColumns.contains("date"), messageColumns.contains("is_from_me") else {
+            throw IPhoneMessagesFileParserError.unsupportedFormat
+        }
+        let hasAttributedBody = messageColumns.contains("attributedBody")
+        let hasAssociatedType = messageColumns.contains("associated_message_type")
+        let hasChatJoin = tableExists(db: db, table: "chat_message_join") && tableExists(db: db, table: "chat")
+
+        let attrSelect = hasAttributedBody ? "m.attributedBody" : "NULL"
+        let assocWhere = hasAssociatedType ? "COALESCE(m.associated_message_type, 0) = 0 AND " : ""
+        let textWhere = hasAttributedBody
+            ? "((m.text IS NOT NULL AND length(trim(m.text)) > 0) OR m.attributedBody IS NOT NULL)"
+            : "(m.text IS NOT NULL AND length(trim(m.text)) > 0)"
+        let query: String
+        if hasChatJoin {
+            query = """
+            SELECT m.ROWID, m.text, \(attrSelect), m.is_from_me, m.date,
+                   COALESCE(NULLIF(h.id, ''), c.chat_identifier, '') AS peer
+            FROM message m
+            LEFT JOIN handle h ON m.handle_id = h.ROWID
+            LEFT JOIN chat_message_join cmj ON m.ROWID = cmj.message_id
+            LEFT JOIN chat c ON cmj.chat_id = c.ROWID
+            WHERE \(assocWhere)\(textWhere)
+            GROUP BY m.ROWID
+            ORDER BY m.date DESC
+            LIMIT \(maxImportRecords)
+            """
+        } else {
+            query = """
+            SELECT m.ROWID, m.text, \(attrSelect), m.is_from_me, m.date,
+                   COALESCE(h.id, '') AS peer
+            FROM message m
+            LEFT JOIN handle h ON m.handle_id = h.ROWID
+            WHERE \(assocWhere)\(textWhere)
+            ORDER BY m.date DESC
+            LIMIT \(maxImportRecords)
+            """
+        }
+
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, query, -1, &stmt, nil) == SQLITE_OK, let stmt else {
+            throw IPhoneMessagesFileParserError.unsupportedFormat
+        }
+        defer { sqlite3_finalize(stmt) }
+
+        var results: [SMSMessage] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            let rowID = sqlite3_column_int64(stmt, 0)
+            var body = columnString(stmt, index: 1)?.replacingOccurrences(of: "\u{FFFC}", with: "")
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if body.isEmpty, let blob = columnData(stmt, index: 2) {
+                body = extractTextFromAttributedBody(blob)
+            }
+            guard !body.isEmpty else { continue }
+            if body.count > 4_000 { body = String(body.prefix(4_000)) }
+
+            let isFromMe = sqlite3_column_int(stmt, 3) != 0
+            let rawDate = sqlite3_column_int64(stmt, 4)
+            let peer = columnString(stmt, index: 5)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard !peer.isEmpty else { continue }
+
+            let timestamp = appleDateToFoundationDate(rawDate)
+            results.append(SMSMessage(
+                sender: peer,
+                content: body,
+                code: nil,
+                timestamp: timestamp,
+                deliveryID: "iphone-history-sms:\(rowID)",
+                direction: isFromMe ? .outgoing : .incoming,
+                sourceAgentID: sourceAgentID,
+                simSlot: nil,
+                importedFromAndroid: true
+            ))
+        }
+        return results
+    }
+
+    private static func tableExists(db: OpaquePointer, table: String) -> Bool {
+        var stmt: OpaquePointer?
+        let sql = "SELECT 1 FROM sqlite_master WHERE type='table' AND name='\(table)' LIMIT 1"
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return false }
+        defer { sqlite3_finalize(stmt) }
+        return sqlite3_step(stmt) == SQLITE_ROW
+    }
+
+    private static func tableColumns(db: OpaquePointer, table: String) -> Set<String> {
+        var stmt: OpaquePointer?
+        var cols = Set<String>()
+        guard sqlite3_prepare_v2(db, "PRAGMA table_info(\(table))", -1, &stmt, nil) == SQLITE_OK, let stmt else {
+            return cols
+        }
+        defer { sqlite3_finalize(stmt) }
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            if let name = columnString(stmt, index: 1) { cols.insert(name) }
+        }
+        return cols
+    }
+
+    private static func columnString(_ stmt: OpaquePointer, index: Int32) -> String? {
+        guard let cStr = sqlite3_column_text(stmt, index) else { return nil }
+        return String(cString: cStr)
+    }
+
+    private static func columnData(_ stmt: OpaquePointer, index: Int32) -> Data? {
+        guard let bytes = sqlite3_column_blob(stmt, index) else { return nil }
+        let count = Int(sqlite3_column_bytes(stmt, index))
+        guard count > 0 else { return nil }
+        return Data(bytes: bytes, count: count)
+    }
+
+    private static func appleDateToFoundationDate(_ raw: Int64) -> Date {
+        guard raw > 0 else { return Date(timeIntervalSince1970: 0) }
+        if raw > 1_000_000_000_000 {
+            return Date(timeIntervalSinceReferenceDate: Double(raw) / 1_000_000_000.0)
+        }
+        return Date(timeIntervalSinceReferenceDate: Double(raw))
+    }
+
+    static func extractTextFromAttributedBody(_ blob: Data) -> String {
+        if let attributed = try? NSKeyedUnarchiver.unarchivedObject(ofClass: NSAttributedString.self, from: blob) {
+            let cleaned = attributed.string
+                .replacingOccurrences(of: "\u{FFFC}", with: "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !cleaned.isEmpty { return cleaned }
+        }
+        // Parse Apple's legacy NeXT typedstream (`streamtyped`) blob used in iOS 16-26 sms.db.
+        let bytes = [UInt8](blob)
+        let marker = Array("NSString".utf8)
+        guard bytes.count > marker.count + 4 else { return "" }
+        var markerEnd: Int?
+        for i in 0...(bytes.count - marker.count) {
+            var match = true
+            for j in 0..<marker.count where bytes[i + j] != marker[j] {
+                match = false
+                break
+            }
+            if match {
+                markerEnd = i + marker.count
+                break
+            }
+        }
+        guard let startSearch = markerEnd else { return "" }
+        let endSearch = min(bytes.count, startSearch + 16)
+        guard startSearch < endSearch else { return "" }
+        var plusIndex: Int?
+        for idx in startSearch..<endSearch where bytes[idx] == 0x2B {
+            plusIndex = idx
+            break
+        }
+        guard let plus = plusIndex, plus + 1 < bytes.count else { return "" }
+        let lenPos = plus + 1
+        let first = bytes[lenPos]
+        let length: Int
+        let strStart: Int
+        if first < 0x80 {
+            length = Int(first)
+            strStart = lenPos + 1
+        } else if first == 0x81, lenPos + 2 < bytes.count {
+            length = Int(bytes[lenPos + 1]) | (Int(bytes[lenPos + 2]) << 8)
+            strStart = lenPos + 3
+        } else if first == 0x82, lenPos + 4 < bytes.count {
+            length = Int(bytes[lenPos + 1])
+                | (Int(bytes[lenPos + 2]) << 8)
+                | (Int(bytes[lenPos + 3]) << 16)
+                | (Int(bytes[lenPos + 4]) << 24)
+            strStart = lenPos + 5
+        } else {
+            return ""
+        }
+        guard length > 0, strStart + length <= bytes.count else { return "" }
+        let slice = Data(bytes[strStart..<(strStart + length)])
+        guard let text = String(data: slice, encoding: .utf8) else { return "" }
+        return text
+            .replacingOccurrences(of: "\u{FFFC}", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func parseJSON(data: Data, sourceAgentID: String?) throws -> [SMSMessage] {
+        let json = try JSONSerialization.jsonObject(with: data)
+        let rows: [[String: Any]]
+        if let arr = json as? [[String: Any]] {
+            rows = arr
+        } else if let dict = json as? [String: Any] {
+            if let arr = dict["messages"] as? [[String: Any]] { rows = arr }
+            else if let arr = dict["sms"] as? [[String: Any]] { rows = arr }
+            else if let arr = dict["records"] as? [[String: Any]] { rows = arr }
+            else { throw IPhoneMessagesFileParserError.unsupportedFormat }
+        } else {
+            throw IPhoneMessagesFileParserError.unsupportedFormat
+        }
+        var results: [SMSMessage] = []
+        results.reserveCapacity(min(rows.count, maxImportRecords))
+        for row in rows.prefix(maxImportRecords) {
+            let lowered = Dictionary(uniqueKeysWithValues: row.map { ($0.key.lowercased(), $0.value) })
+            let sender = stringValue(lowered, keys: ["sender", "address", "phone", "number", "contact", "chat_session", "sender_id", "شماره", "فرستنده"])
+            let body = stringValue(lowered, keys: ["content", "text", "body", "message", "متن", "پیام"])
+            guard !sender.isEmpty, !body.isEmpty else { continue }
+            let timestamp = parseFlexibleDate(
+                lowered["timestamp"] ?? lowered["date"] ?? lowered["message_date"] ?? lowered["time"] ?? lowered["sent_date"]
+            ) ?? Date()
+            let outgoing: Bool = {
+                if let fm = lowered["is_from_me"] ?? lowered["is_outgoing"] {
+                    if let b = fm as? Bool { return b }
+                    if let n = fm as? NSNumber { return n.intValue != 0 }
+                    let s = String(describing: fm).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                    return s == "1" || s == "true" || s == "yes"
+                }
+                return parseDirectionIsOutgoing(lowered["direction"] ?? lowered["type"] ?? lowered["status"])
+            }()
+            let existingID = stringValue(lowered, keys: ["delivery_id", "id", "rowid", "guid"])
+            let deliveryID = existingID.isEmpty
+                ? deterministicImportID(sender: sender, content: body, timestamp: timestamp, outgoing: outgoing)
+                : (existingID.hasPrefix("iphone-history-sms:") ? existingID : "iphone-history-sms:json:\(existingID)")
+            results.append(SMSMessage(
+                sender: sender,
+                content: body.count > 4_000 ? String(body.prefix(4_000)) : body,
+                code: nil,
+                timestamp: timestamp,
+                deliveryID: deliveryID,
+                direction: outgoing ? .outgoing : .incoming,
+                sourceAgentID: sourceAgentID,
+                simSlot: nil,
+                importedFromAndroid: true
+            ))
+        }
+        return results
+    }
+
+    private static func parseCSV(_ text: String, sourceAgentID: String?) -> [SMSMessage] {
+        let firstLine = text.components(separatedBy: .newlines).first ?? ""
+        let delimiter: Character = firstLine.filter({ $0 == ";" }).count > firstLine.filter({ $0 == "," }).count ? ";" : ","
+        let rows = parseCSVRows(text, delimiter: delimiter)
+        guard rows.count >= 2 else { return [] }
+        let headers = rows[0].map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+
+        func findCol(_ candidates: [String]) -> Int? {
+            for candidate in candidates {
+                if let exact = headers.firstIndex(of: candidate) { return exact }
+            }
+            for candidate in candidates {
+                if let partial = headers.firstIndex(where: { $0.contains(candidate) }) { return partial }
+            }
+            return nil
+        }
+
+        let senderCol = findCol(["sender id", "sender", "address", "phone", "number", "chat session", "contact", "شماره", "فرستنده"])
+        let bodyCol = findCol(["text", "body", "message", "content", "متن", "پیام"])
+        let dateCol = findCol(["message date", "date", "timestamp", "sent date", "time", "تاریخ"])
+        let dirCol = findCol(["type", "direction", "is_from_me", "status", "نوع", "جهت"])
+        guard let senderCol, let bodyCol else { return [] }
+
+        var results: [SMSMessage] = []
+        for row in rows.dropFirst().prefix(maxImportRecords) {
+            guard senderCol < row.count, bodyCol < row.count else { continue }
+            let sender = row[senderCol].trimmingCharacters(in: .whitespacesAndNewlines)
+            let body = row[bodyCol].trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !sender.isEmpty, !body.isEmpty else { continue }
+            let dateVal = (dateCol != nil && dateCol! < row.count) ? row[dateCol!] : ""
+            let timestamp = parseFlexibleDate(dateVal) ?? Date()
+            let dirVal = (dirCol != nil && dirCol! < row.count) ? row[dirCol!] : ""
+            let outgoing = parseDirectionIsOutgoing(dirVal)
+            let deliveryID = deterministicImportID(sender: sender, content: body, timestamp: timestamp, outgoing: outgoing)
+            results.append(SMSMessage(
+                sender: sender,
+                content: body.count > 4_000 ? String(body.prefix(4_000)) : body,
+                code: nil,
+                timestamp: timestamp,
+                deliveryID: deliveryID,
+                direction: outgoing ? .outgoing : .incoming,
+                sourceAgentID: sourceAgentID,
+                simSlot: nil,
+                importedFromAndroid: true
+            ))
+        }
+        return results
+    }
+
+    private static func parseCSVRows(_ text: String, delimiter: Character) -> [[String]] {
+        var rows: [[String]] = []
+        var row: [String] = []
+        var field = ""
+        var inQuotes = false
+        let chars = Array(text)
+        var i = 0
+        while i < chars.count {
+            let c = chars[i]
+            if inQuotes {
+                if c == "\"" {
+                    if i + 1 < chars.count, chars[i + 1] == "\"" {
+                        field.append("\"")
+                        i += 2
+                        continue
+                    }
+                    inQuotes = false
+                } else {
+                    field.append(c)
+                }
+            } else if c == "\"" {
+                inQuotes = true
+            } else if c == delimiter {
+                row.append(field)
+                field = ""
+            } else if c == "\r" || c == "\n" {
+                if c == "\r", i + 1 < chars.count, chars[i + 1] == "\n" { i += 1 }
+                row.append(field)
+                field = ""
+                if row.contains(where: { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
+                    rows.append(row)
+                }
+                row = []
+            } else {
+                field.append(c)
+            }
+            i += 1
+        }
+        row.append(field)
+        if row.contains(where: { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
+            rows.append(row)
+        }
+        return rows
+    }
+
+    private final class SMSBackupXMLDelegate: NSObject, XMLParserDelegate {
+        let sourceAgentID: String?
+        var messages: [SMSMessage] = []
+        init(sourceAgentID: String?) { self.sourceAgentID = sourceAgentID }
+
+        func parser(_ parser: XMLParser, didStartElement elementName: String,
+                    namespaceURI: String?, qualifiedName qName: String?,
+                    attributes attributeDict: [String: String] = [:]) {
+            guard elementName.lowercased() == "sms", messages.count < IPhoneMessagesFileParser.maxImportRecords else { return }
+            let sender = (attributeDict["address"] ?? attributeDict["sender"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let body = (attributeDict["body"] ?? attributeDict["text"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !sender.isEmpty, !body.isEmpty else { return }
+            let timestamp = IPhoneMessagesFileParser.parseFlexibleDate(attributeDict["date"] ?? attributeDict["timestamp"]) ?? Date()
+            let outgoing = IPhoneMessagesFileParser.parseDirectionIsOutgoing(attributeDict["type"] ?? attributeDict["direction"])
+            let deliveryID = IPhoneMessagesFileParser.deterministicImportID(
+                sender: sender, content: body, timestamp: timestamp, outgoing: outgoing
+            )
+            messages.append(SMSMessage(
+                sender: sender,
+                content: body.count > 4_000 ? String(body.prefix(4_000)) : body,
+                code: nil,
+                timestamp: timestamp,
+                deliveryID: deliveryID,
+                direction: outgoing ? .outgoing : .incoming,
+                sourceAgentID: sourceAgentID,
+                simSlot: nil,
+                importedFromAndroid: true
+            ))
+        }
+    }
+
+    private static func parseXML(data: Data, sourceAgentID: String?) -> [SMSMessage] {
+        let delegate = SMSBackupXMLDelegate(sourceAgentID: sourceAgentID)
+        let parser = XMLParser(data: data)
+        parser.delegate = delegate
+        parser.parse()
+        return delegate.messages
+    }
+
+    private static func stringValue(_ dict: [String: Any], keys: [String]) -> String {
+        for k in keys {
+            if let v = dict[k] as? String {
+                let t = v.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !t.isEmpty { return t }
+            } else if let n = dict[k] as? NSNumber {
+                return n.stringValue
+            }
+        }
+        return ""
+    }
+
+    fileprivate static func parseDirectionIsOutgoing(_ value: Any?) -> Bool {
+        if let b = value as? Bool { return b }
+        if let n = value as? NSNumber { return n.intValue == 2 }
+        let s = String(describing: value ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if s.isEmpty { return false }
+        return s == "outgoing" || s == "sent" || s == "true" || s == "me" || s == "2"
+            || s.contains("outgoing") || s.contains("sent") || s.contains("ارسال")
+    }
+
+    fileprivate static func parseFlexibleDate(_ value: Any?) -> Date? {
+        if let n = value as? NSNumber {
+            let d = n.doubleValue
+            if d > 10_000_000_000 { return Date(timeIntervalSince1970: d / 1_000.0) }
+            if d > 100_000_000 { return Date(timeIntervalSince1970: d) }
+        }
+        guard let raw = (value as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            return nil
+        }
+        if let numeric = Double(raw) {
+            if numeric > 10_000_000_000 { return Date(timeIntervalSince1970: numeric / 1_000.0) }
+            if numeric > 100_000_000 { return Date(timeIntervalSince1970: numeric) }
+        }
+        let isoFrac = ISO8601DateFormatter()
+        isoFrac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let d = isoFrac.date(from: raw) { return d }
+        if let d = ISO8601DateFormatter().date(from: raw) { return d }
+        let patterns = [
+            "yyyy-MM-dd HH:mm:ss",
+            "yyyy/MM/dd HH:mm:ss",
+            "yyyy-MM-dd'T'HH:mm:ss",
+            "MM/dd/yyyy HH:mm:ss",
+            "dd/MM/yyyy HH:mm:ss",
+            "yyyy-MM-dd HH:mm",
+            "MMM d, yyyy h:mm:ss a",
+            "MMM d, yyyy HH:mm:ss"
+        ]
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        for fmt in patterns {
+            formatter.dateFormat = fmt
+            if let d = formatter.date(from: raw) { return d }
+        }
+        return nil
+    }
+
+    fileprivate static func deterministicImportID(sender: String, content: String, timestamp: Date, outgoing: Bool) -> String {
+        let sec = Int64(timestamp.timeIntervalSince1970.rounded(.down))
+        let material = "\(sender.trimmingCharacters(in: .whitespacesAndNewlines))\u{0}\(sec)\u{0}\(content)\u{0}\(outgoing ? "out" : "in")"
+        let digest = SHA256.hash(data: Data(material.utf8))
+        let hex = digest.prefix(12).map { String(format: "%02x", $0) }.joined()
+        return "iphone-history-sms:file:\(hex)"
+    }
+}
+

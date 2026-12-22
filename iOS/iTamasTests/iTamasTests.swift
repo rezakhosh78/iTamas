@@ -6310,4 +6310,43 @@ final class AndroidHistoryImportTests: XCTestCase {
         XCTAssertNotNil(byID["live-late-500"])
         XCTAssertNil(byID["android-history-call:100"])
     }
+
+    func testIPhoneMessagesImportDeduplicatesAgainstAndroidAndLiveSMS() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = LocalHistoryStore(directoryURL: directory)
+
+        // Existing Android history SMS + live SMS
+        let androidImported = SMSMessage(sender: "+989123456789", content: "Salaam!", code: nil,
+            timestamp: Date(timeIntervalSince1970: 1_700_000_000), deliveryID: "android-history-sms:10",
+            direction: .incoming, sourceAgentID: "agent", simSlot: "SIM 1", importedFromAndroid: true)
+        let liveSent = SMSMessage(sender: "09123456789", content: "Chetori?", code: nil,
+            timestamp: Date(timeIntervalSince1970: 1_700_000_060), deliveryID: nil,
+            direction: .outgoing, sourceAgentID: "agent", simSlot: "SIM 1")
+        XCTAssertTrue(store.saveMessages([liveSent]))
+        XCTAssertNotNil(store.importMessagesWithSummary([androidImported]))
+
+        // CSV exported from iPhone Messages containing 2 duplicates + 1 new iPhone-only message
+        let csv = """
+        Chat Session,Message Date,Type,Text
+        09123456789,1700000005,Incoming,Salaam!
+        +989123456789,1700000058,Outgoing,Chetori?
+        IRANCELL,1700000500,Incoming,Only on iPhone
+        """
+        let parsed = try IPhoneMessagesFileParser.parseTextData(Data(csv.utf8), sourceAgentID: "agent")
+        XCTAssertEqual(parsed.count, 3)
+
+        let firstImport = try XCTUnwrap(store.importMessagesWithSummary(parsed))
+        XCTAssertEqual(firstImport.messages.count, 3)
+        XCTAssertEqual(firstImport.addedCount, 1)
+        // Re-importing the exact same iPhone file adds 0 duplicates
+        let secondImport = try XCTUnwrap(store.importMessagesWithSummary(parsed))
+        XCTAssertEqual(secondImport.messages.count, 3)
+        XCTAssertEqual(secondImport.addedCount, 0)
+        // Verify Apple typedstream attributedBody extraction (including Persian UTF-8)
+        let persian = "سلام! پیام تستی آیفون"
+        let utf8 = Data(persian.utf8)
+        var blob = Data([0x04, 0x0b]) + Data("streamtyped".utf8) + Data("NSString".utf8) + Data([0x01, 0x94, 0x84, 0x01, 0x2b, UInt8(utf8.count)]) + utf8
+        XCTAssertEqual(IPhoneMessagesFileParser.extractTextFromAttributedBody(blob), persian)
+    }
 }

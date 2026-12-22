@@ -14,6 +14,7 @@ struct VoBLESealedAudio: Equatable, Sendable {
 enum VoBLEMediaCipher {
     static func seal(
         _ plaintext: Data, key: Data, direction: VoBLEMediaDirection,
+        codec: VoBLEAudioCodec = .g711MuLaw,
         streamID: UInt8, sequence: UInt32, timestamp: UInt32
     ) throws -> VoBLESealedAudio {
         let box = try AES.GCM.seal(
@@ -21,7 +22,7 @@ enum VoBLEMediaCipher {
             nonce: try AES.GCM.Nonce(data: nonce(
                 direction: direction, streamID: streamID,
                 sequence: sequence, timestamp: timestamp)),
-            authenticating: aad(direction: direction, streamID: streamID,
+            authenticating: aad(direction: direction, codec: codec, streamID: streamID,
                                 sequence: sequence, timestamp: timestamp)
         )
         return VoBLESealedAudio(payload: box.ciphertext, authenticationTag: box.tag)
@@ -29,6 +30,7 @@ enum VoBLEMediaCipher {
 
     static func open(
         _ value: VoBLESealedAudio, key: Data, direction: VoBLEMediaDirection,
+        codec: VoBLEAudioCodec = .g711MuLaw,
         streamID: UInt8, sequence: UInt32, timestamp: UInt32
     ) throws -> Data {
         let box = try AES.GCM.SealedBox(
@@ -38,7 +40,7 @@ enum VoBLEMediaCipher {
             ciphertext: value.payload, tag: value.authenticationTag)
         return try AES.GCM.open(
             box, using: try symmetricKey(key),
-            authenticating: aad(direction: direction, streamID: streamID,
+            authenticating: aad(direction: direction, codec: codec, streamID: streamID,
                                 sequence: sequence, timestamp: timestamp))
     }
 
@@ -58,10 +60,10 @@ enum VoBLEMediaCipher {
     }
 
     private static func aad(
-        direction: VoBLEMediaDirection, streamID: UInt8,
+        direction: VoBLEMediaDirection, codec: VoBLEAudioCodec, streamID: UInt8,
         sequence: UInt32, timestamp: UInt32
     ) -> Data {
-        var value = Data([direction.rawValue, VoBLEAudioCodec.g711MuLaw.rawValue, streamID])
+        var value = Data([direction.rawValue, codec.rawValue, streamID])
         append(sequence, to: &value)
         append(timestamp, to: &value)
         return value
@@ -122,6 +124,114 @@ enum VoBLEMULaw {
     }
 }
 
+/// 4-bit IMA-ADPCM codec for BluetoothHFP coexistence mode (40ms / 320 samples -> 164 bytes).
+/// Each packet carries its own initial predictor and step index so packet loss never propagates.
+struct VoBLEIMAADPCMEncoder: Sendable {
+    fileprivate static let indexTable: [Int] = [
+        -1, -1, -1, -1, 2, 4, 6, 8,
+        -1, -1, -1, -1, 2, 4, 6, 8
+    ]
+    fileprivate static let stepTable: [Int] = [
+        7, 8, 9, 10, 11, 12, 13, 14, 16, 17,
+        19, 21, 23, 25, 28, 31, 34, 37, 41, 45,
+        50, 55, 60, 66, 73, 80, 88, 97, 107, 118,
+        130, 143, 157, 173, 190, 209, 230, 253, 279, 307,
+        337, 371, 408, 449, 494, 544, 598, 658, 724, 796,
+        876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066,
+        2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358,
+        5894, 6484, 7132, 7845, 8630, 9493, 10442, 11487, 12635, 13899,
+        15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767
+    ]
+
+    private var predictor = 0
+    private var stepIndex = 0
+
+    mutating func reset() {
+        predictor = 0
+        stepIndex = 0
+    }
+
+    mutating func encode(_ pcm: Data) -> Data {
+        guard !pcm.isEmpty, pcm.count.isMultiple(of: 4) else { return Data() }
+        let sampleCount = pcm.count / 2
+        var out = Data(capacity: 4 + sampleCount / 2)
+        let p16 = Int16(clamping: predictor)
+        out.append(UInt8(truncatingIfNeeded: p16))
+        out.append(UInt8(truncatingIfNeeded: p16 >> 8))
+        out.append(UInt8(stepIndex))
+        out.append(0)
+        pcm.withUnsafeBytes { raw in
+            let bytes = raw.bindMemory(to: UInt8.self)
+            for idx in stride(from: 0, to: sampleCount, by: 2) {
+                let s0 = Int(Int16(bitPattern: UInt16(bytes[idx * 2]) | (UInt16(bytes[idx * 2 + 1]) << 8)))
+                let s1 = Int(Int16(bitPattern: UInt16(bytes[(idx + 1) * 2]) | (UInt16(bytes[(idx + 1) * 2 + 1]) << 8)))
+                let n0 = encodeSample(s0)
+                let n1 = encodeSample(s1)
+                out.append(UInt8((n0 & 0x0f) | ((n1 & 0x0f) << 4)))
+            }
+        }
+        return out
+    }
+
+    private mutating func encodeSample(_ sample: Int) -> Int {
+        var step = Self.stepTable[stepIndex]
+        var diff = sample - predictor
+        var code = 0
+        if diff < 0 {
+            code = 8
+            diff = -diff
+        }
+        var vpdiff = step >> 3
+        if diff >= step {
+            code |= 4
+            diff -= step
+            vpdiff += step
+        }
+        step >>= 1
+        if diff >= step {
+            code |= 2
+            diff -= step
+            vpdiff += step
+        }
+        step >>= 1
+        if diff >= step {
+            code |= 1
+            vpdiff += step
+        }
+        predictor = max(-32_768, min(32_767, (code & 8) != 0 ? predictor - vpdiff : predictor + vpdiff))
+        stepIndex = max(0, min(88, stepIndex + Self.indexTable[code]))
+        return code
+    }
+}
+
+enum VoBLEIMAADPCM {
+    static func decode(_ encoded: Data) -> Data {
+        guard encoded.count >= 4 else { return Data() }
+        let bytes = Data(encoded)
+        var predictor = Int(Int16(bitPattern: UInt16(bytes[0]) | (UInt16(bytes[1]) << 8)))
+        var stepIndex = min(88, Int(bytes[2]))
+        let nibbleBytes = bytes.count - 4
+        var pcm = Data(capacity: nibbleBytes * 4)
+        for idx in 0..<nibbleBytes {
+            let packed = Int(bytes[4 + idx])
+            for shift in stride(from: 0, through: 4, by: 4) {
+                let code = (packed >> shift) & 0x0f
+                let step = VoBLEIMAADPCMEncoder.stepTable[stepIndex]
+                var vpdiff = step >> 3
+                if (code & 4) != 0 { vpdiff += step }
+                if (code & 2) != 0 { vpdiff += (step >> 1) }
+                if (code & 1) != 0 { vpdiff += (step >> 2) }
+                predictor = max(-32_768, min(32_767, (code & 8) != 0 ? predictor - vpdiff : predictor + vpdiff))
+                stepIndex = max(0, min(88, stepIndex + VoBLEIMAADPCMEncoder.indexTable[code]))
+                let sample = Int16(clamping: predictor)
+                pcm.append(UInt8(truncatingIfNeeded: sample))
+                pcm.append(UInt8(truncatingIfNeeded: sample >> 8))
+            }
+        }
+        return pcm
+    }
+}
+
 struct VoBLEPlaybackFrame: Equatable, Sendable {
     let sequence: UInt32
     let pcm: Data
@@ -138,15 +248,21 @@ struct VoBLEJitterBuffer: Sendable {
     private var seen: Set<UInt32> = []
     private var stableFrameCount = 0
     private(set) var skippedFrames = 0
+    private var hfpMode = false
 
     init(targetFrames: Int = 2) {
         self.targetFrames = min(4, max(2, targetFrames))
     }
 
+    mutating func setHfpMode(_ enabled: Bool) {
+        hfpMode = enabled
+    }
+
     mutating func insert(sequence: UInt32, pcm: Data) -> Bool {
-        guard pcm.count == 320, !seen.contains(sequence) else { return false }
+        guard (pcm.count == 320 || pcm.count == 640), !seen.contains(sequence) else { return false }
         if let expected, sequence < expected { return false }
-        if frames.count >= 5, let oldest = frames.keys.min() {
+        let maxQueued = hfpMode ? 6 : 5
+        if frames.count >= maxQueued, let oldest = frames.keys.min() {
             guard sequence > oldest else { return false }
             frames.removeValue(forKey: oldest)
             skippedFrames += 1
@@ -193,12 +309,18 @@ struct VoBLEJitterBuffer: Sendable {
         }
         guard let previous = lastPCM, frames.keys.contains(where: { $0 > sequence }) else { return nil }
         var faded = Data(capacity: previous.count)
+        let totalSamples = max(1, previous.count / 2)
+        let isLongFrame = previous.count >= 640
         previous.withUnsafeBytes { raw in
             let bytes = raw.bindMemory(to: UInt8.self)
-            for offset in stride(from: 0, to: bytes.count, by: 2) {
+            for index in 0..<totalSamples {
+                let offset = index * 2
                 let bits = UInt16(bytes[offset]) | UInt16(bytes[offset + 1]) << 8
                 let sample = Int16(bitPattern: bits)
-                let attenuated = Int16(Float(sample) * 0.85)
+                let gain: Float = isLongFrame
+                    ? (0.85 - 0.35 * (Float(index) / Float(totalSamples)))
+                    : 0.85
+                let attenuated = Int16(Float(sample) * gain)
                 faded.append(UInt8(truncatingIfNeeded: attenuated))
                 faded.append(UInt8(truncatingIfNeeded: attenuated >> 8))
             }
@@ -247,6 +369,8 @@ private final class VoBLEMediaCodecWorker: @unchecked Sendable {
     private var timestamp: UInt32 = 0
     private var downlink = VoBLEAudioReassembler()
     private var jitter = VoBLEJitterBuffer()
+    private var adpcmEncoder = VoBLEIMAADPCMEncoder()
+    private var hfpMode = false
     private var receivedSequences: Set<UInt32> = []
     private var dropped = 0
     private var received = 0
@@ -261,8 +385,20 @@ private final class VoBLEMediaCodecWorker: @unchecked Sendable {
         queue.async { [self] in
             self.identity = identity; self.epoch = epoch; self.mediaKey = mediaKey
             sequence = 0; timestamp = 0; downlink = VoBLEAudioReassembler()
-            jitter.reset(); receivedSequences.removeAll(); dropped = 0
+            adpcmEncoder.reset(); hfpMode = false
+            jitter.reset(); jitter.setHfpMode(false); receivedSequences.removeAll(); dropped = 0
             received = 0; replayDrops = 0; jitterDrops = 0; invalidDrops = 0; concealed = 0
+        }
+    }
+
+    func setHfpMode(_ enabled: Bool, identity candidate: VoBLEMediaSessionIdentity, epoch: UInt64) {
+        queue.async { [self] in
+            guard candidate == identity, self.epoch == epoch else { return }
+            if hfpMode != enabled {
+                hfpMode = enabled
+                adpcmEncoder.reset()
+                jitter.setHfpMode(enabled)
+            }
         }
     }
 
@@ -280,19 +416,21 @@ private final class VoBLEMediaCodecWorker: @unchecked Sendable {
     ) {
         queue.async { [self] in
             guard candidate == identity, self.epoch == epoch else { completion(nil, nil); return }
-            guard keepalive ? pcm.isEmpty : pcm.count == 320 else { completion(nil, snapshot); return }
+            guard keepalive ? pcm.isEmpty : (pcm.count == 320 || pcm.count == 640) else { completion(nil, snapshot); return }
             do {
-                let compressed = keepalive ? Data() : VoBLEMULaw.encode(pcm)
+                let useAdpcm = !keepalive && pcm.count == 640
+                let codec: VoBLEAudioCodec = useAdpcm ? .imaAdpcm : .g711MuLaw
+                let compressed = keepalive ? Data() : (useAdpcm ? adpcmEncoder.encode(pcm) : VoBLEMULaw.encode(pcm))
                 let streamID: UInt8 = keepalive ? 2 : 1
                 let sealed = try VoBLEMediaCipher.seal(
-                    compressed, key: mediaKey, direction: .uplink, streamID: streamID,
+                    compressed, key: mediaKey, direction: .uplink, codec: codec, streamID: streamID,
                     sequence: sequence, timestamp: timestamp)
                 let packet = VoBLEAudioPacket(
                     flags: discontinuity ? [.discontinuity] : [],
-                    codec: .g711MuLaw, streamID: streamID, sequence: sequence,
+                    codec: codec, streamID: streamID, sequence: sequence,
                     sampleTimestamp: timestamp, payload: sealed.payload,
                     authenticationTag: sealed.authenticationTag)
-                sequence &+= 1; timestamp &+= 160
+                sequence &+= 1; timestamp &+= useAdpcm ? 320 : 160
                 completion(try packet.encodedFragments(maximumPacketLength: maximumPacketLength), snapshot)
             } catch {
                 dropped += 1
@@ -320,7 +458,7 @@ private final class VoBLEMediaCodecWorker: @unchecked Sendable {
             }
             let compressed = try VoBLEMediaCipher.open(
                 .init(payload: packet.payload, authenticationTag: packet.authenticationTag),
-                key: mediaKey, direction: .downlink, streamID: packet.streamID,
+                key: mediaKey, direction: .downlink, codec: packet.codec, streamID: packet.streamID,
                 sequence: packet.sequence, timestamp: packet.sampleTimestamp)
             receivedSequences.insert(packet.sequence)
             received += 1
@@ -328,7 +466,10 @@ private final class VoBLEMediaCodecWorker: @unchecked Sendable {
                 receivedSequences.remove(oldest)
             }
             if packet.flags.contains(.discontinuity) { jitter.noteDiscontinuity() }
-            if !jitter.insert(sequence: packet.sequence, pcm: VoBLEMULaw.decode(compressed)) {
+            let decodedPCM: Data = packet.codec == .imaAdpcm
+                ? VoBLEIMAADPCM.decode(compressed)
+                : VoBLEMULaw.decode(compressed)
+            if !jitter.insert(sequence: packet.sequence, pcm: decodedPCM) {
                 dropped += 1; jitterDrops += 1
             }
         } catch { dropped += 1; invalidDrops += 1 }
@@ -369,6 +510,8 @@ final class VoBLEGATTMediaTransport {
     private var epoch: UInt64 = 0
     private var receiveOnly = false
     private var awaitingBridge = false
+    private(set) var hfpCoexistenceMode = false
+    private var hfpUplinkAccumulator = Data()
     private var lastAcceptedCount = 0
     private var lastValidDownlink: TimeInterval?
 
@@ -424,6 +567,8 @@ final class VoBLEGATTMediaTransport {
         lastAcceptedCount = 0
         lastValidDownlink = nil
         awaitingBridge = waitForBridge && !receiveOnly
+        hfpCoexistenceMode = false
+        hfpUplinkAccumulator.removeAll(keepingCapacity: true)
         queued.removeAll(); captured.removeAll(); downlink.removeAll(); playback.removeAll()
         localDroppedFrameCount = 0; diagnostics = .init()
         notificationCount = 0; batchedNotificationCount = 0; keepaliveCount = 0
@@ -469,18 +614,39 @@ final class VoBLEGATTMediaTransport {
         epoch &+= 1
         lastAcceptedCount = 0
         lastValidDownlink = nil
+        hfpCoexistenceMode = false
+        hfpUplinkAccumulator.removeAll(keepingCapacity: false)
         identity = nil; queued.removeAll(); captured.removeAll(); downlink.removeAll(); playback.removeAll()
+    }
+
+    func setHfpCoexistenceMode(_ enabled: Bool) {
+        let effective = enabled && !receiveOnly
+        guard hfpCoexistenceMode != effective else { return }
+        hfpCoexistenceMode = effective
+        hfpUplinkAccumulator.removeAll(keepingCapacity: true)
+        if let identity {
+            codec.setHfpMode(effective, identity: identity, epoch: epoch)
+        }
     }
 
     func enqueueCapturedPCM(_ pcm: Data) {
         guard !receiveOnly, identity != nil, pcm.count == 320 else { return }
+        let payloadPCM: Data
+        if hfpCoexistenceMode {
+            hfpUplinkAccumulator.append(pcm)
+            guard hfpUplinkAccumulator.count >= 640 else { return }
+            payloadPCM = Data(hfpUplinkAccumulator.prefix(640))
+            hfpUplinkAccumulator.removeFirst(640)
+        } else {
+            payloadPCM = pcm
+        }
         let discontinuity = queued.count + captured.count + (encodingEpoch == epoch ? 1 : 0) >= 4
         if discontinuity {
             if !queued.isEmpty { queued.removeFirst() }
             else if !captured.isEmpty { captured.removeFirst() }
             localDroppedFrameCount += 1
         }
-        captured.append(CapturedFrame(pcm: pcm, discontinuity: discontinuity))
+        captured.append(CapturedFrame(pcm: payloadPCM, discontinuity: discontinuity))
         encodeNext()
     }
 
@@ -565,10 +731,11 @@ final class VoBLEGATTMediaTransport {
     }
 
     private func requestPlayback() {
-        guard !requestingPlayback, let identity, playback.count < 2 else { return }
+        let targetPrefetch = hfpCoexistenceMode ? 3 : 2
+        guard !requestingPlayback, let identity, playback.count < targetPrefetch else { return }
         let epoch = epoch
         requestingPlayback = true
-        codec.dequeue(maximumFrames: 2 - playback.count, identity: identity, epoch: epoch) {
+        codec.dequeue(maximumFrames: targetPrefetch - playback.count, identity: identity, epoch: epoch) {
             [weak self] frames, snapshot in
             Task { @MainActor in
                 guard let self else { return }

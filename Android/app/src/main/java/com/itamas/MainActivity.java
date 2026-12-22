@@ -4841,179 +4841,132 @@ public final class MainActivity extends Activity {
             root.addView(optsCard, matchWithTop(12));
         }
         if (settingsSection == 9) {
+            int roseClr = Color.rgb(244, 63, 94);
             HomeVisuals.AuroraAccentBanner donAurora = new HomeVisuals.AuroraAccentBanner(
-                    this, darkMode, Color.rgb(244, 63, 94), Color.rgb(139, 92, 246));
+                    this, darkMode, roseClr, Color.rgb(139, 92, 246));
             donAurora.setCornerDp(26f);
             donAurora.setElevation(dp(5));
 
             LinearLayout heroDon = new LinearLayout(this);
             heroDon.setOrientation(LinearLayout.VERTICAL);
             heroDon.setGravity(Gravity.CENTER_HORIZONTAL);
-            heroDon.setPadding(dp(20), dp(22), dp(20), dp(20));
+            heroDon.setPadding(dp(20), dp(24), dp(20), dp(22));
 
-            heroDon.addView(new SettingsCategoryIcon(this, 9, Color.rgb(244, 63, 94)),
-                    new LinearLayout.LayoutParams(dp(58), dp(58)));
+            FrameLayout donHalo = new FrameLayout(this);
+            GradientDrawable donHaloBg = new GradientDrawable();
+            donHaloBg.setShape(GradientDrawable.OVAL);
+            donHaloBg.setColor(Color.argb(darkMode ? 48 : 28, 244, 63, 94));
+            donHalo.setBackground(donHaloBg);
+            donHalo.setPadding(dp(10), dp(10), dp(10), dp(10));
+            donHalo.addView(new SettingsCategoryIcon(this, 9, roseClr),
+                    new FrameLayout.LayoutParams(dp(58), dp(58), Gravity.CENTER));
+            heroDon.addView(donHalo, new LinearLayout.LayoutParams(dp(78), dp(78)));
+
+            TextView donBadge = label(fa ? "حمایت مالی · کافیته" : "VOLUNTARY SUPPORT · COFFEETE",
+                    10, roseClr, Gravity.CENTER);
+            donBadge.setTypeface(uiTypeface(true));
+            donBadge.setPadding(dp(12), dp(4), dp(12), dp(4));
+            donBadge.setBackground(rounded(
+                    darkMode ? Color.argb(48, 244, 63, 94) : Color.argb(24, 244, 63, 94),
+                    999, Color.argb(95, 244, 63, 94), 1));
+            LinearLayout.LayoutParams dBdgLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            dBdgLp.topMargin = dp(14);
+            heroDon.addView(donBadge, dBdgLp);
 
             TextView donTitle = label(fa ? "حمایت مالی از توسعه رایگان iTamas" : "Support Free iTamas Development",
-                    16, TEXT, Gravity.CENTER);
+                    17, TEXT, Gravity.CENTER);
             donTitle.setTypeface(uiTypeface(true));
-            heroDon.addView(donTitle, matchWithTop(12));
+            heroDon.addView(donTitle, matchWithTop(10));
 
             TextView donDesc = label(fa
-                    ? "این نسخه از iTamas کاملاً رایگان و بدون نیاز به اشتراک است. اگر این برنامه برایتان مفید بوده، می‌توانید با هر مبلغ دلخواه از طریق درگاه پرداخت امن از ادامه توسعه و هزینه‌های نگهداری آن حمایت کنید."
-                    : "This edition of iTamas is completely free with no subscription. If you find it useful, you can support ongoing development with any voluntary amount.",
+                    ? "این نسخه از iTamas کاملاً رایگان و بدون نیاز به اشتراک است. اگر این برنامه برایتان مفید بوده، می‌توانید با هر مبلغ دلخواه از طریق صفحه کافیته از ادامه توسعه آن حمایت کنید."
+                    : "This edition of iTamas is completely free with no subscription. If you find it useful, you can support ongoing development with any voluntary amount via Coffeete.",
                     12, MUTED, Gravity.CENTER);
             donDesc.setLineSpacing(dp(3), 1f);
             heroDon.addView(donDesc, matchWithTop(8));
+
+            LinearLayout linkPill = new LinearLayout(this);
+            linkPill.setOrientation(LinearLayout.HORIZONTAL);
+            linkPill.setGravity(Gravity.CENTER);
+            linkPill.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
+            linkPill.setPadding(dp(16), dp(10), dp(16), dp(10));
+            linkPill.setBackground(rounded(
+                    darkMode ? Color.argb(65, 15, 23, 42) : Color.WHITE,
+                    16, Color.argb(darkMode ? 120 : 100, 244, 63, 94), 1));
+            TextView urlText = label(DonationManager.DONATE_DISPLAY_URL, 14, roseClr, Gravity.CENTER);
+            urlText.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+            linkPill.addView(urlText);
+            linkPill.setClickable(true);
+            linkPill.setFocusable(true);
+            animateButton(linkPill);
+            linkPill.setOnClickListener(v -> {
+                if (donationManager != null) {
+                    donationManager.openDonationPage(MainActivity.this,
+                            err -> Toast.makeText(MainActivity.this, err, Toast.LENGTH_LONG).show());
+                } else {
+                    openProjectURL(DonationManager.DONATE_PAGE_URL);
+                }
+            });
+            heroDon.addView(linkPill, matchWithTop(16));
+
+            HomeVisuals.ShimmerActionButton payDonateBtn = shimmerCtaButton(
+                    fa ? "حمایت مالی از طریق کافیته" : "Support via Coffeete", true);
+            payDonateBtn.setOnClickListener(v -> {
+                if (donationManager != null) {
+                    donationManager.openDonationPage(MainActivity.this,
+                            err -> Toast.makeText(MainActivity.this, err, Toast.LENGTH_LONG).show());
+                } else {
+                    openProjectURL(DonationManager.DONATE_PAGE_URL);
+                }
+            });
+            heroDon.addView(payDonateBtn, matchWithTop(14));
+
             donAurora.addView(heroDon, new FrameLayout.LayoutParams(-1, -2));
             root.addView(donAurora, matchWithTop(10));
 
-            // Amount selection & custom input card
-            LinearLayout formCard = card(SURFACE, 20);
-            formCard.setOrientation(LinearLayout.VERTICAL);
-            formCard.setPadding(dp(16), dp(16), dp(16), dp(16));
+            LinearLayout donInfoCard = card(SURFACE, 22);
+            donInfoCard.setOrientation(LinearLayout.VERTICAL);
+            donInfoCard.setPadding(dp(16), dp(16), dp(16), dp(16));
 
-            TextView presetLbl = label(fa ? "انتخاب سریع مبلغ (تومان):" : "Quick Amount (Toman):", 12, MUTED, Gravity.START);
-            presetLbl.setTypeface(uiTypeface(true));
-            formCard.addView(presetLbl);
-
-            EditText amountInput = new EditText(this);
-            amountInput.setHint(fa ? "مثلاً 100000" : "e.g. 100000");
-            amountInput.setText("100000");
-            amountInput.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
-            amountInput.setTextDirection(View.TEXT_DIRECTION_LTR);
-            amountInput.setGravity(Gravity.CENTER);
-            amountInput.setTextSize(17);
-            amountInput.setTypeface(uiTypeface(true));
-            amountInput.setTextColor(TEXT);
-            amountInput.setHintTextColor(MUTED);
-            amountInput.setPadding(dp(14), dp(12), dp(14), dp(12));
-            amountInput.setBackground(rounded(SURFACE_HIGH, 14, BORDER, 1));
-
-            TextView formattedPreview = label(
-                    fa ? "مبلغ انتخابی: 100,000 تومان" : "Selected: 100,000 Toman",
-                    12, PRIMARY, Gravity.CENTER);
-            formattedPreview.setTypeface(uiTypeface(true));
-
-            long[] presetAmounts = {50_000L, 100_000L, 200_000L, 500_000L};
-            String[] presetLabels = fa
-                    ? new String[]{"۵۰ هزار", "۱۰۰ هزار", "۲۰۰ هزار", "۵۰۰ هزار"}
-                    : new String[]{"50K", "100K", "200K", "500K"};
-            TextView[] presetBtns = new TextView[presetAmounts.length];
-
-            LinearLayout presetRow1 = row();
-            LinearLayout presetRow2 = row();
-            for (int pi = 0; pi < presetAmounts.length; pi++) {
-                final int idx = pi;
-                final long amtVal = presetAmounts[pi];
-                TextView pBtn = label(presetLabels[pi] + (fa ? " تومان" : " T"), 12, TEXT, Gravity.CENTER);
-                pBtn.setTypeface(uiTypeface(true));
-                pBtn.setPadding(dp(10), dp(10), dp(10), dp(10));
-                pBtn.setBackground(rounded(
-                        pi == 1 ? Color.argb(darkMode ? 65 : 32, 16, 185, 129) : SURFACE_HIGH,
-                        14,
-                        pi == 1 ? PRIMARY : BORDER,
-                        1));
-                pBtn.setClickable(true);
-                animateButton(pBtn);
-                presetBtns[pi] = pBtn;
-                pBtn.setOnClickListener(v -> {
-                    amountInput.setText(String.valueOf(amtVal));
-                    amountInput.setSelection(amountInput.getText().length());
-                    for (int j = 0; j < presetBtns.length; j++) {
-                        boolean sel = (j == idx);
-                        presetBtns[j].setBackground(rounded(
-                                sel ? Color.argb(darkMode ? 65 : 32, 16, 185, 129) : SURFACE_HIGH,
-                                14,
-                                sel ? PRIMARY : BORDER,
-                                1));
-                    }
-                });
-                LinearLayout.LayoutParams lp = (pi % 2 == 0) ? weightedWithEnd(4) : weightedWithStart(4);
-                if (pi < 2) presetRow1.addView(pBtn, lp);
-                else presetRow2.addView(pBtn, lp);
+            String[] donPoints = fa ? new String[]{
+                    "انتخاب آزادانه مبلغ یا تعداد قهوه در صفحه اختصاصی کافیته",
+                    "پرداخت امن با کلیه کارت‌های بانکی عضو شتاب بدون نیاز به ثبت‌نام",
+                    "بدون نیاز به سرور واسط و تماماً در جهت تداوم توسعه رایگان iTamas"
+            } : new String[]{
+                    "Choose any voluntary amount directly on the official Coffeete page",
+                    "Fast and secure checkout with Iranian bank cards (no account needed)",
+                    "Direct support for ongoing free updates and maintenance of iTamas"
+            };
+            for (int di = 0; di < donPoints.length; di++) {
+                LinearLayout ptRow = row();
+                ptRow.setGravity(Gravity.CENTER_VERTICAL);
+                TextView dot = label("•", 16, roseClr, Gravity.CENTER);
+                dot.setTypeface(uiTypeface(true));
+                ptRow.addView(dot, new LinearLayout.LayoutParams(dp(18), ViewGroup.LayoutParams.WRAP_CONTENT));
+                TextView ptTxt = label(donPoints[di], 12, MUTED, Gravity.START);
+                ptTxt.setLineSpacing(dp(2), 1f);
+                ptRow.addView(ptTxt, weightedWithStart(4));
+                donInfoCard.addView(ptRow, di == 0 ? matchWithTop(0) : matchWithTop(8));
             }
-            formCard.addView(presetRow1, matchWithTop(8));
-            formCard.addView(presetRow2, matchWithTop(8));
 
-            TextView customLbl = label(fa ? "یا هر مبلغ دلخواه (تومان — حداقل ۱۰,۰۰۰ تومان):" : "Or enter any custom amount (Toman, min 10,000):",
-                    12, MUTED, Gravity.START);
-            customLbl.setTypeface(uiTypeface(true));
-            formCard.addView(customLbl, matchWithTop(14));
-            formCard.addView(amountInput, matchWithTop(6));
-            formCard.addView(formattedPreview, matchWithTop(6));
-
-            amountInput.addTextChangedListener(new android.text.TextWatcher() {
-                @Override public void beforeTextChanged(CharSequence s, int st, int c, int a) {}
-                @Override public void onTextChanged(CharSequence s, int st, int b, int c) {}
-                @Override public void afterTextChanged(android.text.Editable s) {
-                    String digits = s == null ? "" : s.toString().replaceAll("[^0-9]", "");
-                    if (digits.isEmpty()) {
-                        formattedPreview.setText(fa ? "مبلغ را وارد کنید" : "Enter an amount");
-                        formattedPreview.setTextColor(MUTED);
-                        return;
+            TextView copyDonateLinkBtn = tintedButton(
+                    fa ? "کپی لینک حمایت مالی" : "Copy Donation Link", BLUE);
+            copyDonateLinkBtn.setOnClickListener(v -> {
+                try {
+                    ClipboardManager cm = getSystemService(ClipboardManager.class);
+                    if (cm != null) {
+                        cm.setPrimaryClip(android.content.ClipData.newPlainText(
+                                "iTamas Coffeete", DonationManager.DONATE_PAGE_URL));
+                        Toast.makeText(MainActivity.this,
+                                fa ? "لینک کافیته کپی شد" : "Coffeete link copied",
+                                Toast.LENGTH_SHORT).show();
                     }
-                    try {
-                        long v = Long.parseLong(digits);
-                        String fmt = String.format(java.util.Locale.US, "%,d", v);
-                        formattedPreview.setText(fa ? ("مبلغ انتخابی: " + fmt + " تومان") : ("Selected: " + fmt + " Toman"));
-                        formattedPreview.setTextColor(v >= DonationManager.MIN_DONATION_TOMAN ? PRIMARY : DANGER);
-                    } catch (Exception ignored) { }
-                }
+                } catch (Exception ignored) { }
             });
+            donInfoCard.addView(copyDonateLinkBtn, matchWithTop(14));
 
-            TextView nameLbl = label(fa ? "نام شما (اختیاری):" : "Your Name (optional):", 12, MUTED, Gravity.START);
-            formCard.addView(nameLbl, matchWithTop(12));
-            EditText donorNameInput = new EditText(this);
-            donorNameInput.setHint(fa ? "نام یا لقب شما (اختیاری)" : "Your name (optional)");
-            donorNameInput.setTextColor(TEXT);
-            donorNameInput.setHintTextColor(MUTED);
-            donorNameInput.setTextSize(14);
-            donorNameInput.setSingleLine(true);
-            donorNameInput.setPadding(dp(12), dp(10), dp(12), dp(10));
-            donorNameInput.setBackground(rounded(SURFACE_HIGH, 14, BORDER, 1));
-            formCard.addView(donorNameInput, matchWithTop(4));
-
-            TextView noteLbl = label(fa ? "پیام کوتاه برای توسعه‌دهنده (اختیاری):" : "Short Note (optional):", 12, MUTED, Gravity.START);
-            formCard.addView(noteLbl, matchWithTop(10));
-            EditText donorNoteInput = new EditText(this);
-            donorNoteInput.setHint(fa ? "پیام یا پیشنهاد کوتاه شما..." : "Optional message...");
-            donorNoteInput.setTextColor(TEXT);
-            donorNoteInput.setHintTextColor(MUTED);
-            donorNoteInput.setTextSize(14);
-            donorNoteInput.setSingleLine(true);
-            donorNoteInput.setPadding(dp(12), dp(10), dp(12), dp(10));
-            donorNoteInput.setBackground(rounded(SURFACE_HIGH, 14, BORDER, 1));
-            formCard.addView(donorNoteInput, matchWithTop(4));
-
-            HomeVisuals.ShimmerActionButton payDonateBtn = shimmerCtaButton(
-                    fa ? "پرداخت حمایت مالی آنلاین" : "Donate Online", true);
-            payDonateBtn.setOnClickListener(v -> {
-                String rawDigits = amountInput.getText() == null ? "" : amountInput.getText().toString().replaceAll("[^0-9]", "");
-                long amount = 0L;
-                try { amount = rawDigits.isEmpty() ? 0L : Long.parseLong(rawDigits); } catch (Exception ignored) { }
-                String dName = donorNameInput.getText() == null ? "" : donorNameInput.getText().toString().trim();
-                String dNote = donorNoteInput.getText() == null ? "" : donorNoteInput.getText().toString().trim();
-                payDonateBtn.setEnabled(false);
-                payDonateBtn.setText(fa ? "در حال اتصال به درگاه پرداخت…" : "Connecting to payment gateway…");
-                if (donationManager != null) {
-                    donationManager.startDonation(MainActivity.this, amount, dName, dNote, () -> {
-                        payDonateBtn.setEnabled(true);
-                        payDonateBtn.setText(fa ? "پرداخت حمایت مالی آنلاین" : "Donate Online");
-                    }, err -> {
-                        payDonateBtn.setEnabled(true);
-                        payDonateBtn.setText(fa ? "پرداخت حمایت مالی آنلاین" : "Donate Online");
-                        Toast.makeText(MainActivity.this, err, Toast.LENGTH_LONG).show();
-                    });
-                }
-            });
-            formCard.addView(payDonateBtn, matchWithTop(16));
-
-            TextView openWebDonateBtn = tintedButton(fa ? "باز کردن صفحه حمایت در سایت" : "Open Website Donation Page", BLUE);
-            openWebDonateBtn.setOnClickListener(v -> openProjectURL(DonationManager.DONATE_PAGE_URL));
-            formCard.addView(openWebDonateBtn, matchWithTop(8));
-
-            root.addView(formCard, matchWithTop(12));
+            root.addView(donInfoCard, matchWithTop(12));
         }
         if (settingsSection == 10) {
             // Live Aurora Official Telegram Channel Support Hero

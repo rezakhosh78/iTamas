@@ -197,6 +197,41 @@ enum SpeakerRoutePolicy {
 }
 
 /// Manage bi-directional call audio between iPhone/iPad built-in microphone, speaker and VoWLAN network PCM.
+enum CallAudioRouteKind: Equatable, Sendable {
+    case receiver
+    case speaker
+    case bluetooth(uid: String, name: String)
+    case wiredHeadset(uid: String, name: String)
+
+    var isExternal: Bool {
+        switch self {
+        case .bluetooth, .wiredHeadset: return true
+        case .receiver, .speaker: return false
+        }
+    }
+
+    var isBluetooth: Bool {
+        if case .bluetooth = self { return true }
+        return false
+    }
+}
+
+struct CallAudioRouteOption: Identifiable, Equatable, Sendable {
+    let id: String
+    let kind: CallAudioRouteKind
+    let title: String
+    let systemImage: String
+    let isActive: Bool
+
+    static func bluetoothSymbol(for name: String, isCarAudio: Bool = false) -> String {
+        if isCarAudio { return "car.fill" }
+        let lower = name.lowercased()
+        if lower.contains("airpods max") { return "airpodsmax" }
+        if lower.contains("airpod") { return "airpodspro" }
+        return "headphones"
+    }
+}
+
 @MainActor
 final class AudioSessionController: ObservableObject {
     @Published private(set) var active = false
@@ -207,7 +242,13 @@ final class AudioSessionController: ObservableObject {
     @Published private(set) var moduleDiagnosticDescription = ""
     @Published private(set) var speakerEnabled = false
     @Published private(set) var speakerRoutePending = false
+    @Published private(set) var activeAudioRoute: CallAudioRouteKind = .receiver
+    @Published private(set) var availableAudioRoutes: [CallAudioRouteOption] = []
     @Published var errorMessage: String?
+
+    var hasExternalAudioRoute: Bool {
+        availableAudioRoutes.contains { $0.kind.isExternal }
+    }
 
     private var engine: AVAudioEngine?
     private(set) var sessionOwner: UUID?
@@ -226,6 +267,7 @@ final class AudioSessionController: ObservableObject {
     var hasCallTone: Bool { currentCallTone != nil }
     private var muted = false
     private var requestedSpeakerOverride = false
+    private var requestedAudioRoute: CallAudioRouteKind?
     private var speakerRouteRetryTask: Task<Void, Never>?
     private var speakerRouteRetryID = UUID()
     private let applySpeakerOverride: (Bool) throws -> Void
@@ -459,7 +501,12 @@ final class AudioSessionController: ObservableObject {
 
     func callKitDidActivate() {
         sessionActivationManagedByCallKit = true
-        retryRequestedSpeakerRoute()
+        refreshRouteDescription()
+        if let requested = requestedAudioRoute {
+            retryRequestedAudioRoute(requested)
+        } else {
+            retryRequestedSpeakerRoute()
+        }
         // Always force-restart any looping ringback/ringtone once CallKit activates the
         // audio session: an AVAudioPlayer started before didActivate can report isPlaying==true
         // while staying silent until recreated on the active voiceChat session.
@@ -558,6 +605,7 @@ final class AudioSessionController: ObservableObject {
 
     /// Switches the output route of the current call; handing back to the system when turning off the speaker to select a mickey or connected Bluetooth device.
     func setSpeakerEnabled(_ enabled: Bool) {
+        requestedAudioRoute = nil
         requestedSpeakerOverride = enabled
         recordSpeakerRoute("requested")
         speakerRoutePending = !SpeakerRoutePolicy.routeMatches(
@@ -575,11 +623,139 @@ final class AudioSessionController: ObservableObject {
         ))
     }
 
+    func refreshAudioRoutes() {
+        refreshRouteDescription()
+    }
+
+    /// Native iPhone-style call output switching between Speaker, iPhone (Receiver), and Bluetooth/Wired Headset.
+    func selectAudioRoute(_ target: CallAudioRouteKind) {
+        requestedAudioRoute = target
+        requestedSpeakerOverride = (target == .speaker)
+        speakerRoutePending = activeAudioRoute != target
+        retryRequestedAudioRoute(target)
+    }
+
+    private func retryRequestedAudioRoute(_ target: CallAudioRouteKind) {
+        speakerRouteRetryTask?.cancel()
+        let retryID = UUID()
+        speakerRouteRetryID = retryID
+        speakerRouteRetryTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer {
+                if speakerRouteRetryID == retryID {
+                    speakerRoutePending = false
+                    speakerRouteRetryTask = nil
+                }
+            }
+            for delay in SpeakerRoutePolicy.retryDelays {
+                guard !Task.isCancelled, requestedAudioRoute == target else { return }
+                if delay > 0 { try? await Task.sleep(for: .seconds(delay)) }
+                guard !Task.isCancelled, requestedAudioRoute == target else { return }
+                do {
+                    try applyAudioRoute(target)
+                    try? await Task.sleep(for: .seconds(SpeakerRoutePolicy.routeVerificationDelay))
+                    guard !Task.isCancelled, requestedAudioRoute == target else { return }
+                    refreshRouteDescription()
+                    if audioRouteMatches(target, observed: activeAudioRoute) {
+                        recordAudioRouteSelection(target, phase: "confirmed")
+                        return
+                    }
+                } catch {
+                    recordAudioRouteSelection(target, phase: "retry_failed", error: error as NSError)
+                }
+            }
+            refreshRouteDescription()
+        }
+    }
+
+    private func applyAudioRoute(_ target: CallAudioRouteKind) throws {
+        let session = AVAudioSession.sharedInstance()
+        switch target {
+        case .speaker:
+            // Move input off Bluetooth HFP onto built-in mic before forcing Speaker so
+            // iPhone's speaker + built-in mic are used (matching native iPhone Phone app).
+            if let builtIn = session.availableInputs?.first(where: { $0.portType == .builtInMic }) {
+                try? session.setPreferredInput(builtIn)
+            }
+            try applySpeakerOverride(true)
+        case .receiver:
+            // Explicitly pin built-in mic + clear speaker override so CoreAudio switches
+            // to iPhone's earpiece even while a Bluetooth headset remains connected.
+            try applySpeakerOverride(false)
+            if let builtIn = session.availableInputs?.first(where: { $0.portType == .builtInMic }) {
+                try session.setPreferredInput(builtIn)
+            } else {
+                try session.setPreferredInput(nil)
+            }
+        case let .bluetooth(uid, name):
+            try applySpeakerOverride(false)
+            let inputs = session.availableInputs ?? []
+            let match = inputs.first(where: { $0.uid == uid })
+                ?? inputs.first(where: { $0.portName == name && ($0.portType == .bluetoothHFP || $0.portType == .carAudio) })
+                ?? inputs.first(where: { $0.portType == .bluetoothHFP || $0.portType == .carAudio })
+            if let match {
+                try session.setPreferredInput(match)
+            } else {
+                try session.setPreferredInput(nil)
+            }
+        case let .wiredHeadset(uid, name):
+            try applySpeakerOverride(false)
+            let inputs = session.availableInputs ?? []
+            let match = inputs.first(where: { $0.uid == uid })
+                ?? inputs.first(where: { $0.portName == name && $0.portType == .headsetMic })
+                ?? inputs.first(where: { $0.portType == .headsetMic })
+            try session.setPreferredInput(match)
+        }
+    }
+
+    private func audioRouteMatches(_ target: CallAudioRouteKind, observed: CallAudioRouteKind) -> Bool {
+        switch (target, observed) {
+        case (.speaker, .speaker), (.receiver, .receiver):
+            return true
+        case let (.bluetooth(tUID, tName), .bluetooth(oUID, oName)):
+            return tUID == oUID || tName == oName
+        case let (.wiredHeadset(tUID, tName), .wiredHeadset(oUID, oName)):
+            return tUID == oUID || tName == oName
+        default:
+            return false
+        }
+    }
+
+    private func recordAudioRouteSelection(_ target: CallAudioRouteKind, phase: String, error: NSError? = nil) {
+        let session = AVAudioSession.sharedInstance()
+        let targetName: String
+        switch target {
+        case .receiver: targetName = "receiver"
+        case .speaker: targetName = "speaker"
+        case .bluetooth: targetName = "bluetooth"
+        case .wiredHeadset: targetName = "wired_headset"
+        }
+        var fields: [String: String] = [
+            "target": targetName,
+            "outputs": session.currentRoute.outputs.map { $0.portType.rawValue }.joined(separator: ","),
+            "inputs": session.currentRoute.inputs.map { $0.portType.rawValue }.joined(separator: ",")
+        ]
+        if let error {
+            fields["error_domain"] = error.domain
+            fields["error_code"] = String(error.code)
+        }
+        Task {
+            await AgentVerboseTraceRecorder.shared.recordEvent(
+                source: "APP", category: "call-audio",
+                phase: "audio_route_" + phase,
+                title: "Call Audio Route Switch",
+                fields: fields, isFailure: error != nil
+            )
+        }
+    }
+
     func resetSpeakerPreferenceForNewCall() {
         speakerRouteRetryTask?.cancel()
         speakerRouteRetryTask = nil
+        requestedAudioRoute = nil
         requestedSpeakerOverride = false
         speakerRoutePending = false
+        try? AVAudioSession.sharedInstance().setPreferredInput(nil)
         refreshRouteDescription()
     }
 
@@ -663,6 +839,7 @@ final class AudioSessionController: ObservableObject {
         let callKitManagedSession = sessionActivationManagedByCallKit
         sessionActivationManagedByCallKit = false
         muted = false
+        requestedAudioRoute = nil
         requestedSpeakerOverride = false
         speakerRouteRetryTask?.cancel()
         speakerRouteRetryTask = nil
@@ -690,6 +867,7 @@ final class AudioSessionController: ObservableObject {
             do {
                 let session = AVAudioSession.sharedInstance()
                 // Clear the call’s outlay to avoid affecting the next call or other apps.
+                try? session.setPreferredInput(nil)
                 try session.overrideOutputAudioPort(.none)
                 if !callKitManagedSession, !CallKitController.shared.audioSessionIsActive {
                     try session.setActive(false, options: .notifyOthersOnDeactivation)
@@ -794,10 +972,98 @@ final class AudioSessionController: ObservableObject {
         if speakerEnabled != routedToSpeaker {
             speakerEnabled = routedToSpeaker
         }
-        speakerRoutePending = speakerRouteRetryTask != nil && !SpeakerRoutePolicy.routeMatches(
-            requestedSpeaker: requestedSpeakerOverride,
-            currentRouteIsSpeaker: routedToSpeaker
-        )
+
+        let currentOutputs = session.currentRoute.outputs
+        let currentInputs = session.currentRoute.inputs
+        let available = session.availableInputs ?? []
+
+        let observedRoute: CallAudioRouteKind
+        if routedToSpeaker {
+            observedRoute = .speaker
+        } else if let btOut = currentOutputs.first(where: {
+            $0.portType == .bluetoothHFP || $0.portType == .bluetoothLE || $0.portType == .bluetoothA2DP || $0.portType == .carAudio
+        }) {
+            observedRoute = .bluetooth(uid: btOut.uid, name: btOut.portName)
+        } else if let btIn = currentInputs.first(where: { $0.portType == .bluetoothHFP || $0.portType == .carAudio }) {
+            observedRoute = .bluetooth(uid: btIn.uid, name: btIn.portName)
+        } else if let wiredOut = currentOutputs.first(where: { $0.portType == .headphones }) {
+            observedRoute = .wiredHeadset(uid: wiredOut.uid, name: wiredOut.portName)
+        } else if let wiredIn = currentInputs.first(where: { $0.portType == .headsetMic }) {
+            observedRoute = .wiredHeadset(uid: wiredIn.uid, name: wiredIn.portName)
+        } else {
+            observedRoute = .receiver
+        }
+        if activeAudioRoute != observedRoute {
+            activeAudioRoute = observedRoute
+        }
+
+        var options: [CallAudioRouteOption] = []
+        var seenBluetoothKeys = Set<String>()
+        var seenWiredKeys = Set<String>()
+        func appendExternalPort(_ port: AVAudioSessionPortDescription) {
+            let cleanName = port.portName.trimmingCharacters(in: .whitespacesAndNewlines)
+            let key = cleanName.isEmpty ? port.uid : cleanName.lowercased()
+            if port.portType == .bluetoothHFP || port.portType == .bluetoothLE || port.portType == .bluetoothA2DP || port.portType == .carAudio {
+                guard seenBluetoothKeys.insert(key).inserted else { return }
+                let displayName = cleanName.isEmpty ? dashboardText("Bluetooth", "بلوتوث") : cleanName
+                let kind = CallAudioRouteKind.bluetooth(uid: port.uid, name: displayName)
+                let isActive: Bool
+                if case let .bluetooth(oUID, oName) = observedRoute {
+                    isActive = (oUID == port.uid || oName.lowercased() == displayName.lowercased())
+                } else {
+                    isActive = false
+                }
+                options.append(CallAudioRouteOption(
+                    id: "bt:\(key)",
+                    kind: kind,
+                    title: displayName,
+                    systemImage: CallAudioRouteOption.bluetoothSymbol(for: displayName, isCarAudio: port.portType == .carAudio),
+                    isActive: isActive
+                ))
+            } else if port.portType == .headsetMic || port.portType == .headphones {
+                guard seenWiredKeys.insert(key).inserted else { return }
+                let displayName = cleanName.isEmpty ? dashboardText("Headphones", "هدفون سیمی") : cleanName
+                let kind = CallAudioRouteKind.wiredHeadset(uid: port.uid, name: displayName)
+                let isActive: Bool
+                if case .wiredHeadset = observedRoute { isActive = true } else { isActive = false }
+                options.append(CallAudioRouteOption(
+                    id: "wired:\(key)",
+                    kind: kind,
+                    title: displayName,
+                    systemImage: "headphones",
+                    isActive: isActive
+                ))
+            }
+        }
+        for port in available { appendExternalPort(port) }
+        for port in currentOutputs { appendExternalPort(port) }
+        for port in currentInputs { appendExternalPort(port) }
+        options.append(CallAudioRouteOption(
+            id: "receiver",
+            kind: .receiver,
+            title: dashboardText("iPhone", "آیفون"),
+            systemImage: "iphone",
+            isActive: observedRoute == .receiver
+        ))
+        options.append(CallAudioRouteOption(
+            id: "speaker",
+            kind: .speaker,
+            title: dashboardText("Speaker", "اسپیکر"),
+            systemImage: "speaker.wave.2.fill",
+            isActive: observedRoute == .speaker
+        ))
+        if availableAudioRoutes != options {
+            availableAudioRoutes = options
+        }
+
+        if let requested = requestedAudioRoute {
+            speakerRoutePending = speakerRouteRetryTask != nil && !audioRouteMatches(requested, observed: observedRoute)
+        } else {
+            speakerRoutePending = speakerRouteRetryTask != nil && !SpeakerRoutePolicy.routeMatches(
+                requestedSpeaker: requestedSpeakerOverride,
+                currentRouteIsSpeaker: routedToSpeaker
+            )
+        }
         routeDescription = receiveOnly ? "Receive only → \(output.isEmpty ? "No output" : output)"
             : "\(input.isEmpty ? "No input" : input) ↔ Network  Audio Bridge ↔ \(output.isEmpty ? "No output" : output)(Available input:\(inputs))"
         IPhoneCloudCallSession.shared.recordAudioRoute(output.isEmpty ? "unknown" : output)
@@ -824,6 +1090,7 @@ final class AudioSessionController: ObservableObject {
             }
         }
         guard speakerRouteRetryTask == nil else { return }
+        requestedAudioRoute = nil
         requestedSpeakerOverride = SpeakerRoutePolicy.requestedSpeakerAfterSystemRouteChange(
             requestedSpeaker: requestedSpeakerOverride,
             observedRouteIsSpeaker: speakerEnabled
@@ -903,7 +1170,7 @@ final class AudioSessionController: ObservableObject {
 }
 
 struct PlaybackQueueTracker {
-    let maximumFrames: Int
+    var maximumFrames: Int
     private(set) var scheduledFrames = 0
     private(set) var droppedFrames = 0
 

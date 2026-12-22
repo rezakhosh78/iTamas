@@ -24,6 +24,7 @@ struct VoBLEAudioFlags: OptionSet, Equatable, Sendable {
 
 enum VoBLEAudioCodec: UInt8, Sendable {
     case g711MuLaw = 1
+    case imaAdpcm = 2
 }
 
 struct VoBLEAudioPacket: Equatable, Sendable {
