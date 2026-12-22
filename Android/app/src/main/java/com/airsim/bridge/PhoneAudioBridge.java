@@ -298,6 +298,18 @@ public final class PhoneAudioBridge {
             // liveness probe (VoWLANGatewayService.portOpen) closes immediately;
             // never start AudioRecord/AudioTrack or record a session failure for it.
             BridgeProtocol.MediaMode mediaMode = BridgeProtocol.readMediaMode(client.getInputStream());
+            if (mediaMode == BridgeProtocol.MediaMode.PREWARM) {
+                probe = true;
+                BridgeProtocol.writeReady(client.getOutputStream());
+                prewarmAndroid11ForegroundAsync();
+                return;
+            }
+            if (mediaMode == BridgeProtocol.MediaMode.PREWARM_STOP) {
+                probe = true;
+                BridgeProtocol.writeReady(client.getOutputStream());
+                scheduleStopAndroid11ForegroundAsync(0L);
+                return;
+            }
             if (mediaMode == BridgeProtocol.MediaMode.RECEIVE_ONLY) streamEarlyAudio(client, started, stats);
             else streamCallAudio(client, started, stats, mediaMode == BridgeProtocol.MediaMode.INCOMING_FULL_DUPLEX);
         } catch (BridgeProtocol.ProbeClosed closed) {
@@ -321,6 +333,9 @@ public final class PhoneAudioBridge {
         // dialing so Telecom stays in clean MODE_IN_CALL until answer — identical to incoming calls.
         String phase="select_capture_route";
         try {
+            if (Build.VERSION.SDK_INT < 33 && !Redmi9PCMProfile.matches(Build.MANUFACTURER, Build.DEVICE, Build.HARDWARE)) {
+                throw new IllegalStateException("Early media skipped on Android < 13");
+            }
             AudioDeviceInfo rx=findTelephonyDevice(true);
             if(rx==null || !TelephonyDownlinkProfile.supports(rx.getSampleRates(),rx.getChannelCounts(),rx.getEncodings()))
                 throw new IllegalStateException("Telephony Rx unavailable");
@@ -558,6 +573,9 @@ public final class PhoneAudioBridge {
                     phase[0] = "send_ready";
                     BridgeProtocol.writeReady(client.getOutputStream());
                     emit(started, "client_ready", Map.of("result", "audio_initialized", "route_verified", false));
+                    if (legacyAdaptive && Build.VERSION.SDK_INT == 30) {
+                        scheduleStopAndroid11ForegroundAsync(180L);
+                    }
 
                     phase[0] = "stream_audio";
                     AtomicBoolean running = new AtomicBoolean(true);
@@ -1307,7 +1325,7 @@ public final class PhoneAudioBridge {
                 legacyResolvedOpPackage = "err";
             }
             if (Build.VERSION.SDK_INT == 30) {
-                runShellCommandBounded(500L, "cmd", "appops", "set", "com.android.shell", "RECORD_AUDIO", "allow");
+                applyAndroid11RecordAudioAppOps();
             }
         } catch (Throwable ignored) { }
     }
@@ -1539,10 +1557,92 @@ public final class PhoneAudioBridge {
         return track;
     }
 
+    private static volatile boolean legacyUidOpGranted;
+    private static final Object A11_PREWARM_LOCK = new Object();
+    private static volatile long a11PrewarmedAtMs = 0L;
+    private static volatile long a11PrewarmGeneration = 0L;
+    private static volatile ScreenWakeLease a11PrewarmWakeLease;
+
+    private static void prewarmAndroid11ForegroundAsync() {
+        if (Build.VERSION.SDK_INT != 30 || Process.myUid() != 2000) return;
+        long now = SystemClock.elapsedRealtime();
+        final long gen;
+        synchronized (A11_PREWARM_LOCK) {
+            if (now - a11PrewarmedAtMs < 4_500L) return;
+            a11PrewarmedAtMs = now;
+            gen = ++a11PrewarmGeneration;
+        }
+        Thread t = new Thread(() -> {
+            try {
+                ScreenWakeLease lease = ensureScreenAwakeForAndroid11();
+                synchronized (A11_PREWARM_LOCK) {
+                    if (a11PrewarmGeneration != gen) {
+                        lease.close();
+                        return;
+                    }
+                    if (a11PrewarmWakeLease != null) {
+                        try { a11PrewarmWakeLease.close(); } catch (Throwable ignored) { }
+                    }
+                    a11PrewarmWakeLease = lease;
+                }
+                launchAndroid11ForegroundWorkaround();
+                // Safety auto-cleanup if the call is never answered/connected within 14s
+                Thread cleaner = new Thread(() -> {
+                    try { Thread.sleep(14_000L); }
+                    catch (InterruptedException ignored) { return; }
+                    synchronized (A11_PREWARM_LOCK) {
+                        if (a11PrewarmGeneration != gen) return;
+                        a11PrewarmedAtMs = 0L;
+                        if (a11PrewarmWakeLease != null) {
+                            try { a11PrewarmWakeLease.close(); } catch (Throwable ignored) { }
+                            a11PrewarmWakeLease = null;
+                        }
+                    }
+                    stopAndroid11ForegroundWorkaround();
+                }, "itamas-a11-prewarm-ttl");
+                cleaner.setDaemon(true);
+                cleaner.start();
+            } catch (Throwable ignored) { }
+        }, "itamas-a11-prewarm");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private static void scheduleStopAndroid11ForegroundAsync(long delayMs) {
+        if (Build.VERSION.SDK_INT != 30 || Process.myUid() != 2000) return;
+        final long gen;
+        synchronized (A11_PREWARM_LOCK) {
+            a11PrewarmedAtMs = 0L;
+            gen = ++a11PrewarmGeneration;
+        }
+        Thread t = new Thread(() -> {
+            if (delayMs > 0L) {
+                try { Thread.sleep(delayMs); }
+                catch (InterruptedException ignored) { return; }
+            }
+            ScreenWakeLease leaseToClose = null;
+            synchronized (A11_PREWARM_LOCK) {
+                if (a11PrewarmGeneration != gen) return;
+                leaseToClose = a11PrewarmWakeLease;
+                a11PrewarmWakeLease = null;
+            }
+            if (leaseToClose != null) {
+                try { leaseToClose.close(); } catch (Throwable ignored) { }
+            }
+            stopAndroid11ForegroundWorkaround();
+        }, "itamas-a11-fg-stop");
+        t.setDaemon(true);
+        t.start();
+    }
+
     private static boolean runShellCommandBounded(long timeoutMs, String... command) {
         java.lang.Process proc = null;
         try {
-            proc = new ProcessBuilder(command).redirectErrorStream(true).start();
+            java.io.File devNull = new java.io.File("/dev/null");
+            ProcessBuilder pb = new ProcessBuilder(command)
+                    .redirectOutput(devNull)
+                    .redirectError(devNull);
+            proc = pb.start();
             boolean finished = proc.waitFor(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS);
             if (!finished) {
                 proc.destroyForcibly();
@@ -1558,28 +1658,113 @@ public final class PhoneAudioBridge {
     }
 
     /**
-     * Android 11 (API 30) AppOpsService enforces foreground-only RECORD_AUDIO for uid=2000.
-     * Launching com.android.shell/.HeapDumpActivity briefly moves uid=2000 into UID_STATE_TOP
-     * (the proven scrcpy Android 11 workaround) so AudioRecord.startRecording() is permitted,
-     * then force-stops the popup package immediately after recording starts.
+     * On Android 11 (API 30), RECORD_AUDIO is enforced at the UID AppOp level (MODE_FOREGROUND).
+     * Setting both --uid and package AppOps to allow lets uid=2000 record even when screen is off.
+     */
+    private static boolean applyAndroid11RecordAudioAppOps() {
+        if (Build.VERSION.SDK_INT != 30 || Process.myUid() != 2000) return false;
+        boolean uidOk = runShellCommandBounded(
+                900L, "cmd", "appops", "set", "--uid", "2000", "RECORD_AUDIO", "allow");
+        boolean uidPkgOk = runShellCommandBounded(
+                700L, "cmd", "appops", "set", "--uid", "com.android.shell", "RECORD_AUDIO", "allow");
+        runShellCommandBounded(
+                700L, "cmd", "appops", "set", "com.android.shell", "RECORD_AUDIO", "allow");
+        boolean granted = uidOk || uidPkgOk;
+        legacyUidOpGranted = granted;
+        return granted;
+    }
+
+    private static final class ScreenWakeLease implements AutoCloseable {
+        final android.os.PowerManager.WakeLock wakeLock;
+        final boolean wokeScreen;
+
+        ScreenWakeLease(android.os.PowerManager.WakeLock wakeLock, boolean wokeScreen) {
+            this.wakeLock = wakeLock;
+            this.wokeScreen = wokeScreen;
+        }
+
+        @Override public void close() {
+            if (wakeLock != null) {
+                try {
+                    if (wakeLock.isHeld()) wakeLock.release();
+                } catch (Throwable ignored) { }
+            }
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private static ScreenWakeLease ensureScreenAwakeForAndroid11() {
+        if (Build.VERSION.SDK_INT != 30 || Process.myUid() != 2000) {
+            return new ScreenWakeLease(null, false);
+        }
+        android.os.PowerManager pm = null;
+        boolean wasInteractive = true;
+        try {
+            android.content.Context ctx = legacyShellContext;
+            if (ctx != null) {
+                pm = ctx.getSystemService(android.os.PowerManager.class);
+                if (pm != null) wasInteractive = pm.isInteractive();
+            }
+        } catch (Throwable ignored) { }
+
+        if (wasInteractive) {
+            return new ScreenWakeLease(null, false);
+        }
+
+        android.os.PowerManager.WakeLock wakeLock = null;
+        try {
+            if (pm != null) {
+                wakeLock = pm.newWakeLock(
+                        android.os.PowerManager.SCREEN_BRIGHT_WAKE_LOCK
+                                | android.os.PowerManager.ACQUIRE_CAUSES_WAKEUP,
+                        "itamas:a11_call_fg");
+                wakeLock.setReferenceCounted(false);
+                wakeLock.acquire(4_500L);
+            }
+        } catch (Throwable ignored) {
+            wakeLock = null;
+        }
+
+        boolean nowInteractive = false;
+        try {
+            if (pm != null) nowInteractive = pm.isInteractive();
+        } catch (Throwable ignored) { }
+        if (!nowInteractive) {
+            runShellCommandBounded(500L, "input", "keyevent", "224"); // KEYCODE_WAKEUP
+        }
+        runShellCommandBounded(350L, "wm", "dismiss-keyguard");
+        try { Thread.sleep(120L); }
+        catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
+        return new ScreenWakeLease(wakeLock, true);
+    }
+
+    /**
+     * Launches com.android.shell/.HeapDumpActivity WITHOUT -W (so it never stalls waiting for
+     * window draw on slow CPUs or dim displays), moving uid=2000 into UID_STATE_TOP.
      */
     private static boolean launchAndroid11ForegroundWorkaround() {
         if (Build.VERSION.SDK_INT != 30 || Process.myUid() != 2000) return false;
         boolean ok = runShellCommandBounded(
-                700L,
-                "am", "start", "-W", "--activity-no-animation",
+                1_000L,
+                "cmd", "activity", "start",
+                "--activity-no-animation",
+                "-f", "0x10000000",
                 "-n", "com.android.shell/.HeapDumpActivity");
         if (!ok) {
             ok = runShellCommandBounded(
-                    500L,
-                    "am", "start", "-n", "com.android.shell/.HeapDumpActivity");
+                    900L,
+                    "am", "start",
+                    "--activity-no-animation",
+                    "-n", "com.android.shell/.HeapDumpActivity");
         }
         return ok;
     }
 
     private static void stopAndroid11ForegroundWorkaround() {
         if (Build.VERSION.SDK_INT != 30 || Process.myUid() != 2000) return;
-        runShellCommandBounded(400L, "am", "force-stop", "com.android.shell");
+        if (!runShellCommandBounded(400L, "cmd", "activity", "force-stop", "com.android.shell")) {
+            runShellCommandBounded(400L, "am", "force-stop", "com.android.shell");
+        }
     }
 
     private static String sanitizeLegacyDiag(String raw) {
@@ -1588,10 +1773,65 @@ public final class PhoneAudioBridge {
         return clean.length() > 170 ? clean.substring(0, 170) : clean;
     }
 
+    private static final class LegacySpecAttempt {
+        final LegacyCaptureHandle handle;
+        final String failReason;
+
+        LegacySpecAttempt(LegacyCaptureHandle handle, String failReason) {
+            this.handle = handle;
+            this.failReason = failReason;
+        }
+    }
+
+    private static LegacySpecAttempt tryOpenLegacySpec(
+            int source, int rate, int ch, boolean bindRx, AudioDeviceInfo telephonyRx, long started) {
+        int chMask = ch == 2 ? AudioFormat.CHANNEL_IN_STEREO : AudioFormat.CHANNEL_IN_MONO;
+        int minBuf = AudioRecord.getMinBufferSize(rate, chMask, ENCODING);
+        if (minBuf <= 0) {
+            return new LegacySpecAttempt(null, "bad_buf");
+        }
+        int frameScale = Math.max(1, rate / SAMPLE_RATE) * ch;
+        int bufBytes = Math.max(minBuf, BridgeProtocol.FRAME_BYTES * frameScale * 8);
+        AudioRecord candidate = null;
+        try {
+            candidate = buildLegacyAudioRecord(source, rate, ch, bufBytes);
+            if (candidate == null || candidate.getState() != AudioRecord.STATE_INITIALIZED) {
+                if (candidate != null) {
+                    try { candidate.release(); } catch (RuntimeException ignored) { }
+                }
+                return new LegacySpecAttempt(null, "init_fail");
+            }
+            if (bindRx && telephonyRx != null && !candidate.setPreferredDevice(telephonyRx)) {
+                try { candidate.release(); } catch (RuntimeException ignored) { }
+                return new LegacySpecAttempt(null, "rx_reject");
+            }
+            startRecordingCompat(candidate, started);
+            if (awaitRecording(candidate, 80)) {
+                return new LegacySpecAttempt(
+                        new LegacyCaptureHandle(candidate, source, rate, ch, bindRx, bufBytes), null);
+            }
+            try {
+                if (candidate.getRecordingState() == AudioRecord.RECORDSTATE_RECORDING) candidate.stop();
+            } catch (RuntimeException ignored) { }
+            try { candidate.release(); } catch (RuntimeException ignored) { }
+            return new LegacySpecAttempt(null, "not_rec");
+        } catch (Throwable err) {
+            if (candidate != null) {
+                try {
+                    if (candidate.getRecordingState() == AudioRecord.RECORDSTATE_RECORDING) candidate.stop();
+                } catch (RuntimeException ignored) { }
+                try { candidate.release(); } catch (RuntimeException ignored) { }
+            }
+            return new LegacySpecAttempt(null, err.getClass().getSimpleName());
+        }
+    }
+
     /**
-     * Fast, bounded Android 11-12 (API < 33) capture opener: applies the Android 11
-     * foreground-shell workaround (HeapDumpActivity) when SDK_INT == 30, then interleaves
-     * VOICE_DOWNLINK (3) and VOICE_CALL (4) across Telephony Rx + default routes.
+     * Two-tier Android 11-12 (API < 33) capture opener:
+     *  - Tier 1: Direct capture using UID AppOps (--uid 2000 RECORD_AUDIO allow): < 50ms, zero popup,
+     *    works even when the screen is off and PIN-locked.
+     *  - Tier 2 (API 30 fallback): Wakes screen if sleeping, launches HeapDumpActivity without -W,
+     *    and polls AudioRecord creation every 100ms up to 1.2s until UID_STATE_TOP takes effect.
      */
     private static LegacyCaptureHandle openLegacyCapture(
             AudioDeviceInfo telephonyRx, AudioDeviceInfo telephonyTx, long started) throws Exception {
@@ -1600,142 +1840,157 @@ public final class PhoneAudioBridge {
         int[] txRates = telephonyTx == null ? null : telephonyTx.getSampleRates();
         int[] txChannels = telephonyTx == null ? null : telephonyTx.getChannelCounts();
 
-        boolean launchedFg = false;
-        if (Build.VERSION.SDK_INT == 30 && Process.myUid() == 2000) {
-            launchedFg = launchAndroid11ForegroundWorkaround();
-            if (launchedFg) {
-                try { Thread.sleep(100L); }
-                catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
-            }
+        int primaryRxRate = deviceListsValue(rxRates, 8000) ? 8000
+                : (deviceListsValue(rxRates, 16000) ? 16000
+                : (deviceListsValue(rxRates, 48000) ? 48000 : 8000));
+        int primaryRxCh = deviceSupportsValue(rxChannels, 1) ? 1
+                : (deviceListsValue(rxChannels, 2) ? 2 : 1);
+
+        java.util.List<int[]> candidates = new java.util.ArrayList<>();
+        int[] cached = cachedLegacySpec;
+        if (cached != null && cached.length == 4) {
+            addLegacyCandidate(candidates, cached[0], cached[1], cached[2], cached[3]);
         }
-        try {
-            String probeDiag = sanitizeLegacyDiag(
-                    "op=" + legacyResolvedOpPackage
-                            + ",fg=" + (launchedFg ? 1 : 0)
-                            + ",rx=" + intArrayText(rxRates) + "/c" + intArrayText(rxChannels)
-                            + ",tx=" + intArrayText(txRates) + "/c" + intArrayText(txChannels));
-            Map<String, Object> probeInfo = new LinkedHashMap<>();
-            probeInfo.put("sdk", Build.VERSION.SDK_INT);
-            probeInfo.put("op_pkg", legacyResolvedOpPackage);
-            probeInfo.put("fg_workaround", launchedFg);
-            probeInfo.put("rx_present", telephonyRx != null);
-            probeInfo.put("rx_rates", intArrayText(rxRates));
-            probeInfo.put("rx_channels", intArrayText(rxChannels));
-            probeInfo.put("tx_present", telephonyTx != null);
-            probeInfo.put("tx_rates", intArrayText(txRates));
-            probeInfo.put("tx_channels", intArrayText(txChannels));
-            probeInfo.put("legacy_diag", probeDiag);
-            emit(started, "legacy_audio_probe", probeInfo);
+        int rxFlag = telephonyRx != null ? 1 : 0;
+        addLegacyCandidate(candidates, 3, 8000, 1, 0);
+        addLegacyCandidate(candidates, 4, 8000, 1, 0);
+        addLegacyCandidate(candidates, 3, 16000, 1, 0);
+        addLegacyCandidate(candidates, 4, 16000, 1, 0);
+        addLegacyCandidate(candidates, 3, 48000, 1, 0);
+        addLegacyCandidate(candidates, 4, 48000, 2, 0);
+        if (rxFlag == 1) addLegacyCandidate(candidates, 3, primaryRxRate, primaryRxCh, 1);
+        if (rxFlag == 1) addLegacyCandidate(candidates, 4, primaryRxRate, primaryRxCh, 1);
 
-            int primaryRxRate = deviceListsValue(rxRates, 8000) ? 8000
-                    : (deviceListsValue(rxRates, 16000) ? 16000
-                    : (deviceListsValue(rxRates, 48000) ? 48000 : 8000));
-            int primaryRxCh = deviceSupportsValue(rxChannels, 1) ? 1
-                    : (deviceListsValue(rxChannels, 2) ? 2 : 1);
+        int[] primarySpec = candidates.get(0);
+        StringBuilder attemptsLog = new StringBuilder();
 
-            java.util.List<int[]> candidates = new java.util.ArrayList<>();
-            int[] cached = cachedLegacySpec;
-            if (cached != null && cached.length == 4) {
-                addLegacyCandidate(candidates, cached[0], cached[1], cached[2], cached[3]);
+        // Tier 1: Zero-popup fast path (works with screen OFF/locked if UID AppOp is allow).
+        LegacySpecAttempt fast = tryOpenLegacySpec(
+                primarySpec[0], primarySpec[1], primarySpec[2], primarySpec[3] == 1, telephonyRx, started);
+        if (fast.handle != null) {
+            cachedLegacySpec = new int[] {primarySpec[0], primarySpec[1], primarySpec[2], primarySpec[3]};
+            String selDiag = sanitizeLegacyDiag(
+                    "ok:s" + primarySpec[0] + "/" + (primarySpec[1] / 1000) + "k/c" + primarySpec[2]
+                            + (primarySpec[3] == 1 ? "/rx" : "/def")
+                            + ",t1,uop=" + (legacyUidOpGranted ? 1 : 0)
+                            + ",op=" + legacyResolvedOpPackage);
+            emit(started, "legacy_capture_selected", Map.of(
+                    "source", primarySpec[0],
+                    "rate", primarySpec[1],
+                    "channels", primarySpec[2],
+                    "bind_rx", primarySpec[3] == 1,
+                    "op_pkg", legacyResolvedOpPackage,
+                    "legacy_diag", selDiag));
+            return fast.handle;
+        }
+        appendAttempt(attemptsLog, primarySpec[0], primarySpec[1], primarySpec[2], primarySpec[3] == 1, "t1_" + fast.failReason);
+
+        // Tier 2: Wake screen if sleeping, reuse recent prewarm or launch HeapDumpActivity without -W,
+        // and poll every 50ms until UID_STATE_TOP takes effect. Teardown runs async AFTER READY!
+        boolean recentlyPrewarmed = Build.VERSION.SDK_INT == 30
+                && (SystemClock.elapsedRealtime() - a11PrewarmedAtMs) < 9_000L;
+        boolean launchedFg = recentlyPrewarmed;
+        boolean succeeded = false;
+        try (ScreenWakeLease wakeLease = ensureScreenAwakeForAndroid11()) {
+            if (Build.VERSION.SDK_INT == 30 && Process.myUid() == 2000 && !recentlyPrewarmed) {
+                launchedFg = launchAndroid11ForegroundWorkaround();
             }
-            int rxFlag = telephonyRx != null ? 1 : 0;
-            // Try default routing first (no setPreferredDevice rejection on MediaTek API 30),
-            // interleaved with VOICE_CALL (4) and Telephony Rx binding.
-            addLegacyCandidate(candidates, 3, 8000, 1, 0);
-            addLegacyCandidate(candidates, 4, 8000, 1, 0);
-            addLegacyCandidate(candidates, 3, 16000, 1, 0);
-            addLegacyCandidate(candidates, 4, 16000, 1, 0);
-            addLegacyCandidate(candidates, 3, 48000, 1, 0);
-            addLegacyCandidate(candidates, 4, 48000, 2, 0);
-            if (rxFlag == 1) addLegacyCandidate(candidates, 3, primaryRxRate, primaryRxCh, 1);
-            if (rxFlag == 1) addLegacyCandidate(candidates, 4, primaryRxRate, primaryRxCh, 1);
+            try {
+                String probeDiag = sanitizeLegacyDiag(
+                        "op=" + legacyResolvedOpPackage
+                                + ",pw=" + (recentlyPrewarmed ? 1 : 0)
+                                + ",wk=" + (wakeLease.wokeScreen ? 1 : 0)
+                                + ",fg=" + (launchedFg ? 1 : 0)
+                                + ",rx=" + intArrayText(rxRates)
+                                + ",tx=" + intArrayText(txRates));
+                Map<String, Object> probeInfo = new LinkedHashMap<>();
+                probeInfo.put("sdk", Build.VERSION.SDK_INT);
+                probeInfo.put("op_pkg", legacyResolvedOpPackage);
+                probeInfo.put("fg_workaround", launchedFg);
+                probeInfo.put("woke_screen", wakeLease.wokeScreen);
+                probeInfo.put("legacy_diag", probeDiag);
+                emit(started, "legacy_audio_probe", probeInfo);
 
-            StringBuilder attemptsLog = new StringBuilder();
-            int attemptNum = 0;
-            for (int[] spec : candidates) {
-                if (attemptNum >= 8) break;
-                attemptNum++;
-                int source = spec[0];
-                int rate = spec[1];
-                int ch = spec[2];
-                boolean bindRx = spec[3] == 1;
-                int chMask = ch == 2 ? AudioFormat.CHANNEL_IN_STEREO : AudioFormat.CHANNEL_IN_MONO;
-                int minBuf = AudioRecord.getMinBufferSize(rate, chMask, ENCODING);
-                if (minBuf <= 0) {
-                    appendAttempt(attemptsLog, source, rate, ch, bindRx, "bad_buf");
-                    continue;
-                }
-                int frameScale = Math.max(1, rate / SAMPLE_RATE) * ch;
-                int bufBytes = Math.max(minBuf, BridgeProtocol.FRAME_BYTES * frameScale * 8);
-                AudioRecord candidate = null;
-                try {
-                    candidate = buildLegacyAudioRecord(source, rate, ch, bufBytes);
-                    if (candidate == null || candidate.getState() != AudioRecord.STATE_INITIALIZED) {
-                        appendAttempt(attemptsLog, source, rate, ch, bindRx, "init_fail");
-                        if (candidate != null) {
-                            try { candidate.release(); } catch (RuntimeException ignored) { }
-                        }
-                        continue;
+                // Poll primary spec while HeapDumpActivity transitions to RESUMED (every 50ms up to 1.0s).
+                int maxPolls = (Build.VERSION.SDK_INT == 30) ? 20 : 2;
+                String lastPollErr = "none";
+                for (int poll = 1; poll <= maxPolls; poll++) {
+                    try { Thread.sleep(poll == 1 ? 45L : 50L); }
+                    catch (InterruptedException ie) { Thread.currentThread().interrupt(); break; }
+                    if (poll == 6 && Build.VERSION.SDK_INT == 30 && Process.myUid() == 2000) {
+                        // Re-nudge HeapDumpActivity once if a prewarm had already dismissed or stalled.
+                        launchedFg = launchAndroid11ForegroundWorkaround() || launchedFg;
                     }
-                    if (bindRx && telephonyRx != null && !candidate.setPreferredDevice(telephonyRx)) {
-                        appendAttempt(attemptsLog, source, rate, ch, bindRx, "rx_reject");
-                        try { candidate.release(); } catch (RuntimeException ignored) { }
-                        continue;
-                    }
-                    int startRetries = (launchedFg && attemptNum <= 2) ? 3 : 1;
-                    boolean recording = false;
-                    for (int r = 0; r < startRetries; r++) {
-                        if (r > 0) {
-                            try { Thread.sleep(100L); }
-                            catch (InterruptedException ie) { Thread.currentThread().interrupt(); break; }
-                        }
-                        startRecordingCompat(candidate, started);
-                        if (awaitRecording(candidate, 80)) {
-                            recording = true;
-                            break;
-                        }
-                    }
-                    if (recording) {
-                        cachedLegacySpec = new int[] {source, rate, ch, bindRx ? 1 : 0};
+                    LegacySpecAttempt attempt = tryOpenLegacySpec(
+                            primarySpec[0], primarySpec[1], primarySpec[2], primarySpec[3] == 1, telephonyRx, started);
+                    if (attempt.handle != null) {
+                        cachedLegacySpec = new int[] {primarySpec[0], primarySpec[1], primarySpec[2], primarySpec[3]};
                         String selDiag = sanitizeLegacyDiag(
-                                "ok:s" + source + "/" + (rate / 1000) + "k/c" + ch
-                                        + (bindRx ? "/rx" : "/def") + ",fg=" + (launchedFg ? 1 : 0)
+                                "ok:s" + primarySpec[0] + "/" + (primarySpec[1] / 1000) + "k/c" + primarySpec[2]
+                                        + (primarySpec[3] == 1 ? "/rx" : "/def")
+                                        + ",fg=" + (launchedFg ? 1 : 0)
+                                        + ",pw=" + (recentlyPrewarmed ? 1 : 0)
+                                        + ",wk=" + (wakeLease.wokeScreen ? 1 : 0)
+                                        + ",p=" + poll
                                         + ",op=" + legacyResolvedOpPackage);
                         emit(started, "legacy_capture_selected", Map.of(
-                                "source", source,
-                                "rate", rate,
-                                "channels", ch,
-                                "bind_rx", bindRx,
+                                "source", primarySpec[0],
+                                "rate", primarySpec[1],
+                                "channels", primarySpec[2],
+                                "bind_rx", primarySpec[3] == 1,
                                 "op_pkg", legacyResolvedOpPackage,
                                 "legacy_diag", selDiag));
-                        return new LegacyCaptureHandle(candidate, source, rate, ch, bindRx, bufBytes);
+                        succeeded = true;
+                        return attempt.handle;
                     }
-                    appendAttempt(attemptsLog, source, rate, ch, bindRx, "not_rec");
-                    try {
-                        if (candidate.getRecordingState() == AudioRecord.RECORDSTATE_RECORDING) candidate.stop();
-                    } catch (RuntimeException ignored) { }
-                    try { candidate.release(); } catch (RuntimeException ignored) { }
-                } catch (Throwable err) {
-                    appendAttempt(attemptsLog, source, rate, ch, bindRx, err.getClass().getSimpleName());
-                    if (candidate != null) {
-                        try {
-                            if (candidate.getRecordingState() == AudioRecord.RECORDSTATE_RECORDING) candidate.stop();
-                        } catch (RuntimeException ignored) { }
-                        try { candidate.release(); } catch (RuntimeException ignored) { }
-                    }
+                    lastPollErr = attempt.failReason;
                 }
-            }
-            String failDiag = sanitizeLegacyDiag(
-                    "fg=" + (launchedFg ? 1 : 0) + ",op=" + legacyResolvedOpPackage
-                            + ";" + attemptsLog);
-            emit(started, "legacy_capture_exhausted", Map.of(
-                    "attempts", attemptNum,
-                    "op_pkg", legacyResolvedOpPackage,
-                    "legacy_diag", failDiag));
-            throw new IOException("VOICE_DOWNLINK AudioRecord did not start (" + attemptsLog + ")");
-        } finally {
-            if (launchedFg) {
-                stopAndroid11ForegroundWorkaround();
+                appendAttempt(attemptsLog, primarySpec[0], primarySpec[1], primarySpec[2], primarySpec[3] == 1,
+                        "p" + maxPolls + "_" + lastPollErr);
+
+                // Try remaining fallback specs once each.
+                for (int idx = 1; idx < candidates.size() && idx < 8; idx++) {
+                    int[] spec = candidates.get(idx);
+                    LegacySpecAttempt attempt = tryOpenLegacySpec(
+                            spec[0], spec[1], spec[2], spec[3] == 1, telephonyRx, started);
+                    if (attempt.handle != null) {
+                        cachedLegacySpec = new int[] {spec[0], spec[1], spec[2], spec[3]};
+                        String selDiag = sanitizeLegacyDiag(
+                                "ok:s" + spec[0] + "/" + (spec[1] / 1000) + "k/c" + spec[2]
+                                        + (spec[3] == 1 ? "/rx" : "/def")
+                                        + ",fg=" + (launchedFg ? 1 : 0)
+                                        + ",pw=" + (recentlyPrewarmed ? 1 : 0)
+                                        + ",wk=" + (wakeLease.wokeScreen ? 1 : 0)
+                                        + ",op=" + legacyResolvedOpPackage);
+                        emit(started, "legacy_capture_selected", Map.of(
+                                "source", spec[0],
+                                "rate", spec[1],
+                                "channels", spec[2],
+                                "bind_rx", spec[3] == 1,
+                                "op_pkg", legacyResolvedOpPackage,
+                                "legacy_diag", selDiag));
+                        succeeded = true;
+                        return attempt.handle;
+                    }
+                    appendAttempt(attemptsLog, spec[0], spec[1], spec[2], spec[3] == 1, attempt.failReason);
+                }
+
+                String failDiag = sanitizeLegacyDiag(
+                        "fg=" + (launchedFg ? 1 : 0)
+                                + ",pw=" + (recentlyPrewarmed ? 1 : 0)
+                                + ",wk=" + (wakeLease.wokeScreen ? 1 : 0)
+                                + ",uop=" + (legacyUidOpGranted ? 1 : 0)
+                                + ",op=" + legacyResolvedOpPackage
+                                + ";" + attemptsLog);
+                emit(started, "legacy_capture_exhausted", Map.of(
+                        "attempts", candidates.size(),
+                        "op_pkg", legacyResolvedOpPackage,
+                        "legacy_diag", failDiag));
+                throw new IOException("VOICE_DOWNLINK AudioRecord did not start (" + attemptsLog + ")");
+            } finally {
+                if (launchedFg && !succeeded) {
+                    scheduleStopAndroid11ForegroundAsync(0L);
+                }
             }
         }
     }

@@ -276,11 +276,12 @@ struct RootView: View {
         .onChange(of: model.callEndFeedbackRevision) { _ in
             if let notice = model.callEndNotice, !notice.isEmpty {
                 let rejected = model.callEndNoticeIsRejection
+                let isLocal = model.callEndNoticeIsLocal
                 showControlCenterBanner(
                     notice,
-                    isError: true,
+                    isError: !isLocal,
                     symbol: "phone.down.fill",
-                    color: rejected ? .red : .orange
+                    color: isLocal ? .secondary : (rejected ? .red : .orange)
                 )
                 model.callEndNotice = nil
             }

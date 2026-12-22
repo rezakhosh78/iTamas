@@ -384,7 +384,9 @@ final class AppModel: ObservableObject {
     private var endFeedback = OutgoingEndFeedbackPolicy()
     @Published var callEndNotice: String?
     @Published var callEndNoticeIsRejection = false
+    @Published var callEndNoticeIsLocal = false
     @Published private(set) var callEndFeedbackRevision: UInt64 = 0
+    private var connectedEndFeedbackUUIDs: Set<UUID> = []
     private var carrierEarlyMediaEnabled = CarrierRingbackPreference.isEnabled()
     @Published private(set) var carrierEarlyMediaNotice: String?
     private var earlyMediaTask: Task<Void, Never>?
@@ -5090,6 +5092,7 @@ final class AppModel: ObservableObject {
             carrierEarlyMediaNotice = nil
         }
         if event.state == .active || event.state.isTerminal { carrierEarlyMediaNotice = nil }
+        let hadConnectedTimestamp = callConnectedAt != nil && previous.callUUID == event.callUUID
         if previous.callUUID != event.callUUID || event.state.isTerminal { callConnectedAt = nil }
         if event.state == .active, callConnectedAt == nil { callConnectedAt = Date() }
         if let call = pushedCallIdentity,
@@ -5126,10 +5129,21 @@ final class AppModel: ObservableObject {
         if event.state.isTerminal, !previous.state.isTerminal,
            previous.callUUID == event.callUUID {
             let direction = (remoteCall ?? activeCall ?? pendingOutgoingCall)?.direction
+            let locallyEndedCall = localEndUUID == event.callUUID
+                || event.source == .app
+                || event.source == .callKit
+                || wasCallLocallyEnded(key: presentedDeviceCall, callID: event.callID)
+            let wasConnectedCall = previous.state == .active || previous.state == .held || hadConnectedTimestamp
             let shouldNotify = endFeedback.consume(uuid: event.callUUID,
                 previousState: previous.state, outgoing: direction == "outgoing",
-                locallyEnded: localEndUUID == event.callUUID,
+                locallyEnded: locallyEndedCall,
                 authoritative: event.source == .agent || event.source == .relay)
+            let shouldPlayConnectedEndCue = !shouldNotify
+                && wasConnectedCall
+                && connectedEndFeedbackUUIDs.insert(event.callUUID).inserted
+            if connectedEndFeedbackUUIDs.count > 128 {
+                connectedEndFeedbackUUIDs = [event.callUUID]
+            }
             outgoingIntentGate.finish(event.callUUID)
             outgoingAttemptID = UUID() // invalidate late dial success/error, including direct app calls
             localAudioStartup.cancel()
@@ -5157,12 +5171,27 @@ final class AppModel: ObservableObject {
                         disconnectCode: event.disconnectCode,
                         disconnectReason: event.disconnectReason
                     )
+                    self.callEndNoticeIsLocal = false
                     self.callEndNoticeIsRejection = classification == .rejected
                     self.callEndNotice = classification == .rejected
                         ? dashboardText("Call Rejected", "تماس رد شد")
                         : dashboardText("Call Not Connected", "تماس برقرار نشد")
                     self.callEndFeedbackRevision &+= 1
                     self.audio.playOutgoingEndedTone()
+                }
+            } else if shouldPlayConnectedEndCue {
+                let endedLocally = locallyEndedCall
+                Task { @MainActor [weak self] in
+                    // Wait briefly past CallKit/VoBLE teardown so the disconnect tone plays cleanly.
+                    try? await Task.sleep(for: .milliseconds(120))
+                    guard let self, self.callLifecycleSnapshot.callUUID == event.callUUID,
+                          self.callLifecycleSnapshot.state.isTerminal,
+                          self.pendingOutgoingCall == nil else { return }
+                    self.callEndNoticeIsLocal = endedLocally
+                    self.callEndNoticeIsRejection = !endedLocally
+                    self.callEndNotice = dashboardText("Call Ended", "تماس قطع شد")
+                    self.callEndFeedbackRevision &+= 1
+                    self.audio.playCallEndedTone(locallyEnded: endedLocally)
                 }
             }
         }

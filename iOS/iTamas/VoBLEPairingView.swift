@@ -300,6 +300,18 @@ struct VoBLEPairingView: View {
                 showingCodeSheet = false
             }
         }
+        .onChange(of: accessoryPickerActive) { active in
+            if !active, model.voble.pendingSAS != nil, !showingCodeSheet {
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(350))
+                    if !accessoryPickerActive, model.voble.pendingSAS != nil, !showingCodeSheet {
+                        enteredCode = ""
+                        codeMismatch = false
+                        showingCodeSheet = true
+                    }
+                }
+            }
+        }
         .sheet(isPresented: $showingCodeSheet, onDismiss: {
             codeFieldFocused = false
         }) {
@@ -531,20 +543,24 @@ struct VoBLEPairingView: View {
                     model.vobleHub.radio.rescan()
                 }
             }
-            // Second check in case first-time OS bonding + SAS arrived shortly after picker dismissal.
-            try? await Task.sleep(for: .milliseconds(800))
-            if model.voble.pendingSAS != nil, !showingCodeSheet, !accessoryPickerActive {
-                enteredCode = ""
-                codeMismatch = false
-                showingCodeSheet = true
-            } else if case .failed = model.vobleHub.pairingState,
-                      let peer = visiblePeers.first ?? model.vobleHub.radio.authorizedAccessoryIDs.first.flatMap({ id in
-                          model.vobleHub.radio.peripheral(id).map {
-                              VoBLEDiscoveredPeer(id: id, name: $0.name ?? "iTamas", signal: 0)
-                          }
-                      }) {
-                // Automatic single retry if initial post-bonding handshake hit a transient error.
-                model.vobleHub.connect(peer, qr: scannedQR)
+            // Follow-up checks for slower Android 11/12 OS bonding + SAS delivery after picker dismissal.
+            for waitMs in [750, 1_100] {
+                try? await Task.sleep(for: .milliseconds(waitMs))
+                guard model.vobleHub.pairingState != .ready else { return }
+                if model.voble.pendingSAS != nil, !showingCodeSheet, !accessoryPickerActive {
+                    enteredCode = ""
+                    codeMismatch = false
+                    showingCodeSheet = true
+                    return
+                }
+                if !pairingInProgress && !model.vobleHub.hasPendingAuthorizedConnect,
+                   let peer = visiblePeers.first ?? model.vobleHub.radio.authorizedAccessoryIDs.first.flatMap({ id in
+                       model.vobleHub.radio.peripheral(id).map {
+                           VoBLEDiscoveredPeer(id: id, name: $0.name ?? "iTamas", signal: 0)
+                       }
+                   }) {
+                    model.vobleHub.connect(peer, qr: scannedQR)
+                }
             }
         }
     }

@@ -126,6 +126,7 @@ public final class VoBLEGattServer implements AutoCloseable {
     private long lastServiceChangedAt;
     private volatile boolean postBluetoothToggle;
     private final Map<String, Long> lastValidHandshakeAt = new ConcurrentHashMap<>();
+    private final Map<String, Integer> pairingSendRetries = new ConcurrentHashMap<>();
 
     public void markBluetoothToggled() {
         postBluetoothToggle = true;
@@ -478,7 +479,32 @@ public final class VoBLEGattServer implements AutoCloseable {
         long nowNanos = System.nanoTime();
         stats.sentAtNanos = nowNanos;
         sendingStartedAtNanos.put(deviceId, nowNanos);
-        if (send(deviceId, next.characteristic, value, next.confirm)) return true;
+        if (send(deviceId, next.characteristic, value, next.confirm)) {
+            if (next.characteristic == pairing) pairingSendRetries.remove(deviceId);
+            return true;
+        }
+        if (next.characteristic == pairing) {
+            int attempt = pairingSendRetries.getOrDefault(deviceId, 0) + 1;
+            if (attempt <= 4) {
+                pairingSendRetries.put(deviceId, attempt);
+                stats.audioInFlight = false;
+                sentFragmentCounts.remove(deviceId);
+                sendingStartedAtNanos.remove(deviceId);
+                sending.remove(deviceId);
+                final long retryToken = generation;
+                new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
+                    synchronized (VoBLEGattServer.this) {
+                        if (!isCurrent(retryToken) || !devices.containsKey(deviceId)) return;
+                        ArrayDeque<Outbound> pending = outbound.get(deviceId);
+                        if (pending != null && !pending.isEmpty() && sending.add(deviceId)) {
+                            sendNext(deviceId);
+                        }
+                    }
+                }, 140L);
+                return true;
+            }
+            pairingSendRetries.remove(deviceId);
+        }
         if (stats.audioInFlight) stats.sendRejected++;
         stats.audioInFlight = false;
         sentFragmentCounts.remove(deviceId);
@@ -625,6 +651,7 @@ public final class VoBLEGattServer implements AutoCloseable {
                     lastPeerActivityAt.remove(id);
                     lastIndicationRttMs.remove(id);
                     lastValidHandshakeAt.remove(id);
+                    pairingSendRetries.remove(id);
                     fastBondDropCounts.remove(id);
                     if (devices.remove(id) == null) return;
                     outbound.remove(id);
@@ -883,37 +910,40 @@ public final class VoBLEGattServer implements AutoCloseable {
         // 1. At 600ms: if peer is ALREADY OS-bonded (reconnect) and zero pairing handshake
         //    arrived, emit non-destructive Service Changed (0x2A05) keeping SERVICE_UUID handles stable.
         //    NEVER disturb an in-progress OS Bluetooth Pairing dialog (BOND_BONDING / BOND_NONE)!
-        main.postDelayed(() -> {
-            synchronized (VoBLEGattServer.this) {
-                if (!isCurrent(watchToken) || server == null) return;
-                if (!devices.containsKey(id) || channel.isReady(id)) return;
-                int bondState = BluetoothDevice.BOND_NONE;
-                try { bondState = device.getBondState(); } catch (Throwable ignored) { }
-                if (bondState != BluetoothDevice.BOND_BONDED) return;
-                Long hs = lastValidHandshakeAt.get(id);
-                if (hs == null || hs <= connectedAt) {
-                    com.itamas.BridgeLog.info("voble_gatt_stale_cache_service_changed_600ms");
-                    triggerServiceChangedLocked();
+        if (Build.VERSION.SDK_INT >= 33) {
+            main.postDelayed(() -> {
+                synchronized (VoBLEGattServer.this) {
+                    if (!isCurrent(watchToken) || server == null) return;
+                    if (!devices.containsKey(id) || channel.isReady(id)) return;
+                    int bondState = BluetoothDevice.BOND_NONE;
+                    try { bondState = device.getBondState(); } catch (Throwable ignored) { }
+                    if (bondState != BluetoothDevice.BOND_BONDED) return;
+                    Long hs = lastValidHandshakeAt.get(id);
+                    if (hs == null || hs <= connectedAt) {
+                        com.itamas.BridgeLog.info("voble_gatt_stale_cache_service_changed_600ms");
+                        triggerServiceChangedLocked();
+                    }
                 }
-            }
-        }, 600L);
-        // 2. At 1,700ms: second non-destructive Service Changed nudge for already-bonded peers.
-        main.postDelayed(() -> {
-            synchronized (VoBLEGattServer.this) {
-                if (!isCurrent(watchToken) || server == null) return;
-                if (!devices.containsKey(id) || channel.isReady(id)) return;
-                int bondState = BluetoothDevice.BOND_NONE;
-                try { bondState = device.getBondState(); } catch (Throwable ignored) { }
-                if (bondState != BluetoothDevice.BOND_BONDED) return;
-                Long hs = lastValidHandshakeAt.get(id);
-                if (hs == null || hs <= connectedAt) {
-                    com.itamas.BridgeLog.info("voble_gatt_stale_cache_service_changed_1700ms");
-                    triggerServiceChangedLocked();
+            }, 600L);
+            // 2. At 1,700ms: second non-destructive Service Changed nudge for already-bonded peers.
+            main.postDelayed(() -> {
+                synchronized (VoBLEGattServer.this) {
+                    if (!isCurrent(watchToken) || server == null) return;
+                    if (!devices.containsKey(id) || channel.isReady(id)) return;
+                    int bondState = BluetoothDevice.BOND_NONE;
+                    try { bondState = device.getBondState(); } catch (Throwable ignored) { }
+                    if (bondState != BluetoothDevice.BOND_BONDED) return;
+                    Long hs = lastValidHandshakeAt.get(id);
+                    if (hs == null || hs <= connectedAt) {
+                        com.itamas.BridgeLog.info("voble_gatt_stale_cache_service_changed_1700ms");
+                        triggerServiceChangedLocked();
+                    }
                 }
-            }
-        }, 1_700L);
-        // 3. At 3,800ms: drop ONLY already-bonded wedged links. Never cancel an unbonded or
-        //    actively bonding (BOND_BONDING) peer while the user taps the OS Bluetooth Pair dialog!
+            }, 1_700L);
+        }
+        // 3. At 3,800ms (6,500ms on API < 33): drop ONLY already-bonded wedged links. Never cancel
+        //    an unbonded or actively bonding (BOND_BONDING) peer during the OS Bluetooth Pair dialog!
+        long kickDelayMs = Build.VERSION.SDK_INT >= 33 ? 3_800L : 6_500L;
         main.postDelayed(() -> {
             synchronized (VoBLEGattServer.this) {
                 if (!isCurrent(watchToken) || server == null) return;
@@ -928,7 +958,7 @@ public final class VoBLEGattServer implements AutoCloseable {
                     restartAdvertisingLocked(watchToken);
                 }
             }
-        }, 3_800L);
+        }, kickDelayMs);
     }
 
     @SuppressLint("MissingPermission")

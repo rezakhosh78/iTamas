@@ -11,9 +11,11 @@ final class BridgeProtocol {
     static final byte[] CLIENT_HELLO = "AIRSIMPCM1\n".getBytes(StandardCharsets.US_ASCII);
     static final byte[] INCOMING_HELLO = "AIRSIMIN01\n".getBytes(StandardCharsets.US_ASCII);
     static final byte[] RECEIVE_ONLY_HELLO = "AIRSIMRX01\n".getBytes(StandardCharsets.US_ASCII);
+    static final byte[] PREWARM_HELLO = "AIRSIMPW01\n".getBytes(StandardCharsets.US_ASCII);
+    static final byte[] PREWARM_STOP_HELLO = "AIRSIMPS01\n".getBytes(StandardCharsets.US_ASCII);
     static final byte[] SERVER_READY = "AIRSIMREADY".getBytes(StandardCharsets.US_ASCII);
 
-    enum MediaMode { FULL_DUPLEX, RECEIVE_ONLY, INCOMING_FULL_DUPLEX }
+    enum MediaMode { FULL_DUPLEX, RECEIVE_ONLY, INCOMING_FULL_DUPLEX, PREWARM, PREWARM_STOP }
 
     private BridgeProtocol() {}
 
@@ -66,6 +68,8 @@ final class BridgeProtocol {
         if (Arrays.equals(hello, CLIENT_HELLO)) return MediaMode.FULL_DUPLEX;
         if (Arrays.equals(hello, INCOMING_HELLO)) return MediaMode.INCOMING_FULL_DUPLEX;
         if (Arrays.equals(hello, RECEIVE_ONLY_HELLO)) return MediaMode.RECEIVE_ONLY;
+        if (Arrays.equals(hello, PREWARM_HELLO)) return MediaMode.PREWARM;
+        if (Arrays.equals(hello, PREWARM_STOP_HELLO)) return MediaMode.PREWARM_STOP;
         throw new IllegalArgumentException("invalid Audio Bridge handshake");
     }
 

@@ -619,6 +619,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                     return VoBLECallController.Result.failure("telecom_failed", dispatch.error);
                 }
                 mainHandler.postDelayed(() -> abandonRingingAnswer(id, request.generation()), 8_000L);
+                sendAndroid11PrewarmSignal(true);
                 BridgeLog.info("voble_answer_dispatched awaiting_active=true");
                 return VoBLECallController.Result.success("accepted");
             }
@@ -1325,6 +1326,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
             acquireCallWakeLock();
         }
         if ("incoming".equals(state) || "ringing".equals(state) || "dialing".equals(state)) {
+            final boolean shouldPrewarmA11 = "dialing".equals(state);
             // Wake & verify PhoneAudioBridge (port 17580) during incoming/ringing/dialing so answering
             // never hits Doze slowdown or ConnectException even after hours of screen-off idle!
             networkQueue.execute(() -> {
@@ -1333,6 +1335,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                         lastAudioBridgeWarmAtMs = android.os.SystemClock.elapsedRealtime();
                     }
                 } catch (Throwable ignored) { }
+                if (shouldPrewarmA11) sendAndroid11PrewarmSignal(true);
             });
         }
         if (target != null && channel.isReady(target.deviceId) && callBody != null) {
@@ -1355,7 +1358,10 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
             }
         }
         if (terminal) callGenerations.remove(callId);
-        if (terminal) stopMedia(callId, generation);
+        if (terminal) {
+            stopMedia(callId, generation);
+            sendAndroid11PrewarmSignal(false);
+        }
         if (terminal && callId.equals(remoteRelayCallId)) stopRemoteRelayMedia();
         if (terminal) {
             vobleMediaRecoverCount.set(0);
@@ -1685,6 +1691,37 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
             }
         }
         return VoBLECallController.Result.failure("unsupported", "unsupported network action");
+    }
+
+    /**
+     * On Android 11 (API 30) only, pre-warm PhoneAudioBridge's foreground shell state during
+     * answer/dialing so AudioRecord opens immediately at STATE_ACTIVE (0s audio delay).
+     */
+    private void sendAndroid11PrewarmSignal(boolean start) {
+        if (Build.VERSION.SDK_INT != 30 || destroyed) return;
+        networkQueue.execute(() -> {
+            java.net.Socket sock = new java.net.Socket();
+            try {
+                java.net.InetSocketAddress ep = VoBLEPCMBackendResolver.resolve(
+                        VoBLEPCMBackendResolver.Runtime.STANDALONE, "");
+                sock.connect(ep, 250);
+                sock.setTcpNoDelay(true);
+                sock.setSoTimeout(300);
+                byte[] hello = (start ? "AIRSIMPW01\n" : "AIRSIMPS01\n").getBytes(StandardCharsets.US_ASCII);
+                sock.getOutputStream().write(hello);
+                sock.getOutputStream().flush();
+                byte[] ack = new byte[11];
+                int off = 0;
+                while (off < ack.length) {
+                    int n = sock.getInputStream().read(ack, off, ack.length - off);
+                    if (n < 0) break;
+                    off += n;
+                }
+            } catch (Throwable ignored) {
+            } finally {
+                try { sock.close(); } catch (Throwable ignored) { }
+            }
+        });
     }
 
     private void prestartFullDuplexMediaAsync(

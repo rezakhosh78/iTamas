@@ -515,6 +515,14 @@ final class AudioSessionController: ObservableObject {
 
     func callKitDidDeactivate() {
         sessionActivationManagedByCallKit = false
+        if let tone = currentCallTone, tone.isFiniteEndCue {
+            // Preserve the call-ended cue across CallKit deactivation; if CallKit silenced it,
+            // replay it cleanly on our standalone playback session so it is always audible.
+            if !toneOutput.isPlaying {
+                playCallTone(tone, looping: false, forceRestart: true)
+            }
+            return
+        }
         stopCallTone(deactivateSession: false)
     }
 
@@ -527,7 +535,7 @@ final class AudioSessionController: ObservableObject {
             if forceRestart || !toneOutput.isPlaying {
                 playCallTone(tone, looping: true, forceRestart: forceRestart)
             }
-        case .outgoingEnded, .preview:
+        case .outgoingEnded, .callEndedLocal, .callEndedRemote, .preview:
             break
         }
     }
@@ -549,7 +557,7 @@ final class AudioSessionController: ObservableObject {
         guard let call else {
             // Setup page audition is not a call state, idle polling cannot be stopped in advance.
             if case .preview? = currentCallTone { return }
-            if case .outgoingEnded? = currentCallTone { return }
+            if currentCallTone?.isFiniteEndCue == true { return }
             stopCallTone()
             return
         }
@@ -589,6 +597,18 @@ final class AudioSessionController: ObservableObject {
             do { try await Task.sleep(for: .milliseconds(650)) } catch { return }
             guard let self, case .outgoingEnded? = self.currentCallTone else { return }
             self.stopCallTone() // release playback/ducking after the finite cue
+        }
+    }
+
+    func playCallEndedTone(locallyEnded: Bool) {
+        guard !active else { return }
+        let tone: CallTone = locallyEnded ? .callEndedLocal : .callEndedRemote
+        let durationMs = locallyEnded ? 450 : 850
+        playCallTone(tone, looping: false, forceRestart: true)
+        endedToneTask = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: .milliseconds(durationMs)) } catch { return }
+            guard let self, self.currentCallTone == tone else { return }
+            self.stopCallTone()
         }
     }
 
@@ -1240,13 +1260,22 @@ private enum CallTone: Equatable {
     case incoming(String)
     case outgoingWaiting
     case outgoingEnded
+    case callEndedLocal
+    case callEndedRemote
     case preview(String)
+
+    var isFiniteEndCue: Bool {
+        switch self {
+        case .outgoingEnded, .callEndedLocal, .callEndedRemote: return true
+        default: return false
+        }
+    }
 
     var ringtoneName: String {
         switch self {
         case let .incoming(name), let .preview(name): return name
         case .outgoingWaiting: return "Exhale waiting"
-        case .outgoingEnded: return "End of call"
+        case .outgoingEnded, .callEndedLocal, .callEndedRemote: return "End of call"
         }
     }
 
@@ -1254,6 +1283,8 @@ private enum CallTone: Equatable {
         switch self {
         case .outgoingWaiting: return 0.88
         case .outgoingEnded: return 0.55
+        case .callEndedLocal: return 0.62
+        case .callEndedRemote: return 0.72
         case .incoming, .preview: return 0.85
         }
     }
@@ -1307,6 +1338,24 @@ private enum SynthesizedCallTone {
             // A neutral local two-note cue, never a simulated carrier announcement.
             return [Segment(frequencies: [660], duration: 0.12, amplitude: 0.3),
                     .silence(0.08), Segment(frequencies: [440], duration: 0.2, amplitude: 0.3)]
+        }
+        if case .callEndedLocal = tone {
+            // Crisp, soft descending two-note confirmation when the local user hangs up.
+            return [
+                Segment(frequencies: [587], duration: 0.09, amplitude: 0.38),
+                .silence(0.04),
+                Segment(frequencies: [392], duration: 0.16, amplitude: 0.36),
+            ]
+        }
+        if case .callEndedRemote = tone {
+            // Distinct classic three-pulse disconnect tone when the remote party hangs up.
+            return [
+                Segment(frequencies: [480, 620], duration: 0.14, amplitude: 0.42),
+                .silence(0.09),
+                Segment(frequencies: [480, 620], duration: 0.14, amplitude: 0.42),
+                .silence(0.09),
+                Segment(frequencies: [480, 620], duration: 0.18, amplitude: 0.42),
+            ]
         }
         if case .outgoingWaiting = tone {
             // Continuous crisp ringback cadence (425 Hz, 1.0s tone / 2.5s pause) looping until answered.

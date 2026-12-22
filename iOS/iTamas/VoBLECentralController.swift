@@ -1709,7 +1709,8 @@ extension VoBLECentralController: @preconcurrency CBCentralManagerDelegate {
             if discoveredPeers[index] != peer { discoveredPeers[index] = peer }
         }
         else { discoveredPeers.append(peer) }
-        if ownsRadio, self.peripheral == nil, PairedAndroidDeviceStore.permitsPeripheral(peer.id.uuidString) {
+        if ownsRadio, self.peripheral == nil,
+           (PairedAndroidDeviceStore.permitsPeripheral(peer.id.uuidString) || explicitPairingPeripheral == peer.id) {
             connect(peripheral, restored: false)
         }
     }
@@ -1809,12 +1810,18 @@ extension VoBLECentralController: @preconcurrency CBCentralManagerDelegate {
         let localCancel = localCancelRequested
         localCancelRequested = false
         let quickDrop = Date().timeIntervalSince(lastConnectAttemptAt) < 2.2
+        let isActiveExplicitPairing = explicitPairingPeripheral == peripheral.identifier && state != .ready
         if (wasConnecting || (quickDrop && state != .ready)) && !isReconnecting && !localCancel {
             rapidDisconnectCount = min(5, rapidDisconnectCount + 1)
             consecutiveEncryptionFailures = min(4, consecutiveEncryptionFailures + 1)
-            let backoff: TimeInterval = rapidDisconnectCount == 1 ? 1.5
-                : (rapidDisconnectCount == 2 ? 3.0
-                : (rapidDisconnectCount == 3 ? 5.0 : 8.0))
+            let backoff: TimeInterval
+            if isActiveExplicitPairing && rapidDisconnectCount <= 3 {
+                backoff = 0.65
+            } else {
+                backoff = rapidDisconnectCount == 1 ? 1.5
+                    : (rapidDisconnectCount == 2 ? 3.0
+                    : (rapidDisconnectCount == 3 ? 5.0 : 8.0))
+            }
             connectCooldownUntil = Date().addingTimeInterval(backoff)
             if peripheral.state != .disconnected {
                 radio.cancel(peripheralID: peripheral.identifier)
@@ -1843,7 +1850,23 @@ extension VoBLECentralController: @preconcurrency CBCentralManagerDelegate {
         }
         else {
             apply(.disconnected(error?.localizedDescription))
-            if enabled { restoreOrScan() }
+            if enabled {
+                if isActiveExplicitPairing, !localCancel, rapidDisconnectCount <= 3,
+                   !BridgeUserConnection.paused {
+                    let retryID = peripheral.identifier
+                    deferredConnectTask?.cancel()
+                    deferredConnectTask = Task { @MainActor [weak self] in
+                        try? await Task.sleep(for: .milliseconds(700))
+                        guard !Task.isCancelled, let self, self.enabled, !BridgeUserConnection.paused,
+                              self.explicitPairingPeripheral == retryID,
+                              self.peripheral == nil,
+                              let target = self.radio.peripheral(retryID) else { return }
+                        self.deferredConnectTask = nil
+                        self.connect(target, restored: false, forceReconnect: true)
+                    }
+                }
+                restoreOrScan()
+            }
         }
     }
 
