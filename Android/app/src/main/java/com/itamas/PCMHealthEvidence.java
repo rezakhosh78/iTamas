@@ -3,10 +3,10 @@ package com.itamas;
 /** Whitelisted, non-audio evidence from the privileged helper for local TXT diagnostics. */
 final class PCMHealthEvidence {
     private static final java.util.regex.Pattern FIELD = java.util.regex.Pattern.compile(
-        "\"(event|result|error_phase|error_code|error_class|downlink_bytes|downlink_peak|uplink_bytes|uplink_peak|capability_query|tx_route|rx_route|tx_format|route_kind|capture_route|capture_silenced|profile|pstn_interceptable|audio_mode|mode_redirect)\"\\s*:\\s*(?:\"([A-Za-z0-9_.$]{1,64})\"|(-?\\d{1,18}))");
+        "\"(event|result|error_phase|error_code|error_class|downlink_bytes|downlink_peak|uplink_bytes|uplink_peak|capability_query|tx_route|rx_route|tx_format|route_kind|capture_route|capture_silenced|profile|pstn_interceptable|audio_mode|mode_redirect|legacy_diag)\"\\s*:\\s*(?:\"([A-Za-z0-9_.,:;/$=-]{1,180})\"|(-?\\d{1,18}))");
     private static final java.util.Set<String> EVENTS = java.util.Set.of("bridge_listening", "bridge_error", "audio_initializing", "audio_initialized",
         "client_ready", "pcm_stats", "voice_tx_route_verified", "voice_tx_route_unverified",
-        "session_error", "uplink_error", "downlink_error", "client_closed", "audio_capabilities", "voice_tx_route_observed", "capture_route_observed", "audio_profile", "direct_audio_fallback", "pstn_probe", "incoming_tx_rebound");
+        "session_error", "uplink_error", "downlink_error", "client_closed", "audio_capabilities", "voice_tx_route_observed", "capture_route_observed", "audio_profile", "direct_audio_fallback", "pstn_probe", "incoming_tx_rebound", "legacy_audio_probe", "legacy_capture_selected", "legacy_capture_exhausted");
     private String event = "waiting";
     private boolean initialized, routeVerified;
     private long downBytes, downPeak, upBytes, upPeak;
@@ -18,6 +18,7 @@ final class PCMHealthEvidence {
     private String observedRoute = "unknown";
     private String captureRoute = "unknown", captureSilenced = "unknown", profile = "unknown";
     private String pstnInterceptable = "unknown", modeRedirect = "unknown", audioMode = "unknown", txRebound = "none";
+    private String legacyDiag = "none";
     private final java.util.function.LongSupplier clock;
     private long readyAt, statsAt, downAdvancedAt, upAdvancedAt;
     private boolean hasStats;
@@ -30,6 +31,7 @@ final class PCMHealthEvidence {
         capabilityQuery = txRoute = rxRoute = txFormat = "unknown";
         directFallbackClass = "none";
         directFallbackPhase = directFallbackCode = "unknown";
+        legacyDiag = "none";
     }
     private void clearAudio() {
         initialized = false; routeVerified = false;
@@ -63,9 +65,21 @@ final class PCMHealthEvidence {
             if (observedMode != null && observedMode.matches("-?\\d{1,3}")) audioMode = observedMode;
             return;
         }
+        if (next.equals("legacy_audio_probe")
+                || next.equals("legacy_capture_selected")
+                || next.equals("legacy_capture_exhausted")) {
+            String diag = fields.get("legacy_diag");
+            if (diag != null && !diag.isEmpty()) {
+                legacyDiag = diag;
+            }
+            return;
+        }
         if (next.equals("audio_profile")) {
             profile = choice(fields.get("profile"), "standard", "redmi9_mtk_experimental",
-                    "direct_pstn_redirection");
+                    "direct_pstn_redirection",
+                    "legacy_api30_voice_downlink", "legacy_api30_voice_call",
+                    "legacy_api31_voice_downlink", "legacy_api31_voice_call",
+                    "legacy_api32_voice_downlink", "legacy_api32_voice_call");
             if (fields.containsKey("pstn_interceptable")) {
                 pstnInterceptable = choice(fields.get("pstn_interceptable"), "yes", "no", "unsupported", "error");
             }
@@ -165,6 +179,7 @@ final class PCMHealthEvidence {
             + " pcm_cap_rx=" + rxRoute + " pcm_cap_format=" + txFormat
             + " pcm_route_observed=" + observedRoute
             + " pcm_profile=" + profile + " pcm_pstn_interceptable=" + pstnInterceptable + " pcm_audio_mode=" + audioMode + " pcm_mode_redirect=" + modeRedirect + " pcm_tx_rebound=" + txRebound + " pcm_capture_route=" + captureRoute + " pcm_capture_silenced=" + captureSilenced
+            + ("none".equals(legacyDiag) ? "" : " pcm_legacy=" + legacyDiag)
             + " pcm_session_age_ms=" + (initialized ? Math.max(0, now - readyAt) : 0)
             + " pcm_stats_age_ms=" + (hasStats ? Math.max(0, now - statsAt) : -1)
             + " pcm_down_idle_ms=" + (initialized ? Math.max(0, now - downAdvancedAt) : 0)

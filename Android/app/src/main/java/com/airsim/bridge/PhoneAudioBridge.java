@@ -60,6 +60,7 @@ public final class PhoneAudioBridge {
                 emit(0, "direct_audio_context_unavailable", Map.of("error_class", error.getClass().getName(),
                         "error_message", safeMessage(error)));
             }
+            prepareLegacyShellContext();
             new Thread(() -> runBridge(argv), "itamas-direct-pcm").start();
             android.os.Looper.loop();
         } else runBridge(argv);
@@ -408,67 +409,108 @@ public final class PhoneAudioBridge {
             stats.resetAudio();
             emit(started, "audio_initializing", Map.of("result", "starting"));
             boolean redmi9 = Redmi9PCMProfile.matches(Build.MANUFACTURER, Build.DEVICE, Build.HARDWARE);
-            int recordBufferSize = AudioRecord.getMinBufferSize(SAMPLE_RATE, CHANNEL_IN, ENCODING);
-            // Redmi's playback size is queried after selecting its declared HAL
-            // profile; rejecting 8k mono here would prevent the native-format path.
-            int trackBufferSize = redmi9 ? BridgeProtocol.FRAME_BYTES
-                    : AudioTrack.getMinBufferSize(SAMPLE_RATE, CHANNEL_OUT, ENCODING);
-            if (recordBufferSize <= 0 || trackBufferSize <= 0) {
-                throw new IllegalStateException("invalid Android audio buffer sizes");
+            boolean legacyAdaptive = Build.VERSION.SDK_INT < 33 && !redmi9;
+
+            phase[0] = "create_attributes";
+            AudioAttributes.Builder attributeBuilder = new AudioAttributes.Builder()
+                .setUsage(playbackUsage())
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH);
+            phase[0] = "select_uplink_route";
+            boolean samsungTagAvailable = tryAddSamsungVoiceTxTag(attributeBuilder);
+            AudioDeviceInfo telephonyTx = samsungTagAvailable ? null : findTelephonyTxDevice();
+            PlaybackRoute playbackRoute = playbackRoute(
+                samsungTagAvailable, telephonyTx != null);
+            if (playbackRoute == PlaybackRoute.UNSUPPORTED) {
+                throw new IllegalStateException(
+                    "neither Samsung VOICE_TX nor Android Telephony Tx is available");
+            }
+            AudioDeviceInfo telephonyRx = (redmi9 || legacyAdaptive) ? findTelephonyDeviceBestEffort(true) : null;
+
+            final AudioRecord recorder;
+            final int recordBufferSize;
+            final int captureRate;
+            final int captureChannels;
+            final String captureSourceName;
+            final boolean captureAlreadyStarted;
+
+            if (legacyAdaptive) {
+                phase[0] = "verify_capture";
+                LegacyCaptureHandle cap = openLegacyCapture(telephonyRx, telephonyTx, started);
+                recorder = cap.recorder;
+                recordBufferSize = cap.bufferBytes;
+                captureRate = cap.sampleRate;
+                captureChannels = cap.channelCount;
+                captureSourceName = cap.sourceName();
+                captureAlreadyStarted = true;
+            } else {
+                phase[0] = "buffer_sizes";
+                recordBufferSize = AudioRecord.getMinBufferSize(SAMPLE_RATE, CHANNEL_IN, ENCODING);
+                if (recordBufferSize <= 0) {
+                    throw new IllegalStateException("invalid Android audio buffer sizes");
+                }
+                phase[0] = "create_capture";
+                recorder = new AudioRecord(
+                    captureSource(), SAMPLE_RATE, CHANNEL_IN, ENCODING,
+                    Math.max(recordBufferSize, BridgeProtocol.FRAME_BYTES * 10));
+                captureRate = SAMPLE_RATE;
+                captureChannels = 1;
+                captureSourceName = "voice_downlink";
+                captureAlreadyStarted = false;
             }
 
-            phase[0] = "create_capture";
-            AudioRecord recorder = new AudioRecord(
-                captureSource(), SAMPLE_RATE, CHANNEL_IN, ENCODING,
-                Math.max(recordBufferSize, BridgeProtocol.FRAME_BYTES * 10));
             try (AudioEndpointLease capture = new AudioEndpointLease(() -> {
                     if (recorder.getRecordingState() == AudioRecord.RECORDSTATE_RECORDING) recorder.stop();
                 }, recorder::release)) {
                 if (redmi9) {
                     phase[0] = "select_capture_route";
-                    AudioDeviceInfo rx = findTelephonyDevice(true);
-                    if (rx == null || !Redmi9PCMProfile.supports(rx.getSampleRates(), rx.getChannelCounts(), rx.getEncodings(), 8000, 1)) {
+                    if (telephonyRx == null || !Redmi9PCMProfile.supports(
+                            telephonyRx.getSampleRates(), telephonyRx.getChannelCounts(), telephonyRx.getEncodings(), 8000, 1)) {
                         throw new IllegalStateException("Redmi 9 Telephony Rx 8k mono PCM16 unavailable");
                     }
                     phase[0] = "bind_capture_route";
-                    if (!recorder.setPreferredDevice(rx)) throw new IllegalStateException("Telephony Rx route rejected");
+                    if (!recorder.setPreferredDevice(telephonyRx)) throw new IllegalStateException("Telephony Rx route rejected");
                 }
-                phase[0] = "create_attributes";
-                AudioAttributes.Builder attributeBuilder = new AudioAttributes.Builder()
-                    .setUsage(playbackUsage())
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH);
-                phase[0] = "select_uplink_route";
-                boolean samsungTagAvailable = tryAddSamsungVoiceTxTag(attributeBuilder);
-                AudioDeviceInfo telephonyTx = samsungTagAvailable ? null : findTelephonyTxDevice();
-                PlaybackRoute playbackRoute = playbackRoute(
-                    samsungTagAvailable, telephonyTx != null);
-                if (playbackRoute == PlaybackRoute.UNSUPPORTED) {
-                    throw new IllegalStateException(
-                        "neither Samsung VOICE_TX nor Android Telephony Tx is available");
-                }
+
                 phase[0] = "select_playback_format";
-                int playbackRate = redmi9 && telephonyTx != null ? Redmi9PCMProfile.playbackRate(
-                        telephonyTx.getSampleRates(), telephonyTx.getChannelCounts(), telephonyTx.getEncodings()) : SAMPLE_RATE;
-                boolean convertUplink = playbackRate == 48000;
-                int playbackChannels = convertUplink ? AudioFormat.CHANNEL_OUT_STEREO : CHANNEL_OUT;
-                trackBufferSize = AudioTrack.getMinBufferSize(playbackRate, playbackChannels, ENCODING);
+                LegacyPlaybackFormat playbackFmt = (redmi9 || legacyAdaptive)
+                        ? selectLegacyPlaybackFormat(telephonyTx, redmi9)
+                        : new LegacyPlaybackFormat(SAMPLE_RATE, 1);
+                int playbackRate = playbackFmt.sampleRate;
+                int playbackChannels = playbackFmt.channelCount;
+                int playbackChannelMask = playbackFmt.channelMask();
+                int playbackMult = Math.max(1, playbackRate / SAMPLE_RATE) * playbackChannels;
+                int trackBufferSize = AudioTrack.getMinBufferSize(playbackRate, playbackChannelMask, ENCODING);
+                if (trackBufferSize <= 0 && legacyAdaptive && (playbackRate != 48000 || playbackChannels != 2)) {
+                    playbackFmt = new LegacyPlaybackFormat(48000, 2);
+                    playbackRate = 48000;
+                    playbackChannels = 2;
+                    playbackChannelMask = AudioFormat.CHANNEL_OUT_STEREO;
+                    playbackMult = 12;
+                    trackBufferSize = AudioTrack.getMinBufferSize(playbackRate, playbackChannelMask, ENCODING);
+                }
                 if (trackBufferSize <= 0) throw new IllegalStateException("invalid playback format buffer");
+
                 phase[0] = "create_playback";
-                AudioTrack track = new AudioTrack.Builder()
-                    .setAudioAttributes(attributeBuilder.build())
-                    .setAudioFormat(new AudioFormat.Builder()
-                        .setEncoding(ENCODING)
-                        .setSampleRate(playbackRate)
-                        .setChannelMask(playbackChannels)
-                        .build())
-                    .setBufferSizeInBytes(Math.max(trackBufferSize, BridgeProtocol.FRAME_BYTES * (convertUplink ? 48 : 10)))
-                    .setTransferMode(AudioTrack.MODE_STREAM)
-                    .build();
+                AudioAttributes builtAttributes = attributeBuilder.build();
+                int desiredTrackBuffer = Math.max(trackBufferSize,
+                        BridgeProtocol.FRAME_BYTES * Math.max(10, playbackMult * 4));
+                AudioTrack track = legacyAdaptive
+                        ? buildLegacyAudioTrack(builtAttributes, playbackFmt, desiredTrackBuffer, telephonyTx, playbackRoute)
+                        : new AudioTrack.Builder()
+                            .setAudioAttributes(builtAttributes)
+                            .setAudioFormat(new AudioFormat.Builder()
+                                .setEncoding(ENCODING)
+                                .setSampleRate(playbackRate)
+                                .setChannelMask(playbackChannelMask)
+                                .build())
+                            .setBufferSizeInBytes(desiredTrackBuffer)
+                            .setTransferMode(AudioTrack.MODE_STREAM)
+                            .build();
                 try (AudioEndpointLease playback = new AudioEndpointLease(() -> {
                         if (track.getPlayState() == AudioTrack.PLAYSTATE_PLAYING) track.stop();
                     }, track::release)) {
                     phase[0] = "bind_uplink_route";
-                    if (playbackRoute == PlaybackRoute.TELEPHONY_DEVICE
+                    if (!legacyAdaptive && playbackRoute == PlaybackRoute.TELEPHONY_DEVICE
                             && !track.setPreferredDevice(telephonyTx)) {
                         throw new IllegalStateException("Android Telephony Tx route was rejected");
                     }
@@ -480,27 +522,34 @@ public final class PhoneAudioBridge {
                     if (track.getState() != AudioTrack.STATE_INITIALIZED) {
                         throw new IllegalStateException("VOICE_TX AudioTrack initialization failed");
                     }
+                    String profileLabel = redmi9 ? "redmi9_mtk_experimental"
+                            : (legacyAdaptive ? "legacy_api" + Build.VERSION.SDK_INT + "_" + captureSourceName : "standard");
                     emit(started, "audio_initialized", Map.of(
                         "audio_session_id", recorder.getAudioSessionId(),
-                        "capture_source", "voice_downlink",
+                        "capture_source", captureSourceName,
                         "playback_route", playbackRoute.name().toLowerCase(),
                         "record_buffer_bytes", recordBufferSize,
                         "track_buffer_bytes", trackBufferSize,
                         "result", "ok"));
-                    emit(started, "audio_profile", Map.of("profile", redmi9 ? "redmi9_mtk_experimental" : "standard",
-                        "wire_rate", SAMPLE_RATE, "capture_source", "voice_downlink", "capture_rate", SAMPLE_RATE,
-                        "playback_rate", playbackRate, "playback_channels", convertUplink ? 2 : 1));
+                    emit(started, "audio_profile", Map.of("profile", profileLabel,
+                        "wire_rate", SAMPLE_RATE, "capture_source", captureSourceName, "capture_rate", captureRate,
+                        "capture_channels", captureChannels,
+                        "playback_rate", playbackRate, "playback_channels", playbackChannels));
 
                     // The hello was validated before any audio endpoint was created.
                     // Start the real endpoints, then send READY; a successful TCP
                     // handshake alone is not evidence of usable call audio.
-                    phase[0] = "start_capture";
-                    startRecordingCompat(recorder, started);
+                    if (!captureAlreadyStarted) {
+                        phase[0] = "start_capture";
+                        startRecordingCompat(recorder, started);
+                    }
                     phase[0] = "start_playback";
                     track.play();
-                    phase[0] = "verify_capture";
-                    if (!awaitRecording(recorder, ENDPOINT_START_TIMEOUT_MS)) {
-                        throw new IOException("VOICE_DOWNLINK AudioRecord did not start");
+                    if (!captureAlreadyStarted) {
+                        phase[0] = "verify_capture";
+                        if (!awaitRecording(recorder, ENDPOINT_START_TIMEOUT_MS)) {
+                            throw new IOException("VOICE_DOWNLINK AudioRecord did not start");
+                        }
                     }
                     phase[0] = "verify_playback";
                     if (!awaitPlaying(track, ENDPOINT_START_TIMEOUT_MS)) {
@@ -520,11 +569,17 @@ public final class PhoneAudioBridge {
                             }
                         }
                     };
+                    final int finalCaptureRate = captureRate;
+                    final int finalCaptureChannels = captureChannels;
+                    final int finalPlaybackRate = playbackRate;
+                    final int finalPlaybackChannels = playbackChannels;
                     Thread downlink = new Thread(
-                        () -> captureDownlink(recorder, redmi9, client, stats, running, stop),
+                        () -> captureDownlink(recorder, redmi9, client, stats, running, stop,
+                                false, true, null, false, finalCaptureRate, finalCaptureChannels),
                         "airsim-phone-downlink");
                     Thread uplink = new Thread(
-                        () -> playUplink(track, playbackRoute, redmi9, convertUplink, client, started, stats, running, stop),
+                        () -> playUplink(track, playbackRoute, redmi9, finalPlaybackRate, finalPlaybackChannels,
+                                client, started, stats, running, stop, null),
                         "airsim-phone-uplink");
                     Thread reporter = new Thread(
                         () -> reportStats(started, stats, running),
@@ -690,6 +745,17 @@ public final class PhoneAudioBridge {
     private static void captureDownlink(AudioRecord recorder, boolean strictTelephony, Socket client,
             BridgeStats stats, AtomicBoolean running, Runnable stop, boolean awaitAudibleFrame,
             boolean observeRoute, PstnAudioEndpoints pstnEndpoints, boolean incomingCall) {
+        captureDownlink(recorder, strictTelephony, client, stats, running, stop,
+                awaitAudibleFrame, observeRoute, pstnEndpoints, incomingCall, SAMPLE_RATE, 1);
+    }
+
+    private static void captureDownlink(AudioRecord recorder, boolean strictTelephony, Socket client,
+            BridgeStats stats, AtomicBoolean running, Runnable stop, boolean awaitAudibleFrame,
+            boolean observeRoute, PstnAudioEndpoints pstnEndpoints, boolean incomingCall,
+            int captureRate, int captureChannels) {
+        final boolean downsampleCapture = captureRate > SAMPLE_RATE || captureChannels > 1;
+        final int nativeScale = Math.max(1, captureRate / SAMPLE_RATE) * Math.max(1, captureChannels);
+        byte[] rawFrame = downsampleCapture ? new byte[BridgeProtocol.FRAME_BYTES * nativeScale] : null;
         byte[] frame = new byte[BridgeProtocol.FRAME_BYTES];
         long nextRouteProbe = 0;
         boolean everHeardDownlink = false;
@@ -701,11 +767,20 @@ public final class PhoneAudioBridge {
         try {
             OutputStream output = client.getOutputStream();
             while (running.get()) {
-                int count = recorder.read(frame, 0, frame.length, AudioRecord.READ_BLOCKING);
-                if (count < 0) {
-                    throw new IOException("AudioRecord read failed: " + count);
+                int evenCount;
+                if (downsampleCapture) {
+                    int count = recorder.read(rawFrame, 0, rawFrame.length, AudioRecord.READ_BLOCKING);
+                    if (count < 0) {
+                        throw new IOException("AudioRecord read failed: " + count);
+                    }
+                    evenCount = downsampleTo8kMono(rawFrame, count, captureRate, captureChannels, frame);
+                } else {
+                    int count = recorder.read(frame, 0, frame.length, AudioRecord.READ_BLOCKING);
+                    if (count < 0) {
+                        throw new IOException("AudioRecord read failed: " + count);
+                    }
+                    evenCount = count & ~1;
                 }
-                int evenCount = count & ~1;
                 if (evenCount == 0) {
                     continue;
                 }
@@ -891,9 +966,34 @@ public final class PhoneAudioBridge {
             AtomicBoolean running,
             Runnable stop,
             PstnAudioEndpoints pstnEndpoints) {
+        playUplink(initialTrack, playbackRoute, strictTelephony,
+                convertUplink ? 48000 : SAMPLE_RATE, convertUplink ? 2 : 1,
+                client, started, stats, running, stop, pstnEndpoints);
+    }
+
+    private static void playUplink(
+            AudioTrack initialTrack,
+            PlaybackRoute playbackRoute,
+            boolean strictTelephony,
+            int playbackRate,
+            int playbackChannels,
+            Socket client,
+            long started,
+            BridgeStats stats,
+            AtomicBoolean running,
+            Runnable stop,
+            PstnAudioEndpoints pstnEndpoints) {
+        boolean needsUpsample = playbackRate > SAMPLE_RATE || playbackChannels > 1;
+        boolean use48kStereo = playbackRate == 48000 && playbackChannels == 2;
         byte[] frame = new byte[BridgeProtocol.FRAME_BYTES];
-        byte[] nativeFrame = convertUplink ? new byte[BridgeProtocol.FRAME_BYTES * 12] : frame;
-        PCM8kTo48kStereo converter = convertUplink ? new PCM8kTo48kStereo() : null;
+        PCM8kTo48kStereo stereo48Converter = use48kStereo ? new PCM8kTo48kStereo() : null;
+        PCM8kUpsampler genericUpsampler = (needsUpsample && !use48kStereo)
+                ? new PCM8kUpsampler(playbackRate, playbackChannels) : null;
+        byte[] nativeFrame = use48kStereo
+                ? new byte[BridgeProtocol.FRAME_BYTES * 12]
+                : (genericUpsampler != null
+                    ? new byte[BridgeProtocol.FRAME_BYTES * genericUpsampler.outputMultiplier()]
+                    : frame);
         long firstPlaybackAt = 0;
         // A vendor tag is a routing request, not proof of the route actually used.
         // Hidden Samsung routes may remain unverified: report that honestly,
@@ -935,7 +1035,9 @@ public final class PhoneAudioBridge {
                 }
                 uplinkFrameCounter++;
                 boolean checkRoute = strictTelephony || uplinkFrameCounter <= 5 || (uplinkFrameCounter % 25 == 0);
-                int nativeCount = converter == null ? count : converter.convert(frame, count, nativeFrame);
+                int nativeCount = stereo48Converter != null
+                        ? stereo48Converter.convert(frame, count, nativeFrame)
+                        : (genericUpsampler != null ? genericUpsampler.convert(frame, count, nativeFrame) : count);
                 AudioDeviceInfo routed = null;
                 if (pstnEndpoints != null) {
                     synchronized (pstnEndpoints.trackLock) {
@@ -1160,6 +1262,498 @@ public final class PhoneAudioBridge {
             .replace("\n", "\\n")
             .replace("\r", "\\r")
             .replace("\t", "\\t");
+    }
+
+
+    private static volatile android.content.Context legacyShellContext;
+    private static volatile String legacyResolvedOpPackage = "unknown";
+    private static volatile int[] cachedLegacySpec;
+
+    private static final class LegacyShellApplication extends android.app.Application {
+        LegacyShellApplication(android.content.Context base) {
+            attachBaseContext(base);
+        }
+        @Override public String getPackageName() { return "com.android.shell"; }
+        @Override public String getOpPackageName() { return "com.android.shell"; }
+    }
+
+    /**
+     * Prepares shell ActivityThread/Context on Android 11-12 (API < 33) without touching Android 13+.
+     * Setting mInitialApplication ensures ActivityThread.currentOpPackageName() returns
+     * "com.android.shell" (matching uid=2000) instead of "android" (uid=1000) or null on API 30.
+     */
+    private static void prepareLegacyShellContext() {
+        if (Build.VERSION.SDK_INT >= 33 || Process.myUid() != 2000) return;
+        try {
+            Class<?> activityThread = Class.forName("android.app.ActivityThread");
+            Object thread = activityThread.getMethod("currentActivityThread").invoke(null);
+            if (thread == null) thread = activityThread.getMethod("systemMain").invoke(null);
+            android.content.Context system =
+                    (android.content.Context) activityThread.getMethod("getSystemContext").invoke(thread);
+            if (system != null) {
+                android.content.Context shellPkg = system.createPackageContext("com.android.shell", 0);
+                legacyShellContext = shellPkg;
+                try {
+                    LegacyShellApplication shellApp = new LegacyShellApplication(shellPkg);
+                    Field initialApp = activityThread.getDeclaredField("mInitialApplication");
+                    initialApp.setAccessible(true);
+                    initialApp.set(thread, shellApp);
+                } catch (Throwable ignored) { }
+            }
+            try {
+                Object opPkg = activityThread.getMethod("currentOpPackageName").invoke(null);
+                legacyResolvedOpPackage = opPkg == null ? "null" : String.valueOf(opPkg);
+            } catch (Throwable ignored) {
+                legacyResolvedOpPackage = "err";
+            }
+            if (Build.VERSION.SDK_INT == 30) {
+                runShellCommandBounded(500L, "cmd", "appops", "set", "com.android.shell", "RECORD_AUDIO", "allow");
+            }
+        } catch (Throwable ignored) { }
+    }
+    private static final class LegacyCaptureHandle {
+        final AudioRecord recorder;
+        final int source;
+        final int sampleRate;
+        final int channelCount;
+        final boolean boundToTelephonyRx;
+        final int bufferBytes;
+
+        LegacyCaptureHandle(AudioRecord recorder, int source, int sampleRate,
+                            int channelCount, boolean boundToTelephonyRx, int bufferBytes) {
+            this.recorder = recorder;
+            this.source = source;
+            this.sampleRate = sampleRate;
+            this.channelCount = channelCount;
+            this.boundToTelephonyRx = boundToTelephonyRx;
+            this.bufferBytes = bufferBytes;
+        }
+
+        String sourceName() {
+            return source == 4 ? "voice_call" : "voice_downlink";
+        }
+    }
+
+    private static final class LegacyPlaybackFormat {
+        final int sampleRate;
+        final int channelCount;
+
+        LegacyPlaybackFormat(int sampleRate, int channelCount) {
+            this.sampleRate = sampleRate;
+            this.channelCount = channelCount;
+        }
+
+        int channelMask() {
+            return channelCount == 2 ? AudioFormat.CHANNEL_OUT_STEREO : AudioFormat.CHANNEL_OUT_MONO;
+        }
+    }
+
+    private static final class PCM8kUpsampler {
+        private final int factor;
+        private final int channels;
+        private int previous;
+        private boolean initialized;
+
+        PCM8kUpsampler(int targetRate, int targetChannels) {
+            this.factor = Math.max(1, targetRate / SAMPLE_RATE);
+            this.channels = targetChannels == 2 ? 2 : 1;
+        }
+
+        int outputMultiplier() {
+            return factor * channels;
+        }
+
+        int convert(byte[] source, int count, byte[] target) {
+            int out = 0;
+            for (int index = 0; index + 1 < count; index += 2) {
+                int current = (short) ((source[index] & 255) | (source[index + 1] << 8));
+                if (!initialized) {
+                    previous = current;
+                    initialized = true;
+                }
+                for (int step = 1; step <= factor; step++) {
+                    int sample = previous + (current - previous) * step / factor;
+                    byte lo = (byte) sample;
+                    byte hi = (byte) (sample >> 8);
+                    target[out++] = lo;
+                    target[out++] = hi;
+                    if (channels == 2) {
+                        target[out++] = lo;
+                        target[out++] = hi;
+                    }
+                }
+                previous = current;
+            }
+            return out;
+        }
+    }
+
+    private static int downsampleTo8kMono(byte[] source, int count, int srcRate, int srcChannels, byte[] target) {
+        int factor = Math.max(1, srcRate / SAMPLE_RATE);
+        int ch = srcChannels == 2 ? 2 : 1;
+        int denom = factor * ch;
+        int bytesPerOutSample = denom * 2;
+        int outSamples = Math.min(count / bytesPerOutSample, target.length / 2);
+        int inOff = 0;
+        int outOff = 0;
+        for (int i = 0; i < outSamples; i++) {
+            int sum = 0;
+            for (int k = 0; k < denom; k++) {
+                int s = (short) ((source[inOff] & 255) | (source[inOff + 1] << 8));
+                sum += s;
+                inOff += 2;
+            }
+            int avg = sum / denom;
+            if (avg > 32767) avg = 32767;
+            else if (avg < -32768) avg = -32768;
+            target[outOff++] = (byte) avg;
+            target[outOff++] = (byte) (avg >> 8);
+        }
+        return outOff;
+    }
+
+    private static boolean deviceSupportsValue(int[] values, int target) {
+        if (values == null || values.length == 0) return true;
+        for (int v : values) {
+            if (v == target) return true;
+        }
+        return false;
+    }
+
+    private static boolean deviceListsValue(int[] values, int target) {
+        if (values == null) return false;
+        for (int v : values) {
+            if (v == target) return true;
+        }
+        return false;
+    }
+
+    private static String intArrayText(int[] values) {
+        if (values == null) return "null";
+        if (values.length == 0) return "any";
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < values.length; i++) {
+            if (i > 0) sb.append(',');
+            sb.append(values[i]);
+        }
+        return sb.toString();
+    }
+
+    private static LegacyPlaybackFormat selectLegacyPlaybackFormat(AudioDeviceInfo telephonyTx, boolean redmi9) {
+        if (telephonyTx == null) return new LegacyPlaybackFormat(SAMPLE_RATE, 1);
+        int[] rates = telephonyTx.getSampleRates();
+        int[] channels = telephonyTx.getChannelCounts();
+        int[] encodings = telephonyTx.getEncodings();
+        if (redmi9) {
+            int rate = Redmi9PCMProfile.playbackRate(rates, channels, encodings);
+            return new LegacyPlaybackFormat(rate, rate == 48000 ? 2 : 1);
+        }
+        if (deviceSupportsValue(encodings, ENCODING)) {
+            if (deviceSupportsValue(rates, 8000) && deviceSupportsValue(channels, 1)) {
+                return new LegacyPlaybackFormat(8000, 1);
+            }
+            if (deviceSupportsValue(rates, 48000) && deviceSupportsValue(channels, 2)) {
+                return new LegacyPlaybackFormat(48000, 2);
+            }
+            if (deviceSupportsValue(rates, 48000) && deviceSupportsValue(channels, 1)) {
+                return new LegacyPlaybackFormat(48000, 1);
+            }
+            if (deviceSupportsValue(rates, 16000) && deviceSupportsValue(channels, 1)) {
+                return new LegacyPlaybackFormat(16000, 1);
+            }
+            if (deviceSupportsValue(rates, 16000) && deviceSupportsValue(channels, 2)) {
+                return new LegacyPlaybackFormat(16000, 2);
+            }
+        }
+        return new LegacyPlaybackFormat(48000, 2);
+    }
+
+    private static AudioRecord buildLegacyAudioRecord(int source, int sampleRate, int channelCount, int bufferBytes) {
+        int channelMask = channelCount == 2 ? AudioFormat.CHANNEL_IN_STEREO : AudioFormat.CHANNEL_IN_MONO;
+        try {
+            AudioAttributes.Builder attrsBuilder = new AudioAttributes.Builder();
+            AudioAttributes.Builder.class
+                    .getMethod("setInternalCapturePreset", int.class)
+                    .invoke(attrsBuilder, source);
+            AudioRecord.Builder builder = new AudioRecord.Builder();
+            AudioRecord.Builder.class
+                    .getMethod("setAudioAttributes", AudioAttributes.class)
+                    .invoke(builder, attrsBuilder.build());
+            builder.setAudioFormat(new AudioFormat.Builder()
+                    .setEncoding(ENCODING)
+                    .setSampleRate(sampleRate)
+                    .setChannelMask(channelMask)
+                    .build());
+            builder.setBufferSizeInBytes(bufferBytes);
+            if (Build.VERSION.SDK_INT >= 30) {
+                try {
+                    builder.setPrivacySensitive(false);
+                } catch (Throwable ignored) { }
+            }
+            android.content.Context ctx = legacyShellContext;
+            if (ctx != null && Build.VERSION.SDK_INT >= 31) {
+                try {
+                    AudioRecord.Builder.class
+                            .getMethod("setContext", android.content.Context.class)
+                            .invoke(builder, ctx);
+                } catch (Throwable ignored) { }
+            }
+            AudioRecord built = builder.build();
+            if (built != null && built.getState() == AudioRecord.STATE_INITIALIZED) {
+                return built;
+            }
+            if (built != null) {
+                try { built.release(); } catch (RuntimeException ignored) { }
+            }
+        } catch (Throwable ignored) { }
+        return new AudioRecord(source, sampleRate, channelMask, ENCODING, bufferBytes);
+    }
+
+    private static AudioTrack buildLegacyAudioTrack(
+            AudioAttributes attributes,
+            LegacyPlaybackFormat fmt,
+            int bufferBytes,
+            AudioDeviceInfo telephonyTx,
+            PlaybackRoute playbackRoute) {
+        AudioTrack.Builder builder = new AudioTrack.Builder()
+                .setAudioAttributes(attributes)
+                .setAudioFormat(new AudioFormat.Builder()
+                        .setEncoding(ENCODING)
+                        .setSampleRate(fmt.sampleRate)
+                        .setChannelMask(fmt.channelMask())
+                        .build())
+                .setBufferSizeInBytes(bufferBytes)
+                .setTransferMode(AudioTrack.MODE_STREAM);
+        android.content.Context ctx = legacyShellContext;
+        if (ctx != null && Build.VERSION.SDK_INT >= 31) {
+            try {
+                AudioTrack.Builder.class
+                        .getMethod("setContext", android.content.Context.class)
+                        .invoke(builder, ctx);
+            } catch (Throwable ignored) { }
+        }
+        AudioTrack track = builder.build();
+        if (playbackRoute == PlaybackRoute.TELEPHONY_DEVICE && telephonyTx != null) {
+            track.setPreferredDevice(telephonyTx);
+        }
+        return track;
+    }
+
+    private static boolean runShellCommandBounded(long timeoutMs, String... command) {
+        java.lang.Process proc = null;
+        try {
+            proc = new ProcessBuilder(command).redirectErrorStream(true).start();
+            boolean finished = proc.waitFor(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS);
+            if (!finished) {
+                proc.destroyForcibly();
+                return false;
+            }
+            return proc.exitValue() == 0;
+        } catch (Throwable ignored) {
+            if (proc != null) {
+                try { proc.destroyForcibly(); } catch (Throwable ignored2) { }
+            }
+            return false;
+        }
+    }
+
+    /**
+     * Android 11 (API 30) AppOpsService enforces foreground-only RECORD_AUDIO for uid=2000.
+     * Launching com.android.shell/.HeapDumpActivity briefly moves uid=2000 into UID_STATE_TOP
+     * (the proven scrcpy Android 11 workaround) so AudioRecord.startRecording() is permitted,
+     * then force-stops the popup package immediately after recording starts.
+     */
+    private static boolean launchAndroid11ForegroundWorkaround() {
+        if (Build.VERSION.SDK_INT != 30 || Process.myUid() != 2000) return false;
+        boolean ok = runShellCommandBounded(
+                700L,
+                "am", "start", "-W", "--activity-no-animation",
+                "-n", "com.android.shell/.HeapDumpActivity");
+        if (!ok) {
+            ok = runShellCommandBounded(
+                    500L,
+                    "am", "start", "-n", "com.android.shell/.HeapDumpActivity");
+        }
+        return ok;
+    }
+
+    private static void stopAndroid11ForegroundWorkaround() {
+        if (Build.VERSION.SDK_INT != 30 || Process.myUid() != 2000) return;
+        runShellCommandBounded(400L, "am", "force-stop", "com.android.shell");
+    }
+
+    private static String sanitizeLegacyDiag(String raw) {
+        if (raw == null || raw.isEmpty()) return "none";
+        String clean = raw.replaceAll("[^A-Za-z0-9_.,:;/-]", "_");
+        return clean.length() > 170 ? clean.substring(0, 170) : clean;
+    }
+
+    /**
+     * Fast, bounded Android 11-12 (API < 33) capture opener: applies the Android 11
+     * foreground-shell workaround (HeapDumpActivity) when SDK_INT == 30, then interleaves
+     * VOICE_DOWNLINK (3) and VOICE_CALL (4) across Telephony Rx + default routes.
+     */
+    private static LegacyCaptureHandle openLegacyCapture(
+            AudioDeviceInfo telephonyRx, AudioDeviceInfo telephonyTx, long started) throws Exception {
+        int[] rxRates = telephonyRx == null ? null : telephonyRx.getSampleRates();
+        int[] rxChannels = telephonyRx == null ? null : telephonyRx.getChannelCounts();
+        int[] txRates = telephonyTx == null ? null : telephonyTx.getSampleRates();
+        int[] txChannels = telephonyTx == null ? null : telephonyTx.getChannelCounts();
+
+        boolean launchedFg = false;
+        if (Build.VERSION.SDK_INT == 30 && Process.myUid() == 2000) {
+            launchedFg = launchAndroid11ForegroundWorkaround();
+            if (launchedFg) {
+                try { Thread.sleep(100L); }
+                catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
+            }
+        }
+        try {
+            String probeDiag = sanitizeLegacyDiag(
+                    "op=" + legacyResolvedOpPackage
+                            + ",fg=" + (launchedFg ? 1 : 0)
+                            + ",rx=" + intArrayText(rxRates) + "/c" + intArrayText(rxChannels)
+                            + ",tx=" + intArrayText(txRates) + "/c" + intArrayText(txChannels));
+            Map<String, Object> probeInfo = new LinkedHashMap<>();
+            probeInfo.put("sdk", Build.VERSION.SDK_INT);
+            probeInfo.put("op_pkg", legacyResolvedOpPackage);
+            probeInfo.put("fg_workaround", launchedFg);
+            probeInfo.put("rx_present", telephonyRx != null);
+            probeInfo.put("rx_rates", intArrayText(rxRates));
+            probeInfo.put("rx_channels", intArrayText(rxChannels));
+            probeInfo.put("tx_present", telephonyTx != null);
+            probeInfo.put("tx_rates", intArrayText(txRates));
+            probeInfo.put("tx_channels", intArrayText(txChannels));
+            probeInfo.put("legacy_diag", probeDiag);
+            emit(started, "legacy_audio_probe", probeInfo);
+
+            int primaryRxRate = deviceListsValue(rxRates, 8000) ? 8000
+                    : (deviceListsValue(rxRates, 16000) ? 16000
+                    : (deviceListsValue(rxRates, 48000) ? 48000 : 8000));
+            int primaryRxCh = deviceSupportsValue(rxChannels, 1) ? 1
+                    : (deviceListsValue(rxChannels, 2) ? 2 : 1);
+
+            java.util.List<int[]> candidates = new java.util.ArrayList<>();
+            int[] cached = cachedLegacySpec;
+            if (cached != null && cached.length == 4) {
+                addLegacyCandidate(candidates, cached[0], cached[1], cached[2], cached[3]);
+            }
+            int rxFlag = telephonyRx != null ? 1 : 0;
+            // Try default routing first (no setPreferredDevice rejection on MediaTek API 30),
+            // interleaved with VOICE_CALL (4) and Telephony Rx binding.
+            addLegacyCandidate(candidates, 3, 8000, 1, 0);
+            addLegacyCandidate(candidates, 4, 8000, 1, 0);
+            addLegacyCandidate(candidates, 3, 16000, 1, 0);
+            addLegacyCandidate(candidates, 4, 16000, 1, 0);
+            addLegacyCandidate(candidates, 3, 48000, 1, 0);
+            addLegacyCandidate(candidates, 4, 48000, 2, 0);
+            if (rxFlag == 1) addLegacyCandidate(candidates, 3, primaryRxRate, primaryRxCh, 1);
+            if (rxFlag == 1) addLegacyCandidate(candidates, 4, primaryRxRate, primaryRxCh, 1);
+
+            StringBuilder attemptsLog = new StringBuilder();
+            int attemptNum = 0;
+            for (int[] spec : candidates) {
+                if (attemptNum >= 8) break;
+                attemptNum++;
+                int source = spec[0];
+                int rate = spec[1];
+                int ch = spec[2];
+                boolean bindRx = spec[3] == 1;
+                int chMask = ch == 2 ? AudioFormat.CHANNEL_IN_STEREO : AudioFormat.CHANNEL_IN_MONO;
+                int minBuf = AudioRecord.getMinBufferSize(rate, chMask, ENCODING);
+                if (minBuf <= 0) {
+                    appendAttempt(attemptsLog, source, rate, ch, bindRx, "bad_buf");
+                    continue;
+                }
+                int frameScale = Math.max(1, rate / SAMPLE_RATE) * ch;
+                int bufBytes = Math.max(minBuf, BridgeProtocol.FRAME_BYTES * frameScale * 8);
+                AudioRecord candidate = null;
+                try {
+                    candidate = buildLegacyAudioRecord(source, rate, ch, bufBytes);
+                    if (candidate == null || candidate.getState() != AudioRecord.STATE_INITIALIZED) {
+                        appendAttempt(attemptsLog, source, rate, ch, bindRx, "init_fail");
+                        if (candidate != null) {
+                            try { candidate.release(); } catch (RuntimeException ignored) { }
+                        }
+                        continue;
+                    }
+                    if (bindRx && telephonyRx != null && !candidate.setPreferredDevice(telephonyRx)) {
+                        appendAttempt(attemptsLog, source, rate, ch, bindRx, "rx_reject");
+                        try { candidate.release(); } catch (RuntimeException ignored) { }
+                        continue;
+                    }
+                    int startRetries = (launchedFg && attemptNum <= 2) ? 3 : 1;
+                    boolean recording = false;
+                    for (int r = 0; r < startRetries; r++) {
+                        if (r > 0) {
+                            try { Thread.sleep(100L); }
+                            catch (InterruptedException ie) { Thread.currentThread().interrupt(); break; }
+                        }
+                        startRecordingCompat(candidate, started);
+                        if (awaitRecording(candidate, 80)) {
+                            recording = true;
+                            break;
+                        }
+                    }
+                    if (recording) {
+                        cachedLegacySpec = new int[] {source, rate, ch, bindRx ? 1 : 0};
+                        String selDiag = sanitizeLegacyDiag(
+                                "ok:s" + source + "/" + (rate / 1000) + "k/c" + ch
+                                        + (bindRx ? "/rx" : "/def") + ",fg=" + (launchedFg ? 1 : 0)
+                                        + ",op=" + legacyResolvedOpPackage);
+                        emit(started, "legacy_capture_selected", Map.of(
+                                "source", source,
+                                "rate", rate,
+                                "channels", ch,
+                                "bind_rx", bindRx,
+                                "op_pkg", legacyResolvedOpPackage,
+                                "legacy_diag", selDiag));
+                        return new LegacyCaptureHandle(candidate, source, rate, ch, bindRx, bufBytes);
+                    }
+                    appendAttempt(attemptsLog, source, rate, ch, bindRx, "not_rec");
+                    try {
+                        if (candidate.getRecordingState() == AudioRecord.RECORDSTATE_RECORDING) candidate.stop();
+                    } catch (RuntimeException ignored) { }
+                    try { candidate.release(); } catch (RuntimeException ignored) { }
+                } catch (Throwable err) {
+                    appendAttempt(attemptsLog, source, rate, ch, bindRx, err.getClass().getSimpleName());
+                    if (candidate != null) {
+                        try {
+                            if (candidate.getRecordingState() == AudioRecord.RECORDSTATE_RECORDING) candidate.stop();
+                        } catch (RuntimeException ignored) { }
+                        try { candidate.release(); } catch (RuntimeException ignored) { }
+                    }
+                }
+            }
+            String failDiag = sanitizeLegacyDiag(
+                    "fg=" + (launchedFg ? 1 : 0) + ",op=" + legacyResolvedOpPackage
+                            + ";" + attemptsLog);
+            emit(started, "legacy_capture_exhausted", Map.of(
+                    "attempts", attemptNum,
+                    "op_pkg", legacyResolvedOpPackage,
+                    "legacy_diag", failDiag));
+            throw new IOException("VOICE_DOWNLINK AudioRecord did not start (" + attemptsLog + ")");
+        } finally {
+            if (launchedFg) {
+                stopAndroid11ForegroundWorkaround();
+            }
+        }
+    }
+
+    private static void addLegacyCandidate(
+            java.util.List<int[]> list, int source, int rate, int ch, int bindRx) {
+        for (int[] existing : list) {
+            if (existing[0] == source && existing[1] == rate && existing[2] == ch && existing[3] == bindRx) {
+                return;
+            }
+        }
+        list.add(new int[] {source, rate, ch, bindRx});
+    }
+    private static void appendAttempt(StringBuilder sb, int source, int rate, int ch, boolean bindRx, String reason) {
+        if (sb.length() > 0) sb.append(';');
+        if (sb.length() > 220) return;
+        sb.append('s').append(source).append('/').append(rate / 1000).append("k/c").append(ch)
+                .append(bindRx ? "/rx:" : "/def:").append(reason);
     }
 
     private static String safeMessage(Throwable error) {

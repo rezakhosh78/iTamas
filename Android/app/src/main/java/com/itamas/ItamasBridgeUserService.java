@@ -511,6 +511,13 @@ public final class ItamasBridgeUserService extends Binder {
                                     .substring(0, Math.min(100, line.length()));
                     }
                 }
+                if (line.contains("\"event\":\"legacy_audio_probe\"")
+                        || line.contains("\"event\":\"legacy_capture_selected\"")
+                        || line.contains("\"event\":\"legacy_capture_exhausted\"")) {
+                    String safeLine = line.replaceAll("[^A-Za-z0-9_.,:;={}\"/\\- ]", "_");
+                    if (safeLine.length() > 360) safeLine = safeLine.substring(0, 360);
+                    BridgeLog.info("pcm_legacy_diag " + safeLine);
+                }
                 if (line.contains("\"event\":\"incoming_tx_rebound\"")) {
                     java.util.regex.Matcher resM = java.util.regex.Pattern.compile(
                             "\\\"result\\\"\\s*:\\s*\\\"([A-Za-z0-9_.-]{1,32})\\\"").matcher(line);
