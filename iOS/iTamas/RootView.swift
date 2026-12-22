@@ -616,23 +616,78 @@ struct PhoneGlassSurface: ViewModifier {
     }
 }
 
+/// Shared metrics for the top-bar Edit/Done pill and trailing filter circle in Recents and Messages.
+enum PhoneTopBarButtonMetrics {
+    static let height: CGFloat = 44
+    static let editMinWidth: CGFloat = 56
+    static let editHorizontalPadding: CGFloat = 14
+    static let filterSize: CGFloat = 44
+    static let filterIconSize: CGFloat = 17
+}
+
+enum PhoneToolbarGlassShape {
+    case capsule
+    case circle
+}
+
+struct PhoneTopBarEditLabel: View {
+    let title: String
+    var isDisabled: Bool = false
+
+    var body: some View {
+        Text(title)
+            .font(.subheadline.weight(.medium))
+            .foregroundStyle(isDisabled ? Color.secondary.opacity(0.45) : Color.primary)
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+            .padding(.horizontal, PhoneTopBarButtonMetrics.editHorizontalPadding)
+            .frame(
+                minWidth: PhoneTopBarButtonMetrics.editMinWidth,
+                minHeight: PhoneTopBarButtonMetrics.height
+            )
+            .contentShape(Capsule(style: .continuous))
+    }
+}
+
+struct PhoneTopBarFilterIconLabel: View {
+    var body: some View {
+        Image(systemName: "line.3.horizontal.decrease")
+            .font(.system(size: PhoneTopBarButtonMetrics.filterIconSize, weight: .regular))
+            .foregroundStyle(.primary)
+            .frame(
+                width: PhoneTopBarButtonMetrics.filterSize,
+                height: PhoneTopBarButtonMetrics.filterSize
+            )
+            .contentShape(Circle())
+    }
+}
+
 /// Custom toolbar materials are only used for ToolbarItem that hides the shared background of the system, ensuring there is always only one layer of glass.
 private struct PhoneToolbarGlassMorph: ViewModifier {
     let id: String
+    let shape: PhoneToolbarGlassShape
     @Namespace private var glassNamespace
 
     @ViewBuilder
     func body(content: Content) -> some View {
         if #available(iOS 26.0, *) {
             GlassEffectContainer(spacing: 14) {
-                content
-                    .buttonStyle(.plain)
-                    .padding(.horizontal, 10)
-                    .frame(minWidth: 44, minHeight: 44)
-                    .contentShape(Capsule())
-                    .glassEffect(.regular.interactive(), in: Capsule())
-                    .glassEffectID(id, in: glassNamespace)
-                    .glassEffectTransition(.materialize)
+                switch shape {
+                case .capsule:
+                    content
+                        .buttonStyle(.plain)
+                        .contentShape(Capsule(style: .continuous))
+                        .glassEffect(.regular.interactive(), in: Capsule(style: .continuous))
+                        .glassEffectID(id, in: glassNamespace)
+                        .glassEffectTransition(.materialize)
+                case .circle:
+                    content
+                        .buttonStyle(.plain)
+                        .contentShape(Circle())
+                        .glassEffect(.regular.interactive(), in: Circle())
+                        .glassEffectID(id, in: glassNamespace)
+                        .glassEffectTransition(.materialize)
+                }
             }
             .transition(.opacity.combined(with: .scale(scale: 0.82)))
         } else {
@@ -647,11 +702,12 @@ private struct PhoneToolbarGlassMorph: ViewModifier {
 func phoneMorphingToolbarItem<Content: View>(
     placement: ToolbarItemPlacement,
     id: String,
+    shape: PhoneToolbarGlassShape = .capsule,
     @ViewBuilder content: () -> Content
 ) -> some ToolbarContent {
     if #available(iOS 26.0, *) {
         ToolbarItem(placement: placement) {
-            content().phoneToolbarGlassMorph(id: id)
+            content().phoneToolbarGlassMorph(id: id, shape: shape)
         }
         .sharedBackgroundVisibility(.hidden)
     } else {
@@ -683,8 +739,8 @@ extension View {
         }
     }
 
-    func phoneToolbarGlassMorph(id: String) -> some View {
-        modifier(PhoneToolbarGlassMorph(id: id))
+    func phoneToolbarGlassMorph(id: String, shape: PhoneToolbarGlassShape = .capsule) -> some View {
+        modifier(PhoneToolbarGlassMorph(id: id, shape: shape))
     }
 
     @ViewBuilder

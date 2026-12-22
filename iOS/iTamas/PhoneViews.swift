@@ -1181,19 +1181,20 @@ struct RecentsView: View {
             .animation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.82), value: missedOnly)
             .animation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.82), value: displayedGroups.map(\.id))
             .toolbar {
-                phoneMorphingToolbarItem(placement: .topBarLeading, id: "recents-edit") {
+                phoneMorphingToolbarItem(placement: .topBarLeading, id: "recents-edit", shape: .capsule) {
+                    let editDisabled = displayedGroups.isEmpty && !editing
                     Button {
                         withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.85)) {
                             editing.toggle()
                             selectedGroupIDs = []
                         }
                     } label: {
-                        Text(editing ? L10n.t("Done") : L10n.t("Edit"))
-                            .font(.subheadline)
-                            .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
+                        PhoneTopBarEditLabel(
+                            title: editing ? L10n.t("Done") : L10n.t("Edit"),
+                            isDisabled: editDisabled
+                        )
                     }
-                    .disabled(displayedGroups.isEmpty && !editing)
+                    .disabled(editDisabled)
                 }
                 ToolbarItem(placement: .principal) {
                     HStack(spacing: 2) {
@@ -1206,7 +1207,7 @@ struct RecentsView: View {
                     .overlay(Capsule().strokeBorder(Color(uiColor: .separator).opacity(0.35)))
                     .accessibilityIdentifier("recents.filter")
                 }
-                ToolbarItem(placement: .topBarTrailing) {
+                phoneMorphingToolbarItem(placement: .topBarTrailing, id: "recents-actions", shape: .circle) {
                     recentsActionsMenu(displayedGroups: displayedGroups)
                 }
             }
@@ -1388,9 +1389,7 @@ struct RecentsView: View {
                 .accessibilityIdentifier("recents-clear-all")
             }
         } label: {
-            Image(systemName: "line.3.horizontal.decrease")
-                .font(.system(size: 17, weight: .regular))
-                .frame(width: 36, height: 36)
+            PhoneTopBarFilterIconLabel()
         }
         .accessibilityLabel(L10n.t("Filter"))
         .accessibilityIdentifier("recents-list-actions")
@@ -2112,20 +2111,19 @@ struct SMSConversationListToolbar: ToolbarContent {
     @Binding var state: SMSConversationListState
 
     var body: some ToolbarContent {
-        phoneMorphingToolbarItem(placement: .topBarLeading, id: "messages-edit") {
+        phoneMorphingToolbarItem(placement: .topBarLeading, id: "messages-edit", shape: .capsule) {
             Button {
                 withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
                     state.editMode = state.editMode.isEditing ? .inactive : .active
                     state.selectedConversations = []
                 }
             } label: {
-                Text(state.editMode.isEditing ? L10n.t("Done") : L10n.t("Edit"))
-                    .font(.subheadline)
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
+                PhoneTopBarEditLabel(
+                    title: state.editMode.isEditing ? L10n.t("Done") : L10n.t("Edit")
+                )
             }
         }
-        ToolbarItem(placement: .topBarTrailing) {
+        phoneMorphingToolbarItem(placement: .topBarTrailing, id: "messages-actions", shape: .circle) {
             Menu {
                 if UnknownSendersPreference.isFilterEnabled() {
                     Section {
@@ -2193,9 +2191,7 @@ struct SMSConversationListToolbar: ToolbarContent {
                     .disabled(model.messages.isEmpty)
                 }
             } label: {
-                Image(systemName: "line.3.horizontal.decrease")
-                    .font(.system(size: 17, weight: .regular))
-                    .frame(width: 36, height: 36)
+                PhoneTopBarFilterIconLabel()
             }
             .accessibilityLabel(L10n.t("Filter"))
             .accessibilityIdentifier("sms-list-actions")
@@ -2697,15 +2693,10 @@ struct MessagesView: View {
                 Button {
                     toggleEditMode()
                 } label: {
-                    Text(state.editMode.isEditing ? L10n.t("Done") : L10n.t("Edit"))
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                        .padding(.horizontal, 14)
-                        .frame(minWidth: 52, minHeight: 40)
-                        .contentShape(Capsule(style: .continuous))
-                        .smsComposerGlass(interactive: true)
+                    PhoneTopBarEditLabel(
+                        title: state.editMode.isEditing ? L10n.t("Done") : L10n.t("Edit")
+                    )
+                    .smsComposerGlass(interactive: true)
                 }
                 .buttonStyle(.plain)
                 .animation(.spring(response: 0.28, dampingFraction: 0.86), value: state.editMode.isEditing)
@@ -2783,11 +2774,7 @@ struct MessagesView: View {
                         .disabled(model.messages.isEmpty)
                     }
                 } label: {
-                    Image(systemName: "line.3.horizontal.decrease")
-                        .font(.system(size: 17, weight: .regular))
-                        .foregroundStyle(.primary)
-                        .frame(width: 40, height: 40)
-                        .contentShape(Circle())
+                    PhoneTopBarFilterIconLabel()
                         .smsComposerCircleGlass(interactive: true)
                 }
                 .accessibilityLabel(L10n.t("Filter"))
@@ -2795,8 +2782,8 @@ struct MessagesView: View {
             }
         }
         .padding(.horizontal, 16)
-        .padding(.top, 6)
-        .padding(.bottom, 10)
+        .padding(.top, 4)
+        .padding(.bottom, 8)
 
         Group {
             if #available(iOS 26.0, *) {
