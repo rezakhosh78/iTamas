@@ -453,9 +453,10 @@ extension VoBLERadioController {
 @available(iOS 18.0, *)
 @MainActor
 private final class VoBLEAccessorySetupManager {
-    private let session = ASAccessorySession()
+    private var session = ASAccessorySession()
     private var activationStarted = false
     private var isActivated = false
+    private var invalidationRecoveryAttempts = 0
     private var pendingPickerCompletions: [((Error?) -> Void)?] = []
     var onAuthorizedPeripheral: ((UUID) -> Void)?
 
@@ -524,6 +525,7 @@ private final class VoBLEAccessorySetupManager {
         switch event.eventType {
         case .activated:
             isActivated = true
+            invalidationRecoveryAttempts = 0
             let accCount = session.accessories.count
             let accIDs = session.accessories.compactMap { $0.bluetoothIdentifier?.uuidString }.joined(separator: ",")
             Task {
@@ -557,9 +559,37 @@ private final class VoBLEAccessorySetupManager {
             if let id = event.accessory?.bluetoothIdentifier {
                 onAuthorizedPeripheral?(id)
             }
+        case .accessoryRemoved:
+            let removedID = event.accessory?.bluetoothIdentifier?.uuidString ?? "nil"
+            Task {
+                await AgentVerboseTraceRecorder.shared.recordEvent(
+                    source: "ios", category: "ble_lifecycle", phase: "ask_removed",
+                    title: "AccessorySetupKit accessoryRemoved",
+                    fields: ["id": removedID],
+                    isFailure: true
+                )
+            }
         case .invalidated:
             isActivated = false
             activationStarted = false
+            invalidationRecoveryAttempts += 1
+            let attempt = invalidationRecoveryAttempts
+            Task {
+                await AgentVerboseTraceRecorder.shared.recordEvent(
+                    source: "ios", category: "ble_lifecycle", phase: "ask_invalidated",
+                    title: "AccessorySetupKit session invalidated — reactivating",
+                    fields: ["attempt": String(attempt)],
+                    isFailure: true
+                )
+            }
+            if attempt <= 3 {
+                session = ASAccessorySession()
+                Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: .milliseconds(500 * attempt))
+                    guard let self, !self.activationStarted else { return }
+                    self.activate()
+                }
+            }
         default:
             break
         }

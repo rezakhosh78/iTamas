@@ -705,6 +705,9 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
         if (destroyed) return;
         advertisingRetries.set(0);
         clearAdvertisingRetry();
+        if (gatt != null && gatt.ensureAdvertisingAlive(true)) {
+            return;
+        }
         startAdvertisingWithRetry();
     }
 
@@ -882,7 +885,8 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                     || "hotspot_config_get".equals(action) || "hotspot_config_set".equals(action)
                     || "wifi_set".equals(action) || "wifi_scan".equals(action)
                     || "wifi_connect".equals(action) || "wifi_forget".equals(action)
-                    || "record_seen".equals(action) || "sms_ack".equals(action) || "local_mode_status".equals(action)
+                    || "record_seen".equals(action) || "sms_ack".equals(action) || "sms_refresh".equals(action)
+                    || "local_mode_status".equals(action)
                     || "local_mode_set".equals(action) || "history_begin".equals(action)
                     || "history_chunk".equals(action) || "history_end".equals(action)
                     || "ussd".equals(action) || "ussd_reply".equals(action) || "ussd_cancel".equals(action)
@@ -1030,6 +1034,12 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                     BridgeLog.info("voble_sms_acked delivery_id=" + com.itamas.DebugRedactor.safeIdentifier(deliveryId));
                 }
                 result = VoBLECallController.Result.success("acked");
+            } else if ("sms_refresh".equals(action)) {
+                networkQueue.execute(() -> com.itamas.SMSInboxScanner.scanAfterInboxChange(VoBLEGatewayService.this));
+                if (channel.isReady(deviceId)) {
+                    flushPendingBleSmsLocked();
+                }
+                result = VoBLECallController.Result.success("ok");
             } else if ("sms_send".equals(action)) {
                 String sent = SMSCommandExecutor.sendFromVoBLE(
                         this, requestId, body.optString("number", ""),
@@ -1214,9 +1224,6 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
             diagnostics = VoBLEDiagnostics.idle(RuntimeMode.agentLabel(this));
             publishDiagnostics();
             com.itamas.BridgeNotification.refreshPinnedWidgetForced(this);
-            mainHandler.postDelayed(() -> {
-                if (!destroyed && gatt != null) gatt.refreshAdvertisingIfIdle();
-            }, 350L);
         }); } catch (java.util.concurrent.RejectedExecutionException error) {
             // close() also retires peers during onDestroy, after queues shut down.
             if (!destroyed) throw error;

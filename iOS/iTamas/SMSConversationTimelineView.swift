@@ -54,6 +54,7 @@ final class SMSConversationTimelineController: UIViewController, UICollectionVie
     private var flowLayout: UICollectionViewFlowLayout!
     private weak var tapbackOverlay: SMSMessageLongPressOverlay?
     private let scrollToBottomButton = SMSScrollToBottomButton()
+    private var scrollToBottomBottomConstraint: NSLayoutConstraint?
     private var scrollToBottomVisible = false
     private let scrollEdgeHaptic = UIImpactFeedbackGenerator(style: .soft)
     private let timeRevealHaptic = UISelectionFeedbackGenerator()
@@ -144,11 +145,16 @@ final class SMSConversationTimelineController: UIViewController, UICollectionVie
             self?.handleScrollToBottomTap()
         }
         view.addSubview(scrollToBottomButton)
+        let bottomConstraint = scrollToBottomButton.bottomAnchor.constraint(
+            equalTo: view.safeAreaLayoutGuide.bottomAnchor,
+            constant: -(presentation.bottomExtraInset + 10)
+        )
+        scrollToBottomBottomConstraint = bottomConstraint
         NSLayoutConstraint.activate([
             scrollToBottomButton.widthAnchor.constraint(equalToConstant: 40),
             scrollToBottomButton.heightAnchor.constraint(equalToConstant: 40),
             scrollToBottomButton.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
-            scrollToBottomButton.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -(presentation.bottomExtraInset + 10))
+            bottomConstraint
         ])
         let tap = UITapGestureRecognizer(target: self, action: #selector(tappedElsewhere(_:)))
         tap.cancelsTouchesInView = false
@@ -195,16 +201,36 @@ final class SMSConversationTimelineController: UIViewController, UICollectionVie
         let old = presentation
         presentation = value
         guard isViewLoaded else { return }
-        let insetsChanged = old.topExtraInset != value.topExtraInset || old.bottomExtraInset != value.bottomExtraInset
-        if insetsChanged {
-            let newInsets = UIEdgeInsets(top: value.topExtraInset, left: 0, bottom: value.bottomExtraInset, right: 0)
-            collection.contentInset = newInsets
-            collection.verticalScrollIndicatorInsets = newInsets
-        }
         let contentChanged = old.messages != value.messages
         let localeChanged = old.locale != value.locale
         let simNamesChanged = old.simNames != value.simNames || old.defaultSIMName != value.defaultSIMName
         let selectionChanged = old.selection != value.selection
+        let insetsChanged = old.topExtraInset != value.topExtraInset || old.bottomExtraInset != value.bottomExtraInset
+        if insetsChanged {
+            let distanceBefore = collection.contentSize.height - collection.contentOffset.y
+                - collection.bounds.height + collection.adjustedContentInset.bottom
+            let wasNearBottom = initializedPosition && !restoringPosition && distanceBefore < 80
+            let newInsets = UIEdgeInsets(top: value.topExtraInset, left: 0, bottom: value.bottomExtraInset, right: 0)
+            collection.contentInset = newInsets
+            collection.verticalScrollIndicatorInsets = newInsets
+            scrollToBottomBottomConstraint?.constant = -(value.bottomExtraInset + 10)
+            if wasNearBottom && !contentChanged && !value.selection.isSelecting && selectedTextID == nil {
+                if !UIAccessibility.isReduceMotionEnabled {
+                    UIView.animate(withDuration: 0.18, delay: 0, options: [.beginFromCurrentState, .curveEaseOut]) {
+                        self.view.layoutIfNeeded()
+                        self.scrollToBottom()
+                    }
+                } else {
+                    view.layoutIfNeeded()
+                    scrollToBottom()
+                }
+            } else {
+                UIView.animate(withDuration: 0.18, delay: 0, options: [.beginFromCurrentState, .curveEaseOut]) {
+                    self.view.layoutIfNeeded()
+                }
+                updateScrollToBottomButton(animated: true)
+            }
+        }
         guard contentChanged || localeChanged || simNamesChanged || selectionChanged else { return }
         let anchor = captureAnchor()
         let previousLastID = items.last?.id
@@ -428,7 +454,7 @@ final class SMSConversationTimelineController: UIViewController, UICollectionVie
         guard isViewLoaded, collection.bounds.height > 0 else { return }
         let distanceToBottom = collection.contentSize.height - collection.contentOffset.y
             - collection.bounds.height + collection.adjustedContentInset.bottom
-        let shouldShow = distanceToBottom > 260 && !presentation.selection.isSelecting
+        let shouldShow = distanceToBottom > 180 && !presentation.selection.isSelecting
         guard shouldShow != scrollToBottomVisible else { return }
         scrollToBottomVisible = shouldShow
         if shouldShow {

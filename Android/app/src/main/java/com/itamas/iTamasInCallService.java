@@ -547,16 +547,11 @@ public final class iTamasInCallService extends InCallService {
                 if (android.os.Build.VERSION.SDK_INT < 33) {
                     active.localAudio.reassertIfSilencing();
                 } else {
-                    // Stage 2 silencing on Android 13+: now that MODE_CALL_REDIRECT is live
-                    // and two-way audio is already streaming (~0.5s after answer, zero delay),
-                    // attach the virtual wired headset after a brief settle for 100% physical
-                    // earpiece/speaker silence without contending with call startup.
-                    MAIN.postDelayed(() -> {
-                        if (instance == active && callId.equals(active.pstnMediaActiveCallId)
-                                && active.localAudio != null) {
-                            active.localAudio.forceReassertIfSilencing();
-                        }
-                    }, 700L);
+                    // Stage 2 silencing on Android 13+: MODE_CALL_REDIRECT is already live
+                    // before onRemoteMediaStarted() fires. Attach output-only TYPE_WIRED_HEADPHONES
+                    // immediately (0ms delay instead of 700ms mid-speech) to avoid an audible
+                    // audio-route glitch right after the user answers.
+                    active.localAudio.forceReassertIfSilencing();
                 }
             });
         }

@@ -144,11 +144,10 @@ struct RootView: View {
                                 MessagesView(
                                     pendingRecipient: $pendingSMSRecipient,
                                     state: $messageListState,
+                                    usesEmbeddedHeader: true,
                                     openConversation: showSMSConversation
                                 )
-                                .navigationTitle(L10n.t("Messages"))
-                                .navigationBarTitleDisplayMode(.large)
-                                .toolbar { SMSConversationListToolbar(state: $messageListState) }
+                                .toolbar(.hidden, for: .navigationBar)
                                 .navigationDestination(isPresented: $showingConversation) {
                                     if let sender = conversationSender {
                                         MessageThreadView(sender: sender)
@@ -820,10 +819,9 @@ private struct AdaptiveMessagesView: View {
             // two-pass safe-area collapse jumps on both the Messages search bar and Chat composer.
             NavigationStack {
                 MessagesView(pendingRecipient: $pendingRecipient, state: $state,
+                             usesEmbeddedHeader: true,
                              openConversation: openConversation)
-                    .navigationTitle(L10n.t("Messages"))
-                    .navigationBarTitleDisplayMode(.large)
-                    .toolbar { SMSConversationListToolbar(state: $state) }
+                    .toolbar(.hidden, for: .navigationBar)
                     .toolbar(.visible, for: .tabBar)
                     .navigationDestination(isPresented: $showingConversation) {
                         if let sender {

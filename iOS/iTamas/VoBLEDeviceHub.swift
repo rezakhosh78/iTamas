@@ -171,7 +171,11 @@ final class VoBLEDeviceHub: ObservableObject, VoBLECentralControlling {
         reconnectAttempts.removeAll()
         for value in sessions.values { value.central.start() }
         radio.start()
-        if let selectedPeripheralID { attemptReconnect(selectedPeripheralID) }
+        if let selectedPeripheralID {
+            let stalledConnecting = (sessions[selectedPeripheralID]?.central.staleConnectingDuration ?? 0) >= 10
+            if stalledConnecting { radio.rearmScan() }
+            attemptReconnect(selectedPeripheralID, force: stalledConnecting)
+        }
         syncMediaScanPolicy()
         // Existing scan entries may precede the PushKit target selection.
         for peer in radio.discoveredPeers.suffix(3).reversed() { discover(peer) }
@@ -533,7 +537,13 @@ final class VoBLEDeviceHub: ObservableObject, VoBLECentralControlling {
         guard !BridgeUserConnection.paused, enabled, isKnown(id), isReconnectTarget(id) else { return }
         let value = prepare(peripheralID: id)
         switch value.central.state {
-        case .connecting, .connected, .authenticating, .ready:
+        case .connected, .authenticating, .ready:
+            reconnectTasks.removeValue(forKey: id)?.cancel()
+            return
+        case .connecting:
+            if force && (value.central.staleConnectingDuration ?? 0) >= 10 {
+                break
+            }
             reconnectTasks.removeValue(forKey: id)?.cancel()
             return
         case .stopped, .bluetoothUnavailable, .scanning, .failed:

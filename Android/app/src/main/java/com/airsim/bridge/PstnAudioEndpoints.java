@@ -42,6 +42,9 @@ final class PstnAudioEndpoints implements AutoCloseable {
     private static final Object PSTN_LIFECYCLE_LOCK = new Object();
     private static volatile AudioManager shellManager;
     private static volatile Context shellContext;
+    private static volatile boolean audioSystemVolResolved;
+    private static volatile Method audioSystemVolMethod4;
+    private static volatile Method audioSystemVolMethod3;
     static Context shellContextBestEffort() { return shellContext; }
     final Object trackLock = new Object();
     volatile AudioRecord record;
@@ -160,7 +163,7 @@ final class PstnAudioEndpoints implements AutoCloseable {
         // Even if AudioManager already reports MODE_IN_CALL (2), Modem TX audio patch is still
         // initializing; ensure at least 450ms settle on incoming calls (0ms overhead on outgoing).
         long waitMs = 1_200L;
-        long pollMs = receiveOnly ? 25L : 15L;
+        long pollMs = receiveOnly ? 20L : 5L;
         long modeWaitDeadline = openStartNanos + TimeUnit.MILLISECONDS.toNanos(waitMs);
         while (initialMode != 2 && initialMode != 4 && initialMode != 5
                 && System.nanoTime() < modeWaitDeadline) {
@@ -172,9 +175,8 @@ final class PstnAudioEndpoints implements AutoCloseable {
             initialMode = manager.getMode();
         }
         if (!receiveOnly && waitedForCallMode && (initialMode == 2 || initialMode == 4)) {
-            // Brief settle only when AudioManager just transitioned from MODE_RINGTONE ->
-            // MODE_IN_CALL; incoming_tx_rebound atomically locks Modem TX once SpeechOn completes.
-            try { Thread.sleep(80L); }
+            // Minimal settle when AudioManager just transitioned from MODE_RINGTONE -> MODE_IN_CALL.
+            try { Thread.sleep(20L); }
             catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
             initialMode = manager.getMode();
         }
@@ -198,7 +200,7 @@ final class PstnAudioEndpoints implements AutoCloseable {
             if (!receiveOnly && manager.getMode() == MODE_CALL_REDIRECT) {
                 try {
                     manager.setMode(AudioManager.MODE_IN_CALL);
-                    Thread.sleep(60L);
+                    Thread.sleep(25L);
                 } catch (InterruptedException ie) {
                     Thread.currentThread().interrupt();
                 } catch (Throwable ignored) { }
@@ -241,21 +243,7 @@ final class PstnAudioEndpoints implements AutoCloseable {
                     manager.setStreamVolume(AudioManager.STREAM_VOICE_CALL, safeVol, 0);
                 }
             } catch (Throwable ignored) { }
-            try {
-                Class<?> audioSystem = Class.forName("android.media.AudioSystem");
-                int[] devs = {1, 2, 0x400000};
-                for (int dev : devs) {
-                    try {
-                        audioSystem.getMethod("setStreamVolumeIndexAS", int.class, int.class, boolean.class, int.class)
-                                .invoke(null, AudioManager.STREAM_VOICE_CALL, 0, true, dev);
-                    } catch (Throwable ignored) {
-                        try {
-                            audioSystem.getMethod("setStreamVolumeIndexAS", int.class, int.class, int.class)
-                                    .invoke(null, AudioManager.STREAM_VOICE_CALL, 0, dev);
-                        } catch (Throwable ignored2) { }
-                    }
-                }
-            } catch (Throwable ignored) { }
+            zeroBuiltInVoiceOutputsCached();
         }
 
         AudioRecord record = null;
@@ -380,7 +368,7 @@ final class PstnAudioEndpoints implements AutoCloseable {
             try {
                 int cap = built.getBufferCapacityInFrames();
                 if (cap > 0) {
-                    built.setStartThresholdInFrames(Math.min(cap, 160));
+                    built.setStartThresholdInFrames(Math.min(cap, 80));
                     built.setBufferSizeInFrames(Math.min(cap, 320));
                 }
             } catch (RuntimeException ignored) { }
@@ -389,6 +377,39 @@ final class PstnAudioEndpoints implements AutoCloseable {
         // on MediaTek/OEM HALs where TYPE_TELEPHONY only accepts 48kHz stereo ("conversion"),
         // overriding the preferred device bypasses AOSP's 8kHz mono PSTN redirection mixer.
         return built;
+    }
+
+    private static void zeroBuiltInVoiceOutputsCached() {
+        if (!audioSystemVolResolved) {
+            synchronized (PstnAudioEndpoints.class) {
+                if (!audioSystemVolResolved) {
+                    try {
+                        Class<?> audioSystem = Class.forName("android.media.AudioSystem");
+                        try {
+                            audioSystemVolMethod4 = audioSystem.getMethod(
+                                    "setStreamVolumeIndexAS", int.class, int.class, boolean.class, int.class);
+                        } catch (Throwable ignored) { }
+                        if (audioSystemVolMethod4 == null) {
+                            try {
+                                audioSystemVolMethod3 = audioSystem.getMethod(
+                                        "setStreamVolumeIndexAS", int.class, int.class, int.class);
+                            } catch (Throwable ignored) { }
+                        }
+                    } catch (Throwable ignored) { }
+                    audioSystemVolResolved = true;
+                }
+            }
+        }
+        Method m4 = audioSystemVolMethod4;
+        Method m3 = audioSystemVolMethod3;
+        if (m4 == null && m3 == null) return;
+        int[] devs = {1, 2, 0x400000};
+        for (int dev : devs) {
+            try {
+                if (m4 != null) m4.invoke(null, AudioManager.STREAM_VOICE_CALL, 0, true, dev);
+                else m3.invoke(null, AudioManager.STREAM_VOICE_CALL, 0, dev);
+            } catch (Throwable ignored) { }
+        }
     }
 
     private static void setBuilderContext(Object builder, Context context) throws Exception {

@@ -361,6 +361,10 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
     private var lastConnectAttemptAt: Date = .distantPast
     private var rapidDisconnectCount = 0
     var isInConnectCooldown: Bool { Date() < connectCooldownUntil }
+    var staleConnectingDuration: TimeInterval? {
+        guard state == .connecting, pendingSAS == nil else { return nil }
+        return Date().timeIntervalSince(lastConnectAttemptAt)
+    }
     private var deferredConnectTask: Task<Void, Never>?
     private var deviceInformationRefreshTask: Task<Void, Never>?
     private var lastMetricsUpdateAt: Date = .distantPast
@@ -428,6 +432,20 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
             }
         } else if !value && (state == .connected || state == .authenticating) && pendingSAS == nil {
             if peripheral == nil || peripheral?.state != .connected {
+                cancelCurrentConnection()
+                failPending(with: VoBLECentralError.disconnected)
+                resetConnection()
+                apply(.stopped)
+                if reconnectBarrier.permitsConnection { continueAfterCancellation() }
+            }
+        } else if !value && state == .connecting && pendingSAS == nil {
+            let stalledSeconds = Date().timeIntervalSince(lastConnectAttemptAt)
+            if (peripheral == nil || peripheral?.state != .connected) && stalledSeconds >= 10 {
+                traceConnectionEvent(
+                    phase: "stale_connecting_reset",
+                    title: "Resetting stalled Bluetooth connecting state on foreground",
+                    fields: ["stalled_s": String(Int(stalledSeconds))]
+                )
                 cancelCurrentConnection()
                 failPending(with: VoBLECentralError.disconnected)
                 resetConnection()

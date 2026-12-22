@@ -124,6 +124,10 @@ public final class VoBLEGattServer implements AutoCloseable {
             UUID.fromString("7E57A000-7A17-4D9F-9A3C-41A17B1E00FF");
     private BluetoothGattService activeService;
     private long lastServiceChangedAt;
+    private long lastAdvertisingStartedAt;
+    private boolean advertisingRestartPending;
+    private static final long IDLE_ADVERTISING_REFRESH_MS = 3L * 60L * 1_000L;
+    private static final long ZOMBIE_PEER_GRACE_MS = 15_000L;
     private volatile boolean postBluetoothToggle;
     private final Map<String, Long> lastValidHandshakeAt = new ConcurrentHashMap<>();
     private final Map<String, Integer> pairingSendRetries = new ConcurrentHashMap<>();
@@ -202,6 +206,7 @@ public final class VoBLEGattServer implements AutoCloseable {
                         return;
                     }
                     if (status == AdvertisingSetCallback.ADVERTISE_SUCCESS) {
+                        lastAdvertisingStartedAt = android.os.SystemClock.elapsedRealtime();
                         com.itamas.BridgeLog.info("voble_gatt_advertising_set_ready");
                         listener.onAdvertisingReady();
                         return;
@@ -244,10 +249,12 @@ public final class VoBLEGattServer implements AutoCloseable {
                         AdvertiseSettings.ADVERTISE_TX_POWER_HIGH).build();
         advertiseCallback = new AdvertiseCallback() {
             @Override public void onStartSuccess(AdvertiseSettings ignored) {
-                if (isCurrent(token)) {
-                    com.itamas.BridgeLog.info("voble_gatt_advertising_ready");
-                    listener.onAdvertisingReady();
+                synchronized (VoBLEGattServer.this) {
+                    if (!isCurrent(token)) return;
+                    lastAdvertisingStartedAt = android.os.SystemClock.elapsedRealtime();
                 }
+                com.itamas.BridgeLog.info("voble_gatt_advertising_ready");
+                listener.onAdvertisingReady();
             }
             @Override public void onStartFailure(int code) {
                 synchronized (VoBLEGattServer.this) {
@@ -1030,9 +1037,66 @@ public final class VoBLEGattServer implements AutoCloseable {
         restartAdvertisingLocked(generation);
     }
 
-    /** Periodic idle watchdog: keeps BLE server & advertising alive after 15+ minutes out of range. */
+    /** Reconcile tracked GATT peers against the OS stack to prune zombie links whose disconnect callback was lost. */
+    @SuppressLint("MissingPermission")
+    private List<String> pruneZombiePeersLocked(BluetoothManager manager) {
+        if (devices.isEmpty() || manager == null) return java.util.Collections.emptyList();
+        java.util.Set<String> liveAddresses = new java.util.HashSet<>();
+        boolean queriedAny = false;
+        int[] profiles = {android.bluetooth.BluetoothProfile.GATT_SERVER, android.bluetooth.BluetoothProfile.GATT};
+        for (int profile : profiles) {
+            try {
+                List<BluetoothDevice> list = manager.getConnectedDevices(profile);
+                queriedAny = true;
+                if (list == null) continue;
+                for (BluetoothDevice peer : list) {
+                    if (peer != null && peer.getAddress() != null && !peer.getAddress().isEmpty()) {
+                        liveAddresses.add(peer.getAddress());
+                    }
+                }
+            } catch (RuntimeException ignored) { }
+        }
+        if (!queriedAny) return java.util.Collections.emptyList();
+        long now = android.os.SystemClock.elapsedRealtime();
+        List<String> pruned = new java.util.ArrayList<>();
+        for (String id : new java.util.ArrayList<>(devices.keySet())) {
+            if (liveAddresses.contains(id)) continue;
+            Long connectedAt = peerConnectedAt.get(id);
+            Long lastActivity = lastPeerActivityAt.get(id);
+            if (connectedAt != null && (now - connectedAt) < ZOMBIE_PEER_GRACE_MS) continue;
+            if (lastActivity != null && (now - lastActivity) < ZOMBIE_PEER_GRACE_MS) continue;
+            BluetoothDevice stale = devices.remove(id);
+            peerConnectedAt.remove(id);
+            lastPeerActivityAt.remove(id);
+            lastIndicationRttMs.remove(id);
+            lastValidHandshakeAt.remove(id);
+            pairingSendRetries.remove(id);
+            fastBondDropCounts.remove(id);
+            outbound.remove(id);
+            sentFragmentCounts.remove(id);
+            audioBatchPeers.remove(id);
+            audioSendStats.remove(id);
+            inbound.keySet().removeIf(key -> key.startsWith(id + ":"));
+            sending.remove(id);
+            sendingStartedAtNanos.remove(id);
+            if (stale != null && server != null) {
+                try { server.cancelConnection(stale); } catch (RuntimeException ignored) { }
+            }
+            channel.disconnect(id);
+            pruned.add(id);
+            com.itamas.BridgeLog.info("voble_gatt_zombie_peer_pruned");
+        }
+        return pruned;
+    }
+
+    /** Periodic idle watchdog: keeps BLE server & advertising alive after hours of connection or out-of-range idle. */
     @SuppressLint("MissingPermission")
     public synchronized boolean ensureAdvertisingAlive() {
+        return ensureAdvertisingAlive(false);
+    }
+
+    @SuppressLint("MissingPermission")
+    public synchronized boolean ensureAdvertisingAlive(boolean forceRefreshIfIdle) {
         if (!hasBluetoothPermissions()) return false;
         BluetoothManager manager = context.getSystemService(BluetoothManager.class);
         BluetoothAdapter currentAdapter = manager == null ? null : manager.getAdapter();
@@ -1040,10 +1104,27 @@ public final class VoBLEGattServer implements AutoCloseable {
         if (server == null) {
             return start();
         }
+        List<String> pruned = pruneZombiePeersLocked(manager);
+        for (String prunedId : pruned) {
+            listener.onDisconnected(prunedId);
+        }
         if (devices.isEmpty() && !channel.hasReadyOwner()) {
+            long now = android.os.SystemClock.elapsedRealtime();
+            long advAgeMs = lastAdvertisingStartedAt <= 0L
+                    ? Long.MAX_VALUE
+                    : Math.max(0L, now - lastAdvertisingStartedAt);
             if (advertisingSetCallback == null && advertiseCallback == null) {
-                com.itamas.BridgeLog.info("voble_gatt_watchdog_reviving_advertising");
-                advertise(generation);
+                if (!advertisingRestartPending) {
+                    com.itamas.BridgeLog.info("voble_gatt_watchdog_reviving_advertising");
+                    advertise(generation);
+                }
+            } else if (!pruned.isEmpty()
+                    || (forceRefreshIfIdle && advAgeMs >= 8_000L)
+                    || advAgeMs >= IDLE_ADVERTISING_REFRESH_MS) {
+                String reason = !pruned.isEmpty() ? "zombie_pruned"
+                        : (forceRefreshIfIdle ? "foreground_refresh" : "idle_ttl");
+                com.itamas.BridgeLog.info("voble_gatt_watchdog_refreshing_idle_advertising reason=" + reason);
+                restartAdvertisingLocked(generation);
             }
         }
         return true;
@@ -1052,7 +1133,9 @@ public final class VoBLEGattServer implements AutoCloseable {
     @SuppressLint("MissingPermission")
     private synchronized void restartAdvertisingLocked(long token) {
         if (server == null || generation != token || adapter == null || !adapter.isEnabled()) return;
+        if (advertisingRestartPending) return;
         android.bluetooth.le.BluetoothLeAdvertiser advertiser = adapter.getBluetoothLeAdvertiser();
+        boolean hadActive = advertisingSetCallback != null || advertiseCallback != null;
         if (advertisingSetCallback != null) {
             try {
                 if (advertiser != null) advertiser.stopAdvertisingSet(advertisingSetCallback);
@@ -1065,7 +1148,21 @@ public final class VoBLEGattServer implements AutoCloseable {
             } catch (RuntimeException ignored) { }
             advertiseCallback = null;
         }
-        advertise(token);
+        lastAdvertisingStartedAt = 0L;
+        if (!hadActive) {
+            advertise(token);
+            return;
+        }
+        // Leave a 120ms controller settle gap between stopAdvertisingSet and startAdvertisingSet
+        // so Android 14/15 BT stacks never drop the new advertising slot on back-to-back calls.
+        advertisingRestartPending = true;
+        new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
+            synchronized (VoBLEGattServer.this) {
+                advertisingRestartPending = false;
+                if (!isCurrent(token) || server == null || !devices.isEmpty()) return;
+                advertise(token);
+            }
+        }, 120L);
     }
 
     /** Recover if the Android BLE stack drops an onNotificationSent callback mid-call. */
@@ -1187,6 +1284,9 @@ public final class VoBLEGattServer implements AutoCloseable {
         advertisingSetCallback = null;
         devices.clear();
         lastValidHandshakeAt.clear();
+        pairingSendRetries.clear();
+        advertisingRestartPending = false;
+        lastAdvertisingStartedAt = 0L;
         negotiatedMtus.clear();
         lastIndicationRttMs.clear();
         outbound.clear();

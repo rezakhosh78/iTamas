@@ -124,7 +124,7 @@ public final class PhoneAudioBridge {
         long deadline = SystemClock.elapsedRealtime() + timeoutMillis;
         do {
             if (recorder.getRecordingState() == AudioRecord.RECORDSTATE_RECORDING) return true;
-            Thread.sleep(10);
+            Thread.sleep(3);
         } while (SystemClock.elapsedRealtime() < deadline);
         return recorder.getRecordingState() == AudioRecord.RECORDSTATE_RECORDING;
     }
@@ -134,7 +134,7 @@ public final class PhoneAudioBridge {
         long deadline = SystemClock.elapsedRealtime() + timeoutMillis;
         do {
             if (track.getPlayState() == AudioTrack.PLAYSTATE_PLAYING) return true;
-            Thread.sleep(10);
+            Thread.sleep(3);
         } while (SystemClock.elapsedRealtime() < deadline);
         return track.getPlayState() == AudioTrack.PLAYSTATE_PLAYING;
     }
@@ -641,24 +641,18 @@ public final class PhoneAudioBridge {
             opened = PstnAudioEndpoints.open(receiveOnly, incomingCall);
             phase = "start_capture";
             startRecordingCompat(opened.record, started);
+            // Start playback in parallel with capture so AudioRecord & AudioTrack warm up simultaneously.
+            if (!receiveOnly && opened.track != null) {
+                phase = "start_playback";
+                opened.track.play();
+            }
             phase = "verify_capture";
             if (!awaitRecording(opened.record, ENDPOINT_START_TIMEOUT_MS))
                 throw new IOException("PSTN capture did not enter recording state");
             if (!receiveOnly && opened.track != null) {
-                phase = "start_playback";
-                opened.track.play();
                 phase = "verify_playback";
                 if (!awaitPlaying(opened.track, ENDPOINT_START_TIMEOUT_MS))
                     throw new IOException("PSTN uplink did not enter playback state");
-                // Re-verify hardware/framework mic mute is cleared after CALL_REDIRECT_PSTN
-                // playback starts so late Telecom answer mute never blocks iPhone uplink.
-                try {
-                    android.content.Context shellCtx = PstnAudioEndpoints.shellContextBestEffort();
-                    AudioManager shellAm = shellCtx == null ? null : shellCtx.getSystemService(AudioManager.class);
-                    if (shellAm != null && shellAm.isMicrophoneMute()) {
-                        shellAm.setMicrophoneMute(false);
-                    }
-                } catch (Throwable ignored) { }
             }
         } catch (Exception | LinkageError unavailable) {
             if (opened != null) {
@@ -698,6 +692,19 @@ public final class PhoneAudioBridge {
             emit(started, "audio_profile", profile);
             BridgeProtocol.writeReady(client.getOutputStream());
             emit(started, "client_ready", Map.of("result", "audio_initialized", "route_verified", false));
+            if (!receiveOnly && endpoints.track != null) {
+                Thread micUnmuteCheck = new Thread(() -> {
+                    try {
+                        android.content.Context shellCtx = PstnAudioEndpoints.shellContextBestEffort();
+                        AudioManager shellAm = shellCtx == null ? null : shellCtx.getSystemService(AudioManager.class);
+                        if (shellAm != null && shellAm.isMicrophoneMute()) {
+                            shellAm.setMicrophoneMute(false);
+                        }
+                    } catch (Throwable ignored) { }
+                }, "itamas-pstn-mic-check");
+                micUnmuteCheck.setDaemon(true);
+                micUnmuteCheck.start();
+            }
             AtomicBoolean running = new AtomicBoolean(true);
             Runnable stop = () -> {
                 if (!running.compareAndSet(true, false)) return;

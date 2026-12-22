@@ -2114,8 +2114,10 @@ struct SMSConversationListToolbar: ToolbarContent {
     var body: some ToolbarContent {
         phoneMorphingToolbarItem(placement: .topBarLeading, id: "messages-edit") {
             Button {
-                state.editMode = state.editMode.isEditing ? .inactive : .active
-                state.selectedConversations = []
+                withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
+                    state.editMode = state.editMode.isEditing ? .inactive : .active
+                    state.selectedConversations = []
+                }
             } label: {
                 Text(state.editMode.isEditing ? L10n.t("Done") : L10n.t("Edit"))
                     .font(.subheadline)
@@ -2282,9 +2284,13 @@ struct MessagesView: View {
     @State private var sentComposerRecipient: String?
     @State private var didInitialLoad = false
     @State private var bottomAnchorY: CGFloat = 0
+    @State private var headerBottomY: CGFloat = 0
+    @State private var largeTitleMaxY: CGFloat = 220
+    @State private var hasMeasuredLargeTitle = false
     @StateObject private var keyboard = BottomBarKeyboardObserver()
     @ObservedObject private var dockMetrics = DockLayoutMetrics.shared
     @FocusState private var searchFocused: Bool
+    var usesEmbeddedHeader: Bool = false
     let openConversation: (String) -> Void
 
     private struct ConversationSummary: Identifiable, Equatable {
@@ -2371,6 +2377,20 @@ struct MessagesView: View {
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     }
 
+    private func toggleEditMode() {
+        dismissSearchKeyboard()
+        withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
+            state.editMode = state.editMode.isEditing ? .inactive : .active
+            state.selectedConversations = []
+        }
+    }
+
+    private var largeTitleCollapseProgress: CGFloat {
+        guard usesEmbeddedHeader, headerBottomY > 0, hasMeasuredLargeTitle else { return 0 }
+        let raw = (headerBottomY + 26 - largeTitleMaxY) / 28
+        return min(1, max(0, raw))
+    }
+
     var body: some View {
         let _ = presentationLocale
         let allConversations = buildConversations()
@@ -2384,6 +2404,32 @@ struct MessagesView: View {
         ZStack(alignment: .bottom) {
             // Outside explicit deletion mode, row taps belong to navigation, not selection.
             List(selection: state.editMode.isEditing ? $state.selectedConversations : nil) {
+                if usesEmbeddedHeader {
+                    Text(L10n.t("Messages"))
+                        .font(.system(size: 34, weight: .bold))
+                        .foregroundStyle(.primary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.top, 2)
+                        .padding(.bottom, 6)
+                        .opacity(max(0, 1 - Double(largeTitleCollapseProgress) * 1.45))
+                        .background(
+                            GeometryReader { geo in
+                                Color.clear.preference(
+                                    key: MessagesLargeTitleMaxYKey.self,
+                                    value: geo.frame(in: .named("messages-scroll")).maxY
+                                )
+                            }
+                        )
+                        .listRowInsets(.init(
+                            top: 0,
+                            leading: PhoneListMetrics.horizontalInset,
+                            bottom: 0,
+                            trailing: PhoneListMetrics.horizontalInset
+                        ))
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(Color.clear)
+                        .messagesNonSelectableRow()
+                }
                 if allConversations.isEmpty {
                     EmptyStateView(title: state.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                         ? L10n.t("No Messages") : L10n.t("No matching text message found"), systemImage: "message")
@@ -2511,6 +2557,11 @@ struct MessagesView: View {
             .listStyle(.plain)
             .scrollDismissesKeyboard(.interactively)
             .messagesBottomScrollClearance(keyboardLift > 0 ? keyboardLift + 76 : 82)
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if usesEmbeddedHeader {
+                    embeddedMessagesHeader
+                }
+            }
             .onChange(of: state.searchText) { _ in state.selectedConversations = [] }
             .environment(\.editMode, $state.editMode)
             .scrollContentBackground(.hidden)
@@ -2579,22 +2630,279 @@ struct MessagesView: View {
 
             BottomBarAnchorProbe()
 
-            messagesSearchAndComposeBar
-                .padding(.horizontal, dockMetrics.horizontalInset)
-                .padding(.bottom, keyboardLift > 0 ? keyboardLift + 10 : 10)
-                .animation(
-                    keyboardLift > 0
-                        ? .spring(response: 0.24, dampingFraction: 0.92)
-                        : .spring(response: 0.17, dampingFraction: 0.96),
-                    value: keyboardLift
-                )
-                .animation(.spring(response: 0.16, dampingFraction: 0.94), value: searchFocused || keyboard.isVisible)
-                .zIndex(30)
+            Group {
+                if state.editMode.isEditing {
+                    messagesEditActionBar(allConversations: allConversations)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                } else {
+                    messagesSearchAndComposeBar
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+            }
+            .padding(.horizontal, dockMetrics.horizontalInset)
+            .padding(.bottom, (!state.editMode.isEditing && keyboardLift > 0) ? keyboardLift + 10 : 10)
+            .animation(.spring(response: 0.30, dampingFraction: 0.86), value: state.editMode.isEditing)
+            .animation(
+                keyboardLift > 0
+                    ? .spring(response: 0.24, dampingFraction: 0.92)
+                    : .spring(response: 0.17, dampingFraction: 0.96),
+                value: keyboardLift
+            )
+            .animation(.spring(response: 0.16, dampingFraction: 0.94), value: searchFocused || keyboard.isVisible)
+            .zIndex(30)
         }
+        .coordinateSpace(name: "messages-scroll")
         .background(DockMetricsProbe())
         .ignoresSafeArea(.keyboard, edges: .bottom)
         .onPreferenceChange(BottomBarAnchorMaxYKey.self) { value in
             if value > 0 { bottomAnchorY = value }
+        }
+        .onPreferenceChange(MessagesHeaderBottomYKey.self) { value in
+            if value > 0, abs(headerBottomY - value) > 0.5 {
+                headerBottomY = value
+            }
+        }
+        .onPreferenceChange(MessagesLargeTitleMaxYKey.self) { value in
+            if let value {
+                hasMeasuredLargeTitle = true
+                if abs(largeTitleMaxY - value) > 0.5 {
+                    largeTitleMaxY = value
+                }
+            } else if hasMeasuredLargeTitle && headerBottomY > 0 && largeTitleMaxY <= headerBottomY + 18 {
+                // Row 0 scrolled off the top and was recycled by List; keep compact header title visible.
+                largeTitleMaxY = headerBottomY - 40
+            }
+        }
+    }
+
+
+    @ViewBuilder
+    private var embeddedMessagesHeader: some View {
+        let inlineTitleProgress = Double(largeTitleCollapseProgress)
+        let chrome = ZStack {
+            Text(L10n.t("Messages"))
+                .font(.headline.weight(.semibold))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .padding(.horizontal, 92)
+                .opacity(inlineTitleProgress)
+                .offset(y: (1 - CGFloat(inlineTitleProgress)) * 5)
+                .allowsHitTesting(false)
+
+            HStack {
+                Button {
+                    toggleEditMode()
+                } label: {
+                    Text(state.editMode.isEditing ? L10n.t("Done") : L10n.t("Edit"))
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .padding(.horizontal, 14)
+                        .frame(minWidth: 52, minHeight: 40)
+                        .contentShape(Capsule(style: .continuous))
+                        .smsComposerGlass(interactive: true)
+                }
+                .buttonStyle(.plain)
+                .animation(.spring(response: 0.28, dampingFraction: 0.86), value: state.editMode.isEditing)
+
+                Spacer()
+
+                Menu {
+                    if UnknownSendersPreference.isFilterEnabled() {
+                        Section {
+                            ForEach(SMSConversationFilter.allCases) { filter in
+                                Button {
+                                    state.activeFilter = filter
+                                } label: {
+                                    if state.activeFilter == filter {
+                                        Label(filter.menuTitle, systemImage: "checkmark")
+                                    } else {
+                                        Label(
+                                            filter.menuTitle,
+                                            systemImage: filter == .all ? "tray.2"
+                                                : (filter == .known ? "person.crop.circle.badge.checkmark"
+                                                   : "person.crop.circle.badge.questionmark")
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Section {
+                        Button {
+                            toggleEditMode()
+                        } label: {
+                            Label(
+                                state.editMode.isEditing ? L10n.t("Done") : L10n.t("Select Conversations"),
+                                systemImage: "checkmark.circle"
+                            )
+                        }
+                        Button {
+                            Task { await model.refreshMessages() }
+                        } label: {
+                            Label(L10n.t("Refresh SMS"), systemImage: "arrow.clockwise")
+                        }
+                        Button {
+                            model.markMessagesRead(model.messages)
+                        } label: {
+                            Label(L10n.t("All read"), systemImage: "checkmark.circle")
+                        }
+                        .disabled(model.unreadMessageIDs.isEmpty)
+                    }
+                    Section {
+                        if state.editMode.isEditing {
+                            if state.selectedConversations.count == 1, let sender = state.selectedConversations.first {
+                                let pinned = state.pinnedSenders.contains(SMSConversationPresentation.conversationKey(sender))
+                                Button {
+                                    state.togglePin(sender)
+                                    state.selectedConversations = []
+                                    state.editMode = .inactive
+                                } label: {
+                                    Label(L10n.t(pinned ? "Unpin" : "Pin"), systemImage: "pin")
+                                }
+                            }
+                            Button(role: .destructive) {
+                                state.requestDelete(Set(model.messages.filter {
+                                    state.selectedConversations.contains(SMSConversationPresentation.conversationKey($0.sender))
+                                }.map(\.id)))
+                            } label: {
+                                Label(L10n.t("Delete Selected Conversations"), systemImage: "trash")
+                            }
+                            .disabled(state.selectedConversations.isEmpty)
+                        }
+                        Button(role: .destructive) {
+                            state.requestClearAll(Set(model.messages.map(\.id)))
+                        } label: {
+                            Label(L10n.t("Clear all SMS"), systemImage: "trash")
+                        }
+                        .disabled(model.messages.isEmpty)
+                    }
+                } label: {
+                    Image(systemName: "line.3.horizontal.decrease")
+                        .font(.system(size: 17, weight: .regular))
+                        .foregroundStyle(.primary)
+                        .frame(width: 40, height: 40)
+                        .contentShape(Circle())
+                        .smsComposerCircleGlass(interactive: true)
+                }
+                .accessibilityLabel(L10n.t("Filter"))
+                .accessibilityIdentifier("sms-list-actions")
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 6)
+        .padding(.bottom, 10)
+
+        Group {
+            if #available(iOS 26.0, *) {
+                GlassEffectContainer(spacing: 10) { chrome }
+            } else {
+                chrome
+            }
+        }
+        .background(alignment: .top) {
+            LinearGradient(
+                stops: [
+                    .init(color: Color(uiColor: .systemBackground).opacity(0.98), location: 0.0),
+                    .init(color: Color(uiColor: .systemBackground).opacity(0.82), location: 0.62),
+                    .init(color: Color(uiColor: .systemBackground).opacity(0.0), location: 1.0)
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .frame(height: 112)
+            .ignoresSafeArea(edges: .top)
+            .allowsHitTesting(false)
+        }
+        .background(
+            GeometryReader { geo in
+                Color.clear.preference(
+                    key: MessagesHeaderBottomYKey.self,
+                    value: geo.frame(in: .named("messages-scroll")).maxY
+                )
+            }
+        )
+    }
+
+
+    @ViewBuilder
+    private func messagesEditActionBar(allConversations: [ConversationSummary]) -> some View {
+        let selectedKeys = state.selectedConversations
+        let hasSelection = !selectedKeys.isEmpty
+        let targetConversations = hasSelection
+            ? allConversations.filter { selectedKeys.contains($0.key) }
+            : allConversations
+        let unreadMessages = targetConversations
+            .flatMap(\.messages)
+            .filter { model.unreadMessageIDs.contains($0.id) }
+        let selectedMessageIDs = Set(
+            allConversations
+                .filter { selectedKeys.contains($0.key) }
+                .flatMap(\.messages)
+                .map(\.id)
+        )
+
+        let bar = HStack(spacing: 10) {
+            Button {
+                withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                    model.markMessagesRead(unreadMessages)
+                    if hasSelection {
+                        state.selectedConversations = []
+                        state.editMode = .inactive
+                    }
+                }
+            } label: {
+                Text(hasSelection
+                     ? dashboardText("Read", "خوانده شد")
+                     : L10n.t("All read"))
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(unreadMessages.isEmpty ? AnyShapeStyle(.tertiary) : AnyShapeStyle(.primary))
+                    .lineLimit(1)
+                    .padding(.horizontal, 16)
+                    .frame(height: 48)
+                    .contentShape(Capsule(style: .continuous))
+                    .phoneGlassSurface(cornerRadius: 24, interactive: !unreadMessages.isEmpty)
+            }
+            .buttonStyle(.plain)
+            .disabled(unreadMessages.isEmpty)
+
+            Spacer(minLength: 4)
+
+            if hasSelection {
+                Text(String(format: L10n.t("%d Selected"), selectedKeys.count))
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .padding(.horizontal, 12)
+                    .frame(height: 36)
+                    .phoneGlassSurface(cornerRadius: 18, interactive: false)
+                    .transition(.scale(scale: 0.85).combined(with: .opacity))
+            }
+
+            Spacer(minLength: 4)
+
+            Button(role: .destructive) {
+                state.requestDelete(selectedMessageIDs)
+            } label: {
+                Label(L10n.t("Delete"), systemImage: "trash")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(selectedMessageIDs.isEmpty ? Color.secondary.opacity(0.45) : Color.red)
+                    .lineLimit(1)
+                    .padding(.horizontal, 16)
+                    .frame(height: 48)
+                    .contentShape(Capsule(style: .continuous))
+                    .phoneGlassSurface(cornerRadius: 24, interactive: !selectedMessageIDs.isEmpty)
+            }
+            .buttonStyle(.plain)
+            .disabled(selectedMessageIDs.isEmpty)
+        }
+        .animation(.spring(response: 0.26, dampingFraction: 0.86), value: selectedKeys.count)
+
+        if #available(iOS 26.0, *) {
+            GlassEffectContainer(spacing: 10) { bar }
+        } else {
+            bar
         }
     }
 
@@ -2968,6 +3276,7 @@ struct MessageThreadView: View {
     @State private var pendingDeletion: Set<String> = []
     @State private var showingDeleteConfirmation = false
     @State private var selection = SMSMessageSelection()
+    @State private var replyBarHeight: CGFloat = 62
     @ObservedObject private var dockMetrics = DockLayoutMetrics.shared
     @FocusState private var composerFocused: Bool
 
@@ -3276,7 +3585,7 @@ struct MessageThreadView: View {
                     .textFieldStyle(.plain)
                     .lineLimit(1...5)
                     .padding(.leading, 16)
-                    .padding(.trailing, 4)
+                    .padding(.trailing, (!trimmedReply.isEmpty || composerFocused) ? 4 : 16)
                     .padding(.vertical, 11)
                     .frame(minHeight: 48)
                 if !trimmedReply.isEmpty {
@@ -3317,15 +3626,6 @@ struct MessageThreadView: View {
                     .padding(.trailing, 6)
                     .padding(.bottom, 6)
                     .transition(.opacity)
-                } else {
-                    Image(systemName: "waveform")
-                        .font(.system(size: 15, weight: .medium))
-                        .foregroundStyle(.tertiary)
-                        .frame(width: 36, height: 36)
-                        .padding(.trailing, 6)
-                        .padding(.bottom, 6)
-                        .allowsHitTesting(false)
-                        .transition(.opacity)
                 }
             }
             .animation(.spring(response: 0.28, dampingFraction: 0.78), value: trimmedReply.isEmpty)
@@ -3344,6 +3644,25 @@ struct MessageThreadView: View {
         .padding(.horizontal, dockMetrics.horizontalInset)
         .padding(.bottom, 10)
         .padding(.top, 4)
+        .background(
+            GeometryReader { geo in
+                Color.clear.preference(key: SMSComposerHeightKey.self, value: geo.size.height)
+            }
+        )
+        .background(alignment: .bottom) {
+            LinearGradient(
+                stops: [
+                    .init(color: chatCanvasColor.opacity(0.0), location: 0.0),
+                    .init(color: chatCanvasColor.opacity(0.76), location: 0.42),
+                    .init(color: chatCanvasColor.opacity(0.96), location: 1.0)
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .frame(height: max(88, replyBarHeight + 28))
+            .ignoresSafeArea(edges: .bottom)
+            .allowsHitTesting(false)
+        }
     }
 
     private func sendReply() {
@@ -3366,7 +3685,7 @@ struct MessageThreadView: View {
                 selection: selection,
                 locale: dateLocale,
                 topExtraInset: 86,
-                bottomExtraInset: 74,
+                bottomExtraInset: selection.isSelecting ? 68 : max(74, replyBarHeight + 12),
                 onBeginSelection: { id in
                     composerFocused = false
                     selection.begin(with: id)
@@ -3401,6 +3720,11 @@ struct MessageThreadView: View {
         }
         .overlay(alignment: .bottom) {
             if selection.isSelecting { selectionBar } else { replyBar }
+        }
+        .onPreferenceChange(SMSComposerHeightKey.self) { height in
+            if height > 0, abs(replyBarHeight - height) > 0.5 {
+                replyBarHeight = height
+            }
         }
         .onChange(of: messages) { selection.reconcile(with: $0); acknowledgeVisibleMessages() }
         .onChange(of: model.unreadMessageIDs) { _ in acknowledgeVisibleMessages() }
@@ -3589,6 +3913,9 @@ private struct ChatInteractivePopRestorer: UIViewControllerRepresentable {
         func refreshNativePopGestures() {
             guard let nav = attachedNavController ?? navigationController else { return }
             guard ownerTopViewController == nil || nav.topViewController === ownerTopViewController else { return }
+            if !nav.isNavigationBarHidden {
+                nav.setNavigationBarHidden(true, animated: false)
+            }
             if #available(iOS 26.0, *) {
                 nav.interactivePopGestureRecognizer?.isEnabled = isSwipeBackEnabled
                 let contentPop: UIGestureRecognizer? = nav.interactiveContentPopGestureRecognizer
@@ -3637,6 +3964,9 @@ private struct ChatInteractivePopRestorer: UIViewControllerRepresentable {
         private func installPopGesturesIfNeeded() {
             guard let nav = navigationController else { return }
             ownerTopViewController = nav.topViewController
+            if !nav.isNavigationBarHidden {
+                nav.setNavigationBarHidden(true, animated: false)
+            }
 
             if #available(iOS 26.0, *) {
                 // 100% NATIVE Apple iOS 26 pop transition (both edge swipe AND full-screen swipe)!
@@ -7154,6 +7484,41 @@ enum PhoneRegionLookup {
     }
 }
 
+
+
+private struct MessagesLargeTitleMaxYKey: PreferenceKey {
+    static var defaultValue: CGFloat? = nil
+    static func reduce(value: inout CGFloat?, nextValue: () -> CGFloat?) {
+        if let next = nextValue() { value = next }
+    }
+}
+
+private struct MessagesHeaderBottomYKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        let next = nextValue()
+        if next > 0 { value = next }
+    }
+}
+
+private struct SMSComposerHeightKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        let next = nextValue()
+        if next > 0 { value = next }
+    }
+}
+
+private extension View {
+    @ViewBuilder
+    func messagesNonSelectableRow() -> some View {
+        if #available(iOS 17.0, *) {
+            selectionDisabled(true)
+        } else {
+            self
+        }
+    }
+}
 
 private struct BottomBarAnchorMaxYKey: PreferenceKey {
     static var defaultValue: CGFloat = 0

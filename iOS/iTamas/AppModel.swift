@@ -1728,6 +1728,18 @@ final class AppModel: ObservableObject {
         return boundVoWLANAgent?.endpoint == endpoint
     }
 
+    private var readyBluetoothCentral: VoBLECentralController? {
+        if let id = boundAgentID,
+           let central = vobleHub.bundle(for: id)?.central,
+           central.state == .ready {
+            return central
+        }
+        if voble.state == .ready { return voble }
+        return vobleHub.sessions.values.first(where: {
+            $0.central.state == .ready && $0.central.authenticatedIdentity != nil
+        })?.central
+    }
+
     private var boundBluetoothReady: Bool {
         if let id = boundAgentID { return vobleHub.bundle(for: id) != nil && PairedAndroidDeviceStore.permits(id) }
         guard voble.state == .ready else { return false }
@@ -4000,6 +4012,15 @@ final class AppModel: ObservableObject {
             backgroundStandby.resumeAfterCall()
             return
         }
+        if currentCallTransport == .bluetooth || vobleCalls.currentIdentity != nil {
+            if vobleCalls.currentIdentity != nil {
+                try await vobleCalls.end(rejectIfRinging: true)
+            } else if let key = presentedDeviceCall ?? deviceCalls.active,
+                      deviceCallRouter.route(for: key) != nil {
+                try await deviceCallRouter.end(key, rejectIfRinging: true, source: "app")
+            }
+            return
+        }
         if ConnectionModePreference.selected() == .cloud {
             await IPhoneCloudCallSession.shared.end()
             return
@@ -4034,6 +4055,15 @@ final class AppModel: ObservableObject {
             _ = try? await remoteRelay.sendCommand("end", callID: callID, timeout: 8)
             _ = try? await remoteRelay.sendCommand("stop_media", callID: callID, timeout: 6)
             backgroundStandby.resumeAfterCall()
+            return
+        }
+        if currentCallTransport == .bluetooth || vobleCalls.currentIdentity != nil {
+            if vobleCalls.currentIdentity != nil {
+                try await vobleCalls.end(rejectIfRinging: false)
+            } else if let key = presentedDeviceCall ?? deviceCalls.active,
+                      deviceCallRouter.route(for: key) != nil {
+                try await deviceCallRouter.end(key, rejectIfRinging: false, source: "app")
+            }
             return
         }
         if ConnectionModePreference.selected() == .cloud {
@@ -4078,6 +4108,12 @@ final class AppModel: ObservableObject {
         }
         if let key = deviceCalls.active, deviceCallRouter.route(for: key) != nil {
             try await deviceCallRouter.sendDTMF(digit, for: key); return
+        }
+        if currentCallTransport == .bluetooth || vobleCalls.currentIdentity != nil {
+            if vobleCalls.currentIdentity != nil {
+                try await vobleCalls.sendDTMF(digit)
+                return
+            }
         }
         if currentCallTransport == .cloud {
             guard let call = IPhoneCloudCallSession.shared.call else { throw CloudCommandError.unavailable }
@@ -4139,6 +4175,10 @@ final class AppModel: ObservableObject {
         let target = !isRecording
         do {
             guard let samsungAPI = verifiedVoWLANAPI() else {
+                if readyBluetoothCentral != nil || currentCallTransport == .bluetooth {
+                    errorMessage = L10n.t("Android Gateway does not support call recording")
+                    return
+                }
                 throw CallKitBridgeError.noReachableTransport
             }
             let response = try await samsungAPI.setCallRecording(target)
@@ -4435,12 +4475,24 @@ final class AppModel: ObservableObject {
 
     func refreshMessages(silently: Bool = false) async {
         do {
-            guard let samsungAPI = verifiedVoWLANAPI() else {
-                throw CallKitBridgeError.noReachableTransport
+            if let samsungAPI = verifiedVoWLANAPI() {
+                try await samsungAPI.refreshSMS()
+                await loadMessagesFromAgent(silently: silently, reportingAgent: samsungAPI)
+                if !silently { errorMessage = nil }
+                return
             }
-            try await samsungAPI.refreshSMS()
-            await loadMessagesFromAgent(silently: silently, reportingAgent: samsungAPI)
-            if !silently { errorMessage = nil }
+            if let central = readyBluetoothCentral {
+                _ = try? await central.send(command: "sms_refresh")
+                reloadMessagesFromLocalStore()
+                if !silently { errorMessage = nil }
+                return
+            }
+            if remoteRelay.isReadyForCommands {
+                reloadMessagesFromLocalStore()
+                if !silently { errorMessage = nil }
+                return
+            }
+            throw CallKitBridgeError.noReachableTransport
         } catch {
             if !silently { errorMessage = error.localizedDescription }
         }
@@ -4455,6 +4507,11 @@ final class AppModel: ObservableObject {
     ) async {
         do {
             guard let currentAgent = verifiedVoWLANAPI() ?? reportingAgent else {
+                if readyBluetoothCentral != nil || remoteRelay.isReadyForCommands {
+                    reloadMessagesFromLocalStore()
+                    if !silently { errorMessage = nil }
+                    return
+                }
                 throw CallKitBridgeError.noReachableTransport
             }
             let producer = reportingAgent ?? currentAgent
@@ -5945,7 +6002,7 @@ extension AppModel: CallKitActionHandling {
         callPresentationSurface = origin == .app ? .app : .system
         if origin == .system { _ = IncomingCallPresentationRequest.consume() }
         do {
-            if currentCallTransport == .bluetooth {
+            if currentCallTransport == .bluetooth || vobleCalls.currentIdentity != nil {
                 try await vobleCalls.answer()
                 guard isCurrent() else { throw CancellationError() }
                 currentCallTransport = .bluetooth
@@ -6120,8 +6177,13 @@ extension AppModel: CallKitActionHandling {
             }
             return
         }
-        if currentCallTransport == .bluetooth {
-            try await vobleCalls.end(rejectIfRinging: wasRinging)
+        if currentCallTransport == .bluetooth || vobleCalls.currentIdentity != nil {
+            if vobleCalls.currentIdentity != nil {
+                try await vobleCalls.end(rejectIfRinging: wasRinging)
+            } else {
+                clearLockedTransport()
+                backgroundStandby.resumeAfterCall()
+            }
             return
         }
         if VirtualCallTTSController.shared.isPrepared || callKit.currentIncomingPush?.isVirtual == true {
