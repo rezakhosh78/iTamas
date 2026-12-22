@@ -267,7 +267,9 @@ final class SMSConversationTimelineController: UIViewController, UICollectionVie
                    SMSChatSoundCoordinator.shared.shouldPlayOutgoingTimelineSound() {
                     SMSChatSoundCoordinator.shared.playOutgoingSendSound()
                 }
-                messageFeedbackHaptic.impactOccurred(intensity: 0.85)
+                if SMSSendVibrationPreference.isEnabled() {
+                    messageFeedbackHaptic.impactOccurred(intensity: 0.85)
+                }
             } else {
                 SMSChatSoundCoordinator.shared.playIncomingReceiveSound()
                 messageFeedbackHaptic.impactOccurred(intensity: 0.55)

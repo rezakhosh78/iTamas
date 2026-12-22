@@ -2405,30 +2405,7 @@ struct MessagesView: View {
             // Outside explicit deletion mode, row taps belong to navigation, not selection.
             List(selection: state.editMode.isEditing ? $state.selectedConversations : nil) {
                 if usesEmbeddedHeader {
-                    Text(L10n.t("Messages"))
-                        .font(.system(size: 34, weight: .bold))
-                        .foregroundStyle(.primary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.top, 2)
-                        .padding(.bottom, 6)
-                        .opacity(max(0, 1 - Double(largeTitleCollapseProgress) * 1.45))
-                        .background(
-                            GeometryReader { geo in
-                                Color.clear.preference(
-                                    key: MessagesLargeTitleMaxYKey.self,
-                                    value: geo.frame(in: .named("messages-scroll")).maxY
-                                )
-                            }
-                        )
-                        .listRowInsets(.init(
-                            top: 0,
-                            leading: PhoneListMetrics.horizontalInset,
-                            bottom: 0,
-                            trailing: PhoneListMetrics.horizontalInset
-                        ))
-                        .listRowSeparator(.hidden)
-                        .listRowBackground(Color.clear)
-                        .messagesNonSelectableRow()
+                    messagesLargeTitleRow
                 }
                 if allConversations.isEmpty {
                     EmptyStateView(title: state.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -2676,6 +2653,33 @@ struct MessagesView: View {
     }
 
 
+    private var messagesLargeTitleRow: some View {
+        Text(L10n.t("Messages"))
+            .font(.system(size: 34, weight: .bold))
+            .foregroundStyle(.primary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.top, 2)
+            .padding(.bottom, 6)
+            .opacity(max(0, 1 - Double(largeTitleCollapseProgress) * 1.45))
+            .background(
+                GeometryReader { geo in
+                    Color.clear.preference(
+                        key: MessagesLargeTitleMaxYKey.self,
+                        value: geo.frame(in: .named("messages-scroll")).maxY
+                    )
+                }
+            )
+            .listRowInsets(.init(
+                top: 0,
+                leading: PhoneListMetrics.horizontalInset,
+                bottom: 0,
+                trailing: PhoneListMetrics.horizontalInset
+            ))
+            .listRowSeparator(.hidden)
+            .listRowBackground(Color.clear)
+            .messagesNonSelectableRow()
+    }
+
     @ViewBuilder
     private var embeddedMessagesHeader: some View {
         let inlineTitleProgress = Double(largeTitleCollapseProgress)
@@ -2857,7 +2861,7 @@ struct MessagesView: View {
                      ? dashboardText("Read", "خوانده شد")
                      : L10n.t("All read"))
                     .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(unreadMessages.isEmpty ? AnyShapeStyle(.tertiary) : AnyShapeStyle(.primary))
+                    .foregroundStyle(unreadMessages.isEmpty ? Color.secondary.opacity(0.45) : Color.primary)
                     .lineLimit(1)
                     .padding(.horizontal, 16)
                     .frame(height: 48)
@@ -3669,7 +3673,9 @@ struct MessageThreadView: View {
         let body = trimmedReply
         guard !body.isEmpty else { return }
         SMSChatSoundCoordinator.shared.playOutgoingSendSound()
-        UIImpactFeedbackGenerator(style: .medium).impactOccurred(intensity: 0.75)
+        if SMSSendVibrationPreference.isEnabled() {
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred(intensity: 0.75)
+        }
         reply = ""
         Task { _ = await model.sendSMS(to: sender, content: body) }
     }
@@ -4948,6 +4954,9 @@ private struct MessageComposer: View {
         let messageBody = content
         sending = true
         SMSChatSoundCoordinator.shared.playOutgoingSendSound()
+        if SMSSendVibrationPreference.isEnabled() {
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred(intensity: 0.75)
+        }
         Task {
             if await model.sendSMS(to: target, content: messageBody) {
                 let targetKey = SMSConversationPresentation.conversationKey(target)

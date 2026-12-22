@@ -85,6 +85,14 @@ enum UnknownSendersPreference {
     }
 }
 
+enum SMSSendVibrationPreference {
+    static let key = "airsim.sms-send-vibration-enabled"
+
+    static func isEnabled(defaults: UserDefaults = .standard) -> Bool {
+        defaults.object(forKey: key) as? Bool ?? true
+    }
+}
+
 /// Snapshot this preference when a call begins; never reconfigure live audio
 /// because a settings view or another scene changes defaults mid-call.
 enum CarrierRingbackPreference {

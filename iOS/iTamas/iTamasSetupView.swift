@@ -634,6 +634,7 @@ struct iTamasSettingsView: View {
     @AppStorage(BackgroundStandbyPreference.key) private var backgroundStandbyEnabled = false
     @AppStorage(LiveActivityVisibilityPreference.key) private var liveActivityEnabled = true
     @AppStorage(SMSVerificationCodeClipboard.enabledKey) private var autoCopySMSCode = true
+    @AppStorage(SMSSendVibrationPreference.key) private var smsSendVibrationEnabled = true
     @AppStorage(UnknownSendersPreference.filterKey) private var filterUnknownSenders = false
     @AppStorage(IPhoneSMSNotificationSound.preferenceKey, store: IPhoneSMSNotificationSound.sharedDefaults)
     private var smsNotificationSound = IPhoneSMSNotificationSound.defaultValue
@@ -869,6 +870,11 @@ struct iTamasSettingsView: View {
                     Toggle(isOn: $autoCopySMSCode) {
                         bridgeSettingsRow(dashboardText("Auto-Copy OTP", "کپی خودکار کد تأیید"),
                             "key.fill", .purple) { EmptyView() }
+                    }
+                    Divider().padding(.leading, 42)
+                    Toggle(isOn: $smsSendVibrationEnabled) {
+                        bridgeSettingsRow(dashboardText("Vibrate on Send", "ویبره هنگام ارسال پیامک"),
+                            "iphone.radiowaves.left.and.right", .green) { EmptyView() }
                     }
                     Divider().padding(.leading, 42)
                     bridgeSettingsLink(.importSMSHistory,
