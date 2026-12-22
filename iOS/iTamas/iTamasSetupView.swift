@@ -1101,7 +1101,7 @@ struct iTamasSettingsView: View {
                 guard mobileDataOn else { return nil }
                 let slots = model.radioSlots(for: agentID)
                 guard let dataSlot = slots.first(where: { $0.defaultData == true }) ?? slots.first else { return nil }
-                let net = dataSlot.networkType?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let net = dataSlot.networkMode?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 let carrier = SIMCustomNameStore.customName(for: dataSlot)
                 let fallbackCarrier = dataSlot.carrierName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 let label = !carrier.isEmpty ? carrier : fallbackCarrier
@@ -1355,7 +1355,7 @@ struct iTamasSettingsView: View {
                     case .success(let url):
                         model.beginIPhoneSMSFileImport(from: url)
                     case .failure(let error):
-                        model.historyTransferStatus["iphone_sms"] = error.localizedDescription
+                        model.recordIPhoneSMSImportError(error.localizedDescription)
                     }
                 }
                 if model.historyTransferKind == "iphone_sms" {

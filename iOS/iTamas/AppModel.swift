@@ -7899,6 +7899,10 @@ extension AppModel {
 }
 
 extension AppModel {
+    func recordIPhoneSMSImportError(_ message: String) {
+        historyTransferStatus["iphone_sms"] = message
+    }
+
     func beginIPhoneSMSFileImport(from url: URL) {
         guard historyTransferKind == nil else { return }
         let kind = "iphone_sms"
