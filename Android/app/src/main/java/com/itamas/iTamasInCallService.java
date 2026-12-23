@@ -32,6 +32,10 @@ public final class iTamasInCallService extends InCallService {
     private String lastActiveReassertCallId = "";
     private volatile String pstnMediaActiveCallId = "";
     private int lastAudioRoute = -1;
+    private boolean legacyLocalSilenceActive = false;
+    private int legacySavedVoiceVolume = -1;
+    private boolean legacySavedVoiceMuted = false;
+    private long legacySilenceRestoreGen = 0L;
     private static final Object MMI_LOCK = new Object();
     private static volatile String lastMmiMessage = "";
     private static volatile long lastMmiMessageAtMs = 0L;
@@ -145,6 +149,9 @@ public final class iTamasInCallService extends InCallService {
         // Reassert privileged output silence on speaker leak, or on Android 10-12
         // when virtual headset route appears. On Android 13+, avoid redundant IPC
         // during incoming answer that contends with MODE_CALL_REDIRECT startup.
+        if (!usesPstnRedirection && legacyLocalSilenceActive) {
+            applyImmediateLegacyLocalSilence();
+        }
         if (speakerActive || (!usesPstnRedirection && virtualHeadsetReady)) {
             localAudio.reassertIfSilencing();
         }
@@ -358,6 +365,13 @@ public final class iTamasInCallService extends InCallService {
         } else if (!terminal) { scheduledTailDeadline = 0; }
         // Never attach virtual headset during STATE_RINGING: mutating AudioPolicy
         // before Telecom answers breaks CALL_REDIRECT_PSTN uplink on incoming calls.
+        if (android.os.Build.VERSION.SDK_INT < 33) {
+            if (shouldSilence && !terminal) {
+                applyImmediateLegacyLocalSilence();
+            } else if (!shouldSilence || terminal) {
+                restoreImmediateLegacyLocalSilence();
+            }
+        }
         localAudio.update(shouldSilence, policyTransport);
         if (shouldSilence && !terminal) enforceSilentCallAudioRoute();
         BridgeLog.info("local_audio_policy mode=" + AppConfig.mode(this)
@@ -425,7 +439,23 @@ public final class iTamasInCallService extends InCallService {
             if (sole != null && sole.getState() == Call.STATE_ACTIVE
                     && !activeCallId.isEmpty() && !activeCallId.equals(lastActiveReassertCallId)) {
                 lastActiveReassertCallId = activeCallId;
-                if (!usesPstnRedirection) reassertAudioSilence();
+                if (!usesPstnRedirection) {
+                    applyImmediateLegacyLocalSilence();
+                    scheduleImmediateLegacySilenceRelocks(activeCallId, 40L, 120L, 260L, 500L);
+                    reassertAudioSilence();
+                } else {
+                    // On Android 13+, reassert per-device silence & attach output-only virtual headphone
+                    // as soon as MODE_CALL_REDIRECT settles (~80ms after STATE_ACTIVE) in parallel with
+                    // media startup — eliminates first-second earpiece leak with 0ms audio startup delay.
+                    final String targetId = activeCallId;
+                    MAIN.postDelayed(() -> {
+                        if (instance == this && localAudio != null && targetId.equals(lastActiveReassertCallId)
+                                && CallRepository.isRemoteOwned(targetId)
+                                && !CallRepository.isLocallyOwnedOnAndroid(targetId)) {
+                            localAudio.forceReassertIfSilencing();
+                        }
+                    }, 80L);
+                }
             }
         } else if (!shouldSilence || terminal) {
             lastSleptCallId = "";
@@ -573,6 +603,10 @@ public final class iTamasInCallService extends InCallService {
     static void armBluetoothAnswer(String id) {
         iTamasInCallService active = instance;
         if (active == null || !CallRepository.isRemoteOwned(id)) return;
+        if (android.os.Build.VERSION.SDK_INT < 33) {
+            active.applyImmediateLegacyLocalSilence();
+            active.scheduleImmediateLegacySilenceRelocks(id, 60L, 180L, 350L);
+        }
         try {
             active.updateLocalAudioPolicy();
         } catch (RuntimeException error) {
@@ -584,6 +618,87 @@ public final class iTamasInCallService extends InCallService {
                 }
             });
         }
+    }
+
+    private void applyImmediateLegacyLocalSilence() {
+        if (android.os.Build.VERSION.SDK_INT >= 33) return;
+        try {
+            android.media.AudioManager am = getSystemService(android.media.AudioManager.class);
+            if (am == null) return;
+            if (!legacyLocalSilenceActive) {
+                int currentVol = am.getStreamVolume(android.media.AudioManager.STREAM_VOICE_CALL);
+                boolean currentMuted = am.isStreamMute(android.media.AudioManager.STREAM_VOICE_CALL);
+                legacySavedVoiceVolume = currentVol;
+                legacySavedVoiceMuted = currentMuted;
+                legacyLocalSilenceActive = true;
+                legacySilenceRestoreGen++;
+            }
+            if (am.isSpeakerphoneOn()) {
+                try { am.setSpeakerphoneOn(false); } catch (RuntimeException ignored) { }
+            }
+            try {
+                am.adjustStreamVolume(android.media.AudioManager.STREAM_VOICE_CALL,
+                        android.media.AudioManager.ADJUST_MUTE, 0);
+            } catch (RuntimeException ignored) { }
+            try {
+                am.setStreamVolume(android.media.AudioManager.STREAM_VOICE_CALL, 0, 0);
+            } catch (IllegalArgumentException clamped) {
+                try {
+                    int minVol = am.getStreamMinVolume(android.media.AudioManager.STREAM_VOICE_CALL);
+                    am.setStreamVolume(android.media.AudioManager.STREAM_VOICE_CALL, Math.max(0, minVol), 0);
+                } catch (RuntimeException ignored) { }
+            } catch (RuntimeException ignored) { }
+            // Re-assert mute bit after setStreamVolume (some OEM ROMs unmute on volume write).
+            try {
+                am.adjustStreamVolume(android.media.AudioManager.STREAM_VOICE_CALL,
+                        android.media.AudioManager.ADJUST_MUTE, 0);
+            } catch (RuntimeException ignored) { }
+        } catch (Throwable ignored) { }
+    }
+
+    private void scheduleImmediateLegacySilenceRelocks(String callId, long... delaysMs) {
+        if (android.os.Build.VERSION.SDK_INT >= 33 || callId == null || callId.isEmpty()) return;
+        for (long delayMs : delaysMs) {
+            MAIN.postDelayed(() -> {
+                if (instance != this || !legacyLocalSilenceActive) return;
+                if (!CallRepository.isRemoteOwned(callId)
+                        || CallRepository.isLocallyOwnedOnAndroid(callId)) return;
+                int st = CallRepository.state(callId);
+                if (st == Call.STATE_DISCONNECTING || st == Call.STATE_DISCONNECTED || st < 0) return;
+                applyImmediateLegacyLocalSilence();
+                enforceSilentCallAudioRoute();
+            }, delayMs);
+        }
+    }
+
+    private void restoreImmediateLegacyLocalSilence() {
+        if (android.os.Build.VERSION.SDK_INT >= 33 || !legacyLocalSilenceActive) return;
+        final int targetVol = legacySavedVoiceVolume;
+        final boolean targetMuted = legacySavedVoiceMuted;
+        legacyLocalSilenceActive = false;
+        legacySavedVoiceVolume = -1;
+        legacySavedVoiceMuted = false;
+        final long gen = ++legacySilenceRestoreGen;
+        Runnable restoreTask = () -> {
+            if (legacyLocalSilenceActive || legacySilenceRestoreGen != gen) return;
+            try {
+                android.media.AudioManager am = getSystemService(android.media.AudioManager.class);
+                if (am == null) return;
+                if (targetVol >= 0) {
+                    try {
+                        am.setStreamVolume(android.media.AudioManager.STREAM_VOICE_CALL, targetVol, 0);
+                    } catch (RuntimeException ignored) { }
+                }
+                try {
+                    am.adjustStreamVolume(android.media.AudioManager.STREAM_VOICE_CALL,
+                            targetMuted ? android.media.AudioManager.ADJUST_MUTE : android.media.AudioManager.ADJUST_UNMUTE, 0);
+                } catch (RuntimeException ignored) { }
+            } catch (Throwable ignored) { }
+        };
+        restoreTask.run();
+        // Run once more after privileged LocalOutputMuteController.restore() settles so the user's
+        // original voice volume & unmuted state always win cleanly on call end.
+        MAIN.postDelayed(restoreTask, 550L);
     }
 
     private void enforceSilentCallAudioRoute() {
@@ -671,6 +786,7 @@ public final class iTamasInCallService extends InCallService {
     @Override public void onDestroy() {
         outputTail.clear();
 		BridgeLog.info("incall_service_destroyed");
+        restoreImmediateLegacyLocalSilence();
         if (remoteMicMutedByService) {
             try { setMuted(false); } catch (RuntimeException ignored) { }
             if (localAudio != null) localAudio.setMicMuted(false);

@@ -2036,18 +2036,18 @@ public final class PhoneAudioBridge {
                 probeInfo.put("legacy_diag", probeDiag);
                 emit(started, "legacy_audio_probe", probeInfo);
 
-                // Fast poll (25ms) while in-flight prewarm / HeapDumpActivity transitions to RESUMED.
-                int maxPolls = (Build.VERSION.SDK_INT == 30) ? 32 : 2;
+                // Fast poll (20ms) while in-flight prewarm / HeapDumpActivity & MODE_IN_CALL settle.
+                int maxPolls = (Build.VERSION.SDK_INT == 30) ? 40 : 2;
                 String lastPollErr = "none";
                 for (int poll = 1; poll <= maxPolls; poll++) {
-                    try { Thread.sleep(25L); }
+                    try { Thread.sleep(20L); }
                     catch (InterruptedException ie) { Thread.currentThread().interrupt(); break; }
-                    if (poll == 12 && Build.VERSION.SDK_INT == 30 && Process.myUid() == 2000) {
+                    if (poll == 14 && Build.VERSION.SDK_INT == 30 && Process.myUid() == 2000) {
                         if (isAndroid11KeyguardLocked() && !isAndroid11KeyguardSecure()) {
                             runShellCommandBounded(350L, "wm", "dismiss-keyguard");
                         }
                         launchedFg = launchAndroid11ForegroundWorkaround() || launchedFg;
-                    } else if (poll == 22 && Build.VERSION.SDK_INT == 30 && Process.myUid() == 2000) {
+                    } else if (poll == 26 && Build.VERSION.SDK_INT == 30 && Process.myUid() == 2000) {
                         // Refresh UID AppOps and temporarily exempt shell from Doze before final polls.
                         applyAndroid11RecordAudioAppOps();
                         runShellCommandBounded(300L, "cmd", "deviceidle", "tempwhitelist", "-d", "20000", "com.android.shell");

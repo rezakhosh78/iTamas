@@ -218,10 +218,25 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
     private final AtomicLong advertisingRetries = new AtomicLong();
     private final AtomicBoolean advertisingRetryPending = new AtomicBoolean();
     private final VoBLERecoveryRequest recoveryRequest = new VoBLERecoveryRequest();
+    private boolean isBluetoothAdapterEnabled() {
+        try {
+            android.bluetooth.BluetoothManager bm = getSystemService(android.bluetooth.BluetoothManager.class);
+            BluetoothAdapter adapter = bm != null ? bm.getAdapter() : null;
+            return adapter != null && adapter.isEnabled();
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
     private final Runnable advertisingRetry = () -> {
         advertisingRetryPending.set(false);
         if (destroyed) return;
         if (gatt == null || !gatt.hasBluetoothPermissions()) return;
+        if (!isBluetoothAdapterEnabled()) {
+            advertisingRetries.set(0);
+            BridgeLog.info("voble_gatt_advertising_retry_paused_bt_off");
+            return;
+        }
         BridgeLog.info("voble_gatt_advertising_retry attempt=" + advertisingRetries.get());
         long attemptsBeforeStart = advertisingRetries.get();
         if (!gatt.start()) {
@@ -623,6 +638,25 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                     return VoBLECallController.Result.failure("telecom_failed", dispatch.error);
                 }
                 mainHandler.postDelayed(() -> abandonRingingAnswer(id, request.generation()), 8_000L);
+                if (Build.VERSION.SDK_INT == 30) {
+                    SessionContext target = session;
+                    String peerIdentity = target != null ? peerIdentities.get(target.deviceId) : null;
+                    if (target != null && peerIdentity != null && channel.isReady(target.deviceId)) {
+                        final String devId = target.deviceId;
+                        final byte[] sessId = target.sessionId;
+                        final long answerGen = request.generation();
+                        mainHandler.postDelayed(() -> {
+                            if (destroyed || !id.equals(outgoingOwnedCallId)
+                                    || CallRepository.isLocallyOwnedOnAndroid(id)
+                                    || !calls.ownsCall(id, answerGen)) return;
+                            int st = CallRepository.state(id);
+                            if (st == android.telecom.Call.STATE_RINGING
+                                    || st == android.telecom.Call.STATE_ACTIVE) {
+                                prestartFullDuplexMediaAsync(devId, peerIdentity, sessId, id, answerGen, true);
+                            }
+                        }, 120L);
+                    }
+                }
                 BridgeLog.info("voble_answer_dispatched awaiting_active=true");
                 return VoBLECallController.Result.success("accepted");
             }
@@ -716,6 +750,11 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
 
     private void startAdvertisingWithRetry() {
         if (destroyed || gatt == null || !gatt.hasBluetoothPermissions()) return;
+        if (!isBluetoothAdapterEnabled()) {
+            advertisingRetries.set(0);
+            clearAdvertisingRetry();
+            return;
+        }
         long attemptsBeforeStart = advertisingRetries.get();
         if (!gatt.start() && advertisingRetries.get() == attemptsBeforeStart) {
             BridgeLog.info("voble_gatt_start_deferred");
@@ -729,7 +768,8 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
     }
 
     private void scheduleAdvertisingRetry(int code) {
-        if (destroyed || !advertisingRetryPending.compareAndSet(false, true)) return;
+        if (destroyed || !isBluetoothAdapterEnabled()) return;
+        if (!advertisingRetryPending.compareAndSet(false, true)) return;
         long attempt = advertisingRetries.incrementAndGet();
         // Keep the peripheral recoverable if the adapter reports ON before its
         // advertiser is ready. A fixed capped backoff avoids a hot retry loop
@@ -1368,6 +1408,36 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
             } catch (Exception error) {
                 BridgeLog.error("voble_call_state_failed", error);
             }
+            if ("incoming".equals(state)) {
+                final String repeatDeviceId = target.deviceId;
+                final byte[] repeatSessionId = target.sessionId;
+                final long repeatGeneration = generation;
+                final JSONObject repeatBody = callBody;
+                mainHandler.postDelayed(() -> {
+                    if (destroyed || CallRepository.state(callId) != android.telecom.Call.STATE_RINGING) return;
+                    if (CallRepository.isRemoteOwned(callId) || CallRepository.isLocallyOwnedOnAndroid(callId)) return;
+                    SessionContext live = session;
+                    if (live == null || !repeatDeviceId.equals(live.deviceId)
+                            || !Arrays.equals(repeatSessionId, live.sessionId)
+                            || !channel.isReady(live.deviceId)) return;
+                    try {
+                        BridgeLog.info("voble_call_state_incoming_repeat generation=" + repeatGeneration);
+                        sendControl(live.deviceId, live.sessionId, callId, repeatGeneration, "call_state", repeatBody);
+                    } catch (Exception ignored) { }
+                }, 1_500L);
+            }
+        } else if ("incoming".equals(state) && gatt != null && isBluetoothAdapterEnabled()
+                && com.itamas.BridgeConnectionState.allowed(this, false)) {
+            // Peer is currently disconnected/backgrounded: immediately ensure high-power BLE
+            // advertising is active so iOS CBConnectPeripheralOptionEnableAutoReconnect wakes
+            // the iPhone app and replayRingingCalls() delivers the call before it is missed!
+            mainHandler.post(() -> {
+                if (!destroyed && gatt != null && isBluetoothAdapterEnabled()) {
+                    if (!gatt.ensureAdvertisingAlive(true)) {
+                        startAdvertisingWithRetry();
+                    }
+                }
+            });
         }
         if (terminal) callGenerations.remove(callId);
         if (terminal) {
@@ -1746,6 +1816,12 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
 
     private void prestartFullDuplexMediaAsync(
             String deviceId, String peerIdentity, byte[] sessionId, String callId, long generation) {
+        prestartFullDuplexMediaAsync(deviceId, peerIdentity, sessionId, callId, generation, false);
+    }
+
+    private void prestartFullDuplexMediaAsync(
+            String deviceId, String peerIdentity, byte[] sessionId, String callId, long generation,
+            boolean allowRingingAnswer) {
         if (destroyed || deviceId == null || peerIdentity == null || sessionId == null
                 || callId == null || callId.isEmpty()) return;
         VoBLEMediaSession.Identity activeIdentity = new VoBLEMediaSession.Identity(callId, generation);
@@ -1754,14 +1830,19 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                 && existing.matches(activeIdentity) && existing.ready()) {
             return;
         }
-        BridgeLog.info("voble_media_prestart_on_active generation=" + generation);
+        BridgeLog.info((allowRingingAnswer ? "voble_media_prestart_on_answer generation="
+                : "voble_media_prestart_on_active generation=") + generation);
         final VoBLEProtocol.ControlEnvelope preEnvelope = new VoBLEProtocol.ControlEnvelope(
                 "start_media", callId, generation, sessionId,
                 new byte[0], new byte[0], new byte[0]);
+        final JSONObject preBody = new JSONObject();
+        if (allowRingingAnswer && Build.VERSION.SDK_INT == 30) {
+            try { preBody.put("a11_ringing_prestart", true); } catch (Exception ignored) { }
+        }
         try {
             callMediaExecutor.execute(() -> {
                 try {
-                    startMedia(deviceId, peerIdentity, preEnvelope, new JSONObject());
+                    startMedia(deviceId, peerIdentity, preEnvelope, preBody);
                 } catch (Throwable preErr) {
                     BridgeLog.info("voble_media_prestart_deferred reason=" + preErr.getClass().getSimpleName());
                 }
@@ -2315,6 +2396,11 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
             return VoBLECallController.Result.failure("call_mismatch");
         }
         boolean early = "start_early_media".equals(envelope.command());
+        final boolean ringingAnswerPrestart = Build.VERSION.SDK_INT == 30
+                && !early
+                && body != null && body.optBoolean("a11_ringing_prestart", false)
+                && CallRepository.isRemoteOwned(envelope.callId())
+                && envelope.callId().equals(outgoingOwnedCallId);
         if (early && (!com.itamas.AndroidEarlyMedia.supported(this)
                 || !CallRepository.earlyMediaEligible(envelope.callId()))) {
             return VoBLECallController.Result.failure("early_media_unavailable");
@@ -2453,8 +2539,13 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                     java.net.ConnectException lastErr = pcmDown;
                     for (int attempt = 1; attempt <= 10; attempt++) {
                         try { Thread.sleep(150L); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); throw pcmDown; }
+                        int connRetryState = CallRepository.state(envelope.callId());
+                        boolean connStateValid = connRetryState == android.telecom.Call.STATE_ACTIVE
+                                || (ringingAnswerPrestart && connRetryState == android.telecom.Call.STATE_RINGING
+                                    && CallRepository.isRemoteOwned(envelope.callId())
+                                    && envelope.callId().equals(outgoingOwnedCallId));
                         if (destroyed || !calls.ownsCall(envelope.callId(), envelope.generation())
-                                || CallRepository.state(envelope.callId()) != android.telecom.Call.STATE_ACTIVE) throw pcmDown;
+                                || !connStateValid) throw pcmDown;
                         if (attempt == 5) networkQueue.execute(() -> com.itamas.ItamasBridgeManager.ensureAudioBridgeReady(this));
                         try {
                             next.prepare(identity, mediaKey, resumeSeq, resumeTs);
@@ -2491,9 +2582,14 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                     for (long delayMs : delaysMs) {
                         try { Thread.sleep(delayMs); }
                         catch (InterruptedException ie) { Thread.currentThread().interrupt(); throw handoffBusy; }
+                        int ioRetryState = CallRepository.state(envelope.callId());
+                        boolean ioStateValid = ioRetryState == android.telecom.Call.STATE_ACTIVE
+                                || (ringingAnswerPrestart && ioRetryState == android.telecom.Call.STATE_RINGING
+                                    && CallRepository.isRemoteOwned(envelope.callId())
+                                    && envelope.callId().equals(outgoingOwnedCallId));
                         if (destroyed || !calls.ownsCall(envelope.callId(), envelope.generation())
                                 || CallRepository.isLocallyOwnedOnAndroid(envelope.callId())
-                                || CallRepository.state(envelope.callId()) != android.telecom.Call.STATE_ACTIVE) {
+                                || !ioStateValid) {
                             throw handoffBusy;
                         }
                         try {
@@ -2512,11 +2608,15 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                         // and service teardown must share the same lifecycle lock.
                         SessionContext livePeer = session;
                         int liveState = CallRepository.state(envelope.callId());
+                        boolean fullDuplexStateValid = liveState == android.telecom.Call.STATE_ACTIVE
+                                || liveState == android.telecom.Call.STATE_HOLDING
+                                || (ringingAnswerPrestart && liveState == android.telecom.Call.STATE_RINGING
+                                    && CallRepository.isRemoteOwned(envelope.callId())
+                                    && envelope.callId().equals(outgoingOwnedCallId));
                         if (destroyed || !next.prepared() || livePeer == null
                                 || !deviceId.equals(livePeer.deviceId) || !channel.isReady(deviceId)
                                 || !Arrays.equals(livePeer.sessionId, envelope.sessionId())
-                                || (!early && liveState != android.telecom.Call.STATE_ACTIVE
-                                    && liveState != android.telecom.Call.STATE_HOLDING)
+                                || (!early && !fullDuplexStateValid)
                                 || CallRepository.isLocallyOwnedOnAndroid(envelope.callId())
                                 || !calls.ownsCall(envelope.callId(), envelope.generation())
                                 || (early && (!CallRepository.earlyMediaEligible(envelope.callId())
@@ -2569,6 +2669,8 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
         synchronized (mediaLifecycleLock) {
             if (!id.equals(outgoingOwnedCallId)
                     || CallRepository.state(id) != android.telecom.Call.STATE_RINGING) return;
+            stopMedia(id, generation);
+            sendAndroid11PrewarmSignal(false);
             CallRepository.cancelRemoteAnswer(id);
             releaseOutgoingControlOwner();
             BridgeLog.info("voble_answer_still_ringing ownership_released=true");

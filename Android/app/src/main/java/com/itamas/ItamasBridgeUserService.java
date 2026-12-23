@@ -88,7 +88,7 @@ public final class ItamasBridgeUserService extends Binder {
     private volatile String activeVirtualAddress = "";
     private volatile boolean activeVirtualViaAudioSystem;
     private volatile boolean activeVirtualInputConnected;
-    private volatile boolean preferAudioSystemWired;
+    private volatile boolean preferAudioSystemWired = Build.VERSION.SDK_INT >= 33;
     private volatile Boolean pstnRedirectSupportedCache;
     private final PCMHealthEvidence pcmEvidence = new PCMHealthEvidence();
 
@@ -1044,7 +1044,7 @@ public final class ItamasBridgeUserService extends Binder {
                 if (dev.getType() == targetType) return dev;
             }
             if (android.os.SystemClock.elapsedRealtime() >= deadline) return null;
-            try { Thread.sleep(10L); }
+            try { Thread.sleep(5L); }
             catch (InterruptedException ie) { Thread.currentThread().interrupt(); return null; }
         }
     }

@@ -129,12 +129,12 @@ final class LocalOutputMuteController {
             String virtualHp = "unused";
             try { virtualHp = backend.enableVirtualHeadphone(); } catch (Exception ignored) { virtualHp = "err"; }
             boolean virtualOk = virtualHp != null && virtualHp.startsWith("ok");
-            boolean pstnRedirectFast = "skipped_pstn_redirect".equals(virtualHp)
-                    || "deferred_until_redirect".equals(virtualHp);
+            boolean pstnDeferred = "deferred_until_redirect".equals(virtualHp);
+            boolean pstnRedirectFast = "skipped_pstn_redirect".equals(virtualHp) || pstnDeferred;
             if (!virtualOk && !pstnRedirectFast) {
                 try { backend.setSpeakerphoneOff(); } catch (Exception ignored) { }
             }
-            if (virtualOk || (pstnRedirectFast && android.os.Build.VERSION.SDK_INT >= 33)) {
+            if (virtualOk || ("skipped_pstn_redirect".equals(virtualHp) && android.os.Build.VERSION.SDK_INT >= 33)) {
                 // Keep STREAM_VOICE_CALL unmuted at level >= 2 so MediaTek & Qualcomm
                 // VOICE_DOWNLINK capture stays at full volume while per-device OUT_EARPIECE /
                 // OUT_SPEAKER / OUT_SPEAKER_SAFE indices remain zeroed (and MODE_CALL_REDIRECT
@@ -152,10 +152,14 @@ final class LocalOutputMuteController {
             } else if (android.os.Build.VERSION.SDK_INT >= 33) {
                 // On Android 13+ with MODE_CALL_REDIRECT (especially MediaTek HALs), muting or
                 // zeroing global STREAM_VOICE_CALL zeroes VOICE_DOWNLINK capture for 3+ seconds!
-                // Silence built-in earpiece/speaker per-device while keeping capture stream alive.
-                try {
-                    if (backend.isMuted()) backend.setMuted(false);
-                } catch (Exception ignored) { }
+                // In Stage 1 (deferred_until_redirect during STATE_RINGING), avoid raising or unmuting
+                // global STREAM_VOICE_CALL; immediately silence built-in earpiece/speaker per-device
+                // so the first 300-500ms of STATE_ACTIVE never leaks through the local earpiece.
+                if (!pstnDeferred) {
+                    try {
+                        if (backend.isMuted()) backend.setMuted(false);
+                    } catch (Exception ignored) { }
+                }
                 try { backend.applyOutputMute(); } catch (Exception ignored) { }
             } else {
                 // Legacy Android 10-12 fallback when virtual headphone is unsupported.

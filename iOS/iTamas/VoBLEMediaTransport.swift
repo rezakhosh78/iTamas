@@ -515,6 +515,10 @@ final class VoBLEGATTMediaTransport {
     private var lastAcceptedCount = 0
     private var lastValidDownlink: TimeInterval?
 
+    func isArmed(for candidate: VoBLEMediaSessionIdentity) -> Bool {
+        identity == candidate && !receiveOnly
+    }
+
     func hasLiveDownlink(for candidate: VoBLEMediaSessionIdentity) -> Bool {
         guard identity == candidate, !receiveOnly, !awaitingBridge,
               let lastValidDownlink else { return false }

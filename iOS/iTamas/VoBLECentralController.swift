@@ -910,9 +910,20 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
             }
             return
         }
-        // Scan current advertisements instead of reconnecting from the cached peripheral record.
+        // Scan current advertisements, and when backgrounded also arm an OS-level pending
+        // auto-reconnect on the paired peripheral so iOS bluetoothd can wake the app for an
+        // incoming call even if iOS suspends or terminates the process while disconnected.
         apply(.bluetoothPoweredOn)
         radio.scanIfNeeded()
+        if applicationIsBackground,
+           !BridgeUserConnection.paused,
+           let targetID = targetPeripheralID,
+           PairedAndroidDeviceStore.permitsPeripheral(targetID.uuidString),
+           Date() >= connectCooldownUntil,
+           let cached = radio.peripheral(targetID),
+           cached.state == .disconnected {
+            connect(cached, restored: false)
+        }
     }
 
     private func connect(_ value: CBPeripheral, restored: Bool, forceReconnect: Bool = false) {
@@ -2200,6 +2211,9 @@ extension VoBLECentralController: @preconcurrency CBPeripheralDelegate {
     func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
         guard acceptsCallback(from: peripheral) else { return }
         guard error == nil, let value = characteristic.value else { return }
+        if characteristic === controlTX || characteristic === pairing {
+            radio.extendBackgroundWake(seconds: 6.0)
+        }
         do {
             if characteristic === pairing, let message = try pairingReassembler.append(value) {
                 guard message.type == .pairing else { throw VoBLECentralError.invalidResponse }; enqueuePairingMessage(message.payload)

@@ -95,6 +95,7 @@ struct VoBLECallLifecycleReducer: Sendable {
             return .ended(ended)
         }
 
+        let alreadyCurrentSameCall = current?.generation == event.generation && current?.callID == event.callID
         let identity: VoBLECallIdentity
         if let current, current.generation == event.generation {
             if current.callID != event.callID, !(current.direction == "outgoing" && current.isProvisional) { return .ignored }
@@ -115,7 +116,9 @@ struct VoBLECallLifecycleReducer: Sendable {
         current = identity
 
         switch event.state {
-        case "incoming", "waiting": return .incoming(identity)
+        case "incoming", "waiting":
+            if alreadyCurrentSameCall { return .ignored }
+            return .incoming(identity)
         case "active", "held":
             let shouldStart = !mediaRequested
             mediaRequested = true
@@ -481,6 +484,9 @@ final class VoBLECallCoordinator {
             prewarmedGeneration = nil
             if stopAudio && !reducer.mediaRequested {
                 audio.stop()
+                if let current = reducer.current, current.generation == generation {
+                    media.stop(identity: current.mediaIdentity)
+                }
             }
         }
     }
@@ -531,8 +537,23 @@ final class VoBLECallCoordinator {
                     return
                 }
                 self.central.ensureAudioSubscribed()
-                // Spin up VoiceProcessingIO AVAudioEngine now while keeping VoBLEGATTMediaTransport
-                // stopped (identity == nil) so ZERO uplink BLE frames leave iPhone before STATE_ACTIVE!
+                // For incoming calls being answered, also pre-arm VoBLEGATTMediaTransport with
+                // waitForBridge: true so ZERO uplink frames leave before Android's first authenticated
+                // downlink frame arrives, while frame #0 from Android plays immediately with 0ms loss!
+                if confirmedIdentity.direction == "incoming" {
+                    if let preKey = try? self.central.mediaKey(
+                        callID: confirmedIdentity.callID,
+                        generation: confirmedIdentity.generation
+                    ) {
+                        try? self.media.start(
+                            identity: confirmedIdentity.mediaIdentity,
+                            mediaKey: preKey,
+                            receiveOnly: false,
+                            earlyKeepalive: false,
+                            waitForBridge: true
+                        )
+                    }
+                }
                 self.audio.setMediaReady(true)
                 if self.audio.running && !self.audio.receiveOnly {
                     self.prewarmedGeneration = targetGeneration
@@ -549,6 +570,7 @@ final class VoBLECallCoordinator {
               !receiveOnly || (identity.direction == "outgoing" && !identity.isProvisional) else { return }
         prewarmTask?.cancel(); prewarmTask = nil
         let alreadyPrewarmed = !receiveOnly && prewarmedGeneration == identity.generation && audio.running && !audio.receiveOnly
+        let alreadyArmedMedia = alreadyPrewarmed && media.isArmed(for: identity.mediaIdentity)
         prewarmedGeneration = nil
         mediaRequestVersion += 1
         earlyDeadlineTask?.cancel(); earlyDeadlineTask = nil
@@ -557,7 +579,9 @@ final class VoBLECallCoordinator {
         if !alreadyPrewarmed {
             audio.setMediaReady(false)
         }
-        media.stop(identity: identity.mediaIdentity)
+        if !alreadyArmedMedia {
+            media.stop(identity: identity.mediaIdentity)
+        }
         if mediaStartIdentity != identity {
             mediaStartIdentity = identity
             mediaStartAttempts = 0
@@ -593,17 +617,22 @@ final class VoBLECallCoordinator {
             // Parallel full-duplex startup: arm deterministic mediaKey + VoiceProcessingIO AVAudioEngine
             // BEFORE awaiting BLE `start_media` so iOS audio boot overlaps Android's PCM open and frame #0 plays immediately!
             if !receiveOnly {
-                if alreadyPrewarmed {
-                    audio.discardPendingCapture()
+                if alreadyArmedMedia {
+                    // Keep the pre-armed transport (and any live frame #0 already flowing) intact!
+                    preArmedFullDuplex = true
+                } else {
+                    if alreadyPrewarmed {
+                        audio.discardPendingCapture()
+                    }
+                    let preKey = try central.mediaKey(callID: identity.callID, generation: identity.generation)
+                    try media.start(identity: identity.mediaIdentity,
+                                    mediaKey: preKey,
+                                    receiveOnly: false, earlyKeepalive: false, waitForBridge: true)
+                    if !alreadyPrewarmed {
+                        audio.setMediaReady(true)
+                    }
+                    preArmedFullDuplex = true
                 }
-                let preKey = try central.mediaKey(callID: identity.callID, generation: identity.generation)
-                try media.start(identity: identity.mediaIdentity,
-                                mediaKey: preKey,
-                                receiveOnly: false, earlyKeepalive: false, waitForBridge: true)
-                if !alreadyPrewarmed {
-                    audio.setMediaReady(true)
-                }
-                preArmedFullDuplex = true
             }
             let response = try await central.send(
                 command: receiveOnly ? "start_early_media" : "start_media", callID: identity.callID,
