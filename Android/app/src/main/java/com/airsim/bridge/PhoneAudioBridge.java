@@ -1684,10 +1684,18 @@ public final class PhoneAudioBridge {
     private static final class ScreenWakeLease implements AutoCloseable {
         final android.os.PowerManager.WakeLock wakeLock;
         final boolean wokeScreen;
+        final boolean keyguardLocked;
+        final boolean keyguardSecure;
 
-        ScreenWakeLease(android.os.PowerManager.WakeLock wakeLock, boolean wokeScreen) {
+        ScreenWakeLease(
+                android.os.PowerManager.WakeLock wakeLock,
+                boolean wokeScreen,
+                boolean keyguardLocked,
+                boolean keyguardSecure) {
             this.wakeLock = wakeLock;
             this.wokeScreen = wokeScreen;
+            this.keyguardLocked = keyguardLocked;
+            this.keyguardSecure = keyguardSecure;
         }
 
         @Override public void close() {
@@ -1699,50 +1707,89 @@ public final class PhoneAudioBridge {
         }
     }
 
+    private static boolean isAndroid11KeyguardLocked() {
+        try {
+            android.content.Context ctx = legacyShellContext;
+            if (ctx == null) return false;
+            android.app.KeyguardManager km = ctx.getSystemService(android.app.KeyguardManager.class);
+            return km != null && km.isKeyguardLocked();
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static int currentLegacyAudioMode() {
+        try {
+            android.content.Context ctx = legacyShellContext;
+            if (ctx == null) return -1;
+            android.media.AudioManager am = ctx.getSystemService(android.media.AudioManager.class);
+            return am != null ? am.getMode() : -1;
+        } catch (Throwable ignored) {
+            return -1;
+        }
+    }
+
     @SuppressWarnings("deprecation")
     private static ScreenWakeLease ensureScreenAwakeForAndroid11() {
         if (Build.VERSION.SDK_INT != 30 || Process.myUid() != 2000) {
-            return new ScreenWakeLease(null, false);
+            return new ScreenWakeLease(null, false, false, false);
         }
         android.os.PowerManager pm = null;
+        android.app.KeyguardManager km = null;
         boolean wasInteractive = true;
+        boolean keyguardLocked = false;
+        boolean keyguardSecure = false;
         try {
             android.content.Context ctx = legacyShellContext;
             if (ctx != null) {
                 pm = ctx.getSystemService(android.os.PowerManager.class);
                 if (pm != null) wasInteractive = pm.isInteractive();
+                km = ctx.getSystemService(android.app.KeyguardManager.class);
+                if (km != null) {
+                    keyguardLocked = km.isKeyguardLocked();
+                    keyguardSecure = km.isKeyguardSecure();
+                }
             }
         } catch (Throwable ignored) { }
 
-        if (wasInteractive) {
-            return new ScreenWakeLease(null, false);
+        // Even if CallScreenActivity already turned the display on (wasInteractive == true),
+        // keyguardLocked can still be true and block com.android.shell/.HeapDumpActivity
+        // behind the lockscreen. Only fast-return when awake AND unlocked.
+        if (wasInteractive && !keyguardLocked) {
+            return new ScreenWakeLease(null, false, false, keyguardSecure);
         }
 
         android.os.PowerManager.WakeLock wakeLock = null;
-        try {
-            if (pm != null) {
-                wakeLock = pm.newWakeLock(
-                        android.os.PowerManager.SCREEN_BRIGHT_WAKE_LOCK
-                                | android.os.PowerManager.ACQUIRE_CAUSES_WAKEUP,
-                        "itamas:a11_call_fg");
-                wakeLock.setReferenceCounted(false);
-                wakeLock.acquire(4_500L);
+        boolean woke = !wasInteractive;
+        if (!wasInteractive) {
+            try {
+                if (pm != null) {
+                    wakeLock = pm.newWakeLock(
+                            android.os.PowerManager.SCREEN_BRIGHT_WAKE_LOCK
+                                    | android.os.PowerManager.ACQUIRE_CAUSES_WAKEUP,
+                            "itamas:a11_call_fg");
+                    wakeLock.setReferenceCounted(false);
+                    wakeLock.acquire(5_500L);
+                }
+            } catch (Throwable ignored) {
+                wakeLock = null;
             }
-        } catch (Throwable ignored) {
-            wakeLock = null;
+            boolean nowInteractive = false;
+            try {
+                if (pm != null) nowInteractive = pm.isInteractive();
+            } catch (Throwable ignored) { }
+            if (!nowInteractive) {
+                runShellCommandBounded(500L, "input", "keyevent", "224"); // KEYCODE_WAKEUP
+            }
         }
-
-        boolean nowInteractive = false;
-        try {
-            if (pm != null) nowInteractive = pm.isInteractive();
-        } catch (Throwable ignored) { }
-        if (!nowInteractive) {
-            runShellCommandBounded(500L, "input", "keyevent", "224"); // KEYCODE_WAKEUP
-        }
-        runShellCommandBounded(350L, "wm", "dismiss-keyguard");
+        runShellCommandBounded(450L, "wm", "dismiss-keyguard");
         try { Thread.sleep(120L); }
         catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
-        return new ScreenWakeLease(wakeLock, true);
+        boolean stillLocked = keyguardLocked;
+        try {
+            if (km != null) stillLocked = km.isKeyguardLocked();
+        } catch (Throwable ignored) { }
+        return new ScreenWakeLease(wakeLock, woke, stillLocked || keyguardLocked, keyguardSecure);
     }
 
     /**
@@ -1755,13 +1802,14 @@ public final class PhoneAudioBridge {
                 1_000L,
                 "cmd", "activity", "start",
                 "--activity-no-animation",
-                "-f", "0x10000000",
+                "-f", "0x14000000",
                 "-n", "com.android.shell/.HeapDumpActivity");
         if (!ok) {
             ok = runShellCommandBounded(
                     900L,
                     "am", "start",
                     "--activity-no-animation",
+                    "-f", "0x14000000",
                     "-n", "com.android.shell/.HeapDumpActivity");
         }
         return ok;
@@ -1899,14 +1947,18 @@ public final class PhoneAudioBridge {
         boolean launchedFg = recentlyPrewarmed;
         boolean succeeded = false;
         try (ScreenWakeLease wakeLease = ensureScreenAwakeForAndroid11()) {
-            if (Build.VERSION.SDK_INT == 30 && Process.myUid() == 2000 && !recentlyPrewarmed) {
-                launchedFg = launchAndroid11ForegroundWorkaround();
+            if (Build.VERSION.SDK_INT == 30 && Process.myUid() == 2000
+                    && (!recentlyPrewarmed || wakeLease.keyguardLocked || wakeLease.wokeScreen)) {
+                launchedFg = launchAndroid11ForegroundWorkaround() || launchedFg;
             }
             try {
                 String probeDiag = sanitizeLegacyDiag(
                         "op=" + legacyResolvedOpPackage
                                 + ",pw=" + (recentlyPrewarmed ? 1 : 0)
                                 + ",wk=" + (wakeLease.wokeScreen ? 1 : 0)
+                                + ",kg=" + (wakeLease.keyguardLocked ? 1 : 0)
+                                + ",sec=" + (wakeLease.keyguardSecure ? 1 : 0)
+                                + ",am=" + currentLegacyAudioMode()
                                 + ",fg=" + (launchedFg ? 1 : 0)
                                 + ",rx=" + intArrayText(rxRates)
                                 + ",tx=" + intArrayText(txRates));
@@ -1918,14 +1970,24 @@ public final class PhoneAudioBridge {
                 probeInfo.put("legacy_diag", probeDiag);
                 emit(started, "legacy_audio_probe", probeInfo);
 
-                // Poll primary spec while HeapDumpActivity transitions to RESUMED (every 50ms up to 1.0s).
+                // Poll primary spec while Keyguard dismisses & HeapDumpActivity transitions to RESUMED.
                 int maxPolls = (Build.VERSION.SDK_INT == 30) ? 20 : 2;
                 String lastPollErr = "none";
                 for (int poll = 1; poll <= maxPolls; poll++) {
                     try { Thread.sleep(poll == 1 ? 45L : 50L); }
                     catch (InterruptedException ie) { Thread.currentThread().interrupt(); break; }
-                    if (poll == 6 && Build.VERSION.SDK_INT == 30 && Process.myUid() == 2000) {
-                        // Re-nudge HeapDumpActivity once if a prewarm had already dismissed or stalled.
+                    if (poll == 4 && Build.VERSION.SDK_INT == 30 && Process.myUid() == 2000) {
+                        if (isAndroid11KeyguardLocked()) {
+                            runShellCommandBounded(400L, "wm", "dismiss-keyguard");
+                        }
+                        launchedFg = launchAndroid11ForegroundWorkaround() || launchedFg;
+                    } else if (poll == 10 && Build.VERSION.SDK_INT == 30 && Process.myUid() == 2000) {
+                        // Refresh UID AppOps and temporarily exempt shell from Doze before final polls.
+                        applyAndroid11RecordAudioAppOps();
+                        runShellCommandBounded(350L, "cmd", "deviceidle", "tempwhitelist", "-d", "20000", "com.android.shell");
+                        if (isAndroid11KeyguardLocked()) {
+                            runShellCommandBounded(400L, "wm", "dismiss-keyguard");
+                        }
                         launchedFg = launchAndroid11ForegroundWorkaround() || launchedFg;
                     }
                     LegacySpecAttempt attempt = tryOpenLegacySpec(
@@ -1938,6 +2000,7 @@ public final class PhoneAudioBridge {
                                         + ",fg=" + (launchedFg ? 1 : 0)
                                         + ",pw=" + (recentlyPrewarmed ? 1 : 0)
                                         + ",wk=" + (wakeLease.wokeScreen ? 1 : 0)
+                                        + ",kg=" + (wakeLease.keyguardLocked ? 1 : 0)
                                         + ",p=" + poll
                                         + ",op=" + legacyResolvedOpPackage);
                         emit(started, "legacy_capture_selected", Map.of(
@@ -1968,6 +2031,7 @@ public final class PhoneAudioBridge {
                                         + ",fg=" + (launchedFg ? 1 : 0)
                                         + ",pw=" + (recentlyPrewarmed ? 1 : 0)
                                         + ",wk=" + (wakeLease.wokeScreen ? 1 : 0)
+                                        + ",kg=" + (wakeLease.keyguardLocked ? 1 : 0)
                                         + ",op=" + legacyResolvedOpPackage);
                         emit(started, "legacy_capture_selected", Map.of(
                                 "source", spec[0],
@@ -1986,6 +2050,9 @@ public final class PhoneAudioBridge {
                         "fg=" + (launchedFg ? 1 : 0)
                                 + ",pw=" + (recentlyPrewarmed ? 1 : 0)
                                 + ",wk=" + (wakeLease.wokeScreen ? 1 : 0)
+                                + ",kg=" + (isAndroid11KeyguardLocked() ? 1 : 0)
+                                + ",sec=" + (wakeLease.keyguardSecure ? 1 : 0)
+                                + ",am=" + currentLegacyAudioMode()
                                 + ",uop=" + (legacyUidOpGranted ? 1 : 0)
                                 + ",op=" + legacyResolvedOpPackage
                                 + ";" + attemptsLog);
@@ -1996,7 +2063,9 @@ public final class PhoneAudioBridge {
                 throw new IOException("VOICE_DOWNLINK AudioRecord did not start (" + attemptsLog + ")");
             } finally {
                 if (launchedFg && !succeeded) {
-                    scheduleStopAndroid11ForegroundAsync(0L);
+                    // Defer cleanup by 5s so immediate handoff retries keep com.android.shell warm
+                    // instead of force-stopping it right between retry attempts.
+                    scheduleStopAndroid11ForegroundAsync(5_000L);
                 }
             }
         }

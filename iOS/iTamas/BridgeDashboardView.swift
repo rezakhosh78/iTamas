@@ -482,7 +482,10 @@ struct BridgeDashboardView: View {
         let liveSlots = agent.map { model.radioSlots(for: $0.id) } ?? []
         let slots = liveSlots.isEmpty ? cachedSIMSlots : liveSlots
         if !slots.isEmpty {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 134), spacing: 10)], spacing: 10) {
+            let columns = slots.count <= 2
+                ? [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)]
+                : [GridItem(.adaptive(minimum: 134), spacing: 10)]
+            LazyVGrid(columns: columns, spacing: 10) {
                 ForEach(slots) { slot in
                     NavigationLink {
                         AndroidSIMNetworkSettings(slot: slot).environmentObject(model)
@@ -526,10 +529,18 @@ struct BridgeDashboardView: View {
                                 }
                             }
                         }
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                         .bridgeCard()
                     }
                     .buttonStyle(.plain)
+                }
+
+                if slots.count == 1 {
+                    let emptySlotNumber = slots.first?.slotIndex == 1 ? 1 : 2
+                    let emptySlotTitle = emptySlotNumber == 1
+                        ? dashboardText("SIM 1", "سیم‌کارت ۱")
+                        : dashboardText("SIM 2", "سیم‌کارت ۲")
+                    emptySIMSlotCard(title: emptySlotTitle)
                 }
             }
         } else {
@@ -537,6 +548,36 @@ struct BridgeDashboardView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .bridgeCard()
         }
+    }
+
+    private func emptySIMSlotCard(title: String) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Label(title, systemImage: "simcard")
+                    .font(.caption.bold())
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 4)
+            }
+            HStack(spacing: 8) {
+                CellularSignalBars(level: 0)
+                Text(dashboardText("No Active Line", "بدون خط فعال"))
+                    .font(.caption.bold())
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+            }
+            HStack(spacing: 6) {
+                Text(dashboardText("Inactive", "غیرفعال"))
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            }
+        }
+        .opacity(0.82)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .bridgeCard()
     }
 
     private var smsCard: some View {
