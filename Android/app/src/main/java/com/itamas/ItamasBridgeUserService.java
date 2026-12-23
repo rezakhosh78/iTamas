@@ -855,13 +855,10 @@ public final class ItamasBridgeUserService extends Binder {
                     routeToVirtualHeadphone(audio);
                     return "ok_reassert_" + activeVirtualDeviceType;
                 }
-                if (pstnRedirectDevice && audio.getMode() != 5 /* MODE_CALL_REDIRECT */) {
-                    // Stage 1: defer virtual headset hot-plug until PhoneAudioBridge has
-                    // already entered MODE_CALL_REDIRECT (5) and started two-way audio.
-                    // Hot-plugging before/during answer either breaks incoming TX routing
-                    // or deadlocks AudioPolicyService for 4-5 seconds on Android 13-16.
-                    return "deferred_until_redirect";
-                }
+                // On Android 13+ PSTN redirection devices, immediately attach output-only
+                // TYPE_WIRED_HEADPHONES (4, no virtual mic, no setCommunicationDevice/setForceUse)
+                // during answer (~500ms before STATE_ACTIVE) so local earpiece never leaks at
+                // pickup AND AudioPolicyService is completely idle when PstnAudioEndpoints opens.
 
                 if (virtualHeadphoneUnsupported) {
                     return "err_cached_unsupported";

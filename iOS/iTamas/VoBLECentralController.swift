@@ -1571,6 +1571,7 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
                 onEvent?(VoBLEAndroidEvent(callID: envelope.callID, generation: envelope.generation,
                     direction: "", state: "early_media_stopped", number: ""))
             } else if envelope.command == "call_state" {
+                radio.extendBackgroundWake(seconds: 6.0)
                 let stateStr = body["state"] as? String ?? ""
                 if stateStr == "ended" {
                     var fields: [String: String] = [
@@ -1609,7 +1610,6 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
                 staleNotifiableCharacteristics.removeAll()
                 radio.rearmScan()
             } else if envelope.command == "metrics_update" {
-                radio.extendBackgroundWake(seconds: 4.5)
                 lastMetricsUpdateAt = Date()
                 consecutiveMetadataFailures = 0
                 var updated = false
@@ -2211,7 +2211,7 @@ extension VoBLECentralController: @preconcurrency CBPeripheralDelegate {
     func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
         guard acceptsCallback(from: peripheral) else { return }
         guard error == nil, let value = characteristic.value else { return }
-        if characteristic === controlTX || characteristic === pairing {
+        if characteristic === pairing {
             radio.extendBackgroundWake(seconds: 6.0)
         }
         do {

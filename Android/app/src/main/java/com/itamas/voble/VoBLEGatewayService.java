@@ -156,7 +156,9 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
     private final java.util.concurrent.ScheduledExecutorService metricsPushScheduler =
             Executors.newSingleThreadScheduledExecutor();
     private volatile String lastPushedMetrics = "";
+    private volatile String lastPushedCoreMetrics = "";
     private volatile long lastPushedMetricsAt = 0L;
+    private volatile boolean forceNextMetricsPush = false;
     private volatile boolean destroyed;
     private final AtomicBoolean instantMetricsPending = new AtomicBoolean();
     private final Runnable debouncedMetricsPush = () -> {
@@ -314,6 +316,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                 }
                 clearAdvertisingRetry();
                 lastPushedMetrics = "";
+                lastPushedCoreMetrics = "";
                 lastPushedMetricsAt = 0L;
                 if (state == BluetoothAdapter.STATE_TURNING_OFF) {
                     pendingBluetoothClose = () -> {
@@ -638,13 +641,14 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                     return VoBLECallController.Result.failure("telecom_failed", dispatch.error);
                 }
                 mainHandler.postDelayed(() -> abandonRingingAnswer(id, request.generation()), 8_000L);
-                if (Build.VERSION.SDK_INT == 30) {
+                if (Build.VERSION.SDK_INT == 30 || Build.VERSION.SDK_INT >= 33) {
                     SessionContext target = session;
                     String peerIdentity = target != null ? peerIdentities.get(target.deviceId) : null;
                     if (target != null && peerIdentity != null && channel.isReady(target.deviceId)) {
                         final String devId = target.deviceId;
                         final byte[] sessId = target.sessionId;
                         final long answerGen = request.generation();
+                        final long prestartDelayMs = Build.VERSION.SDK_INT >= 33 ? 180L : 120L;
                         mainHandler.postDelayed(() -> {
                             if (destroyed || !id.equals(outgoingOwnedCallId)
                                     || CallRepository.isLocallyOwnedOnAndroid(id)
@@ -654,7 +658,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                                     || st == android.telecom.Call.STATE_ACTIVE) {
                                 prestartFullDuplexMediaAsync(devId, peerIdentity, sessId, id, answerGen, true);
                             }
-                        }, 120L);
+                        }, prestartDelayMs);
                     }
                 }
                 BridgeLog.info("voble_answer_dispatched awaiting_active=true");
@@ -864,6 +868,8 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                                 material.pairingKey(), request.getString("challenge_id"))));
                 showReadyNotification();
                 lastPushedMetrics = "";
+                lastPushedCoreMetrics = "";
+                forceNextMetricsPush = true;
                 controlQueue.execute(this::pushLiveMetricsTick);
             } else {
                 throw new IllegalArgumentException("unsupported pairing operation");
@@ -1036,7 +1042,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                                     && !"ussd_reply".equals(action) && !"ussd_cancel".equals(action)
                                     && !"hotspot_config_get".equals(action) && !"hotspot_config_set".equals(action)
                                     && !"wifi_scan".equals(action)) {
-                                triggerInstantMetricsPush();
+                                triggerUserActionMetricsPush();
                             }
                         });
                     } catch (java.util.concurrent.RejectedExecutionException ignored) { }
@@ -1413,18 +1419,21 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                 final byte[] repeatSessionId = target.sessionId;
                 final long repeatGeneration = generation;
                 final JSONObject repeatBody = callBody;
-                mainHandler.postDelayed(() -> {
-                    if (destroyed || CallRepository.state(callId) != android.telecom.Call.STATE_RINGING) return;
-                    if (CallRepository.isRemoteOwned(callId) || CallRepository.isLocallyOwnedOnAndroid(callId)) return;
-                    SessionContext live = session;
-                    if (live == null || !repeatDeviceId.equals(live.deviceId)
-                            || !Arrays.equals(repeatSessionId, live.sessionId)
-                            || !channel.isReady(live.deviceId)) return;
-                    try {
-                        BridgeLog.info("voble_call_state_incoming_repeat generation=" + repeatGeneration);
-                        sendControl(live.deviceId, live.sessionId, callId, repeatGeneration, "call_state", repeatBody);
-                    } catch (Exception ignored) { }
-                }, 1_500L);
+                long[] repeatDelaysMs = {1_500L, 4_000L};
+                for (long delayMs : repeatDelaysMs) {
+                    mainHandler.postDelayed(() -> {
+                        if (destroyed || CallRepository.state(callId) != android.telecom.Call.STATE_RINGING) return;
+                        if (CallRepository.isRemoteOwned(callId) || CallRepository.isLocallyOwnedOnAndroid(callId)) return;
+                        SessionContext live = session;
+                        if (live == null || !repeatDeviceId.equals(live.deviceId)
+                                || !Arrays.equals(repeatSessionId, live.sessionId)
+                                || !channel.isReady(live.deviceId)) return;
+                        try {
+                            BridgeLog.info("voble_call_state_incoming_repeat generation=" + repeatGeneration);
+                            sendControl(live.deviceId, live.sessionId, callId, repeatGeneration, "call_state", repeatBody);
+                        } catch (Exception ignored) { }
+                    }, delayMs);
+                }
             }
         } else if ("incoming".equals(state) && gatt != null && isBluetoothAdapterEnabled()
                 && com.itamas.BridgeConnectionState.allowed(this, false)) {
@@ -1479,10 +1488,20 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                     .put("wifi_enabled", com.itamas.ItamasBridgeManager.isWifiEnabled(this))
                     .put("wifi_ssid", com.itamas.ItamasBridgeManager.connectedWifiSsid(this))
                     .put("radio_slots", liveRadioSlots());
-            String fingerprint = metricsFingerprint(metrics, battery);
+            String coreFingerprint = metricsFingerprint(metrics, battery, false);
+            String fullFingerprint = metricsFingerprint(metrics, battery, true);
             long now = android.os.SystemClock.elapsedRealtime();
-            if (fingerprint.equals(lastPushedMetrics) && now - lastPushedMetricsAt < 45_000L) return;
-            lastPushedMetrics = fingerprint;
+            boolean forced = forceNextMetricsPush;
+            if (!forced && !lastPushedMetrics.isEmpty()) {
+                if (fullFingerprint.equals(lastPushedMetrics) && now - lastPushedMetricsAt < 45_000L) return;
+                // Passive signal-bar fluctuations must never flood iOS BLE background wakes!
+                // Push immediately on user-visible toggle/battery/carrier/network changes,
+                // and rate-limit signal-only telemetry updates to at most once every 12 seconds.
+                if (coreFingerprint.equals(lastPushedCoreMetrics) && now - lastPushedMetricsAt < 12_000L) return;
+            }
+            forceNextMetricsPush = false;
+            lastPushedCoreMetrics = coreFingerprint;
+            lastPushedMetrics = fullFingerprint;
             lastPushedMetricsAt = now;
             if (bleReady) {
                 sendControl(target.deviceId, target.sessionId, "", 0, "metrics_update", metrics);
@@ -1497,11 +1516,10 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
     }
 
     /**
-     * Build a stable comparison key that excludes volatile timestamps (battery.observed_at_ms)
-     * and quantizes dBm jitter (6 dBm buckets) so Android only pushes metrics_update on real
-     * user-visible changes instead of flooding iOS ActivityKit every second.
+     * Build a stable comparison key that excludes volatile timestamps and raw dBm jitter
+     * so Android never floods iOS BLE background wake quota with noisy radio telemetry.
      */
-    private static String metricsFingerprint(JSONObject metrics, JSONObject battery) {
+    private static String metricsFingerprint(JSONObject metrics, JSONObject battery, boolean includeSignalBars) {
         StringBuilder sb = new StringBuilder(128);
         sb.append(metrics.optString("device_name", "")).append('|');
         sb.append(metrics.optBoolean("airplane_mode", false)).append('|');
@@ -1517,14 +1535,14 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
             for (int i = 0; i < slots.length(); i++) {
                 JSONObject s = slots.optJSONObject(i);
                 if (s == null) continue;
-                int dbmBucket = s.has("signal_dbm") && !s.isNull("signal_dbm") ? (s.optInt("signal_dbm", 0) / 4) : 0;
                 sb.append(s.optInt("slot_index", i)).append(',')
                   .append(s.optString("carrier_name", "")).append(',')
                   .append(s.optBoolean("in_service", true)).append(',')
-                  .append(s.optString("service_state", "")).append(',')
-                  .append(s.optInt("signal_level", -1)).append(',')
-                  .append(dbmBucket).append(',')
-                  .append(s.optString("network_mode", "")).append(',')
+                  .append(s.optString("service_state", "")).append(',');
+                if (includeSignalBars) {
+                    sb.append(s.optInt("signal_level", -1)).append(',');
+                }
+                sb.append(s.optString("network_mode", "")).append(',')
                   .append(s.optBoolean("default_data", false)).append(';');
             }
         }
@@ -1541,10 +1559,15 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
         } catch (Exception ignored) { }
     }
 
+    private void triggerUserActionMetricsPush() {
+        forceNextMetricsPush = true;
+        triggerInstantMetricsPush();
+    }
+
     private void triggerInstantMetricsPush() {
         if (destroyed) return;
         if (!instantMetricsPending.compareAndSet(false, true)) return;
-        mainHandler.postDelayed(debouncedMetricsPush, 80L);
+        mainHandler.postDelayed(debouncedMetricsPush, 120L);
     }
 
     private void registerInstantMetricsObservers() {
@@ -1836,8 +1859,8 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                 "start_media", callId, generation, sessionId,
                 new byte[0], new byte[0], new byte[0]);
         final JSONObject preBody = new JSONObject();
-        if (allowRingingAnswer && Build.VERSION.SDK_INT == 30) {
-            try { preBody.put("a11_ringing_prestart", true); } catch (Exception ignored) { }
+        if (allowRingingAnswer && (Build.VERSION.SDK_INT == 30 || Build.VERSION.SDK_INT >= 33)) {
+            try { preBody.put("ringing_answer_prestart", true); } catch (Exception ignored) { }
         }
         try {
             callMediaExecutor.execute(() -> {
@@ -2166,7 +2189,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                     || "data_sim".equals(action)) {
                 VoBLECallController.Result res = executeAsyncNetworkAction(action, body);
                 if (res.success() && !"apn".equals(action) && !"wifi_scan".equals(action)
-                        && !"ussd".equals(action) && !"ussd_reply".equals(action) && !"ussd_cancel".equals(action)) triggerInstantMetricsPush();
+                        && !"ussd".equals(action) && !"ussd_reply".equals(action) && !"ussd_cancel".equals(action)) triggerUserActionMetricsPush();
                 return new JSONObject().put("ok", res.success()).put("code", res.code()).put("detail", res.detail());
             }
             if ("start_media".equals(action)) {
@@ -2396,9 +2419,9 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
             return VoBLECallController.Result.failure("call_mismatch");
         }
         boolean early = "start_early_media".equals(envelope.command());
-        final boolean ringingAnswerPrestart = Build.VERSION.SDK_INT == 30
+        final boolean ringingAnswerPrestart = (Build.VERSION.SDK_INT == 30 || Build.VERSION.SDK_INT >= 33)
                 && !early
-                && body != null && body.optBoolean("a11_ringing_prestart", false)
+                && body != null && body.optBoolean("ringing_answer_prestart", false)
                 && CallRepository.isRemoteOwned(envelope.callId())
                 && envelope.callId().equals(outgoingOwnedCallId);
         if (early && (!com.itamas.AndroidEarlyMedia.supported(this)

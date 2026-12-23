@@ -162,7 +162,7 @@ final class PstnAudioEndpoints implements AutoCloseable {
         // transitioning MODE_RINGTONE -> MODE_IN_CALL and opening the modem speech path (SpeechOn).
         // Even if AudioManager already reports MODE_IN_CALL (2), Modem TX audio patch is still
         // initializing; ensure at least 450ms settle on incoming calls (0ms overhead on outgoing).
-        long waitMs = 1_200L;
+        long waitMs = 1_600L;
         long pollMs = receiveOnly ? 20L : 5L;
         long modeWaitDeadline = openStartNanos + TimeUnit.MILLISECONDS.toNanos(waitMs);
         while (initialMode != 2 && initialMode != 4 && initialMode != 5
@@ -176,7 +176,7 @@ final class PstnAudioEndpoints implements AutoCloseable {
         }
         if (!receiveOnly && waitedForCallMode && (initialMode == 2 || initialMode == 4)) {
             // Minimal settle when AudioManager just transitioned from MODE_RINGTONE -> MODE_IN_CALL.
-            try { Thread.sleep(20L); }
+            try { Thread.sleep(10L); }
             catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
             initialMode = manager.getMode();
         }

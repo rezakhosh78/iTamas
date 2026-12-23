@@ -443,18 +443,6 @@ public final class iTamasInCallService extends InCallService {
                     applyImmediateLegacyLocalSilence();
                     scheduleImmediateLegacySilenceRelocks(activeCallId, 40L, 120L, 260L, 500L);
                     reassertAudioSilence();
-                } else {
-                    // On Android 13+, reassert per-device silence & attach output-only virtual headphone
-                    // as soon as MODE_CALL_REDIRECT settles (~80ms after STATE_ACTIVE) in parallel with
-                    // media startup — eliminates first-second earpiece leak with 0ms audio startup delay.
-                    final String targetId = activeCallId;
-                    MAIN.postDelayed(() -> {
-                        if (instance == this && localAudio != null && targetId.equals(lastActiveReassertCallId)
-                                && CallRepository.isRemoteOwned(targetId)
-                                && !CallRepository.isLocallyOwnedOnAndroid(targetId)) {
-                            localAudio.forceReassertIfSilencing();
-                        }
-                    }, 80L);
                 }
             }
         } else if (!shouldSilence || terminal) {
@@ -574,15 +562,9 @@ public final class iTamasInCallService extends InCallService {
                     } catch (RuntimeException ignored) { }
                 }
                 active.updateLocalAudioPolicy();
-                if (android.os.Build.VERSION.SDK_INT < 33) {
-                    active.localAudio.reassertIfSilencing();
-                } else {
-                    // Stage 2 silencing on Android 13+: MODE_CALL_REDIRECT is already live
-                    // before onRemoteMediaStarted() fires. Attach output-only TYPE_WIRED_HEADPHONES
-                    // immediately (0ms delay instead of 700ms mid-speech) to avoid an audible
-                    // audio-route glitch right after the user answers.
-                    active.localAudio.forceReassertIfSilencing();
-                }
+                // Output-only virtual headphone is already attached on answer; keep a
+                // lightweight rate-limited reassert so we never contend with AudioPolicyService.
+                active.localAudio.reassertIfSilencing();
             });
         }
     }
