@@ -1042,6 +1042,72 @@ enum DialToneTiming {
 
 // MARK: - A recent call
 
+/// Pixel-identical embedded top header shared by Recents and Messages so the
+/// leading Edit/Done pill and trailing 3-line filter circle never shift position,
+/// size, or glass material when switching between tabs.
+private struct PhoneEmbeddedTabHeader<CenterContent: View, TrailingMenuContent: View>: View {
+    let editTitle: String
+    let isEditing: Bool
+    let editDisabled: Bool
+    let onToggleEdit: () -> Void
+    let trailingAccessibilityID: String
+    @ViewBuilder let center: () -> CenterContent
+    @ViewBuilder let trailingMenu: () -> TrailingMenuContent
+
+    var body: some View {
+        let chrome = ZStack {
+            center()
+
+            HStack {
+                Button(action: onToggleEdit) {
+                    PhoneTopBarEditLabel(title: editTitle, isDisabled: editDisabled)
+                        .smsComposerGlass(interactive: !editDisabled)
+                }
+                .buttonStyle(.plain)
+                .disabled(editDisabled)
+                .animation(.spring(response: 0.28, dampingFraction: 0.86), value: isEditing)
+
+                Spacer()
+
+                Menu {
+                    trailingMenu()
+                } label: {
+                    PhoneTopBarFilterIconLabel()
+                        .smsComposerCircleGlass(interactive: true)
+                }
+                .accessibilityLabel(L10n.t("Filter"))
+                .accessibilityIdentifier(trailingAccessibilityID)
+            }
+        }
+        .frame(height: PhoneTopBarButtonMetrics.height)
+        .padding(.horizontal, 16)
+        .padding(.top, 4)
+        .padding(.bottom, 8)
+
+        Group {
+            if #available(iOS 26.0, *) {
+                GlassEffectContainer(spacing: 10) { chrome }
+            } else {
+                chrome
+            }
+        }
+        .background(alignment: .top) {
+            LinearGradient(
+                stops: [
+                    .init(color: Color(uiColor: .systemBackground).opacity(0.98), location: 0.0),
+                    .init(color: Color(uiColor: .systemBackground).opacity(0.82), location: 0.62),
+                    .init(color: Color(uiColor: .systemBackground).opacity(0.0), location: 1.0)
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .frame(height: 112)
+            .ignoresSafeArea(edges: .top)
+            .allowsHitTesting(false)
+        }
+    }
+}
+
 struct RecentsView: View {
     @Binding var notificationPath: [RecentCallNotificationDestination]
     @Environment(\.locale) private var presentationLocale
@@ -1065,8 +1131,26 @@ struct RecentsView: View {
     @State private var newContactTarget: RecentContactNumberTarget?
     @State private var addToExistingTarget: RecentContactNumberTarget?
     @State private var editingExistingCard: CNContact?
+    @State private var bottomAnchorY: CGFloat = 0
+    @StateObject private var keyboard = BottomBarKeyboardObserver()
+    @ObservedObject private var dockMetrics = DockLayoutMetrics.shared
+    @FocusState private var searchFocused: Bool
     @Namespace private var filterNamespace
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private func dismissSearchKeyboard() {
+        searchFocused = false
+        keyboard.dismissNow()
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+    }
+
+    private func toggleRecentsEditMode() {
+        dismissSearchKeyboard()
+        withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.85)) {
+            editing.toggle()
+            selectedGroupIDs = []
+        }
+    }
     private var groups: [RecentCallGroup] {
         RecentCallGroup.grouped(model.callHistory.filter { !missedOnly || ($0.direction == "incoming" && $0.missed) }).filter { group in
             group.records.contains {
@@ -1076,29 +1160,66 @@ struct RecentsView: View {
         }
     }
     var body: some View {
+        let _ = presentationLocale
         let displayedGroups = groups
+        let keyboardLift = keyboard.lift(forAnchorBottomY: bottomAnchorY)
+
         NavigationStack(path: $notificationPath) {
-            List {
-                if displayedGroups.isEmpty {
-                    EmptyStateView(title: searchText.isEmpty ? (missedOnly ? L10n.t("No incoming calls yet") : L10n.t("No Recents")) : L10n.t("No match number found"),
-                                   systemImage: searchText.isEmpty ? (missedOnly ? "phone.badge.checkmark" : "phone.arrow.up.right") : "magnifyingglass")
-                        .listRowBackground(Color.clear)
-                        .listRowSeparator(.hidden)
+            ZStack(alignment: .bottom) {
+                List {
+                    recentsLargeTitleRow
+                    if displayedGroups.isEmpty {
+                        EmptyStateView(title: searchText.isEmpty ? (missedOnly ? L10n.t("No incoming calls yet") : L10n.t("No Recents")) : L10n.t("No match number found"),
+                                       systemImage: searchText.isEmpty ? (missedOnly ? "phone.badge.checkmark" : "phone.arrow.up.right") : "magnifyingglass")
+                            .listRowBackground(Color.clear)
+                            .listRowSeparator(.hidden)
+                    }
+                    ForEach(displayedGroups) { group in
+                        recentRow(group)
+                    }
                 }
-                ForEach(displayedGroups) { group in
-                    recentRow(group)
+                .listStyle(.plain)
+                .scrollDismissesKeyboard(.interactively)
+                .messagesBottomScrollClearance((!editing && keyboardLift > 0) ? keyboardLift + 76 : 82)
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    embeddedRecentsHeader(displayedGroups: displayedGroups)
                 }
+                .scrollContentBackground(.hidden)
+                .environment(\.defaultMinListRowHeight, PhoneListMetrics.rowHeight)
+                .background(Color(uiColor: .systemBackground))
+                .animation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.82), value: missedOnly)
+                .animation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.82), value: displayedGroups.map(\.id))
+
+                BottomBarAnchorProbe()
+
+                Group {
+                    if editing {
+                        recentsBatchActionBar(displayedGroups: displayedGroups)
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                    } else {
+                        recentsSearchBar
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                    }
+                }
+                .padding(.horizontal, dockMetrics.horizontalInset)
+                .padding(.bottom, (!editing && keyboardLift > 0) ? keyboardLift + 10 : 10)
+                .animation(reduceMotion ? nil : .spring(response: 0.30, dampingFraction: 0.86), value: editing)
+                .animation(
+                    keyboardLift > 0
+                        ? .spring(response: 0.24, dampingFraction: 0.92)
+                        : .spring(response: 0.17, dampingFraction: 0.96),
+                    value: keyboardLift
+                )
+                .animation(.spring(response: 0.16, dampingFraction: 0.94), value: searchFocused || keyboard.isVisible)
+                .zIndex(30)
             }
-            .listStyle(.plain)
-            .scrollDismissesKeyboard(.interactively)
-            .scrollContentBackground(.hidden)
-            .environment(\.defaultMinListRowHeight, PhoneListMetrics.rowHeight)
-            .background(Color(uiColor: .systemBackground))
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                if editing {
-                    recentsBatchActionBar(displayedGroups: displayedGroups)
-                }
+            .background(DockMetricsProbe())
+            .ignoresSafeArea(.keyboard, edges: .bottom)
+            .onPreferenceChange(BottomBarAnchorMaxYKey.self) { value in
+                if value > 0 { bottomAnchorY = value }
             }
+            .toolbar(.hidden, for: .navigationBar)
+            .toolbar(.visible, for: .tabBar)
             .onChange(of: displayedGroups.map(\.id)) { ids in
                 selectedGroupIDs.formIntersection(ids)
             }
@@ -1153,7 +1274,6 @@ struct RecentsView: View {
                         )
                 )
             }
-            .navigationTitle(L10n.t("Recents"))
             .navigationDestination(for: RecentCallNotificationDestination.self) { destination in
                 let matchedRecords = destination.matchingRecords(in: model.callHistory)
                 if !matchedRecords.isEmpty {
@@ -1162,6 +1282,7 @@ struct RecentsView: View {
                         onCall: onCall,
                         onMessage: onMessage
                     )
+                    .toolbar(.visible, for: .navigationBar)
                     .environmentObject(model)
                     .environmentObject(contacts)
                     .onAppear { model.markMissedCallsSeen(matchedRecords) }
@@ -1175,40 +1296,7 @@ struct RecentsView: View {
                     }
                     .navigationTitle(L10n.t("Call Details"))
                     .navigationBarTitleDisplayMode(.inline)
-                }
-            }
-            .searchable(text: $searchText, placement: .navigationBarDrawer(displayMode: .always), prompt: L10n.t("Search contacts or numbers"))
-            .animation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.82), value: missedOnly)
-            .animation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.82), value: displayedGroups.map(\.id))
-            .toolbar {
-                phoneMorphingToolbarItem(placement: .topBarLeading, id: "recents-edit", shape: .capsule) {
-                    let editDisabled = displayedGroups.isEmpty && !editing
-                    Button {
-                        withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.85)) {
-                            editing.toggle()
-                            selectedGroupIDs = []
-                        }
-                    } label: {
-                        PhoneTopBarEditLabel(
-                            title: editing ? L10n.t("Done") : L10n.t("Edit"),
-                            isDisabled: editDisabled
-                        )
-                    }
-                    .disabled(editDisabled)
-                }
-                ToolbarItem(placement: .principal) {
-                    HStack(spacing: 2) {
-                        filterButton(L10n.t("All"), missed: false)
-                        filterButton(L10n.t("Missed"), missed: true)
-                    }
-                    .padding(4)
-                    .frame(width: 164, height: 40)
-                    .background(.regularMaterial, in: Capsule())
-                    .overlay(Capsule().strokeBorder(Color(uiColor: .separator).opacity(0.35)))
-                    .accessibilityIdentifier("recents.filter")
-                }
-                phoneMorphingToolbarItem(placement: .topBarTrailing, id: "recents-actions", shape: .circle) {
-                    recentsActionsMenu(displayedGroups: displayedGroups)
+                    .toolbar(.visible, for: .navigationBar)
                 }
             }
             .sheet(item: $newContactTarget, onDismiss: {
@@ -1311,96 +1399,88 @@ struct RecentsView: View {
         }
     }
 
-    private func recentsActionsMenu(displayedGroups: [RecentCallGroup]) -> some View {
-        let allSelected = !displayedGroups.isEmpty && displayedGroups.allSatisfy { selectedGroupIDs.contains($0.id) }
-        return Menu {
-            Section {
-                Button {
-                    missedOnly = false
-                } label: {
-                    if !missedOnly {
-                        Label(L10n.t("All"), systemImage: "checkmark")
-                    } else {
-                        Label(L10n.t("All"), systemImage: "phone")
-                    }
-                }
-                Button {
-                    missedOnly = true
-                } label: {
-                    if missedOnly {
-                        Label(L10n.t("Missed"), systemImage: "checkmark")
-                    } else {
-                        Label(L10n.t("Missed"), systemImage: "phone.arrow.down.left")
-                    }
-                }
-            }
-            Section {
-                Button {
-                    withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.85)) {
-                        editing.toggle()
-                        selectedGroupIDs = []
-                    }
-                } label: {
-                    Label(
-                        editing ? L10n.t("Done") : dashboardText("Select Calls", "انتخاب دسته‌ای تماس‌ها"),
-                        systemImage: editing ? "checkmark" : "checkmark.circle"
-                    )
-                }
-                .disabled(displayedGroups.isEmpty && !editing)
-                Button {
-                    model.markMissedCallsSeen()
-                } label: {
-                    Label(L10n.t("Mark all missed calls as read"), systemImage: "checkmark.circle")
-                }
-                .disabled(model.unseenMissedCallIDs.isEmpty)
-            }
-            Section {
-                if editing {
-                    Button {
-                        if allSelected {
-                            selectedGroupIDs = []
-                        } else {
-                            selectedGroupIDs = Set(displayedGroups.map(\.id))
-                        }
-                    } label: {
-                        Label(
-                            allSelected ? dashboardText("Deselect All", "لغو انتخاب همه") : dashboardText("Select All", "انتخاب همه"),
-                            systemImage: allSelected ? "circle" : "checkmark.circle.badge.plus"
-                        )
-                    }
-                    .disabled(displayedGroups.isEmpty)
-                    Button(role: .destructive) {
-                        let ids = selectedRecordIDs(in: displayedGroups)
-                        guard !ids.isEmpty else { return }
-                        pendingDeletion = ids
-                        showingBatchDeleteConfirmation = true
-                    } label: {
-                        Label(dashboardText("Delete Selected Calls", "حذف تماس‌های انتخاب‌شده"), systemImage: "trash")
-                    }
-                    .disabled(selectedGroupIDs.isEmpty)
-                }
-                Button(role: .destructive) {
-                    pendingDeletion = Set(model.callHistory.map(\.id))
-                    showingClearConfirmation = true
-                } label: {
-                    Label(dashboardText("Clear All Recent Call", "پاک کردن همه تماس‌های اخیر"), systemImage: "trash")
-                }
-                .disabled(model.callHistory.isEmpty)
-                .accessibilityIdentifier("recents-clear-all")
-            }
-        } label: {
-            PhoneTopBarFilterIconLabel()
-        }
-        .accessibilityLabel(L10n.t("Filter"))
-        .accessibilityIdentifier("recents-list-actions")
+    private var recentsLargeTitleRow: some View {
+        Text(L10n.t("Recents"))
+            .font(.system(size: 34, weight: .bold))
+            .foregroundStyle(.primary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.top, 2)
+            .padding(.bottom, 6)
+            .listRowInsets(.init(
+                top: 0,
+                leading: PhoneListMetrics.horizontalInset,
+                bottom: 0,
+                trailing: PhoneListMetrics.horizontalInset
+            ))
+            .listRowSeparator(.hidden)
+            .listRowBackground(Color.clear)
+            .messagesNonSelectableRow()
     }
 
-    private func recentsBatchActionBar(displayedGroups: [RecentCallGroup]) -> some View {
+    private func embeddedRecentsHeader(displayedGroups: [RecentCallGroup]) -> some View {
+        let editDisabled = displayedGroups.isEmpty && !editing
+        return PhoneEmbeddedTabHeader(
+            editTitle: editing ? L10n.t("Done") : L10n.t("Edit"),
+            isEditing: editing,
+            editDisabled: editDisabled,
+            onToggleEdit: toggleRecentsEditMode,
+            trailingAccessibilityID: "recents-list-actions"
+        ) {
+            HStack(spacing: 2) {
+                filterButton(L10n.t("All"), missed: false)
+                filterButton(L10n.t("Missed"), missed: true)
+            }
+            .padding(4)
+            .frame(width: 164, height: 40)
+            .smsComposerGlass(interactive: false)
+            .accessibilityIdentifier("recents.filter")
+        } trailingMenu: {
+            recentsActionsMenuContent(displayedGroups: displayedGroups)
+        }
+    }
+
+    @ViewBuilder
+    private func recentsActionsMenuContent(displayedGroups: [RecentCallGroup]) -> some View {
         let allSelected = !displayedGroups.isEmpty && displayedGroups.allSatisfy { selectedGroupIDs.contains($0.id) }
-        let selectedCount = selectedRecordIDs(in: displayedGroups).count
-        return VStack(spacing: 0) {
-            Divider()
-            HStack(spacing: 12) {
+        Section {
+            Button {
+                missedOnly = false
+            } label: {
+                if !missedOnly {
+                    Label(L10n.t("All"), systemImage: "checkmark")
+                } else {
+                    Label(L10n.t("All"), systemImage: "phone")
+                }
+            }
+            Button {
+                missedOnly = true
+            } label: {
+                if missedOnly {
+                    Label(L10n.t("Missed"), systemImage: "checkmark")
+                } else {
+                    Label(L10n.t("Missed"), systemImage: "phone.arrow.down.left")
+                }
+            }
+        }
+        Section {
+            Button {
+                toggleRecentsEditMode()
+            } label: {
+                Label(
+                    editing ? L10n.t("Done") : dashboardText("Select Calls", "انتخاب دسته‌ای تماس‌ها"),
+                    systemImage: editing ? "checkmark" : "checkmark.circle"
+                )
+            }
+            .disabled(displayedGroups.isEmpty && !editing)
+            Button {
+                model.markMissedCallsSeen()
+            } label: {
+                Label(L10n.t("Mark all missed calls as read"), systemImage: "checkmark.circle")
+            }
+            .disabled(model.unseenMissedCallIDs.isEmpty)
+        }
+        Section {
+            if editing {
                 Button {
                     if allSelected {
                         selectedGroupIDs = []
@@ -1408,38 +1488,151 @@ struct RecentsView: View {
                         selectedGroupIDs = Set(displayedGroups.map(\.id))
                     }
                 } label: {
-                    Text(allSelected ? dashboardText("Deselect All", "لغو انتخاب همه") : dashboardText("Select All", "انتخاب همه"))
-                        .font(.subheadline.weight(.medium))
-                        .lineLimit(1)
+                    Label(
+                        allSelected ? dashboardText("Deselect All", "لغو انتخاب همه") : dashboardText("Select All", "انتخاب همه"),
+                        systemImage: allSelected ? "circle" : "checkmark.circle.badge.plus"
+                    )
                 }
                 .disabled(displayedGroups.isEmpty)
-                Spacer(minLength: 8)
-                Text(selectedCount == 0
-                    ? dashboardText("Select calls", "تماس‌ها را انتخاب کنید")
-                    : dashboardText("\(selectedCount) selected", "\(selectedCount) مورد انتخاب شده"))
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                Spacer(minLength: 8)
                 Button(role: .destructive) {
                     let ids = selectedRecordIDs(in: displayedGroups)
                     guard !ids.isEmpty else { return }
                     pendingDeletion = ids
                     showingBatchDeleteConfirmation = true
                 } label: {
-                    Text(selectedCount > 0
-                        ? dashboardText("Delete (\(selectedCount))", "حذف (\(selectedCount))")
-                        : dashboardText("Delete", "حذف"))
-                        .font(.subheadline.weight(.semibold))
-                        .lineLimit(1)
+                    Label(dashboardText("Delete Selected Calls", "حذف تماس‌های انتخاب‌شده"), systemImage: "trash")
                 }
-                .disabled(selectedCount == 0)
+                .disabled(selectedGroupIDs.isEmpty)
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 11)
-            .background(.regularMaterial)
+            Button(role: .destructive) {
+                pendingDeletion = Set(model.callHistory.map(\.id))
+                showingClearConfirmation = true
+            } label: {
+                Label(dashboardText("Clear All Recent Call", "پاک کردن همه تماس‌های اخیر"), systemImage: "trash")
+            }
+            .disabled(model.callHistory.isEmpty)
+            .accessibilityIdentifier("recents-clear-all")
         }
+    }
+
+    @ViewBuilder
+    private var recentsSearchBar: some View {
+        let bar = HStack(spacing: 10) {
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass")
+                    .foregroundStyle(.secondary)
+                TextField(L10n.t("Search contacts or numbers"), text: $searchText)
+                    .textFieldStyle(.plain)
+                    .focused($searchFocused)
+                    .submitLabel(.search)
+                    .onSubmit { dismissSearchKeyboard() }
+                if !searchText.isEmpty {
+                    Button {
+                        searchText = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 17))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 36, height: 36)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .zIndex(2)
+                    .accessibilityLabel(dashboardText("Clear search", "پاک کردن جست‌وجو"))
+                }
+            }
+            .padding(.leading, 15)
+            .padding(.trailing, searchText.isEmpty ? 15 : 6)
+            .frame(height: 48)
+            .phoneGlassSurface(cornerRadius: 24, interactive: false)
+
+            if searchFocused || keyboard.isVisible {
+                Button {
+                    dismissSearchKeyboard()
+                } label: {
+                    Image(systemName: "keyboard.chevron.compact.down")
+                        .font(.title3.weight(.medium))
+                        .foregroundStyle(.primary)
+                        .frame(width: 48, height: 48)
+                        .contentShape(Circle())
+                        .phoneGlassSurface(cornerRadius: 24, interactive: true)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(dashboardText("Dismiss keyboard", "بستن کیبورد"))
+            }
+        }
+        if #available(iOS 26.0, *) {
+            GlassEffectContainer(spacing: 10) { bar }
+        } else {
+            bar
+        }
+    }
+
+    @ViewBuilder
+    private func recentsBatchActionBar(displayedGroups: [RecentCallGroup]) -> some View {
+        let allSelected = !displayedGroups.isEmpty && displayedGroups.allSatisfy { selectedGroupIDs.contains($0.id) }
+        let selectedCount = selectedRecordIDs(in: displayedGroups).count
+        let bar = HStack(spacing: 10) {
+            Button {
+                if allSelected {
+                    selectedGroupIDs = []
+                } else {
+                    selectedGroupIDs = Set(displayedGroups.map(\.id))
+                }
+            } label: {
+                Text(allSelected ? dashboardText("Deselect All", "لغو انتخاب همه") : dashboardText("Select All", "انتخاب همه"))
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(displayedGroups.isEmpty ? Color.secondary.opacity(0.45) : Color.primary)
+                    .lineLimit(1)
+                    .padding(.horizontal, 16)
+                    .frame(height: 48)
+                    .contentShape(Capsule(style: .continuous))
+                    .phoneGlassSurface(cornerRadius: 24, interactive: !displayedGroups.isEmpty)
+            }
+            .buttonStyle(.plain)
+            .disabled(displayedGroups.isEmpty)
+
+            Spacer(minLength: 4)
+
+            if selectedCount > 0 {
+                Text(dashboardText("\(selectedCount) selected", "\(selectedCount) مورد"))
+                    .font(.footnote.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .padding(.horizontal, 12)
+                    .frame(height: 36)
+                    .phoneGlassSurface(cornerRadius: 18, interactive: false)
+                    .transition(.scale(scale: 0.85).combined(with: .opacity))
+            }
+
+            Spacer(minLength: 4)
+
+            Button(role: .destructive) {
+                let ids = selectedRecordIDs(in: displayedGroups)
+                guard !ids.isEmpty else { return }
+                pendingDeletion = ids
+                showingBatchDeleteConfirmation = true
+            } label: {
+                Label(L10n.t("Delete"), systemImage: "trash")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(selectedCount == 0 ? Color.secondary.opacity(0.45) : Color.red)
+                    .lineLimit(1)
+                    .padding(.horizontal, 16)
+                    .frame(height: 48)
+                    .contentShape(Capsule(style: .continuous))
+                    .phoneGlassSurface(cornerRadius: 24, interactive: selectedCount > 0)
+            }
+            .buttonStyle(.plain)
+            .disabled(selectedCount == 0)
+        }
+        .animation(.spring(response: 0.26, dampingFraction: 0.86), value: selectedCount)
         .accessibilityIdentifier("recents-batch-bar")
+
+        if #available(iOS 26.0, *) {
+            GlassEffectContainer(spacing: 10) { bar }
+        } else {
+            bar
+        }
     }
 
     private func recentRow(_ group: RecentCallGroup) -> some View {
@@ -1453,6 +1646,7 @@ struct RecentsView: View {
                     .accessibilityHidden(true)
             }
             Button {
+                dismissSearchKeyboard()
                 if editing {
                     toggleSelection(for: group)
                 } else if let number = RecentCallDialPolicy.numberToDial(group.latest.number) {
@@ -1471,6 +1665,7 @@ struct RecentsView: View {
                 .frame(width: PhoneListMetrics.timeColumnWidth, height: 42, alignment: .topTrailing)
             if !editing {
                 Button {
+                    dismissSearchKeyboard()
                     notificationPath.append(RecentCallNotificationDestination(CallNotificationTruth.info(group.latest)))
                 } label: {
                     Image(systemName: "info")
@@ -2679,7 +2874,13 @@ struct MessagesView: View {
     @ViewBuilder
     private var embeddedMessagesHeader: some View {
         let inlineTitleProgress = Double(largeTitleCollapseProgress)
-        let chrome = ZStack {
+        PhoneEmbeddedTabHeader(
+            editTitle: state.editMode.isEditing ? L10n.t("Done") : L10n.t("Edit"),
+            isEditing: state.editMode.isEditing,
+            editDisabled: false,
+            onToggleEdit: toggleEditMode,
+            trailingAccessibilityID: "sms-list-actions"
+        ) {
             Text(L10n.t("Messages"))
                 .font(.headline.weight(.semibold))
                 .foregroundStyle(.primary)
@@ -2688,123 +2889,76 @@ struct MessagesView: View {
                 .opacity(inlineTitleProgress)
                 .offset(y: (1 - CGFloat(inlineTitleProgress)) * 5)
                 .allowsHitTesting(false)
-
-            HStack {
+        } trailingMenu: {
+            if UnknownSendersPreference.isFilterEnabled() {
+                Section {
+                    ForEach(SMSConversationFilter.allCases) { filter in
+                        Button {
+                            state.activeFilter = filter
+                        } label: {
+                            if state.activeFilter == filter {
+                                Label(filter.menuTitle, systemImage: "checkmark")
+                            } else {
+                                Label(
+                                    filter.menuTitle,
+                                    systemImage: filter == .all ? "tray.2"
+                                        : (filter == .known ? "person.crop.circle.badge.checkmark"
+                                           : "person.crop.circle.badge.questionmark")
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            Section {
                 Button {
                     toggleEditMode()
                 } label: {
-                    PhoneTopBarEditLabel(
-                        title: state.editMode.isEditing ? L10n.t("Done") : L10n.t("Edit")
+                    Label(
+                        state.editMode.isEditing ? L10n.t("Done") : L10n.t("Select Conversations"),
+                        systemImage: "checkmark.circle"
                     )
-                    .smsComposerGlass(interactive: true)
                 }
-                .buttonStyle(.plain)
-                .animation(.spring(response: 0.28, dampingFraction: 0.86), value: state.editMode.isEditing)
-
-                Spacer()
-
-                Menu {
-                    if UnknownSendersPreference.isFilterEnabled() {
-                        Section {
-                            ForEach(SMSConversationFilter.allCases) { filter in
-                                Button {
-                                    state.activeFilter = filter
-                                } label: {
-                                    if state.activeFilter == filter {
-                                        Label(filter.menuTitle, systemImage: "checkmark")
-                                    } else {
-                                        Label(
-                                            filter.menuTitle,
-                                            systemImage: filter == .all ? "tray.2"
-                                                : (filter == .known ? "person.crop.circle.badge.checkmark"
-                                                   : "person.crop.circle.badge.questionmark")
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    Section {
-                        Button {
-                            toggleEditMode()
-                        } label: {
-                            Label(
-                                state.editMode.isEditing ? L10n.t("Done") : L10n.t("Select Conversations"),
-                                systemImage: "checkmark.circle"
-                            )
-                        }
-                        Button {
-                            Task { await model.refreshMessages() }
-                        } label: {
-                            Label(L10n.t("Refresh SMS"), systemImage: "arrow.clockwise")
-                        }
-                        Button {
-                            model.markMessagesRead(model.messages)
-                        } label: {
-                            Label(L10n.t("All read"), systemImage: "checkmark.circle")
-                        }
-                        .disabled(model.unreadMessageIDs.isEmpty)
-                    }
-                    Section {
-                        if state.editMode.isEditing {
-                            if state.selectedConversations.count == 1, let sender = state.selectedConversations.first {
-                                let pinned = state.pinnedSenders.contains(SMSConversationPresentation.conversationKey(sender))
-                                Button {
-                                    state.togglePin(sender)
-                                    state.selectedConversations = []
-                                    state.editMode = .inactive
-                                } label: {
-                                    Label(L10n.t(pinned ? "Unpin" : "Pin"), systemImage: "pin")
-                                }
-                            }
-                            Button(role: .destructive) {
-                                state.requestDelete(Set(model.messages.filter {
-                                    state.selectedConversations.contains(SMSConversationPresentation.conversationKey($0.sender))
-                                }.map(\.id)))
-                            } label: {
-                                Label(L10n.t("Delete Selected Conversations"), systemImage: "trash")
-                            }
-                            .disabled(state.selectedConversations.isEmpty)
-                        }
-                        Button(role: .destructive) {
-                            state.requestClearAll(Set(model.messages.map(\.id)))
-                        } label: {
-                            Label(L10n.t("Clear all SMS"), systemImage: "trash")
-                        }
-                        .disabled(model.messages.isEmpty)
-                    }
+                Button {
+                    Task { await model.refreshMessages() }
                 } label: {
-                    PhoneTopBarFilterIconLabel()
-                        .smsComposerCircleGlass(interactive: true)
+                    Label(L10n.t("Refresh SMS"), systemImage: "arrow.clockwise")
                 }
-                .accessibilityLabel(L10n.t("Filter"))
-                .accessibilityIdentifier("sms-list-actions")
+                Button {
+                    model.markMessagesRead(model.messages)
+                } label: {
+                    Label(L10n.t("All read"), systemImage: "checkmark.circle")
+                }
+                .disabled(model.unreadMessageIDs.isEmpty)
             }
-        }
-        .padding(.horizontal, 16)
-        .padding(.top, 4)
-        .padding(.bottom, 8)
-
-        Group {
-            if #available(iOS 26.0, *) {
-                GlassEffectContainer(spacing: 10) { chrome }
-            } else {
-                chrome
+            Section {
+                if state.editMode.isEditing {
+                    if state.selectedConversations.count == 1, let sender = state.selectedConversations.first {
+                        let pinned = state.pinnedSenders.contains(SMSConversationPresentation.conversationKey(sender))
+                        Button {
+                            state.togglePin(sender)
+                            state.selectedConversations = []
+                            state.editMode = .inactive
+                        } label: {
+                            Label(L10n.t(pinned ? "Unpin" : "Pin"), systemImage: "pin")
+                        }
+                    }
+                    Button(role: .destructive) {
+                        state.requestDelete(Set(model.messages.filter {
+                            state.selectedConversations.contains(SMSConversationPresentation.conversationKey($0.sender))
+                        }.map(\.id)))
+                    } label: {
+                        Label(L10n.t("Delete Selected Conversations"), systemImage: "trash")
+                    }
+                    .disabled(state.selectedConversations.isEmpty)
+                }
+                Button(role: .destructive) {
+                    state.requestClearAll(Set(model.messages.map(\.id)))
+                } label: {
+                    Label(L10n.t("Clear all SMS"), systemImage: "trash")
+                }
+                .disabled(model.messages.isEmpty)
             }
-        }
-        .background(alignment: .top) {
-            LinearGradient(
-                stops: [
-                    .init(color: Color(uiColor: .systemBackground).opacity(0.98), location: 0.0),
-                    .init(color: Color(uiColor: .systemBackground).opacity(0.82), location: 0.62),
-                    .init(color: Color(uiColor: .systemBackground).opacity(0.0), location: 1.0)
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-            .frame(height: 112)
-            .ignoresSafeArea(edges: .top)
-            .allowsHitTesting(false)
         }
         .background(
             GeometryReader { geo in
