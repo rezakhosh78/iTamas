@@ -1,4 +1,5 @@
 import AVFoundation
+import UIKit
 import Network
 
 /// Converts Objective-C NSException throws (such as AVAudioEngine graph/state assertions during
@@ -67,24 +68,60 @@ protocol CallToneOutput: AnyObject {
 
 @MainActor
 final class SystemCallToneOutput: CallToneOutput {
+    private let receiverOnly: Bool
     private var player: AVAudioPlayer?
+    private var selectedBuiltInInput = false
+
+    init(receiverOnly: Bool = false) {
+        self.receiverOnly = receiverOnly
+    }
+
+    static func receiverRouteReady(_ ports: [AVAudioSession.Port]) -> Bool {
+        ports == [.builtInReceiver]
+    }
+
     var isPlaying: Bool { player?.isPlaying == true }
     func play(_ data: Data, looping: Bool, volume: Float, configureSession: Bool) throws {
         let session = AVAudioSession.sharedInstance()
         if configureSession {
-            try session.setCategory(.playback, mode: .default, options: [.duckOthers])
-            try session.setActive(true)
+            if receiverOnly {
+                // Use the phone's receiver route without starting a recording engine.
+                // Exclude defaultToSpeaker, Bluetooth HFP and A2DP for this finite cue.
+                try session.setCategory(.playAndRecord, mode: .default, options: [])
+                try session.setActive(true)
+                try session.overrideOutputAudioPort(.none)
+                if let mic = session.availableInputs?.first(where: { $0.portType == .builtInMic }),
+                   session.preferredInput?.uid != mic.uid {
+                    try? session.setPreferredInput(mic)
+                    selectedBuiltInInput = session.preferredInput?.uid == mic.uid
+                }
+            } else {
+                try session.setCategory(.playback, mode: .default, options: [.duckOthers])
+                try session.setActive(true)
+            }
         }
         let player = try AVAudioPlayer(data: data)
         player.numberOfLoops = looping ? -1 : 0; player.volume = volume
         player.prepareToPlay()
+        if receiverOnly {
+            let outputs = session.currentRoute.outputs.map { $0.portType }
+            guard Self.receiverRouteReady(outputs) else {
+                // The caller retries after the system finishes the route change.
+                throw VoiceAudioError.tonePlaybackFailed
+            }
+        }
         guard player.play() else { throw VoiceAudioError.tonePlaybackFailed }
         self.player = player
     }
     func stop(deactivateSession: Bool) {
         player?.stop(); player = nil
         guard deactivateSession, !CallKitController.shared.audioSessionIsActive else { return }
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        let session = AVAudioSession.sharedInstance()
+        if selectedBuiltInInput {
+            if session.preferredInput?.portType == .builtInMic { try? session.setPreferredInput(nil) }
+            selectedBuiltInInput = false
+        }
+        try? session.setActive(false, options: .notifyOthersOnDeactivation)
     }
 }
 
@@ -296,7 +333,8 @@ final class AudioSessionController: ObservableObject {
              AVAudioSession.sharedInstance().currentRoute.outputs.contains { $0.portType == .builtInSpeaker }
          }) {
         self.toneOutput = toneOutput ?? SystemCallToneOutput()
-        self.disconnectOutput = disconnectOutput ?? SystemCallToneOutput()
+        self.disconnectOutput = disconnectOutput ?? SystemCallToneOutput(
+            receiverOnly: UIDevice.current.userInterfaceIdiom == .phone)
         self.applySpeakerOverride = applySpeakerOverride
         self.observesSpeakerOutput = observesSpeakerOutput
         // CallKitBluetooth or System Control Center can change the output route, and the button state must follow the real session.
@@ -1294,8 +1332,8 @@ private enum CallTone: Equatable {
         switch self {
         case .outgoingWaiting: return 0.88
         case .outgoingEnded: return 0.55
-        case .callEndedLocal: return 0.62
-        case .callEndedRemote: return 0.72
+        case .callEndedLocal: return 0.95
+        case .callEndedRemote: return 1.0
         case .incoming, .preview: return 0.85
         }
     }
@@ -1353,19 +1391,19 @@ private enum SynthesizedCallTone {
         if case .callEndedLocal = tone {
             // Crisp, soft descending two-note confirmation when the local user hangs up.
             return [
-                Segment(frequencies: [587], duration: 0.09, amplitude: 0.38),
+                Segment(frequencies: [587], duration: 0.09, amplitude: 0.78),
                 .silence(0.04),
-                Segment(frequencies: [392], duration: 0.16, amplitude: 0.36),
+                Segment(frequencies: [392], duration: 0.16, amplitude: 0.74),
             ]
         }
         if case .callEndedRemote = tone {
             // Distinct classic three-pulse disconnect tone when the remote party hangs up.
             return [
-                Segment(frequencies: [480, 620], duration: 0.14, amplitude: 0.42),
+                Segment(frequencies: [480, 620], duration: 0.14, amplitude: 0.88),
                 .silence(0.09),
-                Segment(frequencies: [480, 620], duration: 0.14, amplitude: 0.42),
+                Segment(frequencies: [480, 620], duration: 0.14, amplitude: 0.88),
                 .silence(0.09),
-                Segment(frequencies: [480, 620], duration: 0.18, amplitude: 0.42),
+                Segment(frequencies: [480, 620], duration: 0.18, amplitude: 0.88),
             ]
         }
         if case .outgoingWaiting = tone {

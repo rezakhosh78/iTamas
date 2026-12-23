@@ -1,4 +1,5 @@
 import XCTest
+import AVFoundation
 import CallKit
 import SwiftUI
 import UIKit
@@ -7,10 +8,12 @@ import UIKit
 @MainActor
 final class FixtureToneOutput: CallToneOutput {
     private(set) var isPlaying = false
+    private(set) var lastVolume: Float = 0
     private(set) var lastData = Data()
     private(set) var plays = 0
     private(set) var sessionConfigurations: [Bool] = []
     func play(_ data: Data, looping: Bool, volume: Float, configureSession: Bool) throws {
+        lastVolume = volume
         lastData = data
         plays += 1
         isPlaying = true; sessionConfigurations.append(configureSession)
@@ -76,6 +79,14 @@ final class OtherDeviceCallReminderTests: XCTestCase {
         XCTAssertFalse(model.audio.hasCallTone)
     }
 
+    func testDisconnectCueRouteRequiresOnlyReceiver() {
+        XCTAssertTrue(SystemCallToneOutput.receiverRouteReady([.builtInReceiver]))
+        XCTAssertFalse(SystemCallToneOutput.receiverRouteReady([]))
+        XCTAssertFalse(SystemCallToneOutput.receiverRouteReady([.builtInSpeaker]))
+        XCTAssertFalse(SystemCallToneOutput.receiverRouteReady([.bluetoothHFP]))
+        XCTAssertFalse(SystemCallToneOutput.receiverRouteReady([.builtInReceiver, .headphones]))
+    }
+
     func testDisconnectCuesOnlyAfterConnectedCallAndSurviveLateCleanup() async throws {
         let old = ConnectionModePreference.selected()
         ConnectionModePreference.set(.vowlan)
@@ -106,6 +117,7 @@ final class OtherDeviceCallReminderTests: XCTestCase {
             audio.stopCallTone()
             XCTAssertTrue(cue.isPlaying)
             XCTAssertEqual(cue.plays, 1)
+            XCTAssertEqual(cue.lastVolume, local ? 0.95 : 1.0, accuracy: 0.001)
             XCTAssertEqual(model.callEndNoticeIsLocal, local)
             // Mono PCM16 at 16 kHz, with the original 290 ms and 640 ms cadences.
             XCTAssertEqual(cue.lastData.count, 44 + (local ? 4640 : 10240) * 2)

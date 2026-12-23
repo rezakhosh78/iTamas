@@ -5198,7 +5198,7 @@ final class AppModel: ObservableObject {
                         return
                     }
                 }
-                if attempts >= 3 { break }
+                if attempts >= 6 { break }
             }
             self.traceTerminalProcessing("disconnect_cue_unavailable", fields: [
                 "attempts": String(attempts), "callkit_active": String(self.callKit.audioSessionIsActive)])
