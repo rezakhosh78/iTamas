@@ -159,6 +159,10 @@ final class PCMHealthEvidence {
         try { return Long.parseLong(fields.get(name)); }
         catch (NumberFormatException ignored) { return fallback; }
     }
+    synchronized boolean isInitialized() {
+        return initialized;
+    }
+
     synchronized String snapshot() {
         long now = clock.getAsLong();
         // Peaks are cumulative PCM16 magnitudes. 0/1 is silence/quantization noise,

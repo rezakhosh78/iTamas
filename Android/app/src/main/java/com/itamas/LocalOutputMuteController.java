@@ -159,8 +159,8 @@ final class LocalOutputMuteController {
                     try {
                         if (backend.isMuted()) backend.setMuted(false);
                     } catch (Exception ignored) { }
+                    try { backend.applyOutputMute(); } catch (Exception ignored) { }
                 }
-                try { backend.applyOutputMute(); } catch (Exception ignored) { }
             } else {
                 // Legacy Android 10-12 fallback when virtual headphone is unsupported.
                 try { backend.setVolume(0); } catch (Exception ignored) { }

@@ -213,6 +213,8 @@ public final class VoBLEMediaSession implements Closeable {
         long timestamp = nextDownlinkTimestamp.get();
         ImaAdpcmEncoder downlinkAdpcm = new ImaAdpcmEncoder();
         boolean lastHfp = false;
+        long pumpStart = System.nanoTime();
+        boolean signalLogged = false;
         try {
             while (running) {
                 boolean useHfp = !receiveOnly() && hfpCoexistenceMode;
@@ -254,6 +256,16 @@ public final class VoBLEMediaSession implements Closeable {
                 }
                 if (accepted) {
                     downlinkFrames.incrementAndGet();
+                    if (!signalLogged) {
+                        for (int i = 0; i + 1 < pcm.length; i += 2) {
+                            int sample = (pcm[i] & 255) | (pcm[i + 1] << 8);
+                            if (Math.abs(sample) <= 3) continue;
+                            signalLogged = true;
+                            com.itamas.BridgeLog.info("voble_first_nonzero_queued elapsed_ms="
+                                    + (System.nanoTime() - pumpStart) / 1_000_000L);
+                            break;
+                        }
+                    }
                     downlinkDiscontinuity = false;
                 } else {
                     droppedFrames.incrementAndGet();

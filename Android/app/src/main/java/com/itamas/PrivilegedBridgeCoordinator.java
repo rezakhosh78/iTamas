@@ -58,6 +58,11 @@ final class PrivilegedBridgeCoordinator {
     }
 
     synchronized void setLocalOutputMuted(boolean muted, String transportTag, boolean incoming) throws Exception {
+        setLocalOutputMuted(muted, transportTag, incoming, false, false);
+    }
+
+    synchronized void setLocalOutputMuted(boolean muted, String transportTag, boolean incoming,
+                                         boolean reserve, boolean passive) throws Exception {
         incomingMute = muted && incoming;
         desiredMuted = muted;
         hasMuteIntent = hasMuteIntent || muted;
@@ -65,7 +70,9 @@ final class PrivilegedBridgeCoordinator {
                 ? PrivilegedBridgeProtocol.TRANSPORT_VOBLE
                 : PrivilegedBridgeProtocol.TRANSPORT_VOWLAN;
         if (transport != null && hasMuteIntent) {
-            lastResult = transport.setLocalOutputMuted(muted, desiredTransport, effectivePolicy());
+            // One-shot hint. Never replay a ringing reservation on bridge reconnect.
+            lastResult = transport.setLocalOutputMuted(muted, desiredTransport,
+                    reserve && incomingMute ? "mute_answer" : passive && "mute".equals(effectivePolicy()) ? "mute_ringing" : effectivePolicy());
             // The vendor may clamp the stream while rejecting the device policy.
             // Signal the asynchronous retrier without rolling back the saved volume.
             if (incomingMute && lastResult != null && lastResult.startsWith("local_output_mute_clamped"))

@@ -53,7 +53,7 @@ public final class ItamasBridgeUserService extends Binder {
     private volatile LocalOutputMuteController outputMute;
     private volatile String outputStrategy = "vowlan";
     private volatile CallOutputPolicyMute callOutputPolicyMute;
-    static final int SERVICE_REVISION = 40;
+    static final int SERVICE_REVISION = 41;
     private static final java.util.concurrent.ExecutorService RADIO_POLL_EXEC =
             java.util.concurrent.Executors.newFixedThreadPool(2, r -> {
                 Thread t = new Thread(r, "itamas-radio-poll");
@@ -90,6 +90,7 @@ public final class ItamasBridgeUserService extends Binder {
     private volatile boolean activeVirtualInputConnected;
     private volatile boolean preferAudioSystemWired = Build.VERSION.SDK_INT >= 33;
     private volatile Boolean pstnRedirectSupportedCache;
+    private volatile AudioManager cachedShellAudioManager;
     private final PCMHealthEvidence pcmEvidence = new PCMHealthEvidence();
 
     public ItamasBridgeUserService() {
@@ -576,6 +577,9 @@ public final class ItamasBridgeUserService extends Binder {
     private String setLocalOutputMuted(boolean muted, String transport, String policy) throws Exception {
         synchronized (audioLock) {
             verifyIdentity();
+            boolean reserve = muted && "mute_answer".equals(policy);
+            boolean passive = muted && "mute_ringing".equals(policy);
+            if (reserve || passive) policy = "mute"; // Retain the original volume snapshot.
             LocalOutputMuteController.Strategy desired = LocalOutputMuteController.wireStrategy(policy);
             outputStrategy = "voble".equals(transport) ? "voble" : "vowlan";
             if (!muted) {
@@ -593,7 +597,19 @@ public final class ItamasBridgeUserService extends Binder {
             if (outputMute == null) outputMute = new LocalOutputMuteController(audioBackend(), desired);
             // A transport change does not own a new volume snapshot: all modes
             // obey this separate, user-selected output/capture policy.
-            return outputMute.setMuted(true);
+            if (reservedAnswerOutput && passive) {
+                audioOperations.run(() -> setVirtualHeadphoneState(shellAudioManager(), false));
+            }
+            String result = outputMute.setMuted(true);
+            if (reserve && Build.VERSION.SDK_INT >= 33 && !virtualHeadphoneActive) {
+                try {
+                    String route = audioOperations.run(() -> reserveAnswerOutput(shellAudioManager()));
+                    return result + " answer_output=" + route;
+                } catch (Exception unavailable) {
+                    return result + " answer_output=deferred";
+                }
+            }
+            return result;
         }
     }
 
@@ -723,12 +739,16 @@ public final class ItamasBridgeUserService extends Binder {
             }
             public void applyOutputMute() throws Exception {
                 audioOperations.run(() -> {
+                    boolean policyZeroed = false;
                     if (callOutputPolicyMute != null) {
                         try {
                             callOutputPolicyMute.apply();
+                            policyZeroed = callOutputPolicyMute.applied();
                         } catch (Throwable ignored) { }
                     }
-                    zeroVoiceOutputsViaAudioService(audio);
+                    if (!policyZeroed) {
+                        zeroVoiceOutputsViaAudioService(audio);
+                    }
                     if (virtualHeadphoneActive) {
                         routeToVirtualHeadphone(audio);
                     }
@@ -847,18 +867,53 @@ public final class ItamasBridgeUserService extends Binder {
         return supported;
     }
 
+    private volatile boolean reservedAnswerOutput;
+
+    // Run on the serialized output worker during the modem answer handshake. Do not
+    // change MODE, open capture, or simulate a headset microphone while ringing.
+    private String reserveAnswerOutput(AudioManager audio) throws Exception {
+        if (virtualHeadphoneActive || !isPstnRedirectionSupported(audio)) return "skip";
+        for (android.media.AudioDeviceInfo device : audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS)) {
+            int type = device.getType();
+            if (type == android.media.AudioDeviceInfo.TYPE_WIRED_HEADPHONES
+                    || type == android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET
+                    || type == android.media.AudioDeviceInfo.TYPE_USB_HEADSET) return "wired";
+        }
+        if (audio.getMode() != AudioManager.MODE_RINGTONE) return "deferred";
+        int type = android.media.AudioDeviceInfo.TYPE_WIRED_HEADPHONES;
+        invokeAudioSystemDeviceState(type, DEVICE_OUT_WIRED_HEADPHONE, "", 1);
+        activeVirtualDeviceType = type;
+        activeVirtualSysDevice = DEVICE_OUT_WIRED_HEADPHONE;
+        activeVirtualAddress = "";
+        activeVirtualViaAudioSystem = true;
+        reservedAnswerOutput = true;
+        virtualHeadphoneActive = true;
+        return "reserved";
+    }
+
     private String setVirtualHeadphoneState(AudioManager audio, boolean connect) {
         try {
             boolean pstnRedirectDevice = isPstnRedirectionSupported(audio);
             if (connect) {
+                if (reservedAnswerOutput) {
+                    int mode = audio.getMode();
+                    if (mode != 5 || !pcmEvidence.isInitialized()) return "deferred_until_redirect";
+                    reservedAnswerOutput = false;
+                    if (awaitWiredOutputDevice(audio, activeVirtualDeviceType, 0L) == null)
+                        setVirtualHeadphoneState(audio, false);
+                }
                 if (virtualHeadphoneActive) {
                     routeToVirtualHeadphone(audio);
                     return "ok_reassert_" + activeVirtualDeviceType;
                 }
-                // On Android 13+ PSTN redirection devices, immediately attach output-only
-                // TYPE_WIRED_HEADPHONES (4, no virtual mic, no setCommunicationDevice/setForceUse)
-                // during answer (~500ms before STATE_ACTIVE) so local earpiece never leaks at
-                // pickup AND AudioPolicyService is completely idle when PstnAudioEndpoints opens.
+                if (pstnRedirectDevice && (audio.getMode() != 5 /* MODE_CALL_REDIRECT */
+                        || !pcmEvidence.isInitialized())) {
+                    // Stage 1: defer virtual headset hot-plug until PhoneAudioBridge has
+                    // ALREADY finished opening AudioRecord+AudioTrack (client_ready) in
+                    // MODE_CALL_REDIRECT (5). Hot-plugging before or during open() deadlocks
+                    // AudioPolicyService for 2+ seconds on Android 13-16 MediaTek HALs.
+                    return "deferred_until_redirect";
+                }
 
                 if (virtualHeadphoneUnsupported) {
                     return "err_cached_unsupported";
@@ -1012,7 +1067,7 @@ public final class ItamasBridgeUserService extends Binder {
                     try { invokeAudioSystemDeviceState(devType, sysDev, addr, 0); } catch (Throwable ignored3) { }
                     try { invokeAudioManagerWiredState(audio, devType, sysDev, addr, 0); } catch (Throwable ignored4) { }
                 }
-                virtualHeadphoneActive = false;
+                reservedAnswerOutput = false; virtualHeadphoneActive = false;
                 activeVirtualDeviceType = -1;
                 activeVirtualSysDevice = 0;
                 activeVirtualAddress = "";
@@ -1024,7 +1079,7 @@ public final class ItamasBridgeUserService extends Binder {
             Throwable cause = (error instanceof java.lang.reflect.InvocationTargetException ite && ite.getCause() != null)
                     ? ite.getCause() : error;
             if (!connect) {
-                virtualHeadphoneActive = false;
+                reservedAnswerOutput = false; virtualHeadphoneActive = false;
                 activeVirtualDeviceType = -1;
                 activeVirtualSysDevice = 0;
                 setAudioForceUse(FOR_COMMUNICATION, FORCE_NONE);
@@ -1382,6 +1437,8 @@ public final class ItamasBridgeUserService extends Binder {
     }
 
     private AudioManager shellAudioManager() throws Exception {
+        AudioManager existing = cachedShellAudioManager;
+        if (existing != null) return existing;
         Context context = serviceContext;
         if (context == null) {
             // iTamas can instantiate a UserService without passing a Context.
@@ -1394,6 +1451,7 @@ public final class ItamasBridgeUserService extends Binder {
         Context shell = context.createPackageContext("com.android.shell", 0);
         AudioManager audio = shell.getSystemService(AudioManager.class);
         if (audio == null) throw new IOException("System call audio service not available");
+        cachedShellAudioManager = audio;
         return audio;
     }
 
@@ -4221,7 +4279,7 @@ public final class ItamasBridgeUserService extends Binder {
             try {
                 AudioManager audio = shellAudioManager();
                 audioOperations.run(() -> { setVirtualHeadphoneState(audio, false); return null; });
-            } catch (Throwable ignored) { virtualHeadphoneActive = false; }
+            } catch (Throwable ignored) { reservedAnswerOutput = false; virtualHeadphoneActive = false; }
         }
         if (micMutedByBridge) {
             try { setLocalMicMuted(false); }

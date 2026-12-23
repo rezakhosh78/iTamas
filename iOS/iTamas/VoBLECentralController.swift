@@ -1154,7 +1154,10 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
         if state != .ready, previous == .ready {
             rssiSamplingTask?.cancel(); rssiSamplingTask = nil
             bluetoothSignalLevel = nil
-        bluetoothRSSI = nil
+            bluetoothRSSI = nil
+            // A real loss of readiness must reach ActivityKit before iOS suspends us.
+            radio.extendBackgroundWake(seconds: 5.0)
+            onPeerDisconnecting?()
         }
         // Release handshake ownership immediately, before failed -> scanning can
         // coalesce in a UI subscriber. A normal poweredOn/scan is not a completion.
@@ -1603,7 +1606,6 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
                 radio.extendBackgroundWake(seconds: 5.0)
                 traceConnectionEvent(phase: "peer_disconnecting", title: "Android Bluetooth turning off")
                 connectCooldownUntil = Date().addingTimeInterval(2.4)
-                onPeerDisconnecting?()
                 recoverFromStaleReadyConnection(reason: "Android Bluetooth turned off. Waiting to reconnect…")
                 // Clear AFTER recoverFromStaleReadyConnection() -> resetConnection() so dead pre-toggle
                 // handles are NEVER queued into RECONNECT_CCCD_RESET!

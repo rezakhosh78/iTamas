@@ -674,7 +674,17 @@ final class LiveActivityController {
                     if coalesceUpdates, !selected.isStale {
                         let now = Date()
                         let elapsed = now.timeIntervalSince(lastUpdateAt)
+                        let previousAgents = selected.state.agents ?? []
+                        let nextAgents = request.state.agents ?? []
+                        let linksChanged = !previousAgents.elementsEqual(nextAgents) { old, new in
+                            old.id == new.id && old.isCurrent == new.isCurrent
+                                && old.vowlanOnline == new.vowlanOnline
+                                && old.bluetoothOnline == new.bluetoothOnline
+                                && old.cloudOnline == new.cloudOnline
+                        }
                         let phaseChanged = selected.state.phase != request.state.phase
+                            || selected.state.vowlanOnline != request.state.vowlanOnline
+                            || linksChanged
                             || selected.state.bluetoothOnline != request.state.bluetoothOnline
                             || selected.state.cloudOnline != request.state.cloudOnline
                             || selected.state.transport != request.state.transport

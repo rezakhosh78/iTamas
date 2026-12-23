@@ -507,7 +507,7 @@ public final class ItamasBridgeManager {
 
     private void applyCallOutput(boolean muted, String transport) throws Exception {
         boolean incoming = false;
-        if (muted && PrivilegedBridgeProtocol.TRANSPORT_VOBLE.equals(transport)) {
+        if (muted && (android.os.Build.VERSION.SDK_INT >= 33 || PrivilegedBridgeProtocol.TRANSPORT_VOBLE.equals(transport))) {
             for (String id : CallRepository.callIDs()) {
                 if (CallRepository.isRemoteOwned(id) && !CallRepository.isOutgoing(id)) {
                     incoming = true;
@@ -515,7 +515,15 @@ public final class ItamasBridgeManager {
                 }
             }
         }
-        coordinator.setLocalOutputMuted(muted, transport, incoming);
+        // Only a single remotely answered ringing call can reserve a physical route.
+        java.util.Set<String> ids = CallRepository.callIDs();
+        boolean reserve = incoming && android.os.Build.VERSION.SDK_INT >= 33 && ids.size() == 1
+                && ids.stream().anyMatch(id -> CallRepository.isRemoteOwned(id)
+                    && !CallRepository.isLocallyOwnedOnAndroid(id)
+                    && CallRepository.state(id) == android.telecom.Call.STATE_RINGING);
+        boolean passive = muted && !incoming && android.os.Build.VERSION.SDK_INT >= 33
+                && ids.size() == 1 && CallRepository.state(ids.iterator().next()) == android.telecom.Call.STATE_RINGING;
+        coordinator.setLocalOutputMuted(muted, transport, incoming, reserve, passive);
     }
 
     private ItamasBridgeManager(Context context) {

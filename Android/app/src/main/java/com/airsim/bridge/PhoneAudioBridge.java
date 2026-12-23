@@ -788,7 +788,10 @@ public final class PhoneAudioBridge {
         final int nativeScale = Math.max(1, captureRate / SAMPLE_RATE) * Math.max(1, captureChannels);
         byte[] rawFrame = downsampleCapture ? new byte[BridgeProtocol.FRAME_BYTES * nativeScale] : null;
         byte[] frame = new byte[BridgeProtocol.FRAME_BYTES];
-        long nextRouteProbe = 0;
+        // Avoid blocking the first incoming PCM frames on AudioService metadata
+        // during the route switch. Strict capture gates still validate frame zero.
+        long nextRouteProbe = incomingCall && pstnEndpoints != null && !strictTelephony
+                && !awaitAudibleFrame ? SystemClock.elapsedRealtime() + 400L : 0L;
         boolean everHeardDownlink = false;
         boolean volumeHealAttempted = false;
         int inPlaceReopenAttempts = 0;

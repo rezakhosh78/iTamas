@@ -228,10 +228,8 @@ final class PstnAudioEndpoints implements AutoCloseable {
         try { effectiveMode = manager.getMode(); }
         catch (Exception | LinkageError ignored) { }
         if (modeRedirectApplied) {
-            // Zero built-in earpiece/speaker per-device indices BEFORE and AFTER ensuring
-            // STREAM_VOICE_CALL is unmuted & nonzero for capture-coupled MediaTek HALs so no
-            // transient first-second voice frame ever leaks out of Android's earpiece.
-            zeroBuiltInVoiceOutputsCached();
+            // Guarantee STREAM_VOICE_CALL is unmuted & nonzero for capture-coupled MediaTek HALs
+            // while keeping speakerphone OFF and built-in earpiece/speaker per-device indices zeroed.
             try {
                 if (manager.isSpeakerphoneOn()) manager.setSpeakerphoneOn(false);
                 if (manager.isStreamMute(AudioManager.STREAM_VOICE_CALL)) {

@@ -188,6 +188,13 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
     private volatile String outgoingOwnedCallId = "";
     private final java.util.Set<String> localEndedNotifiedToPhone = java.util.concurrent.ConcurrentHashMap.newKeySet();
 
+    public static boolean isPeerReady() {
+        VoBLEGatewayService active = instance;
+        if (active == null || active.destroyed) return false;
+        SessionContext s = active.session;
+        return s != null && active.channel.isReady(s.deviceId);
+    }
+
     public static boolean hasPendingRemoteDial() {
         VoBLEGatewayService active = instance;
         if (active == null || active.destroyed) return false;
@@ -641,14 +648,14 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                     return VoBLECallController.Result.failure("telecom_failed", dispatch.error);
                 }
                 mainHandler.postDelayed(() -> abandonRingingAnswer(id, request.generation()), 8_000L);
-                if (Build.VERSION.SDK_INT == 30 || Build.VERSION.SDK_INT >= 33) {
+                if (Build.VERSION.SDK_INT == 30) {
                     SessionContext target = session;
                     String peerIdentity = target != null ? peerIdentities.get(target.deviceId) : null;
                     if (target != null && peerIdentity != null && channel.isReady(target.deviceId)) {
                         final String devId = target.deviceId;
                         final byte[] sessId = target.sessionId;
                         final long answerGen = request.generation();
-                        final long prestartDelayMs = Build.VERSION.SDK_INT >= 33 ? 180L : 120L;
+                        final long prestartDelayMs = 120L;
                         mainHandler.postDelayed(() -> {
                             if (destroyed || !id.equals(outgoingOwnedCallId)
                                     || CallRepository.isLocallyOwnedOnAndroid(id)
@@ -1859,7 +1866,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                 "start_media", callId, generation, sessionId,
                 new byte[0], new byte[0], new byte[0]);
         final JSONObject preBody = new JSONObject();
-        if (allowRingingAnswer && (Build.VERSION.SDK_INT == 30 || Build.VERSION.SDK_INT >= 33)) {
+        if (allowRingingAnswer && Build.VERSION.SDK_INT == 30) {
             try { preBody.put("ringing_answer_prestart", true); } catch (Exception ignored) { }
         }
         try {
@@ -2419,7 +2426,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
             return VoBLECallController.Result.failure("call_mismatch");
         }
         boolean early = "start_early_media".equals(envelope.command());
-        final boolean ringingAnswerPrestart = (Build.VERSION.SDK_INT == 30 || Build.VERSION.SDK_INT >= 33)
+        final boolean ringingAnswerPrestart = Build.VERSION.SDK_INT == 30
                 && !early
                 && body != null && body.optBoolean("ringing_answer_prestart", false)
                 && CallRepository.isRemoteOwned(envelope.callId())
