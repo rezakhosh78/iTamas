@@ -613,13 +613,16 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                     mainHandler.post(() -> abandonRingingAnswer(id, request.generation()));
                     return VoBLECallController.Result.failure("answer_unavailable");
                 }
+                // Pre-warm Android 11 foreground shell BEFORE Telecom answer so HeapDumpActivity
+                // completes during the 550-850ms RINGING->ACTIVE window (zero post-answer audio delay).
+                sendAndroid11PrewarmSignal(true);
                 CallRepository.ActionResult dispatch = CallRepository.dispatchBluetoothAnswer(this, request.requestId(), id);
                 if (!dispatch.success) {
+                    sendAndroid11PrewarmSignal(false);
                     mainHandler.post(() -> abandonRingingAnswer(id, request.generation()));
                     return VoBLECallController.Result.failure("telecom_failed", dispatch.error);
                 }
                 mainHandler.postDelayed(() -> abandonRingingAnswer(id, request.generation()), 8_000L);
-                sendAndroid11PrewarmSignal(true);
                 BridgeLog.info("voble_answer_dispatched awaiting_active=true");
                 return VoBLECallController.Result.success("accepted");
             }
@@ -1333,7 +1336,8 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
             acquireCallWakeLock();
         }
         if ("incoming".equals(state) || "ringing".equals(state) || "dialing".equals(state)) {
-            final boolean shouldPrewarmA11 = "dialing".equals(state);
+            final boolean shouldFullPrewarmA11 = "dialing".equals(state);
+            final boolean shouldLightPrewarmA11 = !shouldFullPrewarmA11;
             // Wake & verify PhoneAudioBridge (port 17580) during incoming/ringing/dialing so answering
             // never hits Doze slowdown or ConnectException even after hours of screen-off idle!
             networkQueue.execute(() -> {
@@ -1342,7 +1346,8 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                         lastAudioBridgeWarmAtMs = android.os.SystemClock.elapsedRealtime();
                     }
                 } catch (Throwable ignored) { }
-                if (shouldPrewarmA11) sendAndroid11PrewarmSignal(true);
+                if (shouldFullPrewarmA11) sendAndroid11PrewarmSignal(true);
+                else if (shouldLightPrewarmA11) sendAndroid11LightPrewarmSignal();
             });
         }
         if (target != null && channel.isReady(target.deviceId) && callBody != null) {
@@ -1704,7 +1709,15 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
      * On Android 11 (API 30) only, pre-warm PhoneAudioBridge's foreground shell state during
      * answer/dialing so AudioRecord opens immediately at STATE_ACTIVE (0s audio delay).
      */
+    private void sendAndroid11LightPrewarmSignal() {
+        sendAndroid11PrewarmCommand("AIRSIMPL01\n");
+    }
+
     private void sendAndroid11PrewarmSignal(boolean start) {
+        sendAndroid11PrewarmCommand(start ? "AIRSIMPW01\n" : "AIRSIMPS01\n");
+    }
+
+    private void sendAndroid11PrewarmCommand(String commandHello) {
         if (Build.VERSION.SDK_INT != 30 || destroyed) return;
         networkQueue.execute(() -> {
             java.net.Socket sock = new java.net.Socket();
@@ -1714,7 +1727,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                 sock.connect(ep, 250);
                 sock.setTcpNoDelay(true);
                 sock.setSoTimeout(300);
-                byte[] hello = (start ? "AIRSIMPW01\n" : "AIRSIMPS01\n").getBytes(StandardCharsets.US_ASCII);
+                byte[] hello = commandHello.getBytes(StandardCharsets.US_ASCII);
                 sock.getOutputStream().write(hello);
                 sock.getOutputStream().flush();
                 byte[] ack = new byte[11];

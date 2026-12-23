@@ -304,6 +304,12 @@ public final class PhoneAudioBridge {
                 prewarmAndroid11ForegroundAsync();
                 return;
             }
+            if (mediaMode == BridgeProtocol.MediaMode.PREWARM_LIGHT) {
+                probe = true;
+                BridgeProtocol.writeReady(client.getOutputStream());
+                prewarmAndroid11LightAsync();
+                return;
+            }
             if (mediaMode == BridgeProtocol.MediaMode.PREWARM_STOP) {
                 probe = true;
                 BridgeProtocol.writeReady(client.getOutputStream());
@@ -391,7 +397,7 @@ public final class PhoneAudioBridge {
         // AudioPolicyManager decouples the local speaker/earpiece in MODE_CALL_REDIRECT
         // while delivering full-volume downlink. Fall back to VOICE_DOWNLINK if unsupported.
         boolean pstnAttempted = false;
-        if (directAudioEnabled()) {
+        if (Build.VERSION.SDK_INT >= 33 && directAudioEnabled()) {
             Map<String, Object> probe = PstnAudioEndpoints.probeFields();
             emit(started, "pstn_probe", probe);
             pstnAttempted = true;
@@ -613,7 +619,7 @@ public final class PhoneAudioBridge {
                 }
             }
         } catch (Exception | LinkageError error) {
-            if (directAudioEnabled() && !pstnAttempted && !"send_ready".equals(phase[0])
+            if (Build.VERSION.SDK_INT >= 33 && directAudioEnabled() && !pstnAttempted && !"send_ready".equals(phase[0])
                     && !"stream_audio".equals(phase[0])) {
                 Map<String, Object> evidence = new LinkedHashMap<>();
                 evidence.put("attempted", "voice_downlink");
@@ -1567,8 +1573,36 @@ public final class PhoneAudioBridge {
     private static volatile boolean legacyUidOpGranted;
     private static final Object A11_PREWARM_LOCK = new Object();
     private static volatile long a11PrewarmedAtMs = 0L;
+    private static volatile long a11PrewarmDoneAtMs = 0L;
+    private static volatile boolean a11PrewarmInFlight = false;
+    private static volatile long a11LightPrewarmedAtMs = 0L;
     private static volatile long a11PrewarmGeneration = 0L;
     private static volatile ScreenWakeLease a11PrewarmWakeLease;
+
+    /**
+     * Non-visual Android 11 prewarm during incoming ringing: refreshes AppOps, exempts
+     * com.android.shell from Doze, and dismisses non-secure keyguard BEFORE the user taps Answer,
+     * without launching HeapDumpActivity over CallScreenActivity.
+     */
+    private static void prewarmAndroid11LightAsync() {
+        if (Build.VERSION.SDK_INT != 30 || Process.myUid() != 2000) return;
+        long now = SystemClock.elapsedRealtime();
+        synchronized (A11_PREWARM_LOCK) {
+            if (now - a11LightPrewarmedAtMs < 5_000L) return;
+            a11LightPrewarmedAtMs = now;
+        }
+        Thread t = new Thread(() -> {
+            try {
+                applyAndroid11RecordAudioAppOps();
+                runShellCommandBounded(300L, "cmd", "deviceidle", "tempwhitelist", "-d", "20000", "com.android.shell");
+                if (isAndroid11KeyguardLocked() && !isAndroid11KeyguardSecure()) {
+                    runShellCommandBounded(400L, "wm", "dismiss-keyguard");
+                }
+            } catch (Throwable ignored) { }
+        }, "itamas-a11-prewarm-light");
+        t.setDaemon(true);
+        t.start();
+    }
 
     private static void prewarmAndroid11ForegroundAsync() {
         if (Build.VERSION.SDK_INT != 30 || Process.myUid() != 2000) return;
@@ -1577,6 +1611,8 @@ public final class PhoneAudioBridge {
         synchronized (A11_PREWARM_LOCK) {
             if (now - a11PrewarmedAtMs < 4_500L) return;
             a11PrewarmedAtMs = now;
+            a11PrewarmDoneAtMs = 0L;
+            a11PrewarmInFlight = true;
             gen = ++a11PrewarmGeneration;
         }
         Thread t = new Thread(() -> {
@@ -1600,6 +1636,8 @@ public final class PhoneAudioBridge {
                     synchronized (A11_PREWARM_LOCK) {
                         if (a11PrewarmGeneration != gen) return;
                         a11PrewarmedAtMs = 0L;
+                        a11PrewarmDoneAtMs = 0L;
+                        a11PrewarmInFlight = false;
                         if (a11PrewarmWakeLease != null) {
                             try { a11PrewarmWakeLease.close(); } catch (Throwable ignored) { }
                             a11PrewarmWakeLease = null;
@@ -1609,7 +1647,15 @@ public final class PhoneAudioBridge {
                 }, "itamas-a11-prewarm-ttl");
                 cleaner.setDaemon(true);
                 cleaner.start();
-            } catch (Throwable ignored) { }
+            } catch (Throwable ignored) {
+            } finally {
+                synchronized (A11_PREWARM_LOCK) {
+                    if (a11PrewarmGeneration == gen) {
+                        a11PrewarmInFlight = false;
+                        a11PrewarmDoneAtMs = SystemClock.elapsedRealtime();
+                    }
+                }
+            }
         }, "itamas-a11-prewarm");
         t.setDaemon(true);
         t.start();
@@ -1620,6 +1666,8 @@ public final class PhoneAudioBridge {
         final long gen;
         synchronized (A11_PREWARM_LOCK) {
             a11PrewarmedAtMs = 0L;
+            a11PrewarmDoneAtMs = 0L;
+            a11PrewarmInFlight = false;
             gen = ++a11PrewarmGeneration;
         }
         Thread t = new Thread(() -> {
@@ -1718,6 +1766,17 @@ public final class PhoneAudioBridge {
         }
     }
 
+    private static boolean isAndroid11KeyguardSecure() {
+        try {
+            android.content.Context ctx = legacyShellContext;
+            if (ctx == null) return false;
+            android.app.KeyguardManager km = ctx.getSystemService(android.app.KeyguardManager.class);
+            return km != null && km.isKeyguardSecure();
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
     private static int currentLegacyAudioMode() {
         try {
             android.content.Context ctx = legacyShellContext;
@@ -1752,11 +1811,10 @@ public final class PhoneAudioBridge {
             }
         } catch (Throwable ignored) { }
 
-        // Even if CallScreenActivity already turned the display on (wasInteractive == true),
-        // keyguardLocked can still be true and block com.android.shell/.HeapDumpActivity
-        // behind the lockscreen. Only fast-return when awake AND unlocked.
-        if (wasInteractive && !keyguardLocked) {
-            return new ScreenWakeLease(null, false, false, keyguardSecure);
+        // Fast-return when awake AND either unlocked or locked with a secure PIN/Pattern
+        // (where `wm dismiss-keyguard` cannot unlock and only wastes ~570ms per call).
+        if (wasInteractive && (!keyguardLocked || keyguardSecure)) {
+            return new ScreenWakeLease(null, false, keyguardLocked, keyguardSecure);
         }
 
         android.os.PowerManager.WakeLock wakeLock = null;
@@ -1782,9 +1840,11 @@ public final class PhoneAudioBridge {
                 runShellCommandBounded(500L, "input", "keyevent", "224"); // KEYCODE_WAKEUP
             }
         }
-        runShellCommandBounded(450L, "wm", "dismiss-keyguard");
-        try { Thread.sleep(120L); }
-        catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
+        if (keyguardLocked && !keyguardSecure) {
+            runShellCommandBounded(400L, "wm", "dismiss-keyguard");
+            try { Thread.sleep(60L); }
+            catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
+        }
         boolean stillLocked = keyguardLocked;
         try {
             if (km != null) stillLocked = km.isKeyguardLocked();
@@ -1940,21 +2000,27 @@ public final class PhoneAudioBridge {
         }
         appendAttempt(attemptsLog, primarySpec[0], primarySpec[1], primarySpec[2], primarySpec[3] == 1, "t1_" + fast.failReason);
 
-        // Tier 2: Wake screen if sleeping, reuse recent prewarm or launch HeapDumpActivity without -W,
-        // and poll every 50ms until UID_STATE_TOP takes effect. Teardown runs async AFTER READY!
+        // Tier 2: If answer/dialing prewarm is already in-flight or just completed, skip duplicate
+        // shell subprocesses (which previously added ~1.0-1.4s stall after STATE_ACTIVE) and poll
+        // every 25ms until UID_STATE_TOP takes effect. Teardown runs async AFTER READY!
+        long nowMs = SystemClock.elapsedRealtime();
+        boolean prewarmInFlightNow = Build.VERSION.SDK_INT == 30
+                && a11PrewarmInFlight && (nowMs - a11PrewarmedAtMs) < 3_000L;
         boolean recentlyPrewarmed = Build.VERSION.SDK_INT == 30
-                && (SystemClock.elapsedRealtime() - a11PrewarmedAtMs) < 9_000L;
+                && ((a11PrewarmDoneAtMs > 0L && (nowMs - a11PrewarmDoneAtMs) < 6_000L) || prewarmInFlightNow);
         boolean launchedFg = recentlyPrewarmed;
         boolean succeeded = false;
-        try (ScreenWakeLease wakeLease = ensureScreenAwakeForAndroid11()) {
-            if (Build.VERSION.SDK_INT == 30 && Process.myUid() == 2000
-                    && (!recentlyPrewarmed || wakeLease.keyguardLocked || wakeLease.wokeScreen)) {
+        try (ScreenWakeLease wakeLease = prewarmInFlightNow
+                ? new ScreenWakeLease(null, false, isAndroid11KeyguardLocked(), isAndroid11KeyguardSecure())
+                : ensureScreenAwakeForAndroid11()) {
+            if (Build.VERSION.SDK_INT == 30 && Process.myUid() == 2000 && !recentlyPrewarmed) {
                 launchedFg = launchAndroid11ForegroundWorkaround() || launchedFg;
             }
             try {
                 String probeDiag = sanitizeLegacyDiag(
                         "op=" + legacyResolvedOpPackage
                                 + ",pw=" + (recentlyPrewarmed ? 1 : 0)
+                                + ",pwi=" + (prewarmInFlightNow ? 1 : 0)
                                 + ",wk=" + (wakeLease.wokeScreen ? 1 : 0)
                                 + ",kg=" + (wakeLease.keyguardLocked ? 1 : 0)
                                 + ",sec=" + (wakeLease.keyguardSecure ? 1 : 0)
@@ -1970,23 +2036,23 @@ public final class PhoneAudioBridge {
                 probeInfo.put("legacy_diag", probeDiag);
                 emit(started, "legacy_audio_probe", probeInfo);
 
-                // Poll primary spec while Keyguard dismisses & HeapDumpActivity transitions to RESUMED.
-                int maxPolls = (Build.VERSION.SDK_INT == 30) ? 20 : 2;
+                // Fast poll (25ms) while in-flight prewarm / HeapDumpActivity transitions to RESUMED.
+                int maxPolls = (Build.VERSION.SDK_INT == 30) ? 32 : 2;
                 String lastPollErr = "none";
                 for (int poll = 1; poll <= maxPolls; poll++) {
-                    try { Thread.sleep(poll == 1 ? 45L : 50L); }
+                    try { Thread.sleep(25L); }
                     catch (InterruptedException ie) { Thread.currentThread().interrupt(); break; }
-                    if (poll == 4 && Build.VERSION.SDK_INT == 30 && Process.myUid() == 2000) {
-                        if (isAndroid11KeyguardLocked()) {
-                            runShellCommandBounded(400L, "wm", "dismiss-keyguard");
+                    if (poll == 12 && Build.VERSION.SDK_INT == 30 && Process.myUid() == 2000) {
+                        if (isAndroid11KeyguardLocked() && !isAndroid11KeyguardSecure()) {
+                            runShellCommandBounded(350L, "wm", "dismiss-keyguard");
                         }
                         launchedFg = launchAndroid11ForegroundWorkaround() || launchedFg;
-                    } else if (poll == 10 && Build.VERSION.SDK_INT == 30 && Process.myUid() == 2000) {
+                    } else if (poll == 22 && Build.VERSION.SDK_INT == 30 && Process.myUid() == 2000) {
                         // Refresh UID AppOps and temporarily exempt shell from Doze before final polls.
                         applyAndroid11RecordAudioAppOps();
-                        runShellCommandBounded(350L, "cmd", "deviceidle", "tempwhitelist", "-d", "20000", "com.android.shell");
-                        if (isAndroid11KeyguardLocked()) {
-                            runShellCommandBounded(400L, "wm", "dismiss-keyguard");
+                        runShellCommandBounded(300L, "cmd", "deviceidle", "tempwhitelist", "-d", "20000", "com.android.shell");
+                        if (isAndroid11KeyguardLocked() && !isAndroid11KeyguardSecure()) {
+                            runShellCommandBounded(350L, "wm", "dismiss-keyguard");
                         }
                         launchedFg = launchAndroid11ForegroundWorkaround() || launchedFg;
                     }
