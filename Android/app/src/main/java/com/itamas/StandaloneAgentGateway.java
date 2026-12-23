@@ -331,8 +331,16 @@ final class StandaloneAgentGateway {
         boolean dialer = roles != null && roles.isRoleHeld(RoleManager.ROLE_DIALER);
         return AgentCommandDispatcher.execute(command, dialer,
                 value -> {
-                    CallRepository.ActionResult result = CallRepository.execute(
-                            context, value);
+                    boolean remoteAnswer = android.os.Build.VERSION.SDK_INT >= 33
+                            && "answer".equals(value.action)
+                            && value.callId != null && !value.callId.isEmpty()
+                            && CallRepository.state(value.callId) == android.telecom.Call.STATE_RINGING
+                            && !CallRepository.isLocallyOwnedOnAndroid(value.callId);
+                    if (remoteAnswer) CallRepository.markRemoteOwned(value.callId);
+                    CallRepository.ActionResult result = CallRepository.executeGateway(context, value);
+                    if (remoteAnswer && !result.success
+                            && CallRepository.state(value.callId) == android.telecom.Call.STATE_RINGING)
+                        CallRepository.cancelRemoteAnswer(value.callId);
                     return new AgentCommandDispatcher.Result(result.success, result.error, 0);
                 },
                 value -> SMSCommandExecutor.execute(context, value));

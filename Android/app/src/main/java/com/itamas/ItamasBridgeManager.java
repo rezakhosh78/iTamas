@@ -566,6 +566,7 @@ public final class ItamasBridgeManager {
             try {
                 if (channel == PrivilegeChannelPreference.Channel.ADB && !directSettingsSuspended) {
                     refreshBridgeStatus();
+                    if (android.os.Build.VERSION.SDK_INT >= 33) refreshStandbyOutput(true);
                 }
             } catch (Throwable ignored) { }
         }, 45L, 45L, java.util.concurrent.TimeUnit.SECONDS);
@@ -642,6 +643,7 @@ public final class ItamasBridgeManager {
             try {
                 rootTransport = root;
                 coordinator.connect(root);
+                if (android.os.Build.VERSION.SDK_INT >= 33) refreshStandbyOutput(true);
                 directAutoRecoverBackoffMs = 15_000L;
                 status = activePrivilegeLabel() + " Connected · " + root.status();
                 BridgeLog.info("direct_bridge_connected " + status);
@@ -1168,6 +1170,24 @@ public final class ItamasBridgeManager {
                 BridgeLog.error("call_audio_volume_policy_failed", error);
             }
         });
+    }
+
+    void refreshStandbyOutput(boolean heartbeat) {
+        if (android.os.Build.VERSION.SDK_INT < 33) return;
+        outputWorker.execute(() -> {
+            RootBridgeTransport root = rootTransport;
+            if (root == null) return;
+            try {
+                boolean local = CallRepository.callIDs().stream().anyMatch(id ->
+                        CallRepository.isLocallyOwnedOnAndroid(id)
+                        && CallRepository.state(id) != android.telecom.Call.STATE_DISCONNECTED);
+                root.updateStandby(local, heartbeat);
+            } catch (Exception error) { BridgeLog.error("standby_output_failed", error); }
+        });
+    }
+
+    void afterPendingOutput(Runnable completion) {
+        outputWorker.execute(() -> mainHandler.post(completion));
     }
 
     void setLocalOutputMuted(boolean muted) {

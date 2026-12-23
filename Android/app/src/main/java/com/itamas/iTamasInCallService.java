@@ -138,6 +138,9 @@ public final class iTamasInCallService extends InCallService {
                 && state.getRoute() != android.telecom.CallAudioState.ROUTE_WIRED_HEADSET;
         if (state != null && state.getRoute() == lastAudioRoute && !micUnexpectedlyUnmuted
                 && !speakerActive && !virtualHeadsetReady && !lateMute) return;
+        boolean builtInTransition = usesPstnRedirection && state != null
+                && lastAudioRoute != state.getRoute()
+                && (speakerActive || state.getRoute() == android.telecom.CallAudioState.ROUTE_EARPIECE);
         if (state != null) lastAudioRoute = state.getRoute();
         if (micUnexpectedlyUnmuted) {
             try { setMuted(true); } catch (RuntimeException ignored) { }
@@ -152,6 +155,16 @@ public final class iTamasInCallService extends InCallService {
         // during incoming answer that contends with MODE_CALL_REDIRECT startup.
         if (!usesPstnRedirection && legacyLocalSilenceActive) {
             applyImmediateLegacyLocalSilence();
+        }
+        if (builtInTransition && callStates.size() == 1
+                && (remoteAnswerPending || !pstnMediaActiveCallId.isEmpty())) {
+            String id = CallRepository.id(callStates.keySet().iterator().next());
+            if (CallRepository.isRemoteOwned(id) && CallRepository.isIncoming(id)) {
+                // A route change can reset per-device indices within the normal throttle window.
+                localAudio.forceReassertIfSilencing();
+                BridgeLog.info("incoming_builtin_route_reassert route=" + state.getRoute());
+                return;
+            }
         }
         if (speakerActive || (!usesPstnRedirection && virtualHeadsetReady)) {
             localAudio.reassertIfSilencing();
@@ -271,6 +284,8 @@ public final class iTamasInCallService extends InCallService {
         if (callback != null) call.unregisterCallback(callback);
         cachedSlots.remove(call);
         CallRepository.remove(call);
+        if (android.os.Build.VERSION.SDK_INT >= 33)
+            ItamasBridgeManager.get(this).refreshStandbyOutput(true);
         BridgeNotification.clearCall(this, callId);
         super.onCallRemoved(call);
     }
@@ -283,10 +298,12 @@ public final class iTamasInCallService extends InCallService {
             }
         }
         String cid = CallRepository.id(call);
-        // Never auto-stamp local Android ownership on STATE_ACTIVE: Android-side answers/dials
-        // already call markLocalAndroidOwned() explicitly in CallScreenActivity,
-        // CallNotificationActionReceiver, and MainActivity. Auto-marking here raced with iPhone
-        // incoming answers and permanently disabled Android output/mic silencing!
+        // A system/headset answer can bypass our buttons. Only a ringing-to-active
+        // transition without a dispatched remote answer belongs to Android.
+        if (android.os.Build.VERSION.SDK_INT >= 33 && state == Call.STATE_ACTIVE
+                && "incoming".equals(callStates.get(call)) && !CallRepository.remoteAnswerInvoked(cid)) {
+            CallRepository.markLocalAndroidOwned(cid);
+        }
         CallRepository.earlyMediaCallStateChanged(cid, state);
         String wireState = TelecomStateMapper.toWireState(state);
 		callStates.put(call, wireState);
@@ -395,6 +412,8 @@ public final class iTamasInCallService extends InCallService {
             restoreImmediateLegacyLocalSilence();
         }
         localAudio.update(shouldSilence, policyTransport);
+        if (android.os.Build.VERSION.SDK_INT >= 33)
+            ItamasBridgeManager.get(this).refreshStandbyOutput(false);
         // Passive ringing and answering used to look identical to the mute deduplicator.
         boolean answering = android.os.Build.VERSION.SDK_INT >= 33 && shouldSilence
                 && sole != null && sole.getState() == Call.STATE_RINGING && anyRemoteOwned;
@@ -759,7 +778,11 @@ public final class iTamasInCallService extends InCallService {
             int supported = audioState.getSupportedRouteMask();
             int route = audioState.getRoute();
             boolean redirectLive = android.os.Build.VERSION.SDK_INT >= 33 && !pstnMediaActiveCallId.isEmpty();
-            if (!redirectLive && (supported & android.telecom.CallAudioState.ROUTE_WIRED_HEADSET) != 0) {
+            boolean remoteIncoming = android.os.Build.VERSION.SDK_INT >= 33 && callStates.size() == 1
+                    && (remoteAnswerPending || (!pstnMediaActiveCallId.isEmpty()
+                    && CallRepository.isRemoteOwned(pstnMediaActiveCallId)
+                    && CallRepository.isIncoming(pstnMediaActiveCallId)));
+            if ((!redirectLive || remoteIncoming) && (supported & android.telecom.CallAudioState.ROUTE_WIRED_HEADSET) != 0) {
                 if (route != android.telecom.CallAudioState.ROUTE_WIRED_HEADSET) {
                     setAudioRoute(android.telecom.CallAudioState.ROUTE_WIRED_HEADSET);
                     BridgeLog.info("local_route_switched_to_virtual_headphone");
@@ -810,7 +833,10 @@ public final class iTamasInCallService extends InCallService {
         com.itamas.voble.VoBLEGatewayService.publishCallState(
                 this, callId, direction, state, number, slotIndex, disconnectCode, disconnectReason);
         String eventId = Long.toString(System.currentTimeMillis()) + "-" + events.incrementAndGet();
-        String json = WireJson.callEvent(eventId, callId, direction, state, number, AppConfig.mode(this),
+        boolean localAnswer = android.os.Build.VERSION.SDK_INT >= 33 && "incoming".equals(direction)
+                && CallRepository.isLocallyOwnedOnAndroid(callId)
+                && ("active".equals(state) || "held".equals(state));
+        String json = WireJson.callEvent(eventId, callId, direction, localAnswer ? "ended" : state, number, AppConfig.mode(this),
                 slotIndex, missed);
         network.execute(() -> {
             try {

@@ -786,6 +786,18 @@ final class BackgroundStandbyController {
     private var enabled = false
     private var appIsBackground = false
     private var suspendedForCall = false
+    private var disconnectCuePending = false
+
+    func setDisconnectCuePending(_ pending: Bool) {
+        disconnectCuePending = pending
+        if pending {
+            retryTask?.cancel()
+            retryTask = nil
+            if engine?.isRunning == true { stop(deactivateSession: false) }
+        } else {
+            ensureRunning()
+        }
+    }
     private var retryTask: Task<Void, Never>?
     private var interruptionObserver: NSObjectProtocol?
     private var mediaServicesResetObserver: NSObjectProtocol?
@@ -858,7 +870,7 @@ final class BackgroundStandbyController {
     /// Ensure silent playback is active whenever Silent Audio Maintenance is enabled and no call owns the audio session.
     func ensureRunning() {
         guard enabled, BackgroundStandbyPreference.isEnabled(),
-              !suspendedForCall,
+              !suspendedForCall, !disconnectCuePending,
               BackgroundStandbySuspensionPolicy.shouldRunStandby(
                   callKitAudioActive: CallKitController.shared.audioSessionIsActive) else { return }
         retryTask?.cancel()

@@ -33,7 +33,7 @@ public final class DirectCallOwnership {
             if (!abandoned && expected.callID.isEmpty()) expected.callID = callID;
             if (!abandoned && expected.pcmReady) RemoteCallAudioScope.SHARED.bind(expected, expected.callID);
         }
-        if (abandoned) CallRepository.disconnect(callID);
+        if (abandoned) CallRepository.disconnectRemote(callID);
     }
     public static void disconnectHost(String host) { end(existing(host), true); }
     public static synchronized void pcmReady(Lease lease) {
@@ -53,7 +53,7 @@ public final class DirectCallOwnership {
             if (sessions.get(lease.host) == lease) sessions.remove(lease.host);
             id = lease.callID;
         }
-        if (disconnect && !id.isEmpty()) CallRepository.disconnect(id);
+        if (disconnect && !id.isEmpty()) CallRepository.disconnectRemote(id);
         else if (!id.isEmpty()) RemoteCallHangupGuard.ownerLost(id);
     }
 }

@@ -53,7 +53,7 @@ final class RemoteCallHangupGuard {
                 || state == android.telecom.Call.STATE_DIALING
                 || state == android.telecom.Call.STATE_HOLDING) {
             BridgeLog.info("remote_owner_lost_hangup");
-            new Handler(Looper.getMainLooper()).post(() -> CallRepository.disconnect(callID));
+            new Handler(Looper.getMainLooper()).post(() -> CallRepository.disconnectRemote(callID));
         }
     }
 }

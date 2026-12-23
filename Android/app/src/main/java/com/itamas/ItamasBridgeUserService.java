@@ -47,13 +47,92 @@ public final class ItamasBridgeUserService extends Binder {
     private int bridgeLaunchCount;
     private int bridgeLastExit = -1;
     private String bridgeLastOutput = "none";
-    private boolean shuttingDown;
+    private volatile boolean shuttingDown;
     private android.net.LocalServerSocket bridgeOwnership;
     private Context serviceContext;
     private volatile LocalOutputMuteController outputMute;
     private volatile String outputStrategy = "vowlan";
     private volatile CallOutputPolicyMute callOutputPolicyMute;
-    static final int SERVICE_REVISION = 41;
+    static final int SERVICE_REVISION = Build.VERSION.SDK_INT >= 33 ? 43 : 41;
+    private final StandbyCallOutput standby = new StandbyCallOutput();
+    private Object standbyClient;
+    private boolean standbyLocal;
+    private volatile boolean standbyArmed;
+    private AutoCloseable modeObservation;
+
+    void standbyOwner(Object owner, boolean local) {
+        verifyIdentity();
+        synchronized (audioLock) {
+            if (shuttingDown) return;
+            standbyClient = owner;
+            standbyLocal = local;
+            if (modeObservation == null) {
+                try {
+                    AudioManager am = shellAudioManager();
+                    AudioManager.OnModeChangedListener listener = mode -> {
+                        synchronized (audioLock) {
+                            if (standbyClient != null) refreshStandbyLocked();
+                        }
+                    };
+                    am.addOnModeChangedListener(RADIO_POLL_EXEC, listener);
+                    modeObservation = () -> am.removeOnModeChangedListener(listener);
+                } catch (Exception | LinkageError unsupported) {
+                    Log.w(TAG, "standby mode observation unavailable");
+                }
+            }
+            refreshStandbyLocked();
+        }
+    }
+
+    void standbyUpdate(Object owner, boolean local) {
+        synchronized (audioLock) {
+            if (owner != standbyClient) return;
+            standbyLocal = local;
+            refreshStandbyLocked();
+        }
+    }
+
+    void standbyClosed(Object owner) {
+        synchronized (audioLock) {
+            if (owner != standbyClient || owner == null) return;
+            standbyClient = null;
+            if (modeObservation != null) {
+                try { modeObservation.close(); } catch (Exception ignored) { }
+                modeObservation = null;
+            }
+            // Tear down the inner per-call snapshot before restoring standby.
+            if (outputMute != null) {
+                try { setLocalOutputMuted(false); } catch (Exception ignored) { }
+            }
+            refreshStandbyLocked();
+        }
+    }
+
+    private void refreshStandbyLocked() {
+        if (Build.VERSION.SDK_INT < 33) return;
+        final boolean connected = standbyClient != null && !shuttingDown;
+        final boolean local = standbyLocal;
+        // Never stack a new idle snapshot on top of a live call. A failed
+        // per-call restore must still allow Android's local volume to return.
+        if (connected && !local && outputMute != null) return;
+        try {
+            standbyArmed = audioOperations.run(() -> {
+                if (!connected || local) {
+                    standby.restore();
+                    return false;
+                }
+                AudioManager audio = shellAudioManager();
+                int mode = audio.getMode();
+                boolean idle = mode == AudioManager.MODE_NORMAL || mode == AudioManager.MODE_RINGTONE;
+                standby.refresh(idle,
+                        audio.isStreamMute(AudioManager.STREAM_VOICE_CALL), new SystemCallOutputPolicy());
+                return standby.armed();
+            });
+        } catch (Exception | LinkageError error) {
+            standbyArmed = false;
+            Log.w(TAG, "standby call output unavailable " + error.getClass().getSimpleName());
+        }
+    }
     private static final java.util.concurrent.ExecutorService RADIO_POLL_EXEC =
             java.util.concurrent.Executors.newFixedThreadPool(2, r -> {
                 Thread t = new Thread(r, "itamas-radio-poll");
@@ -583,9 +662,9 @@ public final class ItamasBridgeUserService extends Binder {
             LocalOutputMuteController.Strategy desired = LocalOutputMuteController.wireStrategy(policy);
             outputStrategy = "voble".equals(transport) ? "voble" : "vowlan";
             if (!muted) {
-                if (outputMute == null) return "local_output_unchanged";
-                String result = outputMute.setMuted(false);
+                String result = outputMute == null ? "local_output_unchanged" : outputMute.setMuted(false);
                 outputMute = null;
+                if (standbyClient != null) refreshStandbyLocked();
                 return result;
             }
             if (outputMute != null && !outputMute.policyName().equals(policy)) {
@@ -601,7 +680,7 @@ public final class ItamasBridgeUserService extends Binder {
                 audioOperations.run(() -> setVirtualHeadphoneState(shellAudioManager(), false));
             }
             String result = outputMute.setMuted(true);
-            if (reserve && Build.VERSION.SDK_INT >= 33 && !virtualHeadphoneActive) {
+            if (reserve && Build.VERSION.SDK_INT >= 33 && (!virtualHeadphoneActive || reservedAnswerOutput)) {
                 try {
                     String route = audioOperations.run(() -> reserveAnswerOutput(shellAudioManager()));
                     return result + " answer_output=" + route;
@@ -872,23 +951,54 @@ public final class ItamasBridgeUserService extends Binder {
     // Run on the serialized output worker during the modem answer handshake. Do not
     // change MODE, open capture, or simulate a headset microphone while ringing.
     private String reserveAnswerOutput(AudioManager audio) throws Exception {
-        if (virtualHeadphoneActive || !isPstnRedirectionSupported(audio)) return "skip";
+        if (!isPstnRedirectionSupported(audio)) return "unsupported";
+        if (reservedAnswerOutput) return checkAnswerRoute(audio);
         for (android.media.AudioDeviceInfo device : audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS)) {
             int type = device.getType();
             if (type == android.media.AudioDeviceInfo.TYPE_WIRED_HEADPHONES
                     || type == android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET
                     || type == android.media.AudioDeviceInfo.TYPE_USB_HEADSET) return "wired";
         }
-        if (audio.getMode() != AudioManager.MODE_RINGTONE) return "deferred";
+        // Some dialers silence the ringtone before Telecom receives answer().
+        // MODE_NORMAL is then expected. Never inject an input or change call mode.
         int type = android.media.AudioDeviceInfo.TYPE_WIRED_HEADPHONES;
-        invokeAudioSystemDeviceState(type, DEVICE_OUT_WIRED_HEADPHONE, "", 1);
-        activeVirtualDeviceType = type;
-        activeVirtualSysDevice = DEVICE_OUT_WIRED_HEADPHONE;
-        activeVirtualAddress = "";
-        activeVirtualViaAudioSystem = true;
-        reservedAnswerOutput = true;
-        virtualHeadphoneActive = true;
-        return "reserved";
+        // Let AudioService publish the route to Telecom first. The native
+        // alternative can register a sink without a framework routing callback.
+        for (boolean nativePath : new boolean[]{false, true}) {
+            int mode = audio.getMode();
+            if (mode != AudioManager.MODE_RINGTONE && mode != AudioManager.MODE_NORMAL)
+                return "deferred";
+            try {
+                if (nativePath) invokeAudioSystemDeviceState(type, DEVICE_OUT_WIRED_HEADPHONE, "", 1);
+                else invokeAudioServiceWiredState(type, DEVICE_OUT_WIRED_HEADPHONE, "", 1);
+            } catch (Exception | LinkageError unavailable) { continue; }
+            activeVirtualDeviceType = type;
+            activeVirtualSysDevice = DEVICE_OUT_WIRED_HEADPHONE;
+            activeVirtualAddress = "";
+            activeVirtualViaAudioSystem = nativePath;
+            reservedAnswerOutput = true;
+            virtualHeadphoneActive = true;
+            if (awaitWiredOutputDevice(audio, type, 55L) != null)
+                return checkAnswerRoute(audio);
+            // Undo an unobserved registration before trying the other API.
+            setVirtualHeadphoneState(audio, false);
+        }
+        return "deferred";
+    }
+
+    private String checkAnswerRoute(AudioManager audio) {
+        // Routing prediction is diagnostic only. A vendor may change it at ACTIVE.
+        try {
+            android.media.AudioAttributes voice = new android.media.AudioAttributes.Builder()
+                    .setUsage(android.media.AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                    .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH).build();
+            java.util.List<android.media.AudioDeviceInfo> devices = audio.getAudioDevicesForAttributes(voice);
+            if (devices.isEmpty()) return "registered_unknown";
+            for (android.media.AudioDeviceInfo device : devices) {
+                if (device.getType() != activeVirtualDeviceType) return "registered_pending";
+            }
+            return "wired_predicted";
+        } catch (RuntimeException | LinkageError unavailable) { return "registered_unknown"; }
     }
 
     private String setVirtualHeadphoneState(AudioManager audio, boolean connect) {
@@ -4236,6 +4346,7 @@ public final class ItamasBridgeUserService extends Binder {
     private String statusLocked() {
         return "uid=" + Process.myUid()
                 + " service_revision=" + SERVICE_REVISION
+                + " standby_output=" + (standbyArmed ? "armed" : "off")
                 + " pcm=" + (bridgeProcess != null && bridgeProcess.isAlive() ? "running" : "stopped")
                 + " pcm_launches=" + bridgeLaunchCount
                 + " pcm_last_exit=" + bridgeLastExit
@@ -4284,6 +4395,12 @@ public final class ItamasBridgeUserService extends Binder {
         if (micMutedByBridge) {
             try { setLocalMicMuted(false); }
             catch (Throwable ignored) { }
+        }
+        if (Build.VERSION.SDK_INT >= 33) {
+            synchronized (audioLock) {
+                standbyClosed(standbyClient);
+                refreshStandbyLocked();
+            }
         }
         audioOperations.close();
         synchronized (lock) {

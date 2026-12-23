@@ -387,6 +387,8 @@ final class AppModel: ObservableObject {
     @Published var callEndNoticeIsLocal = false
     @Published private(set) var callEndFeedbackRevision: UInt64 = 0
     private var connectedEndFeedbackUUIDs: Set<UUID> = []
+    private var disconnectCueTask: Task<Void, Never>?
+    private var disconnectCueID: UUID?
     private var carrierEarlyMediaEnabled = CarrierRingbackPreference.isEnabled()
     @Published private(set) var carrierEarlyMediaNotice: String?
     private var earlyMediaTask: Task<Void, Never>?
@@ -2948,6 +2950,7 @@ final class AppModel: ObservableObject {
     }
 
     func stop() {
+        cancelDisconnectCue()
         for job in pushResolutionJobs.values { job.cancel() }
         pushResolutionJobs.removeAll()
         pushResolutionAttempts.removeAll()
@@ -4047,9 +4050,18 @@ final class AppModel: ObservableObject {
     private func hangupUsingAvailableTransport() async throws {
         if remoteRelay.hasActiveCall {
             let callID = remoteRelay.activeCallID ?? ""
+            let endedSnapshot = callLifecycleSnapshot
             remoteRelay.clearActiveCall()
             remoteRelayCallUUID = nil
             if currentCallTransport == .cloud { clearLockedTransport() }
+            // Clearing the relay removes the identity that a later end event needs.
+            // Retire this connected presentation while its exact UUID is still available.
+            if let uuid = endedSnapshot.callUUID, let id = endedSnapshot.callID,
+               localEndUUID == uuid, endedSnapshot.state == .active || endedSnapshot.state == .ending {
+                _ = applyCallLifecycle(.init(callID: id, callUUID: uuid,
+                    generation: endedSnapshot.generation, state: .ended, source: .app,
+                    timestamp: Date(), traceID: "relay-local-hangup", failure: nil))
+            }
             remoteCall = nil
             pendingOutgoingCall = nil
             _ = try? await remoteRelay.sendCommand("end", callID: callID, timeout: 8)
@@ -5122,6 +5134,77 @@ final class AppModel: ObservableObject {
         }
     }
 
+    private func cancelDisconnectCue() {
+        guard disconnectCueID != nil else { return }
+        disconnectCueID = nil
+        disconnectCueTask?.cancel()
+        disconnectCueTask = nil
+        audio.finishDisconnectCue(releasingSession: false)
+        backgroundStandby.setDisconnectCuePending(false)
+    }
+
+    private func scheduleDisconnectCue(uuid: UUID, locallyEnded: Bool) {
+        cancelDisconnectCue()
+        disconnectCueID = uuid
+        backgroundStandby.setDisconnectCuePending(true)
+        let backgroundID = UIApplication.shared.beginBackgroundTask(withName: "iTamas.DisconnectCue") {
+            Task { @MainActor [weak self] in
+                if self?.disconnectCueID == uuid { self?.cancelDisconnectCue() }
+            }
+        }
+        disconnectCueTask = Task { @MainActor [weak self] in
+            defer {
+                if backgroundID != .invalid { UIApplication.shared.endBackgroundTask(backgroundID) }
+            }
+            guard let self else { return }
+            var attempted = false
+            defer {
+                if self.disconnectCueID == uuid {
+                    self.disconnectCueID = nil
+                    self.disconnectCueTask = nil
+                    self.audio.finishDisconnectCue(releasingSession: attempted)
+                    self.backgroundStandby.setDisconnectCuePending(false)
+                }
+            }
+            // The UUID is checked after every suspension. A new call always wins.
+            let stillEnded = {
+                !Task.isCancelled && self.disconnectCueID == uuid
+                    && self.callLifecycleSnapshot.callUUID == uuid
+                    && self.callLifecycleSnapshot.state.isTerminal
+                    && self.pendingOutgoingCall == nil
+                    && (self.callKit.currentSystemCallUUID == nil || self.callKit.currentSystemCallUUID == uuid)
+            }
+            await Task.yield()
+            guard stillEnded() else { return }
+            self.callEndNoticeIsLocal = locallyEnded
+            self.callEndNoticeIsRejection = !locallyEnded
+            self.callEndNotice = dashboardText("Call Ended", "تماس قطع شد")
+            self.callEndFeedbackRevision &+= 1
+            var attempts = 0
+            for _ in 0..<32 {
+                do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
+                guard stillEnded() else { return }
+                if self.callKit.audioSessionIsActive || self.audio.active { continue }
+                attempted = true
+                attempts += 1
+                if self.audio.playCallEndedTone(locallyEnded: locallyEnded) {
+                    // A late system deactivation can interrupt startup even after play() succeeds.
+                    do { try await Task.sleep(for: .milliseconds(80)) } catch { return }
+                    guard stillEnded() else { return }
+                    if self.audio.disconnectCuePlaying {
+                        self.traceTerminalProcessing("disconnect_cue_started", fields: [
+                            "origin": locallyEnded ? "local" : "remote", "attempts": String(attempts)])
+                        try? await Task.sleep(for: .milliseconds(locallyEnded ? 320 : 720))
+                        return
+                    }
+                }
+                if attempts >= 3 { break }
+            }
+            self.traceTerminalProcessing("disconnect_cue_unavailable", fields: [
+                "attempts": String(attempts), "callkit_active": String(self.callKit.audioSessionIsActive)])
+        }
+    }
+
     @discardableResult
     private func applyCallLifecycle(_ event: CallLifecycleEvent,
                                     replacingProvisionalCallID: String? = nil,
@@ -5139,6 +5222,10 @@ final class AppModel: ObservableObject {
             ])
         }
         guard accepted else { return false }
+        if event.state.representsCall && disconnectCueID != nil {
+            backgroundStandby.suspendForCall()
+            cancelDisconnectCue()
+        }
         callLifecycleSnapshot = callLifecycleStore.snapshot
         if let watchPhaseOverride {
             // Publish before local CallKit cleanup erases the pushed alias.
@@ -5201,6 +5288,9 @@ final class AppModel: ObservableObject {
             if connectedEndFeedbackUUIDs.count > 128 {
                 connectedEndFeedbackUUIDs = [event.callUUID]
             }
+            if shouldPlayConnectedEndCue {
+                scheduleDisconnectCue(uuid: event.callUUID, locallyEnded: locallyEndedCall)
+            }
             outgoingIntentGate.finish(event.callUUID)
             outgoingAttemptID = UUID() // invalidate late dial success/error, including direct app calls
             localAudioStartup.cancel()
@@ -5235,20 +5325,6 @@ final class AppModel: ObservableObject {
                         : dashboardText("Call Not Connected", "تماس برقرار نشد")
                     self.callEndFeedbackRevision &+= 1
                     self.audio.playOutgoingEndedTone()
-                }
-            } else if shouldPlayConnectedEndCue {
-                let endedLocally = locallyEndedCall
-                Task { @MainActor [weak self] in
-                    // Wait briefly past CallKit/VoBLE teardown so the disconnect tone plays cleanly.
-                    try? await Task.sleep(for: .milliseconds(120))
-                    guard let self, self.callLifecycleSnapshot.callUUID == event.callUUID,
-                          self.callLifecycleSnapshot.state.isTerminal,
-                          self.pendingOutgoingCall == nil else { return }
-                    self.callEndNoticeIsLocal = endedLocally
-                    self.callEndNoticeIsRejection = !endedLocally
-                    self.callEndNotice = dashboardText("Call Ended", "تماس قطع شد")
-                    self.callEndFeedbackRevision &+= 1
-                    self.audio.playCallEndedTone(locallyEnded: endedLocally)
                 }
             }
         }
@@ -5696,6 +5772,10 @@ extension AppModel: CallKitActionHandling {
     }
 
     func callKitPrepareAudioSession() throws {
+        if disconnectCueID != nil {
+            backgroundStandby.suspendForCall()
+            cancelDisconnectCue()
+        }
         try CallKitAudioPreparationCoordinator.prepare(
             suspendStandby: { backgroundStandby.suspendForCall() },
             configureCallAudio: {
@@ -6341,7 +6421,11 @@ extension AppModel: CallKitActionHandling {
             IPhoneCloudCallSession.shared.stopAudio()
             return
         }
-        audio.deactivate()
+        if disconnectCueID != nil && callLifecycleSnapshot.state.isTerminal && !audio.active {
+            audio.callKitDidDeactivate()
+        } else {
+            audio.deactivate()
+        }
         audioWarmupCallID = nil
         backgroundStandby.resumeAfterCall()
     }
@@ -6575,7 +6659,8 @@ extension AppModel {
             )
             _ = persistDeviceHistory([endedRecord], agentID: agentID ?? "remote-agent")
             guard isTrackedRemoteCall else { return }
-            let callUUID = remoteRelayCallUUID ?? callKit.currentSystemCallUUID ?? UUID()
+            let callUUID = remoteRelayCallUUID ?? callKit.currentSystemCallUUID
+                ?? (callLifecycleSnapshot.callID == endedCallID ? callLifecycleSnapshot.callUUID : nil) ?? UUID()
             remoteRelay.clearActiveCall()
             remoteRelayCallUUID = nil
             if currentCallTransport == .cloud { clearLockedTransport() }

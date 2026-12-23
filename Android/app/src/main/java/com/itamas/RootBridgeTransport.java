@@ -36,6 +36,38 @@ final class RootBridgeTransport implements PrivilegedBridgeCoordinator.Transport
     private final String token;
     private final File ownerFile;
     private volatile boolean closed;
+    private Socket standbySocket;
+    private Boolean standbyLocal;
+
+    // The shell process survives the app. EOF releases its volume snapshot even
+    // when Android kills the app without an Activity/Service destruction callback.
+    synchronized void updateStandby(boolean local, boolean heartbeat) throws Exception {
+        if (closed || android.os.Build.VERSION.SDK_INT < 33) return;
+        if (!heartbeat && standbySocket != null && Boolean.valueOf(local).equals(standbyLocal)) return;
+        try {
+            if (standbySocket == null) {
+                standbySocket = new Socket();
+                standbySocket.connect(new InetSocketAddress(InetAddress.getByAddress(
+                        new byte[]{127, 0, 0, 1}), port), 500);
+                standbySocket.setTcpNoDelay(true);
+                String request = new JSONObject().put("op", "standby_output")
+                        .put("token", token).put("local", local).toString() + "\n";
+                standbySocket.getOutputStream().write(request.getBytes(StandardCharsets.UTF_8));
+            } else {
+                standbySocket.getOutputStream().write(local ? 'L' : 'S');
+            }
+            standbyLocal = local;
+        } catch (Exception failure) {
+            closeStandby();
+            throw failure;
+        }
+    }
+
+    private void closeStandby() {
+        if (standbySocket != null) try { standbySocket.close(); } catch (IOException ignored) { }
+        standbySocket = null;
+        standbyLocal = null;
+    }
     private java.io.Closeable adbStream;
 
     private RootBridgeTransport(Process process, int port, String token, File ownerFile) {
@@ -333,6 +365,7 @@ final class RootBridgeTransport implements PrivilegedBridgeCoordinator.Transport
     /** Disconnect local handle without killing the persistent DirectBridgeMain daemon. */
     synchronized void detach() {
         if (closed) return;
+        closeStandby();
         closed = true;
         if (ownerFile != null) ownerFile.delete();
         if (adbStream != null) try { adbStream.close(); } catch (IOException ignored) {}
@@ -340,6 +373,7 @@ final class RootBridgeTransport implements PrivilegedBridgeCoordinator.Transport
 
     synchronized void close() {
         if (closed) return;
+        closeStandby();
         try {
             // Killing su alone can leave app_process and its PCM supervisor alive.
             // The authenticated shutdown waits for the owned PCM child to stop.

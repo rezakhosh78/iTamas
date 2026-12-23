@@ -7,9 +7,11 @@ import UIKit
 @MainActor
 final class FixtureToneOutput: CallToneOutput {
     private(set) var isPlaying = false
+    private(set) var lastData = Data()
     private(set) var plays = 0
     private(set) var sessionConfigurations: [Bool] = []
     func play(_ data: Data, looping: Bool, volume: Float, configureSession: Bool) throws {
+        lastData = data
         plays += 1
         isPlaying = true; sessionConfigurations.append(configureSession)
     }
@@ -72,6 +74,42 @@ final class OtherDeviceCallReminderTests: XCTestCase {
         model.callKitCallDidEnd()
         XCTAssertFalse(output.isPlaying)
         XCTAssertFalse(model.audio.hasCallTone)
+    }
+
+    func testDisconnectCuesOnlyAfterConnectedCallAndSurviveLateCleanup() async throws {
+        let old = ConnectionModePreference.selected()
+        ConnectionModePreference.set(.vowlan)
+        defer { ConnectionModePreference.set(old) }
+        for local in [true, false] {
+            let kit = CallKitController(observesSystemCallbacks: false)
+            let cue = FixtureToneOutput()
+            let audio = AudioSessionController(toneOutput: FixtureToneOutput(), disconnectOutput: cue)
+            let model = AppModel(audioController: audio, deviceBackend: { _, _ in ReminderBackend() },
+                                 callKitController: kit)
+            defer { model.stop() }
+            kit.setEnabled(false)
+            let id = UUID().uuidString
+            func send(_ state: CallLifecycleState) {
+                _ = model.receiveOwnedCallEvent(.init(agentID: "A", callID: id, state: state,
+                    transport: .vowlan, transportEpoch: 1))
+            }
+            send(.ringing)
+            let key = try XCTUnwrap(model.deviceCalls.key(agentID: "A", callID: id))
+            XCTAssertTrue(model.activateDeviceCall(key))
+            send(.active)
+            XCTAssertEqual(cue.plays, 0)
+            if local { await model.hangup() }
+            send(.ended)
+            send(.ended)
+            try await Task.sleep(for: .milliseconds(160))
+            model.callKitAudioSessionDidDeactivate()
+            audio.stopCallTone()
+            XCTAssertTrue(cue.isPlaying)
+            XCTAssertEqual(cue.plays, 1)
+            XCTAssertEqual(model.callEndNoticeIsLocal, local)
+            // Mono PCM16 at 16 kHz, with the original 290 ms and 640 ms cadences.
+            XCTAssertEqual(cue.lastData.count, 44 + (local ? 4640 : 10240) * 2)
+        }
     }
 
     func testOwnedConnectedTimeSurvivesEndAndDiskReload() async throws {

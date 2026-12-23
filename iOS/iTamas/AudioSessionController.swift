@@ -260,6 +260,9 @@ final class AudioSessionController: ObservableObject {
     private var transport: NetworkPCMTransport?
     private var encoder: VoicePCMEncoder?
     private let toneOutput: any CallToneOutput
+    // CallKit cleanup and idle polling stop the ringing player independently.
+    private let disconnectOutput: any CallToneOutput
+    var disconnectCuePlaying: Bool { disconnectOutput.isPlaying }
     private var currentCallTone: CallTone?
     private var pendingCallTone: (tone: CallTone, looping: Bool)?
     private var endedToneTask: Task<Void, Never>?
@@ -286,12 +289,14 @@ final class AudioSessionController: ObservableObject {
     }
 
     init(toneOutput: (any CallToneOutput)? = nil,
+         disconnectOutput: (any CallToneOutput)? = nil,
          applySpeakerOverride: @escaping (Bool) throws -> Void = {
              try AVAudioSession.sharedInstance().overrideOutputAudioPort($0 ? .speaker : .none)
          }, observesSpeakerOutput: @escaping () -> Bool = {
              AVAudioSession.sharedInstance().currentRoute.outputs.contains { $0.portType == .builtInSpeaker }
          }) {
         self.toneOutput = toneOutput ?? SystemCallToneOutput()
+        self.disconnectOutput = disconnectOutput ?? SystemCallToneOutput()
         self.applySpeakerOverride = applySpeakerOverride
         self.observesSpeakerOutput = observesSpeakerOutput
         // CallKitBluetooth or System Control Center can change the output route, and the button state must follow the real session.
@@ -600,16 +605,22 @@ final class AudioSessionController: ObservableObject {
         }
     }
 
-    func playCallEndedTone(locallyEnded: Bool) {
-        guard !active else { return }
+    @discardableResult
+    func playCallEndedTone(locallyEnded: Bool) -> Bool {
+        guard !active, !CallKitController.shared.audioSessionIsActive else { return false }
         let tone: CallTone = locallyEnded ? .callEndedLocal : .callEndedRemote
-        let durationMs = locallyEnded ? 450 : 850
-        playCallTone(tone, looping: false, forceRestart: true)
-        endedToneTask = Task { @MainActor [weak self] in
-            do { try await Task.sleep(for: .milliseconds(durationMs)) } catch { return }
-            guard let self, self.currentCallTone == tone else { return }
-            self.stopCallTone()
+        do {
+            try disconnectOutput.play(SynthesizedCallTone.wavData(for: tone),
+                                      looping: false, volume: tone.volume, configureSession: true)
+            return true
+        } catch {
+            disconnectOutput.stop(deactivateSession: false)
+            return false
         }
+    }
+
+    func finishDisconnectCue(releasingSession: Bool) {
+        disconnectOutput.stop(deactivateSession: releasingSession && !active && !toneOutput.isPlaying)
     }
 
     func stopCallTone(deactivateSession: Bool = true) {
@@ -905,7 +916,7 @@ final class AudioSessionController: ObservableObject {
                 // Clear the call’s outlay to avoid affecting the next call or other apps.
                 try? session.setPreferredInput(nil)
                 try session.overrideOutputAudioPort(.none)
-                if !callKitManagedSession, !CallKitController.shared.audioSessionIsActive {
+                if !callKitManagedSession, !CallKitController.shared.audioSessionIsActive, !disconnectCuePlaying {
                     try session.setActive(false, options: .notifyOthersOnDeactivation)
                 }
             } catch {

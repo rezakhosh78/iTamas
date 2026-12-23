@@ -132,6 +132,17 @@ public final class DirectBridgeMain {
             writer.flush();
             return true;
         }
+        if (android.os.Build.VERSION.SDK_INT >= 33 && "standby_output".equals(request.optString("op"))) {
+            client.setSoTimeout(0);
+            try {
+                service.standbyOwner(client, request.optBoolean("local", false));
+                for (int c; (c = reader.read()) != -1;) {
+                    if (c != 'L' && c != 'S') break;
+                    service.standbyUpdate(client, c == 'L');
+                }
+            } finally { service.standbyClosed(client); }
+            return true;
+        }
         org.json.JSONObject response = new org.json.JSONObject();
         boolean shutdown = "shutdown".equals(request.optString("op", ""));
         try {

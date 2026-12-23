@@ -1332,6 +1332,13 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
             callGenerations.put(callId, generation);
         }
         if (generation == null) return;
+        boolean localAnswer = Build.VERSION.SDK_INT >= 33 && "incoming".equals(direction)
+                && CallRepository.isLocallyOwnedOnAndroid(callId)
+                && ("active".equals(state) || "held".equals(state));
+        if (localAnswer) {
+            if (!localEndedNotifiedToPhone.add(callId)) return;
+            state = "ended";
+        }
         boolean terminal = calls.observeCall(callId, generation, state);
         if (terminal && callId.equals(outgoingOwnedCallId)) {
             releaseOutgoingControlOwner();
@@ -1351,8 +1358,13 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                 }
             }
         }
-        if ("ended".equals(state) && !terminal) return;
-        if (CallRepository.isLocallyOwnedOnAndroid(callId)) {
+        if ("ended".equals(state) && !terminal) {
+            if (Build.VERSION.SDK_INT >= 33 && localEndedNotifiedToPhone.remove(callId)) {
+                callGenerations.remove(callId);
+            }
+            return;
+        }
+        if (!localAnswer && CallRepository.isLocallyOwnedOnAndroid(callId)) {
             if ("outgoing".equals(direction)) {
                 if (terminal) {
                     callGenerations.remove(callId);
@@ -1455,7 +1467,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                 }
             });
         }
-        if (terminal) callGenerations.remove(callId);
+        if (terminal && !localAnswer) callGenerations.remove(callId);
         if (terminal) {
             stopMedia(callId, generation);
             sendAndroid11PrewarmSignal(false);
@@ -2227,6 +2239,8 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                     String liveId = (effectiveCallId != null && !effectiveCallId.isEmpty() && !"pending-remote".equals(effectiveCallId))
                             ? effectiveCallId : CallRepository.firstId();
                     if (liveId != null && !liveId.isEmpty()) {
+                        if (CallRepository.resolvesToLocalCall(liveId))
+                            return new JSONObject().put("ok", false).put("code", "answered_on_android");
                         CallRepository.markRemoteOwned(liveId);
                         synchronized (remoteMediaLock) {
                             remoteRelayCallId = liveId;
@@ -2260,7 +2274,8 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
     }
 
     private String startRemoteRelayMedia(String callId) {
-        if (CallRepository.isLocallyOwnedOnAndroid(callId)) return "answered_on_android";
+        if (CallRepository.isLocallyOwnedOnAndroid(callId)
+                || CallRepository.resolvesToLocalCall(callId)) return "answered_on_android";
         synchronized (remoteMediaLock) {
             if (destroyed) return "service_destroyed";
             if (remoteRelayMediaRunning && remoteRelayPcm != null && remoteRelayPcm.ready()) {
@@ -2298,6 +2313,10 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                     }
                     if (revived == null) throw lastErr;
                     opened = revived;
+                }
+                if (CallRepository.resolvesToLocalCall(callId)) {
+                    opened.close();
+                    return "answered_on_android";
                 }
                 remoteRelayPcm = opened;
                 remoteRelayCallId = callId;

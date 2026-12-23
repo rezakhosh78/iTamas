@@ -35,13 +35,19 @@ public final class CallRepository {
         return false;
     }
 
-    public static void markLocalAndroidOwned(String callId) {
+    private static final java.util.Set<String> REMOTE_ANSWER_INVOKED = ConcurrentHashMap.newKeySet();
+
+    static boolean remoteAnswerInvoked(String id) { return REMOTE_ANSWER_INVOKED.contains(id); }
+
+    public static synchronized void markLocalAndroidOwned(String callId) {
         if (callId == null || callId.isEmpty()) return;
-        REMOTE_OWNED_CALLS.remove(callId);
         LOCAL_ANDROID_CALLS.add(callId);
+        REMOTE_OWNED_CALLS.remove(callId);
+        REMOTE_ANSWER_INVOKED.remove(callId);
     }
 
-    public static void markRemoteOwned(String callId) {
+    public static synchronized void markRemoteOwned(String callId) {
+        if (android.os.Build.VERSION.SDK_INT >= 33 && isLocallyOwnedOnAndroid(callId)) return;
         if (callId == null || callId.isEmpty()) return;
         LOCAL_ANDROID_CALLS.remove(callId);
         REMOTE_OWNED_CALLS.add(callId);
@@ -51,7 +57,15 @@ public final class CallRepository {
         return callId != null && !callId.isEmpty() && LOCAL_ANDROID_CALLS.contains(callId);
     }
 
+    /** Resolve relay placeholder IDs before opening or publishing the audio stream. */
+    public static boolean resolvesToLocalCall(String id) {
+        if (android.os.Build.VERSION.SDK_INT < 33) return false;
+        String target = id != null && CALLS.containsKey(id) ? id : firstId();
+        return isLocallyOwnedOnAndroid(target);
+    }
+
     public static void cancelRemoteAnswer(String id) {
+        REMOTE_ANSWER_INVOKED.remove(id);
         REMOTE_OWNED_CALLS.remove(id);
         iTamasInCallService.refreshAudioPolicy();
     }
@@ -151,6 +165,7 @@ public final class CallRepository {
         String id = IDS.remove(call);
         if (id != null) {
             CALLS.remove(id);
+            REMOTE_ANSWER_INVOKED.remove(id);
             LOCAL_ANDROID_CALLS.remove(id);
             REMOTE_OWNED_CALLS.remove(id);
         }
@@ -178,10 +193,15 @@ public final class CallRepository {
         return candidate;
     }
 
-    public static void disconnect(String callID) {
+    static void disconnectRemote(String callID) { disconnect(callID, true); }
+
+    public static void disconnect(String callID) { disconnect(callID, false); }
+
+    private static void disconnect(String callID, boolean remote) {
         Call owned = CALLS.get(callID);
         if (owned == null) return;
         new Handler(Looper.getMainLooper()).post(() -> {
+            if (remote && android.os.Build.VERSION.SDK_INT >= 33 && isLocallyOwnedOnAndroid(callID)) return;
             if (CALLS.get(callID) != owned || owned.getState() == Call.STATE_DISCONNECTED
                     || owned.getState() == Call.STATE_DISCONNECTING) return;
             try { owned.disconnect(); } catch (RuntimeException ignored) {}
@@ -291,14 +311,19 @@ public final class CallRepository {
     }
 
     public static ActionResult execute(Context context, AgentCommand command) {
-        return execute(context, command, false);
+        return execute(context, command, false, false);
     }
 
     public static ActionResult dispatchBluetoothAnswer(Context context, String requestId, String id) {
-        return execute(context, new AgentCommand(requestId, "answer", id, ""), true);
+        return execute(context, new AgentCommand(requestId, "answer", id, ""), true, true);
     }
 
-    private static ActionResult execute(Context context, AgentCommand command, boolean dispatchOnly) {
+    static ActionResult executeGateway(Context context, AgentCommand command) {
+        return execute(context, command, false, true);
+    }
+
+    private static ActionResult execute(Context context, AgentCommand command, boolean dispatchOnly,
+                                        boolean remoteCommand) {
         if (!command.isSupported()) return ActionResult.failure("unsupported action");
         if ("dial".equals(command.action)) {
             if (command.number.isEmpty()) return ActionResult.failure("number missing");
@@ -314,19 +339,35 @@ public final class CallRepository {
         CountDownLatch invoked = new CountDownLatch(1);
 		AtomicReference<Throwable> invocationError = new AtomicReference<>();
         Handler mainHandler = new Handler(Looper.getMainLooper());
+        if (android.os.Build.VERSION.SDK_INT >= 33 && !remoteCommand
+                && "answer".equals(command.action) && call.getState() == Call.STATE_RINGING) {
+            markLocalAndroidOwned(command.callId);
+            iTamasInCallService.refreshAudioPolicy();
+        }
+        boolean remoteIncoming = android.os.Build.VERSION.SDK_INT >= 33 && remoteCommand
+                && "answer".equals(command.action) && (dispatchOnly || isRemoteOwned(command.callId))
+                && call.getState() == Call.STATE_RINGING;
         Runnable telecomTask = () -> {
             try {
+                if (remoteCommand && android.os.Build.VERSION.SDK_INT >= 33
+                        && isLocallyOwnedOnAndroid(command.callId))
+                    throw new IllegalStateException("answered_on_android");
                 switch (command.action) {
                     case "answer" -> {
                         // A retry for this exact Telecom call must not re-answer or
                         // disturb the established audio route.
                         int state = call.getState();
                         if (state == Call.STATE_RINGING) {
-                            if (dispatchOnly && (!isRemoteOwned(command.callId) || CALLS.get(command.callId) != call))
+                            if ((dispatchOnly || remoteIncoming) && (!isRemoteOwned(command.callId) || CALLS.get(command.callId) != call))
                                 throw new IllegalStateException("answer ownership changed");
-                            if (dispatchOnly || (android.os.Build.VERSION.SDK_INT >= 33 && isRemoteOwned(command.callId)))
+                            if (dispatchOnly && !remoteIncoming)
                                 iTamasInCallService.armBluetoothAnswer(command.callId);
-                            call.answer(VideoProfile.STATE_AUDIO_ONLY);
+                            if (remoteIncoming) REMOTE_ANSWER_INVOKED.add(command.callId);
+                            try { call.answer(VideoProfile.STATE_AUDIO_ONLY); }
+                            catch (RuntimeException error) {
+                                if (remoteIncoming) REMOTE_ANSWER_INVOKED.remove(command.callId);
+                                throw error;
+                            }
                         }
                         else if (state != Call.STATE_ACTIVE && state != Call.STATE_HOLDING)
                             throw new IllegalStateException("call is not answerable");
@@ -354,13 +395,44 @@ public final class CallRepository {
                 invoked.countDown();
             }
         };
-        if ("answer".equals(command.action)) {
+        IncomingAnswerDispatch dispatch = new IncomingAnswerDispatch(telecomTask);
+        if (remoteIncoming) {
+            mainHandler.postAtFrontOfQueue(() -> {
+                if (CALLS.get(command.callId) != call || call.getState() != Call.STATE_RINGING
+                        || !isRemoteOwned(command.callId)) {
+                    dispatch.release();
+                    return;
+                }
+                long start = android.os.SystemClock.elapsedRealtime();
+                Runnable fallback = () -> {
+                    dispatch.release();
+                    BridgeLog.info("answer_output_deadline continue_telecom=true");
+                };
+                mainHandler.postDelayed(fallback, IncomingAnswerDispatch.MAX_WAIT_MS);
+                try {
+                    iTamasInCallService.armBluetoothAnswer(command.callId);
+                    ItamasBridgeManager.get(context).afterPendingOutput(() -> {
+                        mainHandler.removeCallbacks(fallback);
+                        dispatch.release();
+                        BridgeLog.info("answer_output_worker_finished elapsed_ms="
+                                + (android.os.SystemClock.elapsedRealtime() - start));
+                    });
+                } catch (RuntimeException unavailable) {
+                    mainHandler.removeCallbacks(fallback);
+                    dispatch.release();
+                    BridgeLog.error("answer_output_unavailable", unavailable);
+                }
+            });
+        } else if ("answer".equals(command.action)) {
             mainHandler.postAtFrontOfQueue(telecomTask);
         } else {
             mainHandler.post(telecomTask);
         }
         try {
-            if (!invoked.await(2, TimeUnit.SECONDS)) return ActionResult.failure("Telecom invocation timeout");
+            if (!invoked.await(2, TimeUnit.SECONDS)) {
+                dispatch.cancel();
+                return ActionResult.failure("Telecom invocation timeout");
+            }
 			if (invocationError.get() != null) {
 				Throwable error = invocationError.get();
 				return ActionResult.failure(error.getClass().getSimpleName() + ": " + error.getMessage());
@@ -386,6 +458,9 @@ public final class CallRepository {
             // call once before reporting failure; never reboot/restart audio.
             if ("end".equals(command.action) && !IDS.containsKey(call)) return ActionResult.success();
             if ("end".equals(command.action)) {
+                if (remoteCommand && android.os.Build.VERSION.SDK_INT >= 33
+                        && CALLS.keySet().stream().anyMatch(CallRepository::isLocallyOwnedOnAndroid))
+                    return ActionResult.failure("local call protected");
                 try {
                     TelecomManager telecom = context.getSystemService(TelecomManager.class);
                     if (telecom != null) {
@@ -404,6 +479,7 @@ public final class CallRepository {
             }
             return ActionResult.failure("Telecom state confirmation timeout");
         } catch (Exception error) {
+            dispatch.cancel();
             return ActionResult.failure(error.getClass().getSimpleName() + ": " + error.getMessage());
         }
     }
@@ -422,7 +498,7 @@ public final class CallRepository {
                 markRemoteOwned(targetId);
             }
         }
-        return execute(context, new AgentCommand(requestId, action, callId, number, "", simAccount));
+        return executeGateway(context, new AgentCommand(requestId, action, callId, number, "", simAccount));
     }
 
     public static final class ActionResult {

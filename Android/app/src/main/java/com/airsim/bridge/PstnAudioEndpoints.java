@@ -158,11 +158,10 @@ final class PstnAudioEndpoints implements AutoCloseable {
         long openStartNanos = System.nanoTime();
         int initialMode = manager.getMode();
         boolean waitedForCallMode = (initialMode != 2 && initialMode != 4 && initialMode != 5);
-        // On incoming call answers, STATE_ACTIVE fires 200-500ms BEFORE Telecom/IMS finishes
-        // transitioning MODE_RINGTONE -> MODE_IN_CALL and opening the modem speech path (SpeechOn).
-        // Even if AudioManager already reports MODE_IN_CALL (2), Modem TX audio patch is still
-        // initializing; ensure at least 450ms settle on incoming calls (0ms overhead on outgoing).
-        long waitMs = 1_600L;
+        // A confirmed incoming answer must not sit in the old 1.6 s mode
+        // poll. Try redirection promptly; the bridge retains its retry and fallback.
+        boolean fastIncoming = Build.VERSION.SDK_INT >= 33 && incomingCall && !receiveOnly;
+        long waitMs = fastIncoming ? 180L : 1_600L;
         long pollMs = receiveOnly ? 20L : 5L;
         long modeWaitDeadline = openStartNanos + TimeUnit.MILLISECONDS.toNanos(waitMs);
         while (initialMode != 2 && initialMode != 4 && initialMode != 5

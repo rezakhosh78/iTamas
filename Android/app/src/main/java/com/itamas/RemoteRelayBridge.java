@@ -118,6 +118,8 @@ public final class RemoteRelayBridge {
                             ? effectiveCallId : CallRepository.firstId();
                     if (liveId != null && !liveId.isEmpty()) {
                         effectiveCallId = liveId;
+                        if (CallRepository.resolvesToLocalCall(liveId))
+                            return new JSONObject().put("ok", false).put("code", "answered_on_android");
                         CallRepository.markRemoteOwned(liveId);
                         synchronized (MEDIA_LOCK) {
                             activeCallId = liveId;
@@ -265,6 +267,7 @@ public final class RemoteRelayBridge {
             RemoteRelayClient relay = RemoteRelayClient.get(app);
             if (!relay.isPartnerOnline()) return;
             for (String callId : CallRepository.callIDs()) {
+                if (android.os.Build.VERSION.SDK_INT >= 33 && CallRepository.isLocallyOwnedOnAndroid(callId)) continue;
                 int st = CallRepository.state(callId);
                 String wireState = null;
                 String direction = "incoming";
@@ -299,7 +302,8 @@ public final class RemoteRelayBridge {
     }
 
     private static String startMedia(Context app, String callId) {
-        if (CallRepository.isLocallyOwnedOnAndroid(callId)) return "answered_on_android";
+        if (CallRepository.isLocallyOwnedOnAndroid(callId)
+                || CallRepository.resolvesToLocalCall(callId)) return "answered_on_android";
         synchronized (MEDIA_LOCK) {
             if (mediaRunning && activePcm != null && activePcm.ready()) {
                 activeCallId = callId;
@@ -334,6 +338,10 @@ public final class RemoteRelayBridge {
                     }
                     if (revived == null) throw lastErr;
                     opened = revived;
+                }
+                if (CallRepository.resolvesToLocalCall(callId)) {
+                    opened.close();
+                    return "answered_on_android";
                 }
                 activePcm = opened;
                 activeCallId = callId;
