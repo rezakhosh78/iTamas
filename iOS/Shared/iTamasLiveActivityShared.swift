@@ -202,7 +202,47 @@ extension iTamasCallActivityAttributes.ContentState {
     /// Android Doze pauses periodic metrics heartbeats for 5–15 minutes while the BLE link
     /// remains alive. Real disconnects explicitly publish `phase == .offline`.
     func liveActivityDisplayState(isStale: Bool) -> Self {
-        _ = isStale
+        // If a Remote-Server-only activity goes stale (no WebSocket heartbeat for 65s because
+        // iOS suspended/killed the app or connection died silently), render `.offline` with
+        // zeroed signal bars instead of displaying stale full bars!
+        if isStale,
+           phase == .cloudStandby,
+           bluetoothOnline != true,
+           vowlanOnline != true {
+            let zeroedCellLevels = cellLevels?.map { _ in 0 }
+            let zeroedSIMs = cellularSIMs?.map { sim in
+                CellularSIM(name: sim.name, mode: "", dbm: nil, level: 0)
+            }
+            return Self(
+                callID: "",
+                number: "",
+                displayName: "Agent is offline",
+                phase: .offline,
+                startedAt: startedAt,
+                transport: transport,
+                bluetoothSignalLevel: nil,
+                bluetoothRSSI: nil,
+                agentDeviceName: agentDeviceName,
+                agentPhoneNumber: agentPhoneNumber,
+                agentBatteryPercent: agentBatteryPercent,
+                agentBatteryCharging: agentBatteryCharging,
+                agentKind: agentKind,
+                pairedAgentCount: pairedAgentCount,
+                vowlanOnline: false,
+                bluetoothOnline: false,
+                cloudOnline: false,
+                agents: agents,
+                agentPage: agentPage,
+                cellLevels: zeroedCellLevels,
+                cellularSIMs: zeroedSIMs,
+                missedCallCount: missedCallCount,
+                latestSMSName: latestSMSName,
+                latestSMSSnippet: latestSMSSnippet,
+                missedCallNames: missedCallNames,
+                lastEvent: lastEvent,
+                languageCode: languageCode
+            )
+        }
         // CallKit exclusively owns in-call UI. Even an activity created by an older
         // build must never render a call phase, timer or hangup button.
         guard phase == .incoming || phase == .active || phase == .held else { return self }

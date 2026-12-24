@@ -892,9 +892,15 @@ public final class RemoteRelayClient {
             boolean firstPing = true;
             while (running.get() && connected && activeSocket == boundSocket) {
                 try {
-                    Thread.sleep(firstPing ? 250L : 12_000L);
+                    Thread.sleep(firstPing ? 250L : 10_000L);
                     firstPing = false;
                     if (running.get() && connected && activeSocket == boundSocket) {
+                        long unansweredAt = pendingPingSentAtNanos;
+                        if (unansweredAt > 0L && (System.nanoTime() - unansweredAt) >= 8_500_000_000L) {
+                            BridgeLog.info("remote_relay_ping_timeout_closing_socket");
+                            closeActiveSocketSync();
+                            return;
+                        }
                         // App-level relay_ping works cleanly with both VPS (server.js) AND
                         // Cloudflare Worker WebSocket Hibernation auto-response while keeping
                         // the connection alive past Cloudflare's 100s idle timeout.

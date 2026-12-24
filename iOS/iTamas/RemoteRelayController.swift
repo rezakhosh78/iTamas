@@ -385,6 +385,7 @@ final class RemoteRelayController: ObservableObject {
     var onSMS: ((VoBLEAndroidSMS, String?) -> Void)?
     var onCallState: ((RemoteRelayCallEvent) -> Void)?
     var onMetricsUpdated: (() -> Void)?
+    var onPingHeartbeat: (() -> Void)?
     var onConnectionChanged: (() -> Void)?
 
     private final class SocketDelegate: NSObject, URLSessionWebSocketDelegate, @unchecked Sendable {
@@ -710,12 +711,14 @@ final class RemoteRelayController: ObservableObject {
         if enabled && !cleanURL.isEmpty {
             if !transportChanged && loopTask != nil && isConnected {
                 syncBarkConfigToServer()
-                notifyConnectionStateIfChanged()
+                notifyConnectionStateIfChanged(force: true)
             } else {
                 restart()
+                notifyConnectionStateIfChanged(force: true)
             }
         } else {
             stop()
+            notifyConnectionStateIfChanged(force: true)
         }
     }
 
@@ -1015,22 +1018,23 @@ final class RemoteRelayController: ObservableObject {
                     }
                     // 3. Silent Android peer detector (critical for Cloudflare Worker hibernation
                     //    or silent Android cellular/Wi-Fi loss where relay_pong still succeeds):
-                    //    if Android hasn't sent any E2EE frame for >=22s, send a lightweight E2EE ping.
+                    //    if Android hasn't sent any E2EE frame for >=14s, send a lightweight E2EE ping.
                     if self.androidOnline,
                        !self.androidLivenessProbeInFlight,
-                       now.timeIntervalSince(self.lastAndroidActivityAt) >= 22.0 {
+                       now.timeIntervalSince(self.lastAndroidActivityAt) >= 14.0 {
                         self.androidLivenessProbeInFlight = true
                         Task { @MainActor [weak self, weak task] in
                             guard let self, let task else { return }
                             defer { self.androidLivenessProbeInFlight = false }
                             do {
                                 let started = Date()
-                                let reply = try await self.sendCommand("ping", timeout: 6)
+                                let reply = try await self.sendCommand("ping", timeout: 5)
                                 guard self.loopGeneration == myGen, self.socketTask === task else { return }
                                 if reply.ok {
                                     self.lastAndroidActivityAt = Date()
                                     let rtt = max(1, Int((Date().timeIntervalSince(started) * 1000).rounded()))
                                     if rtt < 15_000 { self.pingMs = rtt }
+                                    self.onPingHeartbeat?()
                                 }
                             } catch {
                                 guard self.loopGeneration == myGen, self.socketTask === task else { return }
@@ -1146,8 +1150,10 @@ final class RemoteRelayController: ObservableObject {
                 let ms = max(1, Int((Date().timeIntervalSince(sentAt) * 1000).rounded()))
                 if ms < 15_000 {
                     pingMs = ms
-                    onMetricsUpdated?()
                 }
+            }
+            if isReadyForCommands {
+                onPingHeartbeat?()
             }
             return
         }

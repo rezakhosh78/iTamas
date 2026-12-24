@@ -1487,6 +1487,12 @@ final class AppModel: ObservableObject {
     }
 
     func radioSlots(for agentID: String) -> [AndroidSIMSlot] {
+        // 0. Respect explicit Prefer-Remote-Only when Remote Server is live
+        if prefersRemoteRelay,
+           remoteRelay.deviceInformation?.agentID == agentID,
+           let liveRemote = remoteRelay.deviceInformation?.radioSlots, !liveRemote.isEmpty {
+            return liveRemote
+        }
         // 1. Live Bluetooth (.ready)
         if let liveBLE = vobleHub.session(for: agentID)?.deviceInformation?.radioSlots, !liveBLE.isEmpty {
             return liveBLE
@@ -2218,10 +2224,16 @@ final class AppModel: ObservableObject {
             guard let self else { return }
             self.notifyObjectWillChangeOnMain()
             self.publishWidgetSnapshot()
-            self.refreshVoBLELiveActivity(force: false, allowGraceBypass: true)
+            // Force immediate Dynamic Island update when Android pushes Airplane Mode, signal, or battery over Remote Server!
+            self.refreshVoBLELiveActivity(force: true, allowGraceBypass: true)
+        }
+        remoteRelay.onPingHeartbeat = { [weak self] in
+            guard let self, self.remoteRelay.isReadyForCommands else { return }
+            Task { await self.liveActivity.refreshRemoteKeepaliveIfNeeded() }
         }
         remoteRelay.onConnectionChanged = { [weak self] in
             guard let self else { return }
+            self.syncBackgroundStandbyForRemoteRelay()
             let remoteReady = self.remoteRelay.isReadyForCommands
             if remoteReady {
                 // Cancel any pending/delivered Bluetooth left-behind alert while Remote Server is online!
@@ -2620,6 +2632,7 @@ final class AppModel: ObservableObject {
         lowPowerModeEnabled = storedLowPowerValue ?? true
         liveActivity.setEnabled(LiveActivityVisibilityPreference.isEnabled())
         backgroundStandby.setEnabled(storedValue ?? false)
+        syncBackgroundStandbyForRemoteRelay()
         if sceneIsActive {
             requestMicrophoneOnForegroundIfNeeded()
             startCloudStatusQueryIfNeeded()
@@ -2670,6 +2683,7 @@ final class AppModel: ObservableObject {
         ensureBadgeAuthorizationIfNeeded()
         updateApplicationIconBadge()
         if voble.state == .ready { Task { await voble.refreshDeviceInformation() } }
+        syncBackgroundStandbyForRemoteRelay()
         remoteRelay.startIfEnabled()
         if remoteRelay.isConnected { remoteRelay.measurePingNow() }
         if remoteRelay.isReadyForCommands { Task { await remoteRelay.refreshDeviceInformation() } }
@@ -2730,7 +2744,14 @@ final class AppModel: ObservableObject {
         restartPolling()
     }
 
+    private func syncBackgroundStandbyForRemoteRelay() {
+        let needsRemoteKeepAlive = remoteRelay.enabled
+            && !remoteRelay.serverURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        backgroundStandby.setRemoteRelayRequired(needsRemoteKeepAlive)
+    }
+
     func willResignActive() {
+        syncBackgroundStandbyForRemoteRelay()
         backgroundStandby.prepareForBackground()
     }
 
@@ -2750,6 +2771,7 @@ final class AppModel: ObservableObject {
         cloudStatusRefreshTask = nil
         cloudStatusRefreshGeneration &+= 1
         lastCloudStatusRefresh = .distantPast
+        syncBackgroundStandbyForRemoteRelay()
         backgroundStandby.setApplicationIsBackground(true)
         moduleMetadataTask?.cancel()
         moduleMetadataTask = nil
@@ -3545,14 +3567,12 @@ final class AppModel: ObservableObject {
             bluetoothSignalLevel: bluetoothSignalLevel,
             bluetoothRSSI: bluetoothRSSI,
             cellLevels: (current ?? agents.first).map { agent in
-                let airplane = vobleHub.session(for: agent.id)?.deviceInformation?.airplaneMode
-                    ?? (remoteRelay.deviceInformation?.agentID == agent.id ? remoteRelay.deviceInformation?.airplaneMode : nil)
+                let airplane = preferredAndroidDeviceInfo(for: agent.id)?.airplaneMode
                 return radioSlots(for: agent.id).sorted { ($0.slotIndex ?? 99) < ($1.slotIndex ?? 99) }
                     .prefix(2).map { $0.effectiveSignalLevel(airplaneMode: airplane) }
             } ?? [],
             cellularSIMs: (current ?? agents.first).map { agent in
-                let airplane = vobleHub.session(for: agent.id)?.deviceInformation?.airplaneMode
-                    ?? (remoteRelay.deviceInformation?.agentID == agent.id ? remoteRelay.deviceInformation?.airplaneMode : nil)
+                let airplane = preferredAndroidDeviceInfo(for: agent.id)?.airplaneMode
                 return radioSlots(for: agent.id).sorted { ($0.slotIndex ?? 99) < ($1.slotIndex ?? 99) }
                     .prefix(2).map { slot in
                         let custom = SIMCustomNameStore.customName(for: slot)

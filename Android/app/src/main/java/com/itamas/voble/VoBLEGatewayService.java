@@ -179,6 +179,18 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
     private final BroadcastReceiver metricsEventReceiver = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
             if (destroyed || intent == null) return;
+            if (Intent.ACTION_AIRPLANE_MODE_CHANGED.equals(intent.getAction())) {
+                forceNextMetricsPush = true;
+                try { controlQueue.execute(VoBLEGatewayService.this::pushLiveMetricsTick); }
+                catch (java.util.concurrent.RejectedExecutionException ignored) { }
+                mainHandler.postDelayed(() -> {
+                    if (!destroyed) {
+                        forceNextMetricsPush = true;
+                        triggerInstantMetricsPush();
+                    }
+                }, 700L);
+                return;
+            }
             triggerInstantMetricsPush();
         }
     };

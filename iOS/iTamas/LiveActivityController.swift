@@ -392,7 +392,15 @@ final class SystemLiveActivityStore: LiveActivityStore {
         // Never set a short staleDate on Bluetooth standby: Android Doze pauses keepalives
         // for 5–15 minutes while BLE stays connected. CoreBluetooth state restoration wakes
         // iOS directly on real disconnects to publish `.offline`.
-        _ = (state, now)
+        // For Remote Server ONLY (`cloudStandby` with BLE & VoWLAN offline), set a 65s
+        // staleDate refreshed by live WebSocket heartbeats so even if iOS suspends or kills
+        // the process, SpringBoard automatically flips Dynamic Island to 0 bars (Offline)!
+        if state.phase == .cloudStandby,
+           state.cloudOnline == true,
+           state.bluetoothOnline != true,
+           state.vowlanOnline != true {
+            return now.addingTimeInterval(65)
+        }
         return nil
     }
 
@@ -531,6 +539,21 @@ final class LiveActivityController {
             agent: agent,
             appIsActive: appIsActive
         )
+    }
+
+    /// Slides the 65s `staleDate` forward every ~25s while Remote Server is genuinely online
+    /// so Dynamic Island stays live when connected and automatically turns Offline if iOS suspends us.
+    func refreshRemoteKeepaliveIfNeeded() async {
+        guard enabled, coalesceUpdates, let request = desired,
+              request.state.phase == .cloudStandby,
+              request.state.cloudOnline == true,
+              request.state.bluetoothOnline != true,
+              request.state.vowlanOnline != true else { return }
+        guard Date().timeIntervalSince(lastUpdateAt) >= 25 else { return }
+        guard let selected = store.entries().first(where: { $0.id == selectedID && $0.isRunning })
+            ?? store.entries().first(where: \.isRunning) else { return }
+        lastUpdateAt = Date()
+        await store.update(selected.id, state: request.state)
     }
 
     /// Refreshes an activity only if SpringBoard marked an older build's activity stale.

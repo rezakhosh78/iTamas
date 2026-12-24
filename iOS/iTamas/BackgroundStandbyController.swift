@@ -789,9 +789,14 @@ final class BackgroundStandbyController {
     var audioGraphPrepared: Bool { audioPlayer != nil }
     private let keepAliveWavData: Data
     private var enabled = false
+    private var remoteRelayRequired = false
     private var appIsBackground = false
     private var suspendedForCall = false
     private var disconnectCuePending = false
+
+    private var isStandbyActive: Bool {
+        (enabled && BackgroundStandbyPreference.isEnabled()) || remoteRelayRequired
+    }
 
     func setDisconnectCuePending(_ pending: Bool) {
         disconnectCuePending = pending
@@ -832,7 +837,7 @@ final class BackgroundStandbyController {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                guard let self, self.enabled, !self.suspendedForCall, !self.disconnectCuePending else { return }
+                guard let self, self.isStandbyActive, !self.suspendedForCall, !self.disconnectCuePending else { return }
                 if self.audioPlayer?.isPlaying != true {
                     self.ensureRunning()
                 }
@@ -893,7 +898,25 @@ final class BackgroundStandbyController {
 
     func setEnabled(_ enabled: Bool) {
         self.enabled = enabled
-        if enabled {
+        refreshActiveState()
+    }
+
+    /// Automatically keeps the iOS process awake in the background whenever Remote Server is
+    /// enabled (plain WebSockets have no native iOS background wake mode like CoreBluetooth).
+    func setRemoteRelayRequired(_ required: Bool) {
+        guard remoteRelayRequired != required else {
+            if required && !suspendedForCall && !disconnectCuePending && audioPlayer?.isPlaying != true {
+                ensureRunning()
+                startWatchdogIfNeeded()
+            }
+            return
+        }
+        remoteRelayRequired = required
+        refreshActiveState()
+    }
+
+    private func refreshActiveState() {
+        if isStandbyActive {
             ensureRunning()
             startWatchdogIfNeeded()
         } else {
@@ -903,11 +926,11 @@ final class BackgroundStandbyController {
         }
     }
 
-    /// Keep the silent audio player armed while Silent Audio Maintenance is enabled so iOS
-    /// never freezes Remote Server WebSockets during foreground -> background transitions.
+    /// Keep the silent audio player armed while Silent Audio Maintenance or Remote Server is enabled
+    /// so iOS never freezes Remote Server WebSockets during foreground -> background transitions.
     func setApplicationIsBackground(_ isBackground: Bool) {
         appIsBackground = isBackground
-        if enabled && !suspendedForCall {
+        if isStandbyActive && !suspendedForCall {
             ensureRunning()
             startWatchdogIfNeeded()
         }
@@ -920,9 +943,9 @@ final class BackgroundStandbyController {
         startWatchdogIfNeeded()
     }
 
-    /// Ensure silent playback is active whenever Silent Audio Maintenance is enabled and no call owns the audio session.
+    /// Ensure silent playback is active whenever Silent Audio Maintenance or Remote Server needs it.
     func ensureRunning() {
-        guard enabled, BackgroundStandbyPreference.isEnabled(),
+        guard isStandbyActive,
               !suspendedForCall, !disconnectCuePending,
               BackgroundStandbySuspensionPolicy.shouldRunStandby(
                   callKitAudioActive: CallKitController.shared.audioSessionIsActive) else { return }
@@ -972,12 +995,12 @@ final class BackgroundStandbyController {
     }
 
     private func startWatchdogIfNeeded() {
-        guard enabled, watchdogTask == nil else { return }
+        guard isStandbyActive, watchdogTask == nil else { return }
         watchdogTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(20))
+                try? await Task.sleep(for: .seconds(15))
                 guard !Task.isCancelled, let self else { return }
-                guard self.enabled else {
+                guard self.isStandbyActive else {
                     self.watchdogTask = nil
                     return
                 }
@@ -1003,11 +1026,11 @@ final class BackgroundStandbyController {
     func resumeAfterCall() {
         suspendedForCall = false
         ensureRunning()
-        if enabled && !disconnectCuePending {
+        if isStandbyActive && !disconnectCuePending {
             // Re-verify once after CallKit finishes tearing down its audio session (~1.2s).
             Task { @MainActor [weak self] in
                 try? await Task.sleep(for: .milliseconds(1_200))
-                guard let self, self.enabled, !self.suspendedForCall, !self.disconnectCuePending else { return }
+                guard let self, self.isStandbyActive, !self.suspendedForCall, !self.disconnectCuePending else { return }
                 if self.audioPlayer?.isPlaying != true {
                     self.ensureRunning()
                 }
@@ -1031,7 +1054,7 @@ final class BackgroundStandbyController {
     }
 
     private func scheduleRetry() {
-        guard retryTask == nil, enabled, !suspendedForCall else { return }
+        guard retryTask == nil, isStandbyActive, !suspendedForCall else { return }
         retryTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(1.5))
             guard !Task.isCancelled else { return }
@@ -1051,7 +1074,7 @@ final class BackgroundStandbyController {
         ensureRunning()
         Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(600))
-            guard let self, self.enabled, !self.suspendedForCall, !self.disconnectCuePending else { return }
+            guard let self, self.isStandbyActive, !self.suspendedForCall, !self.disconnectCuePending else { return }
             if self.audioPlayer?.isPlaying != true {
                 self.ensureRunning()
             }
