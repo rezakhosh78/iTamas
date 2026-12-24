@@ -370,6 +370,7 @@ final class RemoteRelayController: ObservableObject {
     @Published private(set) var isConnected = false
     @Published private(set) var androidOnline = false
     @Published private(set) var e2eeVerified = false
+    @Published private(set) var pingMs: Int?
     @Published private(set) var lastError: String?
     @Published private(set) var deviceInformation: AndroidAgentMetadata?
     @Published private(set) var activeCallID: String?
@@ -410,6 +411,7 @@ final class RemoteRelayController: ObservableObject {
     private var socketTask: URLSessionWebSocketTask?
     private var loopTask: Task<Void, Never>?
     private var pingTask: Task<Void, Never>?
+    private var pendingRelayPingSentAt: Date?
     private var pending: [String: (CheckedContinuation<(ok: Bool, code: String, detail: String), Error>, Task<Void, Never>)] = [:]
 
     var isReadyForCommands: Bool {
@@ -684,8 +686,11 @@ final class RemoteRelayController: ObservableObject {
         Task { @MainActor [weak self] in
             guard let self, self.isReadyForCommands else { return }
             do {
+                let startedAt = Date()
                 let reply = try await self.sendCommand("ping", timeout: 8)
                 if reply.ok {
+                    let measured = max(1, Int((Date().timeIntervalSince(startedAt) * 1000).rounded()))
+                    self.pingMs = measured
                     if !self.e2eeVerified {
                         self.e2eeVerified = true
                         if self.lastError?.contains("mismatch") == true || self.lastError?.contains("E2EE") == true {
@@ -701,11 +706,27 @@ final class RemoteRelayController: ObservableObject {
         }
     }
 
+    func measurePingNow() {
+        guard isConnected, let task = socketTask else { return }
+        pendingRelayPingSentAt = Date()
+        task.send(.string("{\"relay_ping\":true}")) { [weak self] err in
+            if let err {
+                Task { @MainActor [weak self] in
+                    self?.lastError = err.localizedDescription
+                }
+            }
+        }
+    }
+
     func refreshDeviceInformation() async {
         guard isReadyForCommands else { return }
         do {
+            let startedAt = Date()
             let reply = try await sendCommand("device_info", timeout: 10)
             guard reply.ok, let data = reply.detail.data(using: .utf8) else { return }
+            if pingMs == nil {
+                pingMs = max(1, Int((Date().timeIntervalSince(startedAt) * 1000).rounded()))
+            }
             applyDecodedMetadata(from: data)
         } catch {
             // Keep existing metadata on transient failure
@@ -741,10 +762,14 @@ final class RemoteRelayController: ObservableObject {
 
     private func buildWebSocketURL() -> URL? {
         var raw = serverURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        while raw.hasSuffix("/") { raw.removeLast() }
         guard !raw.isEmpty else { return nil }
-        if raw.hasPrefix("https://") { raw = "wss://" + raw.dropFirst(8) }
-        else if raw.hasPrefix("http://") { raw = "ws://" + raw.dropFirst(7) }
-        else if !raw.hasPrefix("ws://") && !raw.hasPrefix("wss://") { raw = "wss://" + raw }
+        let lower = raw.lowercased()
+        if lower.hasPrefix("https://") { raw = "wss://" + raw.dropFirst(8) }
+        else if lower.hasPrefix("http://") { raw = "ws://" + raw.dropFirst(7) }
+        else if lower.hasPrefix("wss://") { raw = "wss://" + raw.dropFirst(6) }
+        else if lower.hasPrefix("ws://") { raw = "ws://" + raw.dropFirst(5) }
+        else { raw = "wss://" + raw }
 
         guard var comps = URLComponents(string: raw) else { return nil }
         if comps.path.isEmpty || comps.path == "/" { comps.path = "/ws" }
@@ -831,10 +856,16 @@ final class RemoteRelayController: ObservableObject {
 
             pingTask?.cancel()
             pingTask = Task { @MainActor [weak self, weak task] in
+                var firstTick = true
                 while !Task.isCancelled, let self, let task, self.socketTask === task {
-                    try? await Task.sleep(for: .seconds(20))
+                    try? await Task.sleep(for: .seconds(firstTick ? 1.5 : 12))
+                    firstTick = false
                     guard !Task.isCancelled, self.socketTask === task, self.isConnected else { continue }
-                    task.sendPing { [weak self] err in
+                    // Send app-level relay_ping so both VPS (server.js) and Cloudflare Worker
+                    // (WebSocket Hibernation auto-response) stay alive past 100s idle timeout
+                    // and report accurate round-trip latency!
+                    self.pendingRelayPingSentAt = Date()
+                    task.send(.string("{\"relay_ping\":true}")) { [weak self] err in
                         if let err {
                             Task { @MainActor [weak self] in
                                 self?.lastError = err.localizedDescription
@@ -890,6 +921,8 @@ final class RemoteRelayController: ObservableObject {
             isConnected = false
             androidOnline = false
             e2eeVerified = false
+            pingMs = nil
+            pendingRelayPingSentAt = nil
             failAllPending(RemoteRelayError.notConnected)
             if hadLink { onConnectionChanged?() }
 
@@ -926,7 +959,17 @@ final class RemoteRelayController: ObservableObject {
             }
             return
         }
-        if wrapper["relay_pong"] != nil { return }
+        if wrapper["relay_pong"] != nil {
+            if let sentAt = pendingRelayPingSentAt {
+                pendingRelayPingSentAt = nil
+                let ms = max(1, Int((Date().timeIntervalSince(sentAt) * 1000).rounded()))
+                if ms < 15_000 {
+                    pingMs = ms
+                    onMetricsUpdated?()
+                }
+            }
+            return
+        }
         guard wrapper["v"] as? String == "e2ee",
               let ivB64 = wrapper["iv"] as? String,
               let ctB64 = wrapper["ct"] as? String else { return }

@@ -2223,6 +2223,10 @@ final class AppModel: ObservableObject {
         remoteRelay.onConnectionChanged = { [weak self] in
             guard let self else { return }
             if self.remoteRelay.isReadyForCommands {
+                // Cancel any pending/delivered Bluetooth left-behind alert while Remote Server is online!
+                let center = UNUserNotificationCenter.current()
+                center.removePendingNotificationRequests(withIdentifiers: ["itamas.alert.left_behind"])
+                center.removeDeliveredNotifications(withIdentifiers: ["itamas.alert.left_behind"])
                 Task { await self.remoteRelay.refreshDeviceInformation() }
             }
             self.notifyObjectWillChangeOnMain()
@@ -8367,6 +8371,12 @@ extension AppModel {
                     delaySeconds: nil
                 )
             }
+            return
+        }
+        // Never trigger "Android Phone Disconnected" while connected via Remote Server!
+        if remoteRelay.isReadyForCommands {
+            center.removePendingNotificationRequests(withIdentifiers: ["itamas.alert.left_behind"])
+            center.removeDeliveredNotifications(withIdentifiers: ["itamas.alert.left_behind"])
             return
         }
         guard AndroidAlertCooldown.hasEverConnectedThisSession,

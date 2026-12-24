@@ -863,24 +863,16 @@ struct iTamasSettingsView: View {
                     .buttonStyle(.plain)
                     Divider().padding(.leading, 42)
                     NavigationLink {
-                        CallRecordingsAndVoicemailView()
+                        CallRecordingsAndVoicemailView(scope: .recordings)
                     } label: {
-                        let totalSaved = callRecorder.entries.count
-                        let unreadVM = callRecorder.unreadVoicemailCount
+                        let recordingCount = callRecorder.entries.filter { $0.kind == .callRecording }.count
                         bridgeSettingsRow(
-                            dashboardText("Recordings & Voicemail", "ضبط مکالمات و صندوق صوتی"),
+                            dashboardText("Recordings", "ضبط مکالمات"),
                             "waveform.circle.fill", .red
                         ) {
                             HStack(spacing: 6) {
-                                if unreadVM > 0 {
-                                    Text(dashboardText("\(unreadVM) new", "\(unreadVM) جدید"))
-                                        .font(.caption.bold())
-                                        .foregroundStyle(.white)
-                                        .padding(.horizontal, 8)
-                                        .padding(.vertical, 4)
-                                        .background(Color.purple, in: Capsule())
-                                } else if totalSaved > 0 {
-                                    Text("\(totalSaved)")
+                                if recordingCount > 0 {
+                                    Text("\(recordingCount)")
                                         .font(.caption.bold())
                                         .foregroundStyle(.blue)
                                         .padding(.horizontal, 8)
@@ -898,11 +890,20 @@ struct iTamasSettingsView: View {
                     NavigationLink {
                         SmartVoicemailSettingsView()
                     } label: {
+                        let unreadVM = callRecorder.unreadVoicemailCount
                         bridgeSettingsRow(
-                            dashboardText("Smart Voicemail", "منشی تلفنی هوشمند"),
+                            dashboardText("Voicemail", "منشی تلفنی"),
                             "recordingtape.circle.fill", .purple
                         ) {
                             HStack(spacing: 6) {
+                                if unreadVM > 0 {
+                                    Text(dashboardText("\(unreadVM) new", "\(unreadVM) جدید"))
+                                        .font(.caption.bold())
+                                        .foregroundStyle(.white)
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 4)
+                                        .background(Color.purple, in: Capsule())
+                                }
                                 Text(voicemailEnabled
                                     ? dashboardText("On", "فعال")
                                     : dashboardText("Off", "غیرفعال"))
@@ -4293,16 +4294,7 @@ private struct SIMRingtonesSettingsView: View {
     @State private var refreshRevision = 0
 
     private func simTitle(slotIndex: Int) -> String {
-        let base = dashboardText("SIM \(slotIndex + 1)", "سیم‌کارت \(slotIndex + 1)")
-        guard let agent = model.currentAndroidAgent else { return base }
-        let slots = model.simSlots(for: agent.id)
-        if let slot = slots.first(where: { $0.slotIndex == slotIndex }) {
-            let label = CompactSIMSelectionPanel.title(for: slot)
-            if !label.isEmpty && label != base {
-                return PresentationLocalizer.formatPersianBiDi("\(base) · \(label)")
-            }
-        }
-        return base
+        dashboardText("SIM \(slotIndex + 1)", "سیم‌کارت \(slotIndex + 1)")
     }
 
     var body: some View {
@@ -5197,11 +5189,19 @@ struct RemoteRelaySettingsView: View {
     @State private var barkDraft: String
     @State private var preferRemoteOnlyDraft: Bool
     @State private var statusBanner: String?
+    enum ServerBackendKind: String, CaseIterable, Identifiable {
+        case vps
+        case cloudflareWorker
+        var id: String { rawValue }
+    }
+
+    @State private var serverKind: ServerBackendKind
     @State private var testing = false
     @State private var showingQRScanner = false
 
     init(relay: RemoteRelayController) {
         self.relay = relay
+        _serverKind = State(initialValue: relay.serverURL.lowercased().contains(".workers.dev") ? .cloudflareWorker : .vps)
         _enabledDraft = State(initialValue: relay.enabled)
         _urlDraft = State(initialValue: relay.serverURL)
         _roomDraft = State(initialValue: relay.roomID)
@@ -5232,10 +5232,20 @@ struct RemoteRelaySettingsView: View {
                             Text(err).font(.caption).foregroundStyle(.red)
                         }
                     }
+                    Spacer(minLength: 4)
+                    if relay.isConnected, let ms = relay.pingMs {
+                        Text("\(ms) ms")
+                            .font(.caption.bold().monospacedDigit())
+                            .foregroundStyle(ms <= 120 ? .green : (ms <= 280 ? .orange : .red))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background((ms <= 120 ? Color.green : (ms <= 280 ? Color.orange : Color.red)).opacity(0.12), in: Capsule())
+                            .environment(\.layoutDirection, .leftToRight)
+                    }
                 }
                 Text(dashboardText(
-                    "Connect Android and iPhone over the internet via your own RelayServer (AES-256-GCM end-to-end encrypted) for voice calls, SMS, live metrics, and network control.",
-                    "اتصال اینترنتی امن بین اندروید و آیفون از طریق سرور اختصاصی شما (رمزنگاری سرتاسری AES-256-GCM) برای تماس صوتی، پیامک، آنتن و کنترل شبکه."
+                    "Connect Android and iPhone over the internet via your own VPS or Cloudflare Worker (AES-256-GCM end-to-end encrypted) for voice calls, SMS, live metrics, and network control.",
+                    "اتصال اینترنتی امن بین اندروید و آیفون از طریق سرور مجازی (VPS) یا ورکر کلادفلر شما (رمزنگاری سرتاسری AES-256-GCM) برای تماس صوتی، پیامک، آنتن و کنترل شبکه."
                 ))
                 .font(.footnote)
                 .foregroundStyle(.secondary)
@@ -5276,8 +5286,18 @@ struct RemoteRelaySettingsView: View {
             }
 
             Section {
+                Picker(dashboardText("Server Type", "نوع سرور"), selection: $serverKind) {
+                    Text(dashboardText("VPS Server", "سرور مجازی (VPS)")).tag(ServerBackendKind.vps)
+                    Text(dashboardText("Cloudflare Worker", "ورکر کلادفلر")).tag(ServerBackendKind.cloudflareWorker)
+                }
+                .pickerStyle(.segmented)
                 Toggle(dashboardText("Enable Remote Server", "فعال‌سازی سرور از راه دور"), isOn: $enabledDraft)
-                TextField("wss://relay.yourdomain.com", text: $urlDraft)
+                TextField(
+                    serverKind == .cloudflareWorker
+                        ? "https://itamas-relay.yourname.workers.dev"
+                        : "wss://relay.yourdomain.com",
+                    text: $urlDraft
+                )
                     .keyboardType(.URL)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
@@ -5339,10 +5359,17 @@ struct RemoteRelaySettingsView: View {
             } header: {
                 Text(dashboardText("Server Configuration", "پیکربندی سرور"))
             } footer: {
-                Text(dashboardText(
-                    "HTTP/SOCKS proxies are bypassed automatically. On iOS, if a VPN app tunnel is active, add your relay domain to its Direct/Bypass rules for lowest call latency.",
-                    "پراکسی‌های HTTP/SOCKS به‌صورت خودکار دور زده می‌شوند. در آیفون به دلیل محدودیت سیستم‌عامل iOS، هنگام روشن بودن فیلترشکن بهتر است دامنه سرور ریموت را در بخش Direct/Bypass برنامه VPN خود قرار دهید."
-                ))
+                if serverKind == .cloudflareWorker {
+                    Text(dashboardText(
+                        "No terminal needed: deploy in 1 click from the README (recommended for voice calls + SMS) or paste worker.js + KV (ITAMAS_KV) directly in the Cloudflare Dashboard, then enter your workers.dev or Custom Domain URL above.",
+                        "بدون نیاز به ترمینال: با دکمه نصب ۱-کلیک در README (پیشنهادی برای تماس + پیامک) یا کپی‌پیست مستقیم worker.js + KV (ITAMAS_KV) در داشبورد کلادفلر ورکر را بسازید و آدرس workers.dev یا دامنه شخصی را بالا وارد کنید."
+                    ))
+                } else {
+                    Text(dashboardText(
+                        "HTTP/SOCKS proxies are bypassed automatically. On iOS, if a VPN app tunnel is active, add your relay domain to its Direct/Bypass rules for lowest call latency.",
+                        "پراکسی‌های HTTP/SOCKS به‌صورت خودکار دور زده می‌شوند. در آیفون به دلیل محدودیت سیستم‌عامل iOS، هنگام روشن بودن فیلترشکن بهتر است دامنه سرور ریموت را در بخش Direct/Bypass برنامه VPN خود قرار دهید."
+                    ))
+                }
             }
 
             if relay.isConnected {
@@ -5406,6 +5433,7 @@ struct RemoteRelaySettingsView: View {
     }
 
     private func syncDraftsFromRelay() {
+        serverKind = relay.serverURL.lowercased().contains(".workers.dev") ? .cloudflareWorker : .vps
         enabledDraft = relay.enabled
         urlDraft = relay.serverURL
         roomDraft = relay.roomID

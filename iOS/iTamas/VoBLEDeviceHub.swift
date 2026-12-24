@@ -238,7 +238,7 @@ final class VoBLEDeviceHub: ObservableObject, VoBLECentralControlling {
             armTimelessBackgroundAutoReconnect()
         } else if enabled && !BridgeUserConnection.paused {
             for session in sessions.values where session.central.state != .ready {
-                session.central.clearConnectCooldown()
+                session.central.clearConnectCooldown(includeStaleHandle: false)
             }
             if !adoptOSConnectedPeripherals() {
                 startForegroundRecoveryWatcher()
@@ -285,7 +285,7 @@ final class VoBLEDeviceHub: ObservableObject, VoBLECentralControlling {
                     let central = self.sessions[id]?.central
                     let stalePending = (central?.staleConnectingDuration ?? 0) >= 12
                     if stalePending {
-                        central?.clearConnectCooldown()
+                        central?.clearConnectCooldown(includeStaleHandle: false)
                     }
                     self.attemptReconnect(id, force: stalePending)
                 }

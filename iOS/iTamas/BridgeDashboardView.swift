@@ -225,14 +225,28 @@ struct BridgeDashboardView: View {
             let effectiveCharging: Bool = liveBattery?.charging ?? cachedBatteryCharging
             let effectiveSymbol: String = liveBattery?.symbol ?? Self.batterySymbol(percent: effectivePercent, charging: effectiveCharging)
             let bleSession = agent.flatMap { model.vobleHub.session(for: $0.id) }
-            let bluetoothLevel = online ? (bleSession?.bluetoothSignalLevel ?? model.voble.bluetoothSignalLevel ?? 1) : 0
-            let bluetoothRSSI = online ? (bleSession?.bluetoothRSSI ?? model.voble.bluetoothRSSI) : nil
+            let bleOnline = (bleSession?.state == .ready || model.voble.state == .ready)
+            let usingRemoteOnly = online && !bleOnline && model.remoteRelay.isReadyForCommands
+            let bluetoothLevel = bleOnline ? (bleSession?.bluetoothSignalLevel ?? model.voble.bluetoothSignalLevel ?? 1) : 0
+            let rawRSSI = bleOnline ? (bleSession?.bluetoothRSSI ?? model.voble.bluetoothRSSI) : nil
+            let bluetoothRSSI: Int? = (rawRSSI != nil && rawRSSI! < 0) ? rawRSSI : nil
+            let remotePingMs = usingRemoteOnly ? model.remoteRelay.pingMs : nil
+            let remotePingColor: Color = {
+                guard let ms = remotePingMs else { return .blue }
+                if ms <= 120 { return .green }
+                if ms <= 280 { return .orange }
+                return .red
+            }()
             let batteryTint: Color = {
                 guard let percent = effectivePercent else { return .secondary }
                 if effectiveCharging { return .green }
                 return percent <= 20 ? .red : .green
             }()
             let signalText: String = {
+                if usingRemoteOnly {
+                    if let ms = remotePingMs { return "\(ms) ms" }
+                    return dashboardText("Measuring…", "در حال سنجش…")
+                }
                 if let rssi = bluetoothRSSI { return "\(rssi) dBm" }
                 return online ? dashboardText("Connected", "متصل") : "—"
             }()
@@ -249,7 +263,9 @@ struct BridgeDashboardView: View {
                             .font(.subheadline.bold())
                             .lineLimit(1)
                             .minimumScaleFactor(0.85)
-                        Text(dashboardText("Android Bluetooth device", "دستگاه بلوتوث اندروید"))
+                        Text(usingRemoteOnly
+                            ? dashboardText("Android Remote Server", "سرور ریموت اندروید")
+                            : dashboardText("Android Bluetooth device", "دستگاه بلوتوث اندروید"))
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
@@ -274,17 +290,26 @@ struct BridgeDashboardView: View {
 
                 HStack(spacing: 8) {
                     HStack(spacing: 8) {
-                        BluetoothSignalBars(level: bluetoothLevel)
-                            .frame(width: 18, height: 14, alignment: .center)
+                        if usingRemoteOnly {
+                            Image(systemName: "network")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(remotePingColor)
+                                .frame(width: 18, height: 14, alignment: .center)
+                        } else {
+                            BluetoothSignalBars(level: bluetoothLevel)
+                                .frame(width: 18, height: 14, alignment: .center)
+                        }
                         VStack(alignment: .leading, spacing: 1) {
-                            Text(dashboardText("Signal", "سیگنال بلوتوث"))
+                            Text(usingRemoteOnly
+                                ? dashboardText("Ping", "پینگ")
+                                : dashboardText("Signal", "سیگنال بلوتوث"))
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
                             Text(signalText)
                                 .font(.caption.bold())
                                 .monospacedDigit()
-                                .foregroundStyle(online ? .blue : .secondary)
+                                .foregroundStyle(usingRemoteOnly ? remotePingColor : (online ? .blue : .secondary))
                                 .lineLimit(1)
                                 .environment(\.layoutDirection, .leftToRight)
                         }
@@ -293,7 +318,12 @@ struct BridgeDashboardView: View {
                     .padding(.horizontal, 10)
                     .padding(.vertical, 8)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color.blue.opacity(0.08), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+                    .background((usingRemoteOnly ? remotePingColor : Color.blue).opacity(0.08), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+                    .onAppear {
+                        if usingRemoteOnly && model.remoteRelay.pingMs == nil {
+                            model.remoteRelay.measurePingNow()
+                        }
+                    }
 
                     HStack(spacing: 8) {
                         Image(systemName: effectiveSymbol)

@@ -209,6 +209,7 @@ public final class VoBLEGattServer implements AutoCloseable {
         try {
             server = manager.openGattServer(context, callback(token));
             if (server == null) { failStart(-1); return false; }
+            try { server.clearServices(); } catch (RuntimeException ignored) { }
             BluetoothGattService service = createService();
             activeService = service;
             if (!server.addService(service)) { activeService = null; failStart(-2); return false; }
@@ -991,27 +992,44 @@ public final class VoBLEGattServer implements AutoCloseable {
         lastPeerActivityAt.put(id, connectedAt);
         lastValidHandshakeAt.put(id, connectedAt);
         android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
-        // Step 1a (250ms) & 1b (1,100ms) — Fast Services Nudge:
-        // Flush iOS's stale pre-toggle ATT handle cache without rushing OS encryption.
-        for (final long nudgeDelay : new long[]{250L, 1_100L}) {
-            main.postDelayed(() -> {
-                synchronized (VoBLEGattServer.this) {
-                    if (!isCurrent(watchToken) || server == null) return;
-                    if (!devices.containsKey(id) || channel.isReady(id)) return;
-                    int bondState = BluetoothDevice.BOND_NONE;
-                    try { bondState = device.getBondState(); } catch (Throwable ignored) { }
-                    if (bondState == BluetoothDevice.BOND_BONDING) return;
-                    boolean knownPeer = (bondState == BluetoothDevice.BOND_BONDED)
-                            || id.equals(rememberedPeerAddress());
-                    if (!knownPeer) return;
-                    Long hs = lastValidHandshakeAt.get(id);
-                    if (hs == null || hs <= connectedAt) {
-                        com.itamas.BridgeLog.info("voble_gatt_services_nudge_ms=" + nudgeDelay);
-                        triggerServiceChangedLocked();
-                    }
+        // Step 1a (250ms) — Fast companion Service Changed nudge:
+        main.postDelayed(() -> {
+            synchronized (VoBLEGattServer.this) {
+                if (!isCurrent(watchToken) || server == null) return;
+                if (!devices.containsKey(id) || channel.isReady(id)) return;
+                int bondState = BluetoothDevice.BOND_NONE;
+                try { bondState = device.getBondState(); } catch (Throwable ignored) { }
+                if (bondState == BluetoothDevice.BOND_BONDING) return;
+                boolean knownPeer = (bondState == BluetoothDevice.BOND_BONDED)
+                        || id.equals(rememberedPeerAddress());
+                if (!knownPeer) return;
+                Long hs = lastValidHandshakeAt.get(id);
+                if (hs == null || hs <= connectedAt) {
+                    com.itamas.BridgeLog.info("voble_gatt_services_nudge_ms=250");
+                    triggerServiceChangedLocked();
                 }
-            }, nudgeDelay);
-        }
+            }
+        }, 250L);
+        // Step 1b (1,150ms) — Real SERVICE_UUID remove+re-add so AOSP emits a genuine
+        // Service Changed (0x2A05) covering SERVICE_UUID's handle range AND rotates the
+        // BT 5.1 GATT Database Hash (0x2B2A) when iOS is hitting stale handles (CBATTError 1/3)!
+        main.postDelayed(() -> {
+            synchronized (VoBLEGattServer.this) {
+                if (!isCurrent(watchToken) || server == null) return;
+                if (!devices.containsKey(id) || channel.isReady(id)) return;
+                int bondState = BluetoothDevice.BOND_NONE;
+                try { bondState = device.getBondState(); } catch (Throwable ignored) { }
+                if (bondState == BluetoothDevice.BOND_BONDING) return;
+                boolean knownPeer = (bondState == BluetoothDevice.BOND_BONDED)
+                        || id.equals(rememberedPeerAddress());
+                if (!knownPeer) return;
+                Long hs = lastValidHandshakeAt.get(id);
+                if (hs == null || hs <= connectedAt) {
+                    com.itamas.BridgeLog.info("voble_gatt_primary_service_refresh_ms=1150");
+                    refreshPrimaryServiceLocked(watchToken);
+                }
+            }
+        }, 1_150L);
         // Step 2 (5,500ms) — Safe stale-link drop: ONLY cancelConnection(), NEVER
         // server.connect(device, false) which triggers BOND_BONDED -> BOND_NONE bond loss
         // on Android 15 MediaTek stacks!
@@ -1363,6 +1381,34 @@ public final class VoBLEGattServer implements AutoCloseable {
     }
 
     @SuppressLint("MissingPermission")
+    @SuppressLint("MissingPermission")
+    private void refreshPrimaryServiceLocked(long expectedToken) {
+        if (server == null || activeService == null || !isCurrent(expectedToken)) return;
+        long now = android.os.SystemClock.elapsedRealtime();
+        if (now - lastServiceChangedAt < 700L) return;
+        lastServiceChangedAt = now;
+        final BluetoothGattServer targetServer = server;
+        final BluetoothGattService oldService = activeService;
+        try {
+            targetServer.removeService(oldService);
+            activeService = null;
+            new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
+                synchronized (VoBLEGattServer.this) {
+                    if (!isCurrent(expectedToken) || server != targetServer || targetServer == null) return;
+                    if (activeService != null) return;
+                    BluetoothGattService fresh = createService();
+                    activeService = fresh;
+                    if (!targetServer.addService(fresh)) {
+                        activeService = null;
+                        com.itamas.BridgeLog.info("voble_gatt_primary_service_refresh_add_failed");
+                    }
+                }
+            }, 160L);
+        } catch (RuntimeException error) {
+            com.itamas.BridgeLog.info("voble_gatt_primary_service_refresh_failed type=" + error.getClass().getSimpleName());
+        }
+    }
+
     private void triggerServiceChangedLocked() {
         if (server == null || activeService == null) return;
         long now = android.os.SystemClock.elapsedRealtime();

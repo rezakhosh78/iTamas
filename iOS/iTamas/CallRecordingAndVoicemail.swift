@@ -1054,36 +1054,26 @@ final class SmartVoicemailController: ObservableObject {
 // MARK: - SwiftUI Views: Recordings & Voicemail Inbox
 
 struct CallRecordingsAndVoicemailView: View {
-    enum FilterTab: String, CaseIterable, Identifiable {
-        case all
+    enum Scope {
         case recordings
         case voicemail
-        var id: String { rawValue }
-        var title: String {
-            switch self {
-            case .all: return dashboardText("All", "همه")
-            case .recordings: return dashboardText("Recordings", "ضبط مکالمات")
-            case .voicemail: return dashboardText("Voicemail", "صندوق صوتی")
-            }
-        }
     }
 
+    let scope: Scope
     @ObservedObject private var engine = CallRecordingEngine.shared
     @AppStorage(CallRecordingPreferences.modeKey) private var recordModeRaw = CallRecordingMode.manual.rawValue
-    @State private var selectedTab: FilterTab
     @State private var playingID: String?
     @State private var player: AVAudioPlayer?
     @State private var playbackProgress: Double = 0
     @State private var playbackTimer: Task<Void, Never>?
     @State private var showingClearAlert = false
 
-    init(initialTab: FilterTab = .all) {
-        _selectedTab = State(initialValue: initialTab)
+    init(scope: Scope = .recordings) {
+        self.scope = scope
     }
 
     private var filteredEntries: [CallRecordingEntry] {
-        switch selectedTab {
-        case .all: return engine.entries
+        switch scope {
         case .recordings: return engine.entries.filter { $0.kind == .callRecording }
         case .voicemail: return engine.entries.filter { $0.kind == .voicemail }
         }
@@ -1091,37 +1081,30 @@ struct CallRecordingsAndVoicemailView: View {
 
     var body: some View {
         List {
-            Section {
-                Picker(dashboardText("Auto-Record Calls", "ضبط خودکار مکالمات"), selection: $recordModeRaw) {
-                    ForEach(CallRecordingMode.allCases) { mode in
-                        Text(mode.title).tag(mode.rawValue)
+            if scope == .recordings {
+                Section {
+                    Picker(dashboardText("Auto-Record Calls", "ضبط خودکار مکالمات"), selection: $recordModeRaw) {
+                        ForEach(CallRecordingMode.allCases) { mode in
+                            Text(mode.title).tag(mode.rawValue)
+                        }
                     }
+                } header: {
+                    Text(dashboardText("Two-Way Call Recording", "ضبط مکالمه دوطرفه"))
+                } footer: {
+                    Text(dashboardText(
+                        "Records both sides of the call clearly on your iPhone. You can also tap Record anytime on the active call screen.",
+                        "صدای هر دو طرف مکالمه را به‌صورت شفاف روی خود آیفون ذخیره می‌کند. همچنین در حین مکالمه هر لحظه می‌توانید دکمه ضبط را بزنید."
+                    ))
                 }
-            } header: {
-                Text(dashboardText("Two-Way Call Recording", "ضبط مکالمه دوطرفه"))
-            } footer: {
-                Text(dashboardText(
-                    "Records both sides of the call clearly on your iPhone. You can also tap Record anytime on the active call screen.",
-                    "صدای هر دو طرف مکالمه را به‌صورت شفاف روی خود آیفون ذخیره می‌کند. همچنین در حین مکالمه هر لحظه می‌توانید دکمه ضبط را بزنید."
-                ))
             }
 
             Section {
-                Picker("", selection: $selectedTab) {
-                    ForEach(FilterTab.allCases) { tab in
-                        Text(tab.title).tag(tab)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
-                .listRowBackground(Color.clear)
-
                 if filteredEntries.isEmpty {
                     VStack(spacing: 8) {
-                        Image(systemName: selectedTab == .voicemail ? "recordingtape" : "waveform.circle")
+                        Image(systemName: scope == .voicemail ? "recordingtape" : "waveform.circle")
                             .font(.largeTitle)
                             .foregroundStyle(.secondary)
-                        Text(selectedTab == .voicemail
+                        Text(scope == .voicemail
                             ? dashboardText("No voicemail messages yet", "هنوز پیام صوتی‌ای ثبت نشده است")
                             : dashboardText("No call recordings yet", "هنوز مکالمه‌ای ضبط نشده است"))
                             .font(.subheadline)
@@ -1142,10 +1125,14 @@ struct CallRecordingsAndVoicemailView: View {
                     }
                 }
             } header: {
-                Text(dashboardText("Saved Audio", "فایل‌های ذخیره‌شده"))
+                Text(scope == .voicemail
+                    ? dashboardText("Voicemail Messages", "پیام‌های صوتی")
+                    : dashboardText("Saved Audio", "فایل‌های ذخیره‌شده"))
             }
         }
-        .navigationTitle(dashboardText("Recordings & Voicemail", "ضبط مکالمات و صندوق صوتی"))
+        .navigationTitle(scope == .voicemail
+            ? dashboardText("Voicemail Inbox", "صندوق پیام‌های صوتی")
+            : dashboardText("Recordings", "ضبط مکالمات"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if !filteredEntries.isEmpty {
@@ -1159,11 +1146,7 @@ struct CallRecordingsAndVoicemailView: View {
         .alert(dashboardText("Delete all items in this list?", "حذف همه فایل‌های این بخش؟"), isPresented: $showingClearAlert) {
             Button(dashboardText("Delete", "حذف"), role: .destructive) {
                 stopPlayback()
-                switch selectedTab {
-                case .all: engine.clearAll(kind: nil)
-                case .recordings: engine.clearAll(kind: .callRecording)
-                case .voicemail: engine.clearAll(kind: .voicemail)
-                }
+                engine.clearAll(kind: scope == .voicemail ? .voicemail : .callRecording)
             }
             Button(dashboardText("Cancel", "انصراف"), role: .cancel) {}
         }
@@ -1309,7 +1292,7 @@ struct SmartVoicemailSettingsView: View {
             Section {
                 Toggle(isOn: $enabled) {
                     Label(
-                        dashboardText("Auto-Answer with Smart Voicemail", "پاسخ‌گویی خودکار منشی تلفنی"),
+                        dashboardText("Auto-Answer with Voicemail", "پاسخ‌گویی خودکار منشی تلفنی"),
                         systemImage: "recordingtape"
                     )
                 }
@@ -1344,7 +1327,7 @@ struct SmartVoicemailSettingsView: View {
                     }
                 }
             } header: {
-                Text(dashboardText("Smart Voicemail", "منشی تلفنی هوشمند"))
+                Text(dashboardText("Voicemail", "منشی تلفنی"))
             } footer: {
                 Text(dashboardText(
                     "Even when Auto-Answer is off, you can always tap «Send to Voicemail» manually on any incoming call screen.",
@@ -1433,16 +1416,11 @@ struct SmartVoicemailSettingsView: View {
                 }
             } header: {
                 Text(dashboardText("Voicemail Greeting", "پیام خوش‌آمدگویی منشی"))
-            } footer: {
-                Text(dashboardText(
-                    "Record a short Persian or English message (e.g. «Hi, I can't answer right now, please leave a message after the beep»). A classic beep is added automatically.",
-                    "یک پیام کوتاه با صدای خودتان ضبط کنید (مثلاً: «سلام، الان امکان پاسخ‌گویی ندارم، لطفاً بعد از بوق پیام بگذارید»). بوق استاندارد منشی به‌طور خودکار در پایان آن اضافه می‌شود."
-                ))
             }
 
             Section {
                 NavigationLink {
-                    CallRecordingsAndVoicemailView(initialTab: .voicemail)
+                    CallRecordingsAndVoicemailView(scope: .voicemail)
                 } label: {
                     HStack(spacing: 12) {
                         DashboardIcon(symbol: "tray.full.fill", color: .purple)
@@ -1462,7 +1440,7 @@ struct SmartVoicemailSettingsView: View {
                 }
             }
         }
-        .navigationTitle(dashboardText("Smart Voicemail", "منشی تلفنی هوشمند"))
+        .navigationTitle(dashboardText("Voicemail", "منشی تلفنی"))
         .navigationBarTitleDisplayMode(.inline)
         .fileImporter(
             isPresented: $showingImporter,

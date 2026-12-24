@@ -219,7 +219,7 @@ public final class RemoteRelayClient {
             if (!connected) return;
             try {
                 pendingPingSentAtNanos = System.nanoTime();
-                sendWsFrame(0x9, "hb".getBytes(StandardCharsets.UTF_8));
+                sendWsFrame(0x1, "{\"relay_ping\":true}".getBytes(StandardCharsets.UTF_8));
             } catch (Exception ignored) { }
         });
     }
@@ -635,9 +635,13 @@ public final class RemoteRelayClient {
 
     private void runSingleConnection() throws Exception {
         String rawUrl = serverUrl();
-        if (rawUrl.startsWith("https://")) rawUrl = "wss://" + rawUrl.substring(8);
-        else if (rawUrl.startsWith("http://")) rawUrl = "ws://" + rawUrl.substring(7);
-        else if (!rawUrl.startsWith("ws://") && !rawUrl.startsWith("wss://")) rawUrl = "wss://" + rawUrl;
+        while (rawUrl.endsWith("/")) rawUrl = rawUrl.substring(0, rawUrl.length() - 1);
+        String lowerUrl = rawUrl.toLowerCase(java.util.Locale.US);
+        if (lowerUrl.startsWith("https://")) rawUrl = "wss://" + rawUrl.substring(8);
+        else if (lowerUrl.startsWith("http://")) rawUrl = "ws://" + rawUrl.substring(7);
+        else if (lowerUrl.startsWith("wss://")) rawUrl = "wss://" + rawUrl.substring(6);
+        else if (lowerUrl.startsWith("ws://")) rawUrl = "ws://" + rawUrl.substring(5);
+        else rawUrl = "wss://" + rawUrl;
 
         URI uri = URI.create(rawUrl);
         boolean tls = "wss".equalsIgnoreCase(uri.getScheme());
@@ -681,8 +685,10 @@ public final class RemoteRelayClient {
 
         OutputStream out = socket.getOutputStream();
         InputStream in = new BufferedInputStream(socket.getInputStream());
+        String originHeader = (tls ? "https://" : "http://") + hostHeader;
         String handshake = "GET " + fullPath + " HTTP/1.1\r\n"
                 + "Host: " + hostHeader + "\r\n"
+                + "Origin: " + originHeader + "\r\n"
                 + "Upgrade: websocket\r\n"
                 + "Connection: Upgrade\r\n"
                 + "Sec-WebSocket-Key: " + wsKey + "\r\n"
@@ -716,11 +722,14 @@ public final class RemoteRelayClient {
             boolean firstPing = true;
             while (running.get() && connected && activeSocket == boundSocket) {
                 try {
-                    Thread.sleep(firstPing ? 200L : 5_000L);
+                    Thread.sleep(firstPing ? 250L : 12_000L);
                     firstPing = false;
                     if (running.get() && connected && activeSocket == boundSocket) {
+                        // App-level relay_ping works cleanly with both VPS (server.js) AND
+                        // Cloudflare Worker WebSocket Hibernation auto-response while keeping
+                        // the connection alive past Cloudflare's 100s idle timeout.
                         pendingPingSentAtNanos = System.nanoTime();
-                        sendWsFrame(0x9, "hb".getBytes(StandardCharsets.UTF_8));
+                        sendWsFrame(0x1, "{\"relay_ping\":true}".getBytes(StandardCharsets.UTF_8));
                     }
                 } catch (InterruptedException ignored) {
                     return;

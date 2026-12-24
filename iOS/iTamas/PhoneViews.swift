@@ -4268,18 +4268,6 @@ struct MessageThreadView: View {
             .toolbar(.hidden, for: .tabBar)
             .toolbar(.hidden, for: .navigationBar)
             .navigationBarBackButtonHidden(true)
-            .background(
-                ChatInteractivePopRestorer(
-                    isEnabled: true,
-                    isRTL: L10n.effectiveLanguage == .fa,
-                    isKeyboardFocused: false,
-                    onDismiss: {
-                        var tx = Transaction()
-                        tx.disablesAnimations = true
-                        withTransaction(tx) { showingProfile = false }
-                    }
-                )
-            )
         }
     }
 
@@ -4421,6 +4409,22 @@ private struct ChatInteractivePopRestorer: UIViewControllerRepresentable {
         private var delegateProxy: ChatPopNavigationDelegateProxy?
         private weak var savedOriginalDelegate: UINavigationControllerDelegate?
 
+        private func resolveOwnStackViewController(in nav: UINavigationController) -> UIViewController? {
+            var cursor: UIViewController? = self
+            while let current = cursor {
+                if current.parent === nav { return current }
+                cursor = current.parent
+            }
+            return ownerTopViewController
+        }
+
+        override func didMove(toParent parent: UIViewController?) {
+            super.didMove(toParent: parent)
+            if parent != nil {
+                installPopGesturesIfNeeded()
+            }
+        }
+
         override func viewWillAppear(_ animated: Bool) {
             super.viewWillAppear(animated)
             installPopGesturesIfNeeded()
@@ -4433,10 +4437,10 @@ private struct ChatInteractivePopRestorer: UIViewControllerRepresentable {
 
         override func viewDidDisappear(_ animated: Bool) {
             super.viewDidDisappear(animated)
-            // Only restore original delegates once this chat screen has actually left the navigation stack.
+            // Only restore original delegates once this screen has actually left the navigation stack.
             if activeTransition == nil,
                let nav = attachedNavController,
-               let owner = ownerTopViewController,
+               let owner = resolveOwnStackViewController(in: nav),
                !nav.viewControllers.contains(owner) {
                 teardown()
             }
@@ -4450,8 +4454,12 @@ private struct ChatInteractivePopRestorer: UIViewControllerRepresentable {
         }
 
         func refreshNativePopGestures() {
-            guard let nav = attachedNavController ?? navigationController else { return }
-            guard ownerTopViewController == nil || nav.topViewController === ownerTopViewController else { return }
+            guard let nav = navigationController ?? attachedNavController else { return }
+            let ownStackVC = resolveOwnStackViewController(in: nav)
+            if let ownStackVC { ownerTopViewController = ownStackVC }
+            // Never let a lower screen (e.g. MessageThreadView) mutate or disable pop gestures
+            // while a pushed screen (e.g. MessageContactProfile) is on top of the stack!
+            guard let ownStackVC, nav.topViewController === ownStackVC else { return }
             if !nav.isNavigationBarHidden {
                 nav.setNavigationBarHidden(true, animated: false)
             }
@@ -4502,7 +4510,10 @@ private struct ChatInteractivePopRestorer: UIViewControllerRepresentable {
 
         private func installPopGesturesIfNeeded() {
             guard let nav = navigationController else { return }
-            ownerTopViewController = nav.topViewController
+            let ownStackVC = resolveOwnStackViewController(in: nav) ?? nav.topViewController
+            ownerTopViewController = ownStackVC
+            // Only the current top view controller should claim nav pop gestures.
+            guard let ownStackVC, nav.topViewController === ownStackVC else { return }
             if !nav.isNavigationBarHidden {
                 nav.setNavigationBarHidden(true, animated: false)
             }
@@ -4573,10 +4584,12 @@ private struct ChatInteractivePopRestorer: UIViewControllerRepresentable {
         func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
             guard isSwipeBackEnabled,
                   activeTransition == nil,
-                  let nav = attachedNavController,
+                  let nav = navigationController ?? attachedNavController,
                   let navView = nav.view else { return false }
+            let ownStackVC = resolveOwnStackViewController(in: nav)
             guard nav.viewControllers.count > 1,
-                  nav.topViewController === ownerTopViewController else { return false }
+                  let ownStackVC,
+                  nav.topViewController === ownStackVC else { return false }
             if hasActiveBlockingOverlay(in: navView) { return false }
 
             // Native screen-edge pop always wins cleanly.
@@ -6717,6 +6730,18 @@ private struct MessageContactProfile: View {
                 .offset(y: appeared ? 0 : 18)
             }
         }
+        .background(
+            ChatInteractivePopRestorer(
+                isEnabled: true,
+                isRTL: L10n.effectiveLanguage == .fa,
+                isKeyboardFocused: false,
+                onDismiss: {
+                    var tx = Transaction()
+                    tx.disablesAnimations = true
+                    withTransaction(tx) { close() }
+                }
+            )
+        )
         .onAppear {
             alertsHidden = ThreadAlerts.muted(sender)
             withAnimation(.spring(response: 0.55, dampingFraction: 0.84)) { appeared = true }

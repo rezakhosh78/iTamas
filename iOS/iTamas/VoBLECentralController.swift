@@ -358,12 +358,18 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
     private var consecutiveCommandTimeouts = 0
     private var consecutiveEncryptionFailures = 0
     private var connectCooldownUntil: Date = .distantPast
+    private var staleHandleCooldownUntil: Date = .distantPast
+    private var staleHandleErrorCount = 0
     private var lastConnectAttemptAt: Date = .distantPast
     private var rapidDisconnectCount = 0
-    var isInConnectCooldown: Bool { Date() < connectCooldownUntil }
+    var isInConnectCooldown: Bool { Date() < connectCooldownUntil || Date() < staleHandleCooldownUntil }
+    var isInStaleHandleCooldown: Bool { Date() < staleHandleCooldownUntil }
     var isSystemReconnecting: Bool { systemReconnecting }
-    func clearConnectCooldown() {
+    func clearConnectCooldown(includeStaleHandle: Bool = true) {
         connectCooldownUntil = .distantPast
+        if includeStaleHandle {
+            staleHandleCooldownUntil = .distantPast
+        }
         consecutiveEncryptionFailures = 0
         rapidDisconnectCount = 0
         deferredConnectTask?.cancel()
@@ -473,7 +479,7 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
 #endif
         enabled = false; explicitPairingPeripheral = nil
         deferredConnectTask?.cancel(); deferredConnectTask = nil
-        consecutiveEncryptionFailures = 0; rapidDisconnectCount = 0; connectCooldownUntil = .distantPast
+        consecutiveEncryptionFailures = 0; rapidDisconnectCount = 0; connectCooldownUntil = .distantPast; staleHandleCooldownUntil = .distantPast; staleHandleErrorCount = 0
         if ownsRadio { radio.stop() }
         queuedPeer = nil
         cancelCurrentConnection()
@@ -927,13 +933,28 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
         // incoming call even if iOS suspends or terminates the process while disconnected.
         apply(.bluetoothPoweredOn)
         radio.scanIfNeeded()
+        let now = Date()
+        let staleBlocked = now < staleHandleCooldownUntil
         if !BridgeUserConnection.paused,
+           !staleBlocked,
            let targetID = targetPeripheralID,
            PairedAndroidDeviceStore.permitsPeripheral(targetID.uuidString),
-           (applicationIsBackground || Date() >= connectCooldownUntil),
+           (applicationIsBackground || now >= connectCooldownUntil),
            let cached = radio.peripheral(targetID),
            cached.state == .disconnected || cached.state == .connected {
             connect(cached, restored: false, forceReconnect: applicationIsBackground)
+        } else if staleBlocked, let targetID = targetPeripheralID,
+                  let cached = radio.peripheral(targetID),
+                  deferredConnectTask == nil {
+            let wait = max(0.25, staleHandleCooldownUntil.timeIntervalSinceNow)
+            deferredConnectTask = Task { @MainActor [weak self, weak cached] in
+                try? await Task.sleep(for: .seconds(wait))
+                guard !Task.isCancelled, let self, let cached, self.enabled, !BridgeUserConnection.paused else { return }
+                self.deferredConnectTask = nil
+                if self.peripheral == nil {
+                    self.connect(cached, restored: false, forceReconnect: true)
+                }
+            }
         }
     }
 
@@ -960,8 +981,10 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
             if reconnectBarrier.permitsConnection { continueAfterCancellation() }
             return
         }
-        if !forceReconnect, !restored, Date() < connectCooldownUntil {
-            let wait = connectCooldownUntil.timeIntervalSinceNow
+        let activeCooldown = max(connectCooldownUntil, staleHandleCooldownUntil)
+        let blockedByStale = !restored && Date() < staleHandleCooldownUntil
+        if (!forceReconnect || blockedByStale), !restored, Date() < activeCooldown {
+            let wait = activeCooldown.timeIntervalSinceNow
             if wait > 0.05 {
                 // Keep any existing cooldown timer running instead of resetting it on every ad,
                 // and release the hub's handshake lock so discovery is never wedged.
@@ -1190,6 +1213,8 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
             rapidDisconnectCount = 0
             consecutiveEncryptionFailures = 0
             connectCooldownUntil = .distantPast
+            staleHandleCooldownUntil = .distantPast
+            staleHandleErrorCount = 0
             if deviceInformation == nil, let id = authenticatedIdentity,
                let cached = Self.loadCachedDeviceInformation(for: id) {
                 deviceInformation = cached
@@ -1474,12 +1499,18 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
         if let peripheral {
             staleNotifiableCharacteristics.removeAll { $0.0 == peripheral.identifier }
         }
-        // Keep the live BLE link open across 2 fast retries (~950ms total) aligned with
-        // Android's 180ms & 950ms Service Changed (0x2A05) nudges.
-        guard retry <= 2, let peripheral else {
+        // Keep the live BLE link open across 3 retries (~2.6s total) aligned with
+        // Android's 250ms nudge AND 1,150ms real SERVICE_UUID remove+re-add Service Changed (0x2A05)!
+        guard retry <= 3, let peripheral else {
             writeBatches.removeAll()
-            // Brief 0.55s settle cooldown so the ACL drops cleanly and reconnects fast.
-            connectCooldownUntil = Date().addingTimeInterval(0.55)
+            staleHandleErrorCount = min(6, staleHandleErrorCount + 1)
+            // Enforce a real ACL teardown cooldown (2.6s..3.8s) EVEN in background so
+            // iOS bluetoothd actually closes the physical ACL link and flushes its stale cache
+            // instead of 5ms rapid-looping on the exact same broken ATT session!
+            let cooldownSec: TimeInterval = staleHandleErrorCount == 1 ? 2.6 : 3.8
+            let until = Date().addingTimeInterval(cooldownSec)
+            connectCooldownUntil = until
+            staleHandleCooldownUntil = until
             let failingID = peripheral?.identifier
             cancelCurrentConnection()
             resetConnection()
@@ -1501,14 +1532,14 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
         }
         discoveryRetries = retry
         let retryRev = connectionRevision
-        let delayMs = retry == 1 ? 260 : 700
+        let delayMs = retry == 1 ? 300 : (retry == 2 ? 850 : 1_450)
         DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(delayMs)) { [weak self, weak peripheral] in
             guard let self, let peripheral,
                   self.connectionRevision == retryRev,
                   self.acceptsCallback(from: peripheral),
                   peripheral.state == .connected else { return }
-            // Probe Generic Attribute (0x1801) alongside SERVICE_UUID / wildcard nil to nudge cache sync.
-            peripheral.discoverServices(retry >= 2 ? nil : [Self.serviceUUID, CBUUID(string: "1801")])
+            // Full wildcard discovery (includes 0x1801 Generic Attribute + SERVICE_UUID) nudges cache sync.
+            peripheral.discoverServices(nil)
         }
     }
 
@@ -1710,6 +1741,8 @@ extension VoBLECentralController: @preconcurrency CBCentralManagerDelegate {
         deferredConnectTask?.cancel(); deferredConnectTask = nil
         consecutiveEncryptionFailures = 0
         connectCooldownUntil = .distantPast
+        staleHandleCooldownUntil = .distantPast
+        staleHandleErrorCount = 0
         if central.state != .poweredOn {
             cancellationObservationTask?.cancel(); cancellationObservationTask = nil
             reconnectBarrier = VoBLEReconnectBarrier()
@@ -1789,7 +1822,7 @@ extension VoBLECentralController: @preconcurrency CBCentralManagerDelegate {
             .map { $0.1 }
         staleNotifiableCharacteristics.removeAll { $0.0 == peripheral.identifier }
         if staleSubscriptions.isEmpty {
-            peripheral.discoverServices([Self.serviceUUID])
+            peripheral.discoverServices(staleHandleErrorCount > 0 ? nil : [Self.serviceUUID])
             return
         }
         // After Android Bluetooth is toggled, iOS may believe the old CCCDs
@@ -1969,6 +2002,8 @@ extension VoBLECentralController: @preconcurrency CBPeripheralDelegate {
         staleUnsubscriptionPeripheralID = nil
         discoveryRetries = 0
         serviceDiscoveryRetries = 0
+        staleHandleErrorCount = 0
+        staleHandleCooldownUntil = .distantPast
         audioSubscribeRetries = 0
         bondSubscribeRetries = 0
         invalidateServices()

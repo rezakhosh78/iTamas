@@ -4417,8 +4417,8 @@ public final class MainActivity extends Activity {
             statusCard.addView(stErr, matchWithTop(4));
 
             statusCard.addView(description(fa
-                    ? "با فعال‌سازی سرور از راه دور، می‌توانید تماس صوتی، پیامک، آنتن و کنترل شبکه را از هر فاصله‌ای روی اینترنت بین اندروید و آیفون منتقل کنید (رمزنگاری سرتاسری AES-256-GCM)."
-                    : "Enable Remote Server to bridge voice calls, SMS, live metrics, and network controls over the internet with AES-256-GCM end-to-end encryption."), matchWithTop(6));
+                    ? "با فعال‌سازی سرور از راه دور (سرور مجازی VPS یا ورکر کلادفلر)، می‌توانید تماس صوتی، پیامک، آنتن و کنترل شبکه را از هر فاصله‌ای روی اینترنت بین اندروید و آیفون منتقل کنید (رمزنگاری سرتاسری AES-256-GCM)."
+                    : "Enable Remote Server (VPS or Cloudflare Worker) to bridge voice calls, SMS, live metrics, and network controls over the internet with AES-256-GCM end-to-end encryption."), matchWithTop(6));
 
             TextView disconnectBtn = tintedButton(fa ? "قطع اتصال از سرور" : "Disconnect", DANGER);
             disconnectBtn.setOnClickListener(v -> {
@@ -4548,12 +4548,49 @@ public final class MainActivity extends Activity {
             vpnRow.addView(bypassVpnSwitch);
             cfgCard.addView(vpnRow);
 
-            TextView urlLbl = label(fa ? "آدرس سرور (wss:// یا ws://):" : "Server URL (wss:// or ws://):", 12, MUTED, Gravity.START);
-            cfgCard.addView(urlLbl, matchWithTop(14));
-            EditText urlInput = input("wss://relay.yourdomain.com", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+            boolean initialCfWorker = relay.serverUrl().toLowerCase(java.util.Locale.US).contains(".workers.dev");
+            final boolean[] cfWorkerMode = new boolean[]{initialCfWorker};
+
+            TextView modeLbl = label(fa ? "نوع سرور ریموت:" : "Remote Server Type:", 12, MUTED, Gravity.START);
+            cfgCard.addView(modeLbl, matchWithTop(14));
+            LinearLayout modeRow = row();
+            TextView vpsModeBtn = tintedButton(fa ? "سرور مجازی (VPS)" : "VPS Server", initialCfWorker ? MUTED : PRIMARY);
+            TextView cfModeBtn = tintedButton(fa ? "ورکر کلادفلر (CF Worker)" : "Cloudflare Worker", initialCfWorker ? PRIMARY : MUTED);
+            modeRow.addView(vpsModeBtn, weightedWithEnd(5));
+            modeRow.addView(cfModeBtn, weightedWithStart(5));
+            cfgCard.addView(modeRow, matchWithTop(6));
+
+            TextView urlLbl = label(initialCfWorker
+                    ? (fa ? "آدرس ورکر کلادفلر (https:// یا wss://):" : "Cloudflare Worker URL (https:// or wss://):")
+                    : (fa ? "آدرس سرور (wss:// یا ws://):" : "Server URL (wss:// or ws://):"), 12, MUTED, Gravity.START);
+            cfgCard.addView(urlLbl, matchWithTop(12));
+            EditText urlInput = input(initialCfWorker
+                    ? "https://itamas-relay.yourname.workers.dev"
+                    : "wss://relay.yourdomain.com", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
             urlInput.setTextDirection(View.TEXT_DIRECTION_LTR);
             urlInput.setText(relay.serverUrl());
             cfgCard.addView(urlInput, matchWithTop(6));
+
+            TextView modeHint = label(fa
+                    ? "بدون نیاز به ترمینال: از دکمه نصب ۱-کلیک در README استفاده کنید یا فایل worker.js را همراه با یک KV (ITAMAS_KV) در داشبورد کلادفلر کپی‌پیست کرده و آدرس workers.dev یا دامنه شخصی را بالا وارد کنید."
+                    : "No terminal needed: use the 1-Click Deploy button in README or paste worker.js + KV (ITAMAS_KV) in the Cloudflare Dashboard, then enter your workers.dev or Custom Domain URL above.", 11, MUTED, Gravity.START);
+            modeHint.setVisibility(initialCfWorker ? View.VISIBLE : View.GONE);
+            cfgCard.addView(modeHint, matchWithTop(6));
+
+            Runnable applyServerModeUi = () -> {
+                boolean cf = cfWorkerMode[0];
+                vpsModeBtn.setTextColor(cf ? MUTED : PRIMARY);
+                vpsModeBtn.setBackground(rounded(Color.argb(cf ? 14 : 32, Color.red(cf ? MUTED : PRIMARY), Color.green(cf ? MUTED : PRIMARY), Color.blue(cf ? MUTED : PRIMARY)), 14, Color.TRANSPARENT, 0));
+                cfModeBtn.setTextColor(cf ? PRIMARY : MUTED);
+                cfModeBtn.setBackground(rounded(Color.argb(cf ? 32 : 14, Color.red(cf ? PRIMARY : MUTED), Color.green(cf ? PRIMARY : MUTED), Color.blue(cf ? PRIMARY : MUTED)), 14, Color.TRANSPARENT, 0));
+                urlLbl.setText(cf
+                        ? (fa ? "آدرس ورکر کلادفلر (https:// یا wss://):" : "Cloudflare Worker URL (https:// or wss://):")
+                        : (fa ? "آدرس سرور (wss:// یا ws://):" : "Server URL (wss:// or ws://):"));
+                urlInput.setHint(cf ? "https://itamas-relay.yourname.workers.dev" : "wss://relay.yourdomain.com");
+                modeHint.setVisibility(cf ? View.VISIBLE : View.GONE);
+            };
+            vpsModeBtn.setOnClickListener(v -> { cfWorkerMode[0] = false; applyServerModeUi.run(); });
+            cfModeBtn.setOnClickListener(v -> { cfWorkerMode[0] = true; applyServerModeUi.run(); });
 
             TextView roomLbl = label(fa ? "شناسه اتاق (Room ID):" : "Room ID:", 12, MUTED, Gravity.START);
             cfgCard.addView(roomLbl, matchWithTop(12));
