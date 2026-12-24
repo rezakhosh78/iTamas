@@ -163,6 +163,11 @@ public final class RemoteRelayBridge {
                 com.itamas.voble.VoBLEGatewayService.stopFindPhoneAlert(app);
                 return new JSONObject().put("ok", true).put("code", "ok").put("detail", "stopped");
             }
+            if ("keep_screen_off_set".equals(action)) {
+                com.itamas.AppConfig.setKeepScreenOffInCalls(app, body.optBoolean("enabled", false));
+                pushMetricsAsync(app);
+                return new JSONObject().put("ok", true).put("code", "ok").put("detail", "ok");
+            }
             if ("airplane_set".equals(action)) {
                 ItamasBridgeManager.setAirplaneMode(app, body.getBoolean("enabled"));
                 pushMetricsAsync(app);

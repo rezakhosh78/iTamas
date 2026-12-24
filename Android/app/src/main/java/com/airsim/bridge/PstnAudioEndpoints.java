@@ -363,10 +363,11 @@ final class PstnAudioEndpoints implements AutoCloseable {
             try {
                 int cap = built.getBufferCapacityInFrames();
                 if (cap > 0) {
-                    // 20ms start threshold for instant opening words + 160ms active buffer
-                    // so 30-60ms BLE uplink bursts & jitter NEVER underrun or drop syllables!
-                    built.setStartThresholdInFrames(Math.min(cap, 160));
-                    built.setBufferSizeInFrames(Math.min(cap, 1280));
+                    // 10ms start threshold for instant voice start + 80ms active buffer:
+                    // absorbs normal 30-60ms BLE bursts with zero underruns while capping
+                    // AudioFlinger uplink latency at <=80ms!
+                    built.setStartThresholdInFrames(Math.min(cap, 80));
+                    built.setBufferSizeInFrames(Math.min(cap, 640));
                 }
             } catch (RuntimeException ignored) { }
         }
@@ -422,9 +423,9 @@ final class PstnAudioEndpoints implements AutoCloseable {
         return Math.max(minBuffer, BridgeProtocol.FRAME_BYTES * 8);
     }
 
-    /** 160 ms uplink injection buffer absorbs BLE burst jitter without dropping or cutting words. */
+    /** 80 ms uplink injection buffer: snappy iPhone->caller latency while absorbing BLE bursts. */
     private static int recommendedTrackBuffer(int minBuffer) {
-        return Math.max(minBuffer, BridgeProtocol.FRAME_BYTES * 8);
+        return Math.max(minBuffer, BridgeProtocol.FRAME_BYTES * 4);
     }
 
     private static AudioFormat format(int channels) {

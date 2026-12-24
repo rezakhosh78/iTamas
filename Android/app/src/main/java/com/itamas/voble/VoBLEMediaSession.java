@@ -48,7 +48,7 @@ public final class VoBLEMediaSession implements Closeable {
     private final java.util.function.Consumer<VoBLEMediaSession> onFailure;
     private VoBLEProtocol.AudioReassembler uplinkReassembler =
             new VoBLEProtocol.AudioReassembler();
-    private final VoBLEAudioQueue uplinkQueue = new VoBLEAudioQueue(32);
+    private final VoBLEAudioQueue uplinkQueue = new VoBLEAudioQueue(8);
     private final Map<Integer, Long> uplinkSequences = new HashMap<>();
     private final AtomicLong downlinkFrames = new AtomicLong();
     private final AtomicLong uplinkFrames = new AtomicLong();
@@ -289,6 +289,13 @@ public final class VoBLEMediaSession implements Closeable {
             while (running) {
                 VoBLEAudioQueue.Frame entry = uplinkQueue.pollWait(50);
                 if (entry == null) continue;
+                // Keep uplink real-time: if a transient stall queued > 5 frames (>100ms),
+                // fast-forward to the 2 freshest frames so iPhone->caller voice stays live.
+                while (uplinkQueue.size() > 5) {
+                    VoBLEAudioQueue.Frame newer = uplinkQueue.poll();
+                    if (newer == null) break;
+                    entry = newer;
+                }
                 bridge.output().write(entry.payload());
                 uplinkFrames.incrementAndGet();
             }

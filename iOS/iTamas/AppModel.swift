@@ -3749,17 +3749,28 @@ final class AppModel: ObservableObject {
         ussdBusy = true
         defer { ussdBusy = false }
         do {
-            let reply: String
+            var resolvedReply: String?
             if let central = activeOrRecoveringBluetoothCentral(for: agent.id) {
-                reply = try await central.androidNetworkCommand("ussd_reply", fields: ["value": input])
-            } else if remoteRelay.isReadyForCommands {
-                let r = try await remoteRelay.sendCommand("ussd_reply", body: ["value": input], timeout: 35)
-                guard r.ok else { throw RemoteRelayError.serverError(r.detail) }
-                reply = r.detail
-            } else {
-                throw NSError(domain: "AndroidNetwork", code: 1,
-                              userInfo: [NSLocalizedDescriptionKey: L10n.t("Connect via Bluetooth")])
+                do {
+                    resolvedReply = try await central.androidNetworkCommand("ussd_reply", fields: ["value": input])
+                } catch {
+                    if !remoteRelay.isReadyForCommands { throw error }
+                }
             }
+            if resolvedReply == nil {
+                if remoteRelay.isReadyForCommands {
+                    let r = try await remoteRelay.sendCommand("ussd_reply", body: ["value": input], timeout: 35)
+                    guard r.ok else { throw RemoteRelayError.serverError(r.detail) }
+                    resolvedReply = r.detail
+                } else {
+                    throw NSError(domain: "AndroidNetwork", code: 1,
+                                  userInfo: [NSLocalizedDescriptionKey: dashboardText(
+                                    "Connect via Bluetooth or Remote Server",
+                                    "از طریق بلوتوث یا سرور از راه دور متصل شوید"
+                                  )])
+                }
+            }
+            let reply = resolvedReply ?? ""
             applyUSSDRawResponse(reply)
         } catch {
             ussdInteractive = false
@@ -3773,9 +3784,13 @@ final class AppModel: ObservableObject {
         ussdSessionActive = false
         ussdResponseMessage = nil
         guard shouldNotifyAndroid, let agent = currentAndroidAgent else { return }
+        var cancelledViaBLE = false
         if let central = activeOrRecoveringBluetoothCentral(for: agent.id) {
-            _ = try? await central.androidNetworkCommand("ussd_cancel", fields: [:])
-        } else if remoteRelay.isReadyForCommands {
+            if (try? await central.androidNetworkCommand("ussd_cancel", fields: [:])) != nil {
+                cancelledViaBLE = true
+            }
+        }
+        if !cancelledViaBLE && remoteRelay.isReadyForCommands {
             _ = try? await remoteRelay.sendCommand("ussd_cancel", body: [:], timeout: 10)
         }
     }
@@ -5285,6 +5300,23 @@ final class AppModel: ObservableObject {
             self.callEndNotice = dashboardText("Call Ended", "تماس قطع شد")
             self.callEndFeedbackRevision &+= 1
             guard CallEndBeepPreference.isEnabled() else { return }
+            // When ending a call (especially on the Lock Screen), CallKit typically fires
+            // `didDeactivate(audioSession:)` 150-350ms after hangup. Waiting briefly for CallKit
+            // to release its dying session prevents iOS from silencing our beep mid-playback!
+            if self.callKit.audioSessionIsActive {
+                for _ in 0..<14 {
+                    do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
+                    guard stillEnded() else { return }
+                    if !self.callKit.audioSessionIsActive {
+                        // Brief 40ms settle after CallKit deactivation before activating .playback.
+                        do { try await Task.sleep(for: .milliseconds(40)) } catch { return }
+                        break
+                    }
+                }
+            }
+            guard stillEnded() else { return }
+            let targetDurationMs = locallyEnded ? 340 : 740
+            let minAudibleMs = locallyEnded ? 180 : 380
             var attempts = 0
             for iteration in 0..<32 {
                 if iteration > 0 {
@@ -5294,17 +5326,31 @@ final class AppModel: ObservableObject {
                 if self.audio.active { continue }
                 attempted = true
                 attempts += 1
-                if self.audio.playCallEndedTone(locallyEnded: locallyEnded) {
-                    // A late CallKit deactivation can interrupt startup even after play() succeeds;
-                    // if interrupted, the next iteration replays seamlessly on the post-CallKit route.
-                    do { try await Task.sleep(for: .milliseconds(80)) } catch { return }
-                    guard stillEnded() else { return }
-                    if self.audio.disconnectCuePlaying {
+                let allowFallback = attempts >= 7
+                if self.audio.playCallEndedTone(locallyEnded: locallyEnded, allowSystemSoundFallback: allowFallback) {
+                    var elapsedMs = 0
+                    var interruptedEarly = false
+                    while elapsedMs < targetDurationMs {
+                        let stepMs = min(80, targetDurationMs - elapsedMs)
+                        do { try await Task.sleep(for: .milliseconds(stepMs)) } catch { return }
+                        guard stillEnded() else { return }
+                        elapsedMs += stepMs
+                        if !self.audio.disconnectCuePlaying {
+                            if elapsedMs < minAudibleMs {
+                                interruptedEarly = true
+                            }
+                            break
+                        }
+                    }
+                    if !interruptedEarly {
                         self.traceTerminalProcessing("disconnect_cue_started", fields: [
-                            "origin": locallyEnded ? "local" : "remote", "attempts": String(attempts)])
-                        try? await Task.sleep(for: .milliseconds(locallyEnded ? 320 : 720))
+                            "origin": locallyEnded ? "local" : "remote",
+                            "attempts": String(attempts),
+                            "callkit_active": String(self.callKit.audioSessionIsActive)
+                        ])
                         return
                     }
+                    // Interrupted mid-play by a late CallKit deactivation; retry cleanly on the next iteration!
                 }
                 if attempts >= 8 { break }
             }
@@ -6180,7 +6226,7 @@ extension AppModel: CallKitActionHandling {
         defer { callAnswerInFlight = false }
         if remoteRelay.hasActiveCall && currentCallTransport != .bluetooth {
             let callID = remoteRelay.activeCallID ?? ""
-            let callUUID = remoteRelayCallUUID ?? callKit.currentSystemCallUUID ?? UUID()
+            let callUUID = callKit.currentSystemCallUUID ?? remoteRelayCallUUID ?? UUID()
             remoteRelayCallUUID = callUUID
             audio.stopCallTone(deactivateSession: false)
             backgroundStandby.suspendForCall()
@@ -6390,7 +6436,7 @@ extension AppModel: CallKitActionHandling {
         )
         if remoteRelay.hasActiveCall {
             let callID = remoteRelay.activeCallID ?? ""
-            let callUUID = remoteRelayCallUUID ?? callKit.currentSystemCallUUID ?? UUID()
+            let callUUID = callLifecycleSnapshot.callUUID ?? remoteRelayCallUUID ?? callKit.currentSystemCallUUID ?? UUID()
             let cmd = (remoteRelay.activeCallState == "incoming" || wasRinging) ? "reject" : "end"
             remoteRelay.clearActiveCall()
             remoteRelayCallUUID = nil
@@ -6398,7 +6444,7 @@ extension AppModel: CallKitActionHandling {
             _ = applyCallLifecycle(CallLifecycleEvent(
                 callID: callID.isEmpty ? "pending-remote" : callID, callUUID: callUUID,
                 generation: max(1, callLifecycleSnapshot.generation),
-                state: .ended, source: .app, timestamp: Date(),
+                state: .ended, source: .callKit, timestamp: Date(),
                 traceID: "remote-end", failure: nil
             ))
             remoteCall = nil
@@ -6815,11 +6861,15 @@ extension AppModel {
             )
             _ = persistDeviceHistory([endedRecord], agentID: agentID ?? "remote-agent")
             guard isTrackedRemoteCall else { return }
-            let callUUID = remoteRelayCallUUID ?? callKit.currentSystemCallUUID
-                ?? (callLifecycleSnapshot.callID == endedCallID ? callLifecycleSnapshot.callUUID : nil) ?? UUID()
+            let callUUID = (callLifecycleSnapshot.callID == endedCallID ? callLifecycleSnapshot.callUUID : nil)
+                ?? remoteRelayCallUUID ?? callKit.currentSystemCallUUID ?? UUID()
             remoteRelay.clearActiveCall()
             remoteRelayCallUUID = nil
             if currentCallTransport == .cloud { clearLockedTransport() }
+            audio.stopCallTone()
+            // Report ended to CallKit BEFORE scheduling disconnect cue so CallKit clears its
+            // system UUID & starts deactivating its audio session cleanly for the Call End Beep!
+            callKit.reportCurrentCallEnded(reason: wasRinging && dir == "incoming" ? .unanswered : .remoteEnded)
             _ = applyCallLifecycle(CallLifecycleEvent(
                 callID: endedCallID, callUUID: callUUID, generation: gen,
                 state: .ended, source: .relay, timestamp: now,
@@ -6827,8 +6877,6 @@ extension AppModel {
                 disconnectCode: event.disconnectCode,
                 disconnectReason: event.disconnectReason
             ))
-            audio.stopCallTone()
-            callKit.reportCurrentCallEnded(reason: wasRinging && dir == "incoming" ? .unanswered : .remoteEnded)
             remoteCall = nil
             pendingOutgoingCall = nil
             callPresentationSurface = nil
@@ -6843,8 +6891,8 @@ extension AppModel {
 
         if normalizedState == "incoming" || normalizedState == "waiting" {
             retireStaleRemoteLifecycleIfNeeded(beforeNewCallID: event.callID, at: now)
-            let callUUID = (remoteRelay.activeCallID == event.callID ? remoteRelayCallUUID : nil) ?? UUID()
-            remoteRelayCallUUID = callUUID
+            let requestedUUID = (remoteRelay.activeCallID == event.callID ? remoteRelayCallUUID : nil)
+                ?? callKit.currentSystemCallUUID ?? UUID()
             let record = CallRecord(
                 id: event.callID,
                 index: 0,
@@ -6860,17 +6908,22 @@ extension AppModel {
             )
             currentCallTransport = .cloud
             remoteRelay.beginCall(callID: event.callID, direction: "incoming", number: displayNum, state: "incoming")
+            remoteCall = record
+            callPresentationSurface = .app
+            IncomingCallPresentationRequest.markPending()
+            let callerName = contacts.displayName(for: record.number)
+            // Synchronize CallKit with `preferredUUID` FIRST so CallKit, `remoteRelayCallUUID`,
+            // and `callLifecycleSnapshot.callUUID` share the EXACT same UUID (critical for Lock Screen
+            // Call End Beep `stillEnded()` check)!
+            callKit.synchronize(call: record, previous: nil, callerName: callerName, preferredUUID: requestedUUID)
+            let callUUID = callKit.currentSystemCallUUID ?? requestedUUID
+            remoteRelayCallUUID = callUUID
             let incomingGen = callLifecycleSnapshot.callID == event.callID ? gen : max(gen, callLifecycleSnapshot.generation + 1)
             _ = applyCallLifecycle(CallLifecycleEvent(
                 callID: event.callID, callUUID: callUUID, generation: incomingGen,
                 state: .ringing, source: .relay, timestamp: now,
                 traceID: "remote-incoming", failure: nil
             ))
-            remoteCall = record
-            callPresentationSurface = .app
-            IncomingCallPresentationRequest.markPending()
-            let callerName = contacts.displayName(for: record.number)
-            callKit.synchronize(call: record, previous: nil, callerName: callerName)
             presentManagedCallAfterForegroundTransition()
             notifyObjectWillChangeOnMain()
             return
@@ -6910,7 +6963,7 @@ extension AppModel {
             pendingOutgoingCall = record
             remoteCall = record
             callPresentationSurface = .app
-            callKit.synchronize(call: record, previous: nil, callerName: contacts.displayName(for: record.number))
+            callKit.synchronize(call: record, previous: nil, callerName: contacts.displayName(for: record.number), preferredUUID: callUUID)
             notifyObjectWillChangeOnMain()
             // Wait for STATE_ACTIVE before opening full-duplex MODE_CALL_REDIRECT PCM on Android
             // (opening full-duplex PSTN redirection during dialing stalls MediaTek Android 15 HALs).
@@ -6982,9 +7035,17 @@ extension AppModel {
     }
 
     private func activeOrRecoveringBluetoothCentral(for agentID: String) -> VoBLECentralController? {
+        // Respect explicit Remote-Only preference when Remote Server is online.
+        if prefersRemoteRelay { return nil }
         if let ready = vobleHub.session(for: agentID),
            ready.state == .ready, ready.authenticatedIdentity == agentID {
             return ready
+        }
+        // CRITICAL: When Bluetooth is disconnected/recovering while Remote Server is ALREADY
+        // connected and ready, NEVER return the disconnected BLE central (which would fail
+        // with "Bluetooth disconnected" instead of routing seamlessly over Remote Server!).
+        if remoteRelay.isReadyForCommands {
+            return nil
         }
         guard !BridgeUserConnection.paused else { return nil }
         if let retained = vobleHub.retainedBundle(for: agentID)?.central,
@@ -6992,6 +7053,24 @@ extension AppModel {
             return retained
         }
         return nil
+    }
+
+    private func preferredAndroidDeviceInfo(for agentID: String?) -> AndroidAgentMetadata? {
+        let remoteInfo = remoteRelay.deviceInformation
+        let remoteMatches = remoteInfo != nil && (agentID == nil || remoteInfo?.agentID == agentID)
+        if prefersRemoteRelay, remoteMatches {
+            return remoteInfo
+        }
+        if let agentID, let liveBLE = vobleHub.session(for: agentID)?.deviceInformation {
+            return liveBLE
+        }
+        if remoteRelay.isReadyForCommands, remoteMatches {
+            return remoteInfo
+        }
+        if let agentID, let cachedBLE = vobleHub.retainedBundle(for: agentID)?.central.deviceInformation {
+            return cachedBLE
+        }
+        return remoteMatches ? remoteInfo : nil
     }
 
     private var flightModeCentral: VoBLECentralController? {
@@ -7004,19 +7083,23 @@ extension AppModel {
     }
 
     var androidAirplaneMode: Bool? {
-        flightModeCentral?.deviceInformation?.airplaneMode ?? remoteRelay.deviceInformation?.airplaneMode
+        preferredAndroidDeviceInfo(for: currentAndroidAgent?.id)?.airplaneMode
+            ?? remoteRelay.deviceInformation?.airplaneMode
     }
 
     func canChangeAndroidHotspot(for agentID: String) -> Bool {
         if activeOrRecoveringBluetoothCentral(for: agentID) != nil {
             return true
         }
-        return remoteRelay.isReadyForCommands && remoteRelay.deviceInformation?.agentID == agentID
+        if remoteRelay.isReadyForCommands {
+            let remoteID = remoteRelay.deviceInformation?.agentID
+            return remoteID == nil || remoteID == agentID
+        }
+        return false
     }
 
     func androidHotspotEnabled(for agentID: String) -> Bool? {
-        vobleHub.session(for: agentID)?.deviceInformation?.hotspotEnabled
-            ?? (remoteRelay.deviceInformation?.agentID == agentID ? remoteRelay.deviceInformation?.hotspotEnabled : nil)
+        preferredAndroidDeviceInfo(for: agentID)?.hotspotEnabled
     }
 
     func androidHotspotSSID(for agentID: String) -> String? {
@@ -7060,10 +7143,14 @@ extension AppModel {
 
     func fetchAndroidHotspotConfig(agentID: String) async throws -> AndroidHotspotConfig {
         if let central = activeOrRecoveringBluetoothCentral(for: agentID) {
-            let reply = try await central.androidNetworkCommand("hotspot_config_get", fields: [:])
-            let config = try JSONDecoder().decode(AndroidHotspotConfig.self, from: Data(reply.utf8))
-            cacheAndroidHotspotSSID(config.ssid, for: agentID)
-            return config
+            do {
+                let reply = try await central.androidNetworkCommand("hotspot_config_get", fields: [:])
+                let config = try JSONDecoder().decode(AndroidHotspotConfig.self, from: Data(reply.utf8))
+                cacheAndroidHotspotSSID(config.ssid, for: agentID)
+                return config
+            } catch {
+                if !remoteRelay.isReadyForCommands { throw error }
+            }
         }
         if remoteRelay.isReadyForCommands {
             let reply = try await remoteRelay.sendCommand("hotspot_config_get", timeout: 15)
@@ -7073,7 +7160,10 @@ extension AppModel {
             return config
         }
         throw NSError(domain: "AndroidNetwork", code: 1,
-                      userInfo: [NSLocalizedDescriptionKey: L10n.t("Connect via Bluetooth")])
+                      userInfo: [NSLocalizedDescriptionKey: dashboardText(
+                        "Connect via Bluetooth or Remote Server",
+                        "از طریق بلوتوث یا سرور از راه دور متصل شوید"
+                      )])
     }
 
     func saveAndroidHotspotConfig(_ config: AndroidHotspotConfig, agentID: String) async throws -> AndroidHotspotConfig {
@@ -7082,10 +7172,14 @@ extension AppModel {
             throw VoBLECentralError.invalidResponse
         }
         if let central = activeOrRecoveringBluetoothCentral(for: agentID) {
-            let reply = try await central.androidNetworkCommand("hotspot_config_set", fields: ["config": json])
-            let saved = try JSONDecoder().decode(AndroidHotspotConfig.self, from: Data(reply.utf8))
-            cacheAndroidHotspotSSID(saved.ssid.isEmpty ? config.ssid : saved.ssid, for: agentID)
-            return saved
+            do {
+                let reply = try await central.androidNetworkCommand("hotspot_config_set", fields: ["config": json])
+                let saved = try JSONDecoder().decode(AndroidHotspotConfig.self, from: Data(reply.utf8))
+                cacheAndroidHotspotSSID(saved.ssid.isEmpty ? config.ssid : saved.ssid, for: agentID)
+                return saved
+            } catch {
+                if !remoteRelay.isReadyForCommands { throw error }
+            }
         }
         if remoteRelay.isReadyForCommands {
             let reply = try await remoteRelay.sendCommand("hotspot_config_set", body: ["config": json], timeout: 15)
@@ -7095,17 +7189,18 @@ extension AppModel {
             return saved
         }
         throw NSError(domain: "AndroidNetwork", code: 1,
-                      userInfo: [NSLocalizedDescriptionKey: L10n.t("Connect via Bluetooth")])
+                      userInfo: [NSLocalizedDescriptionKey: dashboardText(
+                        "Connect via Bluetooth or Remote Server",
+                        "از طریق بلوتوث یا سرور از راه دور متصل شوید"
+                      )])
     }
 
     func androidWifiEnabled(for agentID: String) -> Bool? {
-        vobleHub.session(for: agentID)?.deviceInformation?.wifiEnabled
-            ?? (remoteRelay.deviceInformation?.agentID == agentID ? remoteRelay.deviceInformation?.wifiEnabled : nil)
+        preferredAndroidDeviceInfo(for: agentID)?.wifiEnabled
     }
 
     func androidWifiSSID(for agentID: String) -> String? {
-        let raw = vobleHub.session(for: agentID)?.deviceInformation?.wifiSSID
-            ?? (remoteRelay.deviceInformation?.agentID == agentID ? remoteRelay.deviceInformation?.wifiSSID : nil)
+        let raw = preferredAndroidDeviceInfo(for: agentID)?.wifiSSID
         let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return trimmed.isEmpty ? nil : trimmed
     }
@@ -7119,8 +7214,11 @@ extension AppModel {
                 objectWillChange.send()
                 return true
             } catch {
-                errorMessage = error.localizedDescription
-                return false
+                if !remoteRelay.isReadyForCommands {
+                    errorMessage = error.localizedDescription
+                    return false
+                }
+                // Seamless failover to Remote Server when BLE drops mid-command
             }
         }
         if remoteRelay.isReadyForCommands {
@@ -7135,14 +7233,21 @@ extension AppModel {
                 return false
             }
         }
-        errorMessage = L10n.t("Connect via Bluetooth")
+        errorMessage = dashboardText(
+            "Connect via Bluetooth or Remote Server",
+            "از طریق بلوتوث یا سرور از راه دور متصل شوید"
+        )
         return false
     }
 
     func scanAndroidWifi(agentID: String) async throws -> AndroidWiFiScanResult {
         if let central = activeOrRecoveringBluetoothCentral(for: agentID) {
-            let reply = try await central.androidNetworkCommand("wifi_scan", fields: [:])
-            return try JSONDecoder().decode(AndroidWiFiScanResult.self, from: Data(reply.utf8))
+            do {
+                let reply = try await central.androidNetworkCommand("wifi_scan", fields: [:])
+                return try JSONDecoder().decode(AndroidWiFiScanResult.self, from: Data(reply.utf8))
+            } catch {
+                if !remoteRelay.isReadyForCommands { throw error }
+            }
         }
         if remoteRelay.isReadyForCommands {
             let reply = try await remoteRelay.sendCommand("wifi_scan", body: [:], timeout: 22)
@@ -7150,7 +7255,10 @@ extension AppModel {
             return try JSONDecoder().decode(AndroidWiFiScanResult.self, from: Data(reply.detail.utf8))
         }
         throw NSError(domain: "AndroidNetwork", code: 1,
-                      userInfo: [NSLocalizedDescriptionKey: L10n.t("Connect via Bluetooth")])
+                      userInfo: [NSLocalizedDescriptionKey: dashboardText(
+                        "Connect via Bluetooth or Remote Server",
+                        "از طریق بلوتوث یا سرور از راه دور متصل شوید"
+                      )])
     }
 
     func connectAndroidWifi(ssid: String, password: String, security: String, secured: Bool, networkID: Int, agentID: String) async throws -> String {
@@ -7164,10 +7272,14 @@ extension AppModel {
         let cfgData = try JSONSerialization.data(withJSONObject: cfgObj)
         let cfgStr = String(data: cfgData, encoding: .utf8) ?? "{}"
         if let central = activeOrRecoveringBluetoothCentral(for: agentID) {
-            let reply = try await central.androidNetworkCommand("wifi_connect", fields: ["config": cfgStr])
-            await central.refreshDeviceInformation(preserveCachedUntilResponse: true)
-            objectWillChange.send()
-            return reply
+            do {
+                let reply = try await central.androidNetworkCommand("wifi_connect", fields: ["config": cfgStr])
+                await central.refreshDeviceInformation(preserveCachedUntilResponse: true)
+                objectWillChange.send()
+                return reply
+            } catch {
+                if !remoteRelay.isReadyForCommands { throw error }
+            }
         }
         if remoteRelay.isReadyForCommands {
             let reply = try await remoteRelay.sendCommand("wifi_connect", body: ["config": cfgStr], timeout: 32)
@@ -7177,15 +7289,22 @@ extension AppModel {
             return reply.detail
         }
         throw NSError(domain: "AndroidNetwork", code: 1,
-                      userInfo: [NSLocalizedDescriptionKey: L10n.t("Connect via Bluetooth")])
+                      userInfo: [NSLocalizedDescriptionKey: dashboardText(
+                        "Connect via Bluetooth or Remote Server",
+                        "از طریق بلوتوث یا سرور از راه دور متصل شوید"
+                      )])
     }
 
     func forgetAndroidWifi(networkID: Int, agentID: String) async throws {
         if let central = activeOrRecoveringBluetoothCentral(for: agentID) {
-            _ = try await central.androidNetworkCommand("wifi_forget", fields: ["network_id": networkID])
-            await central.refreshDeviceInformation(preserveCachedUntilResponse: true)
-            objectWillChange.send()
-            return
+            do {
+                _ = try await central.androidNetworkCommand("wifi_forget", fields: ["network_id": networkID])
+                await central.refreshDeviceInformation(preserveCachedUntilResponse: true)
+                objectWillChange.send()
+                return
+            } catch {
+                if !remoteRelay.isReadyForCommands { throw error }
+            }
         }
         if remoteRelay.isReadyForCommands {
             let reply = try await remoteRelay.sendCommand("wifi_forget", body: ["network_id": networkID], timeout: 15)
@@ -7195,13 +7314,15 @@ extension AppModel {
             return
         }
         throw NSError(domain: "AndroidNetwork", code: 1,
-                      userInfo: [NSLocalizedDescriptionKey: L10n.t("Connect via Bluetooth")])
+                      userInfo: [NSLocalizedDescriptionKey: dashboardText(
+                        "Connect via Bluetooth or Remote Server",
+                        "از طریق بلوتوث یا سرور از راه دور متصل شوید"
+                      )])
     }
 
 
     func androidMobileDataEnabled(for agentID: String) -> Bool? {
-        vobleHub.session(for: agentID)?.deviceInformation?.mobileDataEnabled
-            ?? (remoteRelay.deviceInformation?.agentID == agentID ? remoteRelay.deviceInformation?.mobileDataEnabled : nil)
+        preferredAndroidDeviceInfo(for: agentID)?.mobileDataEnabled
     }
 
     func changeAndroidMobileData(_ enabled: Bool, agentID: String) async -> Bool {
@@ -7211,10 +7332,13 @@ extension AppModel {
                 guard result == "ok" else { return false }
                 await central.refreshDeviceInformation(preserveCachedUntilResponse: true)
                 syncMobileDataControlCenterState(explicitEnabled: enabled)
+                objectWillChange.send()
                 return true
             } catch {
-                errorMessage = error.localizedDescription
-                return false
+                if !remoteRelay.isReadyForCommands {
+                    errorMessage = error.localizedDescription
+                    return false
+                }
             }
         }
         if remoteRelay.isReadyForCommands {
@@ -7223,33 +7347,46 @@ extension AppModel {
                 guard reply.ok else { errorMessage = reply.detail; return false }
                 await remoteRelay.refreshDeviceInformation()
                 syncMobileDataControlCenterState(explicitEnabled: enabled)
+                objectWillChange.send()
                 return true
             } catch {
                 errorMessage = error.localizedDescription
                 return false
             }
         }
-        errorMessage = L10n.t("Connect via Bluetooth")
+        errorMessage = dashboardText(
+            "Connect via Bluetooth or Remote Server",
+            "از طریق بلوتوث یا سرور از راه دور متصل شوید"
+        )
         return false
     }
 
     func changeAndroidHotspot(_ enabled: Bool, agentID: String) async -> Bool {
         let central = activeOrRecoveringBluetoothCentral(for: agentID)
-        let useBLE = central != nil
-        guard useBLE || remoteRelay.isReadyForCommands else {
-            errorMessage = L10n.t("Connect via Bluetooth")
+        var usedBLE = central != nil
+        guard usedBLE || remoteRelay.isReadyForCommands else {
+            errorMessage = dashboardText(
+                "Connect via Bluetooth or Remote Server",
+                "از طریق بلوتوث یا سرور از راه دور متصل شوید"
+            )
             return false
         }
         do {
-            let result: String
-            if useBLE, let central {
-                result = try await central.androidNetworkCommand("hotspot_set", fields: ["enabled": enabled])
-            } else {
+            var result: String?
+            if usedBLE, let central {
+                do {
+                    result = try await central.androidNetworkCommand("hotspot_set", fields: ["enabled": enabled])
+                } catch {
+                    if !remoteRelay.isReadyForCommands { throw error }
+                    usedBLE = false
+                }
+            }
+            if result == nil {
                 let reply = try await remoteRelay.sendCommand("hotspot_set", body: ["enabled": enabled], timeout: 28)
                 guard reply.ok else { errorMessage = reply.detail; return false }
                 result = reply.detail
             }
-            let trimmed = result.trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimmed = (result ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             var parsedSSID: String?
             var parsedPassword: String?
             var confirmedState: Bool?
@@ -7280,15 +7417,17 @@ extension AppModel {
                 NEHotspotConfigurationManager.shared.removeConfiguration(forSSID: lastSSID)
             }
 
-            if useBLE, let central {
+            if usedBLE, let central {
                 await central.refreshDeviceInformation(preserveCachedUntilResponse: true)
                 let ok = central.deviceInformation?.hotspotEnabled == enabled || confirmedState == enabled
                 if ok { syncHotspotControlCenterState(explicit: enabled) }
+                objectWillChange.send()
                 return ok
             } else {
                 await remoteRelay.refreshDeviceInformation()
                 let ok = remoteRelay.deviceInformation?.hotspotEnabled == enabled || confirmedState == enabled
                 if ok { syncHotspotControlCenterState(explicit: enabled) }
+                objectWillChange.send()
                 return ok
             }
         } catch {
@@ -7357,23 +7496,40 @@ extension AppModel {
     }
 
     var androidKeepScreenOffInCalls: Bool {
-        flightModeCentral?.deviceInformation?.keepScreenOffInCalls ?? false
+        preferredAndroidDeviceInfo(for: currentAndroidAgent?.id)?.keepScreenOffInCalls ?? false
     }
 
     var canToggleAndroidKeepScreenOffInCalls: Bool {
-        flightModeCentral?.state == .ready
+        flightModeCentral?.state == .ready || remoteRelay.isReadyForCommands
     }
 
     func setAndroidKeepScreenOffInCalls(_ enabled: Bool) async -> Bool {
-        guard let central = flightModeCentral, central.state == .ready else { return false }
-        do {
-            try await central.updateAndroidRecord("keep_screen_off_set", fields: ["enabled": enabled])
-            await central.refreshDeviceInformation(preserveCachedUntilResponse: true)
-            return true
-        } catch {
-            errorMessage = error.localizedDescription
-            return false
+        if let central = flightModeCentral, central.state == .ready {
+            do {
+                try await central.updateAndroidRecord("keep_screen_off_set", fields: ["enabled": enabled])
+                await central.refreshDeviceInformation(preserveCachedUntilResponse: true)
+                objectWillChange.send()
+                return true
+            } catch {
+                if !remoteRelay.isReadyForCommands {
+                    errorMessage = error.localizedDescription
+                    return false
+                }
+            }
         }
+        if remoteRelay.isReadyForCommands {
+            do {
+                let reply = try await remoteRelay.sendCommand("keep_screen_off_set", body: ["enabled": enabled], timeout: 15)
+                guard reply.ok else { errorMessage = reply.detail; return false }
+                await remoteRelay.refreshDeviceInformation()
+                objectWillChange.send()
+                return true
+            } catch {
+                errorMessage = error.localizedDescription
+                return false
+            }
+        }
+        return false
     }
 
     func changeAndroidAirplaneMode(_ enabled: Bool) async -> Bool {
@@ -7387,15 +7543,19 @@ extension AppModel {
                     await central.refreshDeviceInformation(preserveCachedUntilResponse: true)
                     if central.deviceInformation?.airplaneMode == enabled {
                         syncAirplaneControlCenterState(explicit: enabled)
+                        objectWillChange.send()
                         return true
                     }
                 }
                 // Android acknowledged `airplane_set`; keep the confirmed state even if radio telemetry lags slightly.
                 syncAirplaneControlCenterState(explicit: enabled)
+                objectWillChange.send()
                 return true
             } catch {
-                errorMessage = error.localizedDescription
-                return false
+                if !remoteRelay.isReadyForCommands {
+                    errorMessage = error.localizedDescription
+                    return false
+                }
             }
         }
         if remoteRelay.isReadyForCommands {
@@ -7404,6 +7564,7 @@ extension AppModel {
                 guard reply.ok else { errorMessage = reply.detail; return false }
                 await remoteRelay.refreshDeviceInformation()
                 syncAirplaneControlCenterState(explicit: enabled)
+                objectWillChange.send()
                 return true
             } catch {
                 errorMessage = error.localizedDescription
@@ -7421,8 +7582,13 @@ extension AppModel {
                 await central.refreshDeviceInformation(preserveCachedUntilResponse: true)
                 syncMobileDataControlCenterState(explicitSubID: subscription)
                 objectWillChange.send()
-            } catch { errorMessage = error.localizedDescription }
-            return
+                return
+            } catch {
+                if !remoteRelay.isReadyForCommands {
+                    errorMessage = error.localizedDescription
+                    return
+                }
+            }
         }
         if remoteRelay.isReadyForCommands {
             do {
@@ -7434,7 +7600,10 @@ extension AppModel {
             } catch { errorMessage = error.localizedDescription }
             return
         }
-        errorMessage = L10n.t("Connect via Bluetooth")
+        errorMessage = dashboardText(
+            "Connect via Bluetooth or Remote Server",
+            "از طریق بلوتوث یا سرور از راه دور متصل شوید"
+        )
     }
 
     private func queueSeen(_ ids: [String]) {
@@ -8229,6 +8398,7 @@ extension AppModel {
         let command = stop ? "find_phone_stop" : "find_phone"
         var succeeded = false
         let liveCentral: VoBLECentralController? = {
+            if prefersRemoteRelay { return nil }
             if let central = flightModeCentral, central.state == .ready { return central }
             return readyBluetoothCentral
         }()
@@ -8237,9 +8407,12 @@ extension AppModel {
                 try await central.updateAndroidRecord(command, fields: [:])
                 succeeded = true
             } catch {
-                errorMessage = error.localizedDescription
+                if !remoteRelay.isReadyForCommands {
+                    errorMessage = error.localizedDescription
+                }
             }
-        } else if remoteRelay.isReadyForCommands {
+        }
+        if !succeeded, remoteRelay.isReadyForCommands {
             do {
                 let reply = try await remoteRelay.sendCommand(command, body: [:], timeout: 12)
                 succeeded = reply.ok

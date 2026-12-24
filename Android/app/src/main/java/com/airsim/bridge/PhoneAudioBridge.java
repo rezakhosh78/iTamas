@@ -1073,20 +1073,33 @@ public final class PhoneAudioBridge {
         int observedRouteID = -1;
         int observedRouteType = -1;
         int uplinkFrameCounter = 0;
+        int sustainedBacklogFrames = 0;
         try {
             client.setSoTimeout(250);
             InputStream input = client.getInputStream();
             while (running.get()) {
-                // Real-time uplink backlog guard: BLE delivers bursts of 3-5 frames (60-100ms)
-                // per connection interval — NEVER drop normal BLE bursts! Only trim if true
-                // stall/drift exceeds 200ms (10 frames), preserving 4 frames (80ms) of speech.
+                // Real-time low-latency uplink backlog guard:
+                // 1) Hard cap at 7 frames (140ms) -> trim immediately to 2 freshest frames (40ms).
+                // 2) Gentle drift bleeder: if >=4 frames (80ms) remain queued for 6 consecutive
+                //    reads (~120ms), drop 1 single 20ms frame so initial bursts or clock drift
+                //    drain smoothly down to <60ms without cutting spoken words!
                 int available = input.available();
-                if (available >= BridgeProtocol.FRAME_BYTES * 18) {
-                    int excessFrames = (available / BridgeProtocol.FRAME_BYTES) - 6;
+                if (available >= BridgeProtocol.FRAME_BYTES * 7) {
+                    int excessFrames = (available / BridgeProtocol.FRAME_BYTES) - 2;
                     for (int s = 0; s < excessFrames && running.get(); s++) {
                         int skipped = readFrame(input, frame);
                         if (skipped < 0) return;
                     }
+                    sustainedBacklogFrames = 0;
+                } else if (available >= BridgeProtocol.FRAME_BYTES * 4) {
+                    sustainedBacklogFrames++;
+                    if (sustainedBacklogFrames >= 6) {
+                        int skipped = readFrame(input, frame);
+                        if (skipped < 0) return;
+                        sustainedBacklogFrames = 0;
+                    }
+                } else {
+                    sustainedBacklogFrames = 0;
                 }
                 int count;
                 try {
@@ -1207,7 +1220,7 @@ public final class PhoneAudioBridge {
     private static void writeTrackFrame(AudioTrack track, byte[] frame, int count, AtomicBoolean running)
             throws IOException {
         int offset = 0;
-        long deadline = SystemClock.elapsedRealtime() + 260L;
+        long deadline = SystemClock.elapsedRealtime() + 180L;
         while (offset < count && running.get()) {
             int written = track.write(frame, offset, count - offset, AudioTrack.WRITE_NON_BLOCKING);
             if (written < 0) {

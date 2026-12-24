@@ -382,6 +382,10 @@ final class SystemCallToneOutput: CallToneOutput {
     var isPlaying: Bool { player?.isPlaying == true || systemSoundActive }
 
     func play(_ data: Data, looping: Bool, volume: Float, configureSession: Bool) throws {
+        try play(data, looping: looping, volume: volume, configureSession: configureSession, allowSystemSoundFallback: true)
+    }
+
+    func play(_ data: Data, looping: Bool, volume: Float, configureSession: Bool, allowSystemSoundFallback: Bool) throws {
         systemSoundActive = false
         let session = AVAudioSession.sharedInstance()
         if configureSession {
@@ -413,12 +417,12 @@ final class SystemCallToneOutput: CallToneOutput {
                 if !configuredReceiver {
                     // On Lock Screen / background (or Bluetooth/AirPods), iOS rejects activating a
                     // fresh .playAndRecord session. Use .playback with .mixWithOthers so the finite
-                    // call-end beep still plays audibly through the current route.
+                    // call-end beep bypasses the Silent Switch and plays audibly on the Lock Screen!
                     do {
                         try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
                         try session.setActive(true)
                     } catch {
-                        if !looping, playViaSystemSoundFallback(data) {
+                        if allowSystemSoundFallback && !looping, playViaSystemSoundFallback(data) {
                             return
                         }
                         throw error
@@ -436,7 +440,7 @@ final class SystemCallToneOutput: CallToneOutput {
             guard player.play() else { throw VoiceAudioError.tonePlaybackFailed }
             self.player = player
         } catch {
-            if receiverOnly && !looping && playViaSystemSoundFallback(data) {
+            if allowSystemSoundFallback && receiverOnly && !looping && playViaSystemSoundFallback(data) {
                 return
             }
             throw error
@@ -1004,14 +1008,22 @@ final class AudioSessionController: ObservableObject {
     }
 
     @discardableResult
-    func playCallEndedTone(locallyEnded: Bool) -> Bool {
+    func playCallEndedTone(locallyEnded: Bool, allowSystemSoundFallback: Bool = false) -> Bool {
         guard CallEndBeepPreference.isEnabled(), !active else { return false }
         let tone: CallTone = locallyEnded ? .callEndedLocal : .callEndedRemote
         let useLiveCallKitSession = CallKitController.shared.audioSessionIsActive
+        let data = SynthesizedCallTone.wavData(for: tone)
         do {
-            try disconnectOutput.play(SynthesizedCallTone.wavData(for: tone),
+            if let systemOutput = disconnectOutput as? SystemCallToneOutput {
+                try systemOutput.play(data,
                                       looping: false, volume: tone.volume,
-                                      configureSession: !useLiveCallKitSession)
+                                      configureSession: !useLiveCallKitSession,
+                                      allowSystemSoundFallback: allowSystemSoundFallback)
+            } else {
+                try disconnectOutput.play(data,
+                                          looping: false, volume: tone.volume,
+                                          configureSession: !useLiveCallKitSession)
+            }
             return true
         } catch {
             disconnectOutput.stop(deactivateSession: false)

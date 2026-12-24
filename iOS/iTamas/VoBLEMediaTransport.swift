@@ -673,23 +673,30 @@ final class VoBLEGATTMediaTransport {
         } else {
             payloadPCM = pcm
         }
-        // Keep up to 400ms (20 frames) of opening speech while awaiting Android PCM bridge,
-        // and 320ms (16 frames) during live calls so BLE interval bursts never drop spoken words!
-        let maxUplinkBuffered = awaitingBridge ? 20 : 16
+        // While awaiting Android PCM bridge, keep only the freshest 3 frames (60ms) so
+        // pre-answer silence/audio never bursts 400ms into Android's AudioTrack & TCP socket.
+        // During live calls, bound uplink backpressure to 8 frames (160ms max).
+        let maxUplinkBuffered = awaitingBridge ? 3 : 8
         let discontinuity = queued.count + captured.count + (encodingEpoch == epoch ? 1 : 0) >= maxUplinkBuffered
         if discontinuity {
             if !queued.isEmpty { queued.removeFirst() }
             else if !captured.isEmpty { captured.removeFirst() }
-            localDroppedFrameCount += 1
+            if !awaitingBridge {
+                localDroppedFrameCount += 1
+            }
         }
-        captured.append(CapturedFrame(pcm: payloadPCM, discontinuity: discontinuity))
+        captured.append(CapturedFrame(pcm: payloadPCM, discontinuity: discontinuity && !awaitingBridge))
         encodeNext()
     }
 
-    // Keep at most the existing four frames while Android opens the PCM socket.
+    // Keep at most the 2 freshest frames (40ms) when transitioning from pre-answer to live uplink
+    // so iPhone->caller voice starts instantaneously with zero accumulated backlog!
     func confirmBridge(_ candidate: VoBLEMediaSessionIdentity) {
         guard identity == candidate, awaitingBridge else { return }
         awaitingBridge = false
+        if captured.count > 2 {
+            captured.removeFirst(captured.count - 2)
+        }
         encodeNext()
     }
 

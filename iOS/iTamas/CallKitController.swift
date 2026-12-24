@@ -426,7 +426,7 @@ final class CallKitController: NSObject {
     }
 
     /// Synchronize call-in and call life cycles to the system after each module poll.
-    func synchronize(call: CallRecord?, previous: CallRecord?, callerName: String?) {
+    func synchronize(call: CallRecord?, previous: CallRecord?, callerName: String?, preferredUUID: UUID? = nil) {
         // CallKit permissions are denied by the system, only in-app status machines can not continue to fake system call UUIDs.
         guard isAvailable else {
             if call == nil { resetCurrentCall() }
@@ -487,7 +487,7 @@ final class CallKitController: NSObject {
             debugLog("Ignore late-to-module status for ended calls")
             return
         }
-        if currentUUID == nil { currentUUID = UUID() }
+        if currentUUID == nil { currentUUID = preferredUUID ?? UUID() }
         currentDirection = "incoming"
         currentBackendID = call.id
         currentNumber = call.number
