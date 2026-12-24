@@ -1,0 +1,17 @@
+name = "itamas-relay"
+main = "worker.js"
+compatibility_date = "2025-01-01"
+
+[[durable_objects.bindings]]
+name = "RELAY_ROOM"
+class_name = "RelayRoom"
+
+# SQLite-backed Durable Objects work on the Cloudflare Workers Free plan!
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["RelayRoom"]
+
+# Optional environment variables (you can also set them via `npx wrangler secret put AUTH_TOKEN`)
+# [vars]
+# AUTH_TOKEN = "change-this-secret"
+# BARK_URL = "https://api.day.app/YOUR_BARK_KEY"
