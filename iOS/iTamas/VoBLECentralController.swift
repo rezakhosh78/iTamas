@@ -915,13 +915,12 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
         // incoming call even if iOS suspends or terminates the process while disconnected.
         apply(.bluetoothPoweredOn)
         radio.scanIfNeeded()
-        if applicationIsBackground,
-           !BridgeUserConnection.paused,
+        if !BridgeUserConnection.paused,
            let targetID = targetPeripheralID,
            PairedAndroidDeviceStore.permitsPeripheral(targetID.uuidString),
            Date() >= connectCooldownUntil,
            let cached = radio.peripheral(targetID),
-           cached.state == .disconnected {
+           cached.state == .disconnected || cached.state == .connected {
             connect(cached, restored: false)
         }
     }
@@ -974,9 +973,12 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
             apply(.connected)
             value.discoverServices([Self.serviceUUID])
         } else {
-            // Keep OS-level CBConnectPeripheralOptionEnableAutoReconnect armed even after a
-            // weak-signal out-of-range drop so returning 15+ minutes later auto-reconnects in background!
-            let useAutoReconnect = consecutiveEncryptionFailures < 3
+            // Always keep OS-level CBConnectPeripheralOptionEnableAutoReconnect armed for
+            // paired devices (iTell-aligned) so Bluetooth off/on cycles and range returns
+            // auto-reconnect at the OS bluetoothd level without reopening the app.
+            let isPermittedPaired = PairedAndroidDeviceStore.permitsPeripheral(value.identifier.uuidString)
+                || radio.hasAuthorizedAccessory(value.identifier)
+            let useAutoReconnect = isPermittedPaired || consecutiveEncryptionFailures < 3
             radio.connect(peripheralID: value.identifier, enableAutoReconnect: useAutoReconnect)
             scheduleConnectionTimeout(for: value)
         }
@@ -1719,6 +1721,13 @@ extension VoBLECentralController: @preconcurrency CBCentralManagerDelegate {
             resetConnection()
             peripheral = value; value.delegate = self
             apply(.restored(value.identifier))
+        } else if let disconnected = restored.first {
+            // Restored peripheral dropped before wake; re-arm OS auto-reconnect immediately.
+            targetPeripheralID = disconnected.identifier
+            radio.attach(self, peripheralID: disconnected.identifier)
+            if radio.poweredOn && !BridgeUserConnection.paused {
+                connect(disconnected, restored: true)
+            }
         }
         restoreOrScan()
     }

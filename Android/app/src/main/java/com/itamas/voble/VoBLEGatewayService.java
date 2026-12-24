@@ -306,7 +306,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                         startAdvertisingWithRetry();
                     }
                 };
-                mainHandler.postDelayed(pendingBluetoothRestart, 1_100L);
+                mainHandler.postDelayed(pendingBluetoothRestart, 550L);
             } else if (state == BluetoothAdapter.STATE_TURNING_OFF || state == BluetoothAdapter.STATE_OFF) {
                 if (state == BluetoothAdapter.STATE_TURNING_OFF) {
                     notifyPeerDisconnectingBeforeClose();
@@ -858,6 +858,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                             request.getString("sas"), System.currentTimeMillis());
                 }
                 if (!channel.authenticate(deviceId, epoch)) throw new SecurityException("VoBLE connection was retired or owned by another central");
+                if (gatt != null) gatt.markAuthenticated(deviceId);
                 peerIdentities.put(deviceId, identity);
                 // Clear any stale pre-reconnect sessionId/MAC so the reconnected peer's first
                 // control envelope cleanly rebinds session (preventing dropped async responses).
@@ -1531,7 +1532,8 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
             long now = android.os.SystemClock.elapsedRealtime();
             boolean forced = forceNextMetricsPush;
             if (!forced && !lastPushedMetrics.isEmpty()) {
-                if (fullFingerprint.equals(lastPushedMetrics) && now - lastPushedMetricsAt < 45_000L) return;
+                // 20s leash beat keeps the bonded BLE link responsive and detects dead links rapidly.
+                if (fullFingerprint.equals(lastPushedMetrics) && now - lastPushedMetricsAt < 20_000L) return;
                 // Passive signal-bar fluctuations must never flood iOS BLE background wakes!
                 // Push immediately on user-visible toggle/battery/carrier/network changes,
                 // and rate-limit signal-only telemetry updates to at most once every 12 seconds.

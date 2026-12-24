@@ -30,6 +30,7 @@ extension VoBLERadioIO {
     func observe(_ peripheral: CBPeripheral) {}
     func clearObserved() {}
     func connect(_ id: UUID, enableAutoReconnect: Bool) { connect(id) }
+    func connectedPeripherals() -> [CBPeripheral] { [] }
     func cancelAllConnectedPeripherals() {}
 }
 
@@ -53,7 +54,18 @@ final class VoBLESystemRadioIO: VoBLERadioIO {
     func observe(_ peripheral: CBPeripheral) { observed[peripheral.identifier] = peripheral }
     func clearObserved() { observed.removeAll() }
     func peripheral(_ id: UUID) -> CBPeripheral? {
-        observed[id] ?? manager?.retrievePeripherals(withIdentifiers: [id]).first
+        if let existing = observed[id] { return existing }
+        if let retrieved = manager?.retrievePeripherals(withIdentifiers: [id]).first {
+            observed[retrieved.identifier] = retrieved
+            return retrieved
+        }
+        return nil
+    }
+    func connectedPeripherals() -> [CBPeripheral] {
+        guard let manager, manager.state == .poweredOn else { return [] }
+        let list = manager.retrieveConnectedPeripherals(withServices: [VoBLECentralController.serviceUUID])
+        for p in list { observed[p.identifier] = p }
+        return list
     }
     func connect(_ id: UUID) {
         connect(id, enableAutoReconnect: true)
@@ -208,6 +220,7 @@ final class VoBLERadioController: NSObject, ObservableObject {
     }
     func cancel(peripheralID: UUID) { io.cancel(peripheralID) }
     func peripheral(_ id: UUID) -> CBPeripheral? { io.peripheral(id) }
+    func connectedPeripherals() -> [CBPeripheral] { io.connectedPeripherals() }
     func rescan() {
         guard enabled, !mediaPaused else {
             if mediaPaused { trace("scan_reset_ignored_media") }
@@ -296,6 +309,9 @@ extension VoBLERadioController: @preconcurrency CBCentralManagerDelegate {
         trace("radio_state", fields: ["state": String(central.state.rawValue),
                                       "authorization": String(CBManager.authorization.rawValue)])
         for slot in sessions.values { slot.value?.centralManagerDidUpdateState(central) }
+        if central.state == .poweredOn {
+            _ = io.connectedPeripherals()
+        }
         scanIfNeeded()
         if central.state == .poweredOn { onPoweredOn?() }
     }
@@ -310,6 +326,9 @@ extension VoBLERadioController: @preconcurrency CBCentralManagerDelegate {
                 title: "CBCentralManager willRestoreState",
                 fields: ["count": String(peripherals.count), "peripherals": summary]
             )
+        }
+        for peripheral in peripherals {
+            io.observe(peripheral)
         }
         restore(peripheralIDs: peripherals.map(\.identifier))
         for peripheral in peripherals {

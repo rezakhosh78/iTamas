@@ -274,8 +274,11 @@ final class iTamasNotificationDelegate: NSObject, UIApplicationDelegate, @precon
         let blePaired = !PairedAndroidDeviceStore.records().isEmpty && !BridgeUserConnection.paused
         let remoteReady = model.remoteRelay.isReadyForCommands
         let remoteEnabled = model.remoteRelay.enabled && !model.remoteRelay.serverURL.isEmpty
-        // Keep Dynamic Island & Lock Screen alive across swipe-away whenever BLE/Remote is active or paired;
-        // CoreBluetooth state restoration / AccessorySetupKit relaunches the app on real disconnects.
+        // Keep OS-level auto-reconnect armed on the paired Finding Accessory peripheral,
+        // and keep Dynamic Island & Lock Screen alive across termination when BLE/Remote is paired.
+        if blePaired {
+            model.vobleHub.armAutoReconnectForTermination()
+        }
         LiveActivityController.prepareForTermination(bluetoothReady: bluetoothReady || remoteReady || blePaired)
         if remoteEnabled && !bluetoothReady {
             AppReopenReminder.scheduleForRemoteTermination()

@@ -106,11 +106,14 @@ final class VoBLEDeviceHub: ObservableObject, VoBLECentralControlling {
             // Re-arm scan cleanly so OS duplicate suppression never hides the re-appearing host
             // after N consecutive iPhone Bluetooth off/on cycles.
             self.radio.rearmScan()
+            if self.adoptOSConnectedPeripherals() {
+                return
+            }
             if let pendingAuthID = self.authorizedAccessoryIDs.first {
                 self.connectAuthorizedAccessory(pendingAuthID)
                 return
             }
-            guard let id = self.selectedPeripheralID ?? storedID else {
+            guard let id = self.selectedPeripheralID ?? storedID ?? self.radio.authorizedAccessoryIDs.first else {
                 return
             }
             if self.selectedPeripheralID == nil { self.selectedPeripheralID = id }
@@ -171,10 +174,15 @@ final class VoBLEDeviceHub: ObservableObject, VoBLECentralControlling {
         reconnectAttempts.removeAll()
         for value in sessions.values { value.central.start() }
         radio.start()
+        _ = adoptOSConnectedPeripherals()
         if let selectedPeripheralID {
             let stalledConnecting = (sessions[selectedPeripheralID]?.central.staleConnectingDuration ?? 0) >= 10
             if stalledConnecting { radio.rearmScan() }
             attemptReconnect(selectedPeripheralID, force: stalledConnecting)
+        } else if let authID = radio.authorizedAccessoryIDs.first,
+                  PairedAndroidDeviceStore.permitsPeripheral(authID.uuidString) {
+            selectedPeripheralID = authID
+            attemptReconnect(authID, force: false)
         }
         syncMediaScanPolicy()
         // Existing scan entries may precede the PushKit target selection.
@@ -205,6 +213,54 @@ final class VoBLEDeviceHub: ObservableObject, VoBLECentralControlling {
     }
     func setApplicationIsBackground(_ value: Bool) {
         for session in sessions.values { session.central.setApplicationIsBackground(value) }
+    }
+
+    /// Immediately adopt a paired Android peripheral that iOS bluetoothd already
+    /// connected in the background (e.g., after Bluetooth toggle or OS relaunch),
+    /// even when Android has stopped advertising because the ACL link is already up.
+    @discardableResult
+    func adoptOSConnectedPeripherals() -> Bool {
+        guard !BridgeUserConnection.paused, enabled, radio.poweredOn else { return false }
+        let connected = radio.connectedPeripherals()
+        guard !connected.isEmpty else { return false }
+        var adoptedAny = false
+        for p in connected {
+            let id = p.identifier
+            let allowed = isKnown(id)
+                || authorizedAccessoryIDs.contains(id)
+                || radio.hasAuthorizedAccessory(id)
+                || selectedPeripheralID == id
+                || PairedAndroidDeviceStore.permitsPeripheral(id.uuidString)
+            guard allowed else { continue }
+            if selectedPeripheralID == nil { selectedPeripheralID = id }
+            let session = prepare(peripheralID: id)
+            switch session.central.state {
+            case .connected, .authenticating, .ready:
+                adoptedAny = true
+                continue
+            default:
+                break
+            }
+            session.central.start()
+            let peer = VoBLEDiscoveredPeer(id: id, name: p.name ?? "iTamas Android", signal: 0)
+            session.central.connect(peer, forceReconnect: false)
+            adoptedAny = true
+        }
+        return adoptedAny
+    }
+
+    /// Ensures the OS-level auto-reconnect registration stays armed for the paired
+    /// Finding Accessory / Android peripheral right before app termination.
+    func armAutoReconnectForTermination() {
+        guard !BridgeUserConnection.paused, radio.poweredOn else { return }
+        let storedID = recoveryAgentID.flatMap { PairedAndroidDeviceStore.peripheralID(for: $0) }
+            ?? PairedAndroidDeviceStore.records().first.flatMap { PairedAndroidDeviceStore.peripheralID(for: $0.id) }
+        guard let targetID = selectedPeripheralID ?? storedID ?? radio.authorizedAccessoryIDs.first,
+              PairedAndroidDeviceStore.permitsPeripheral(targetID.uuidString)
+                  || radio.hasAuthorizedAccessory(targetID) else { return }
+        if let p = radio.peripheral(targetID), p.state == .disconnected {
+            radio.connect(peripheralID: targetID, enableAutoReconnect: true)
+        }
     }
     func stop() { stop(except: nil) }
     func stop(except agentID: String?) {
