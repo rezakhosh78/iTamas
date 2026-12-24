@@ -1381,7 +1381,6 @@ public final class VoBLEGattServer implements AutoCloseable {
     }
 
     @SuppressLint("MissingPermission")
-    @SuppressLint("MissingPermission")
     private void refreshPrimaryServiceLocked(long expectedToken) {
         if (server == null || activeService == null || !isCurrent(expectedToken)) return;
         long now = android.os.SystemClock.elapsedRealtime();
@@ -1409,6 +1408,7 @@ public final class VoBLEGattServer implements AutoCloseable {
         }
     }
 
+    @SuppressLint("MissingPermission")
     private void triggerServiceChangedLocked() {
         if (server == null || activeService == null) return;
         long now = android.os.SystemClock.elapsedRealtime();

@@ -8,13 +8,12 @@
 
 ---
 
-## ☁️ روش ۱ (بدون نیاز به VPS و بدون ترمینال): ورکر کلادفلر (`CloudflareWorker/`)
+## ☁️ روش ۱ (بدون نیاز به VPS، بدون گیت‌هاب و بدون ترمینال): ورکر کلادفلر (`CloudflareWorker/`)
 
 می‌توانید فقط از طریق مرورگر و روی **پلن رایگان Cloudflare** سرور ریموت بسازید:
-* **نصب ۱-کلیک (پیشنهادی برای تماس صوتی + پیامک):** کلیک روی دکمه **Deploy to Cloudflare** (ساخت خودکار `Durable Object` رایگان).
-* **کپی‌پیست مستقیم `worker.js` + `KV` (بدون گیت‌هاب):** ساخت یک KV به نام `ITAMAS_KV` و کپی‌پیست فایل [`CloudflareWorker/worker.js`](./CloudflareWorker/worker.js) در ویرایشگر آنلاین کلادفلر.
+* یک KV به نام `ITAMAS_KV` بسازید، کد فایل [`CloudflareWorker/worker.js`](./CloudflareWorker/worker.js) را مستقیم در ویرایشگر آنلاین کلادفلر کپی‌پیست کرده و KV را به آن متصل کنید.
 
-📘 **راهنمای تصویری و گام‌به‌گام کامل:** [`CloudflareWorker/README.md`](./CloudflareWorker/README.md)
+📘 **راهنمای گام‌به‌گام کامل:** [`CloudflareWorker/README.md`](./CloudflareWorker/README.md)
 
 ---
 
