@@ -482,11 +482,31 @@ final class RemoteRelayController: ObservableObject {
         mediaStartInFlightForCallID = nil
     }
 
-    func ensureRemoteAudioStarted(managedByCallKit: Bool, callKitAudioActive: Bool) async {
+    func acknowledgeSMS(deliveryID: String) {
+        let clean = deliveryID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty, isReadyForCommands else { return }
+        Task {
+            _ = try? await sendCommand("sms_ack", body: ["delivery_id": clean], timeout: 6)
+        }
+    }
+
+    func requestSMSRefresh() async {
+        guard isReadyForCommands else { return }
+        _ = try? await sendCommand("sms_refresh", timeout: 8)
+    }
+
+    func ensureRemoteAudioStarted(
+        managedByCallKit: Bool,
+        callKitAudioActive: Bool,
+        forceMediaStart: Bool = false
+    ) async {
         let callID = activeCallID ?? "remote-call"
         // Start local audio engine immediately in parallel with Android start_media negotiation
         await audioEngine.prepareAndStart(managedByCallKit: managedByCallKit, callKitAudioActive: callKitAudioActive)
-        if mediaRequestedForCallID != callID && mediaStartInFlightForCallID != callID {
+        if forceMediaStart {
+            mediaRequestedForCallID = nil
+        }
+        if mediaRequestedForCallID != callID && (forceMediaStart || mediaStartInFlightForCallID != callID) {
             mediaStartInFlightForCallID = callID
             defer {
                 if mediaStartInFlightForCallID == callID {
@@ -495,7 +515,8 @@ final class RemoteRelayController: ObservableObject {
             }
             for attempt in 1...3 {
                 guard hasActiveCall, (activeCallID ?? "remote-call") == callID else { return }
-                let reply = try? await sendCommand("start_media", callID: callID, timeout: 8)
+                let reqBody: [String: Any] = forceMediaStart ? ["force_restart": true] : [:]
+                let reply = try? await sendCommand("start_media", callID: callID, body: reqBody, timeout: 8)
                 let ok = reply?.ok == true
                 Task {
                     await AgentVerboseTraceRecorder.shared.recordEvent(

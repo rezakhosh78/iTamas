@@ -74,6 +74,12 @@ public final class RemoteRelayClient {
     private static final String KEY_SECRET = "secret";
     private static final String KEY_TOKEN = "auth_token";
     private static final String KEY_BYPASS_VPN = "bypass_vpn";
+    private static final String SMS_OUTBOX_PREFS = "remote_relay_sms_outbox";
+    private static final String SMS_OUTBOX_KEY = "pending_json";
+    private static final int SMS_OUTBOX_MAX = 50;
+    private static final long SMS_OUTBOX_TTL_MS = 24L * 60L * 60L * 1000L;
+    private static final Object SMS_OUTBOX_LOCK = new Object();
+    private final AtomicLong connectionSessionSeq = new AtomicLong(0L);
     private static final char[] ROOM_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789".toCharArray();
 
     private static volatile RemoteRelayClient instance;
@@ -400,10 +406,169 @@ public final class RemoteRelayClient {
         notifyStatusChanged();
     }
 
+    private static String smsDeliveryId(JSONObject event) {
+        if (event == null) return "";
+        String id = event.optString("delivery_id", "").trim();
+        if (!id.isEmpty()) return id;
+        return event.optString("sender", "") + "|" + event.optString("timestamp", "")
+                + "|" + event.optString("content", "").hashCode();
+    }
+
+    private void enqueueRemoteSmsOutbox(JSONObject event) {
+        if (event == null) return;
+        String deliveryId = smsDeliveryId(event);
+        if (deliveryId.isEmpty()) return;
+        synchronized (SMS_OUTBOX_LOCK) {
+            try {
+                SharedPreferences sp = app.getSharedPreferences(SMS_OUTBOX_PREFS, Context.MODE_PRIVATE);
+                org.json.JSONArray arr = new org.json.JSONArray(sp.getString(SMS_OUTBOX_KEY, "[]"));
+                long now = System.currentTimeMillis();
+                org.json.JSONArray next = new org.json.JSONArray();
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONObject entry = arr.optJSONObject(i);
+                    if (entry == null) continue;
+                    if (now - entry.optLong("queued_at", 0L) > SMS_OUTBOX_TTL_MS) continue;
+                    if (deliveryId.equals(entry.optString("id", ""))) return;
+                    next.put(entry);
+                }
+                next.put(new JSONObject()
+                        .put("id", deliveryId)
+                        .put("queued_at", now)
+                        .put("last_sent_at", 0L)
+                        .put("last_sent_session", 0L)
+                        .put("attempts", 0)
+                        .put("event", new JSONObject(event.toString())));
+                while (next.length() > SMS_OUTBOX_MAX) {
+                    org.json.JSONArray trimmed = new org.json.JSONArray();
+                    for (int i = 1; i < next.length(); i++) trimmed.put(next.get(i));
+                    next = trimmed;
+                }
+                sp.edit().putString(SMS_OUTBOX_KEY, next.toString()).apply();
+            } catch (Exception ignored) { }
+        }
+    }
+
+    private void markRemoteSmsSent(String deliveryId, long sessionSeq, long sentAt) {
+        if (deliveryId == null || deliveryId.isEmpty()) return;
+        synchronized (SMS_OUTBOX_LOCK) {
+            try {
+                SharedPreferences sp = app.getSharedPreferences(SMS_OUTBOX_PREFS, Context.MODE_PRIVATE);
+                org.json.JSONArray arr = new org.json.JSONArray(sp.getString(SMS_OUTBOX_KEY, "[]"));
+                boolean changed = false;
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONObject entry = arr.optJSONObject(i);
+                    if (entry == null) continue;
+                    if (deliveryId.equals(entry.optString("id", ""))) {
+                        entry.put("last_sent_at", sentAt);
+                        entry.put("last_sent_session", sessionSeq);
+                        entry.put("attempts", entry.optInt("attempts", 0) + 1);
+                        changed = true;
+                        break;
+                    }
+                }
+                if (changed) sp.edit().putString(SMS_OUTBOX_KEY, arr.toString()).apply();
+            } catch (Exception ignored) { }
+        }
+    }
+
+    public void acknowledgeSms(String deliveryId) {
+        if (deliveryId == null || deliveryId.isEmpty()) return;
+        synchronized (SMS_OUTBOX_LOCK) {
+            try {
+                SharedPreferences sp = app.getSharedPreferences(SMS_OUTBOX_PREFS, Context.MODE_PRIVATE);
+                org.json.JSONArray arr = new org.json.JSONArray(sp.getString(SMS_OUTBOX_KEY, "[]"));
+                org.json.JSONArray next = new org.json.JSONArray();
+                boolean changed = false;
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONObject entry = arr.optJSONObject(i);
+                    if (entry == null) continue;
+                    if (deliveryId.equals(entry.optString("id", ""))) {
+                        changed = true;
+                        continue;
+                    }
+                    next.put(entry);
+                }
+                if (changed) {
+                    sp.edit().putString(SMS_OUTBOX_KEY, next.toString()).apply();
+                    BridgeLog.info("remote_relay_sms_acked delivery_id=" + DebugRedactor.safeIdentifier(deliveryId));
+                }
+            } catch (Exception ignored) { }
+        }
+    }
+
+    public void flushPendingRemoteSmsAsync() {
+        if (!isEnabled() || !connected || !partnerOnline) return;
+        final long currentSession = connectionSessionSeq.get();
+        sendQueue.execute(() -> {
+            if (!isEnabled() || !connected || !partnerOnline) return;
+            List<JSONObject> due = new ArrayList<>();
+            synchronized (SMS_OUTBOX_LOCK) {
+                try {
+                    SharedPreferences sp = app.getSharedPreferences(SMS_OUTBOX_PREFS, Context.MODE_PRIVATE);
+                    org.json.JSONArray arr = new org.json.JSONArray(sp.getString(SMS_OUTBOX_KEY, "[]"));
+                    long now = System.currentTimeMillis();
+                    org.json.JSONArray kept = new org.json.JSONArray();
+                    boolean pruned = false;
+                    for (int i = 0; i < arr.length(); i++) {
+                        JSONObject entry = arr.optJSONObject(i);
+                        if (entry == null) continue;
+                        long queuedAt = entry.optLong("queued_at", 0L);
+                        long lastSentAt = entry.optLong("last_sent_at", 0L);
+                        long lastSession = entry.optLong("last_sent_session", 0L);
+                        int attempts = entry.optInt("attempts", 0);
+                        if (now - queuedAt > SMS_OUTBOX_TTL_MS) { pruned = true; continue; }
+                        if (attempts >= 6 && lastSentAt > 0L && (now - lastSentAt) > 10L * 60L * 1000L) {
+                            pruned = true; continue;
+                        }
+                        kept.put(entry);
+                        boolean neverSent = (lastSentAt == 0L);
+                        boolean newSession = (lastSession != currentSession);
+                        boolean retryDue = (attempts < 6) && ((now - lastSentAt) >= 4_500L);
+                        if (neverSent || newSession || retryDue) {
+                            JSONObject ev = entry.optJSONObject("event");
+                            if (ev != null) due.add(new JSONObject(ev.toString()));
+                        }
+                    }
+                    if (pruned) sp.edit().putString(SMS_OUTBOX_KEY, kept.toString()).apply();
+                } catch (Exception ignored) { }
+            }
+            if (due.isEmpty()) return;
+            int sentCount = 0;
+            for (JSONObject ev : due) {
+                if (!connected || !partnerOnline) break;
+                try {
+                    JSONObject envelope = new JSONObject()
+                            .put("type", "event")
+                            .put("command", "sms_event")
+                            .put("call_id", "")
+                            .put("generation", 0)
+                            .put("body", ev)
+                            .put("ts", System.currentTimeMillis());
+                    sendEncryptedJson(envelope, "incoming_sms");
+                    markRemoteSmsSent(smsDeliveryId(ev), currentSession, System.currentTimeMillis());
+                    sentCount++;
+                } catch (Exception err) {
+                    BridgeLog.error("remote_relay_sms_flush_failed", err);
+                    break;
+                }
+            }
+            if (sentCount > 0) {
+                BridgeLog.info("remote_relay_sms_flushed count=" + sentCount);
+            }
+        });
+    }
+
     public void publishEvent(String command, String callId, long generation, JSONObject body) {
-        if (!connected || !isEnabled()) return;
+        if (!isEnabled()) return;
+        final boolean isSms = "sms_event".equals(command);
+        if (isSms && body != null) {
+            // Persist in durable Remote SMS outbox BEFORE attempting delivery so momentary
+            // WebSocket reconnects or background transitions NEVER drop an incoming SMS!
+            enqueueRemoteSmsOutbox(body);
+        }
+        if (!connected) return;
         final String wakeHint;
-        if ("sms_event".equals(command)) {
+        if (isSms) {
             wakeHint = "incoming_sms";
         } else if ("call_state".equals(command) && body != null
                 && ("incoming".equals(body.optString("state", "")) || "waiting".equals(body.optString("state", "")))) {
@@ -411,6 +576,7 @@ public final class RemoteRelayClient {
         } else {
             wakeHint = null;
         }
+        final long currentSession = connectionSessionSeq.get();
         sendQueue.execute(() -> {
             try {
                 JSONObject envelope = new JSONObject()
@@ -421,6 +587,9 @@ public final class RemoteRelayClient {
                         .put("body", body == null ? new JSONObject() : body)
                         .put("ts", System.currentTimeMillis());
                 sendEncryptedJson(envelope, wakeHint);
+                if (isSms && body != null && partnerOnline) {
+                    markRemoteSmsSent(smsDeliveryId(body), currentSession, System.currentTimeMillis());
+                }
             } catch (Exception error) {
                 BridgeLog.error("remote_relay_publish_failed cmd=" + command, error);
             }
@@ -711,6 +880,7 @@ public final class RemoteRelayClient {
             activeSocket = socket;
             activeOut = out;
         }
+        connectionSessionSeq.incrementAndGet();
         connected = true;
         lastError = "";
         statusText = "Connected (waiting for iPhone)";
@@ -830,7 +1000,9 @@ public final class RemoteRelayClient {
                     statusText = iosUp ? "Connected · iPhone online" : "Connected · waiting for iPhone";
                     notifyStatusChanged();
                     if (iosUp) {
+                        connectionSessionSeq.incrementAndGet();
                         ensureDefaultHandler();
+                        flushPendingRemoteSmsAsync();
                         CommandHandler h = commandHandler;
                         if (h != null) {
                             commandQueue.execute(() -> {

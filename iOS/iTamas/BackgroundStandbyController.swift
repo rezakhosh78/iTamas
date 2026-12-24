@@ -785,10 +785,9 @@ enum BackgroundStandbyPreference {
 /// Maintain silent playback in Personal Sideload mode, allowing iOS to continue module polling after the screen is off.
 @MainActor
 final class BackgroundStandbyController {
-    private var engine: AVAudioEngine?
-    private var player: AVAudioPlayerNode?
-    var audioGraphPrepared: Bool { engine != nil }
-    private let silentBuffer: AVAudioPCMBuffer
+    private var audioPlayer: AVAudioPlayer?
+    var audioGraphPrepared: Bool { audioPlayer != nil }
+    private let keepAliveWavData: Data
     private var enabled = false
     private var appIsBackground = false
     private var suspendedForCall = false
@@ -799,23 +798,24 @@ final class BackgroundStandbyController {
         if pending {
             retryTask?.cancel()
             retryTask = nil
-            if engine?.isRunning == true { stop(deactivateSession: false) }
+            if audioPlayer?.isPlaying == true { stop(deactivateSession: false) }
         } else {
             ensureRunning()
         }
     }
     private var retryTask: Task<Void, Never>?
+    private var watchdogTask: Task<Void, Never>?
     private var interruptionObserver: NSObjectProtocol?
+    private var routeChangeObserver: NSObjectProtocol?
     private var mediaServicesResetObserver: NSObjectProtocol?
+    private var lastTraceAt: Date = .distantPast
 
     init() {
-        let format = AVAudioFormat(standardFormatWithSampleRate: 8_000, channels: 1)!
-        let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 8_000)!
-        buffer.frameLength = buffer.frameCapacity
-        if let samples = buffer.floatChannelData?.pointee {
-            samples.initialize(repeating: 0, count: Int(buffer.frameLength))
-        }
-        silentBuffer = buffer
+        // Generate an in-memory 1-second 8 kHz 16-bit mono WAV containing an imperceptible
+        // 1-LSB micro-dither (+/-1 out of 32767 = -90 dBFS, played at volume 0.01 = -130 dBFS).
+        // Completely inaudible to human ears, yet prevents iOS 18-26 mediaserverd from flagging
+        // pure zero-fill audio as dead silence and suspending the process in the background.
+        keepAliveWavData = Self.makeInaudibleKeepAliveWAV()
 
         interruptionObserver = NotificationCenter.default.addObserver(
             forName: AVAudioSession.interruptionNotification,
@@ -826,14 +826,25 @@ final class BackgroundStandbyController {
                 self?.handleInterruption(notification)
             }
         }
+        routeChangeObserver = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.routeChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.enabled, !self.suspendedForCall, !self.disconnectCuePending else { return }
+                if self.audioPlayer?.isPlaying != true {
+                    self.ensureRunning()
+                }
+            }
+        }
         mediaServicesResetObserver = NotificationCenter.default.addObserver(
             forName: AVAudioSession.mediaServicesWereResetNotification,
             object: nil,
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                self?.player = nil
-                self?.engine = nil
+                self?.audioPlayer = nil
                 self?.ensureRunning()
             }
         }
@@ -841,29 +852,64 @@ final class BackgroundStandbyController {
 
     deinit {
         retryTask?.cancel()
+        watchdogTask?.cancel()
         if let interruptionObserver {
             NotificationCenter.default.removeObserver(interruptionObserver)
+        }
+        if let routeChangeObserver {
+            NotificationCenter.default.removeObserver(routeChangeObserver)
         }
         if let mediaServicesResetObserver {
             NotificationCenter.default.removeObserver(mediaServicesResetObserver)
         }
     }
 
+    private static func makeInaudibleKeepAliveWAV() -> Data {
+        let sampleRate: UInt32 = 8_000
+        let sampleCount = Int(sampleRate)
+        let dataBytes = UInt32(sampleCount * 2)
+        var wav = Data(capacity: 44 + Int(dataBytes))
+        func appendU16(_ v: UInt16) { var le = v.littleEndian; wav.append(Data(bytes: &le, count: 2)) }
+        func appendU32(_ v: UInt32) { var le = v.littleEndian; wav.append(Data(bytes: &le, count: 4)) }
+        wav.append(contentsOf: "RIFF".utf8)
+        appendU32(36 + dataBytes)
+        wav.append(contentsOf: "WAVE".utf8)
+        wav.append(contentsOf: "fmt ".utf8)
+        appendU32(16)
+        appendU16(1) // PCM
+        appendU16(1) // mono
+        appendU32(sampleRate)
+        appendU32(sampleRate * 2)
+        appendU16(2)
+        appendU16(16)
+        wav.append(contentsOf: "data".utf8)
+        appendU32(dataBytes)
+        for i in 0..<sampleCount {
+            let sample: Int16 = (i & 1) == 0 ? 1 : -1
+            appendU16(UInt16(bitPattern: sample))
+        }
+        return wav
+    }
+
     func setEnabled(_ enabled: Bool) {
         self.enabled = enabled
         if enabled {
             ensureRunning()
+            startWatchdogIfNeeded()
         } else {
+            watchdogTask?.cancel()
+            watchdogTask = nil
             stop(deactivateSession: true)
         }
     }
 
-    /// Keep the silent audio engine armed while Silent Audio Maintenance is enabled so iOS
-    /// never freezes the audio session during foreground -> background transitions.
+    /// Keep the silent audio player armed while Silent Audio Maintenance is enabled so iOS
+    /// never freezes Remote Server WebSockets during foreground -> background transitions.
     func setApplicationIsBackground(_ isBackground: Bool) {
         appIsBackground = isBackground
         if enabled && !suspendedForCall {
             ensureRunning()
+            startWatchdogIfNeeded()
         }
     }
 
@@ -871,6 +917,7 @@ final class BackgroundStandbyController {
     func prepareForBackground() {
         appIsBackground = true
         ensureRunning()
+        startWatchdogIfNeeded()
     }
 
     /// Ensure silent playback is active whenever Silent Audio Maintenance is enabled and no call owns the audio session.
@@ -885,34 +932,65 @@ final class BackgroundStandbyController {
             let session = AVAudioSession.sharedInstance()
             try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
             try session.setActive(true)
-            if engine == nil {
-                let graph = AVAudioEngine(), node = AVAudioPlayerNode()
-                try ObjCExceptionBridge.run {
-                    graph.attach(node)
-                    graph.connect(node, to: graph.mainMixerNode, format: silentBuffer.format)
-                }
-                engine = graph; player = node
+            let wasPlaying = (audioPlayer?.isPlaying == true)
+            if audioPlayer == nil {
+                let p = try AVAudioPlayer(data: keepAliveWavData)
+                p.numberOfLoops = -1
+                p.volume = 0.01
+                p.prepareToPlay()
+                audioPlayer = p
             }
-            guard let engine, let player else { return }
-            try ObjCExceptionBridge.run {
-                if !engine.isRunning { try engine.start() }
-                if !player.isPlaying {
-                    player.scheduleBuffer(silentBuffer, at: nil, options: .loops)
-                    player.play()
+            guard let player = audioPlayer else { return }
+            if !player.isPlaying {
+                player.numberOfLoops = -1
+                player.volume = 0.01
+                if !player.play() {
+                    // Recreate player cleanly if iOS invalidated it across a CallKit session transition.
+                    let fresh = try AVAudioPlayer(data: keepAliveWavData)
+                    fresh.numberOfLoops = -1
+                    fresh.volume = 0.01
+                    fresh.prepareToPlay()
+                    _ = fresh.play()
+                    audioPlayer = fresh
                 }
             }
-#if DEBUG
-            print(String(describing: "[iTamas Background] standby audio running").replacingOccurrences(of: "[\\x{2E80}-\\x{9FFF}\\x{F900}-\\x{FAFF}\\x{20000}-\\x{323AF}]+", with: "[external text]", options: .regularExpression))
-#endif
+            startWatchdogIfNeeded()
+            if !wasPlaying && Date().timeIntervalSince(lastTraceAt) >= 15 {
+                lastTraceAt = Date()
+                Task {
+                    await AgentVerboseTraceRecorder.shared.recordEvent(
+                        source: "ios", category: "background", phase: "standby_running",
+                        title: "Silent Audio Maintenance active",
+                        fields: ["bg": String(appIsBackground)]
+                    )
+                }
+            }
         } catch {
-#if DEBUG
-            print(String(describing: "[iTamas Background] standby audio failed: \(error.localizedDescription)").replacingOccurrences(of: "[\\x{2E80}-\\x{9FFF}\\x{F900}-\\x{FAFF}\\x{20000}-\\x{323AF}]+", with: "[external text]", options: .regularExpression))
-#endif
+            audioPlayer = nil
             scheduleRetry()
         }
     }
 
-    /// The call PCM must own the voiceChat session and cannot compete with the output node at the same time as background silent playback.
+    private func startWatchdogIfNeeded() {
+        guard enabled, watchdogTask == nil else { return }
+        watchdogTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(20))
+                guard !Task.isCancelled, let self else { return }
+                guard self.enabled else {
+                    self.watchdogTask = nil
+                    return
+                }
+                if !self.suspendedForCall && !self.disconnectCuePending
+                    && !CallKitController.shared.audioSessionIsActive
+                    && self.audioPlayer?.isPlaying != true {
+                    self.ensureRunning()
+                }
+            }
+        }
+    }
+
+    /// The call PCM must own the voiceChat session and cannot compete with background silent playback.
     func suspendForCall() {
         guard BackgroundStandbySuspensionPolicy.shouldStopAudio(
             isAlreadySuspended: suspendedForCall
@@ -925,15 +1003,23 @@ final class BackgroundStandbyController {
     func resumeAfterCall() {
         suspendedForCall = false
         ensureRunning()
+        if enabled && !disconnectCuePending {
+            // Re-verify once after CallKit finishes tearing down its audio session (~1.2s).
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(1_200))
+                guard let self, self.enabled, !self.suspendedForCall, !self.disconnectCuePending else { return }
+                if self.audioPlayer?.isPlaying != true {
+                    self.ensureRunning()
+                }
+            }
+        }
     }
 
     private func stop(deactivateSession: Bool) {
         retryTask?.cancel()
         retryTask = nil
-        try? ObjCExceptionBridge.run {
-            player?.stop()
-            engine?.stop()
-        }
+        audioPlayer?.stop()
+        audioPlayer = nil
         if deactivateSession,
            BackgroundStandbySuspensionPolicy.shouldDeactivateSession(
                callKitAudioActive: CallKitController.shared.audioSessionIsActive) {
@@ -947,7 +1033,7 @@ final class BackgroundStandbyController {
     private func scheduleRetry() {
         guard retryTask == nil, enabled, !suspendedForCall else { return }
         retryTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .seconds(2))
+            try? await Task.sleep(for: .seconds(1.5))
             guard !Task.isCancelled else { return }
             self?.retryNow()
         }
@@ -963,6 +1049,13 @@ final class BackgroundStandbyController {
               let type = AVAudioSession.InterruptionType(rawValue: rawType),
               type == .ended else { return }
         ensureRunning()
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(600))
+            guard let self, self.enabled, !self.suspendedForCall, !self.disconnectCuePending else { return }
+            if self.audioPlayer?.isPlaying != true {
+                self.ensureRunning()
+            }
+        }
     }
 }
 

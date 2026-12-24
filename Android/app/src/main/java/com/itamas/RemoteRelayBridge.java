@@ -24,8 +24,10 @@ public final class RemoteRelayBridge {
     private static volatile String activeCallId = "";
     private static volatile long pendingRemoteDialAtMs = 0L;
     private static volatile boolean mediaRunning;
+    private static volatile boolean mediaStartedWhileActive;
     private static volatile ExecutorService mediaPumps;
     private static final ArrayBlockingQueue<byte[]> UPLINK_QUEUE = new ArrayBlockingQueue<>(4);
+    private static final java.util.concurrent.atomic.AtomicLong DOWNLINK_FRAMES_SENT = new java.util.concurrent.atomic.AtomicLong(0L);
     private static final java.util.concurrent.atomic.AtomicInteger RECOVER_COUNT = new java.util.concurrent.atomic.AtomicInteger(0);
 
     private RemoteRelayBridge() {}
@@ -84,10 +86,24 @@ public final class RemoteRelayBridge {
                         .put("code", ok ? "ok" : "sms_failed")
                         .put("detail", ok ? sent.substring(3) : (sent.startsWith("error:") ? sent.substring(6) : sent));
             }
+            if ("sms_ack".equals(action)) {
+                String deliveryId = body == null ? "" : body.optString("delivery_id", "").trim();
+                if (!deliveryId.isEmpty()) {
+                    RemoteRelayClient.get(app).acknowledgeSms(deliveryId);
+                    com.itamas.voble.VoBLEGatewayService.acknowledgeSmsFromRemote(app, deliveryId);
+                }
+                return new JSONObject().put("ok", true).put("code", "ok").put("detail", "acked");
+            }
+            if ("sms_refresh".equals(action)) {
+                try { SMSInboxScanner.scanAfterInboxChange(app); } catch (Exception ignored) { }
+                RemoteRelayClient.get(app).flushPendingRemoteSmsAsync();
+                return new JSONObject().put("ok", true).put("code", "ok").put("detail", "refreshed");
+            }
             if ("start_media".equals(action)) {
                 String targetId = (callId != null && !callId.isEmpty()) ? callId : CallRepository.firstId();
                 if (targetId == null || targetId.isEmpty()) targetId = "remote-call";
-                String res = startMedia(app, targetId);
+                boolean forceRestart = body != null && body.optBoolean("force_restart", false);
+                String res = startMedia(app, targetId, forceRestart);
                 boolean ok = "media_ready".equals(res);
                 return new JSONObject().put("ok", ok).put("code", ok ? "ok" : "pcm_unavailable").put("detail", res);
             }
@@ -257,7 +273,9 @@ public final class RemoteRelayBridge {
         boolean recentRemoteDial = "outgoing".equals(direction)
                 && pendingRemoteDialAtMs > 0L
                 && (android.os.SystemClock.elapsedRealtime() - pendingRemoteDialAtMs) < 10_000L;
-        if (recentRemoteDial || (mediaRunning && callId.equals(activeCallId))) {
+        boolean alreadyRemoteOwned = CallRepository.isRemoteOwned(callId)
+                || callId.equals(activeCallId);
+        if (recentRemoteDial || alreadyRemoteOwned || (mediaRunning && callId.equals(activeCallId))) {
             if (recentRemoteDial) {
                 pendingRemoteDialAtMs = 0L;
                 CallRepository.markRemoteOwned(callId);
@@ -267,6 +285,21 @@ public final class RemoteRelayBridge {
                 RemoteAudioSessionRegistry.setCloud(MEDIA_LOCK, true, callId);
             }
             iTamasInCallService.reassertAudioSilence();
+            // When a remote-owned call transitions to ACTIVE, ensure MODE_CALL_REDIRECT PCM
+            // media is freshly bound to the active call (never stuck on a dead dialing attempt!).
+            if ("active".equals(state)) {
+                final Context app = context.getApplicationContext();
+                if (RemoteRelayClient.get(app).isPartnerOnline()
+                        && (!mediaRunning || !mediaStartedWhileActive || DOWNLINK_FRAMES_SENT.get() == 0L)) {
+                    final String cid = callId;
+                    new Thread(() -> {
+                        try {
+                            String res = startMedia(app, cid, true);
+                            BridgeLog.info("remote_relay_active_media_ensure call_id=" + cid + " res=" + res);
+                        } catch (Throwable ignored) { }
+                    }, "itamas-remote-active-media").start();
+                }
+            }
         }
     }
 
@@ -311,15 +344,35 @@ public final class RemoteRelayBridge {
     }
 
     private static String startMedia(Context app, String callId) {
+        return startMedia(app, callId, false);
+    }
+
+    private static String startMedia(Context app, String callId, boolean forceRestart) {
         if (CallRepository.isLocallyOwnedOnAndroid(callId)
                 || CallRepository.resolvesToLocalCall(callId)) return "answered_on_android";
         synchronized (MEDIA_LOCK) {
-            if (mediaRunning && activePcm != null && activePcm.ready()) {
-                activeCallId = callId;
-                String ownId = CallRepository.callIDs().contains(callId) ? callId : CallRepository.firstId();
-                RemoteAudioSessionRegistry.setCloud(MEDIA_LOCK, true, ownId == null ? callId : ownId);
+            String resolvedCheckId = (callId != null && CallRepository.callIDs().contains(callId))
+                    ? callId : CallRepository.firstId();
+            String effectiveOwnId = (resolvedCheckId != null && !resolvedCheckId.isEmpty()) ? resolvedCheckId : callId;
+            boolean callIsNowActive = effectiveOwnId != null
+                    && CallRepository.state(effectiveOwnId) == android.telecom.Call.STATE_ACTIVE;
+            boolean staleDialingSession = callIsNowActive && (!mediaStartedWhileActive || DOWNLINK_FRAMES_SENT.get() == 0L);
+            if (mediaRunning && activePcm != null && activePcm.ready() && !forceRestart && !staleDialingSession) {
+                activeCallId = effectiveOwnId;
+                RemoteAudioSessionRegistry.setCloud(MEDIA_LOCK, true, effectiveOwnId);
                 iTamasInCallService.reassertAudioSilence();
                 return "media_ready";
+            }
+            if (mediaRunning && activePcm != null && activePcm.ready() && forceRestart && callIsNowActive
+                    && mediaStartedWhileActive && DOWNLINK_FRAMES_SENT.get() >= 5L) {
+                // Already streaming healthy active audio — avoid unnecessary glitch on duplicate start_media.
+                activeCallId = effectiveOwnId;
+                RemoteAudioSessionRegistry.setCloud(MEDIA_LOCK, true, effectiveOwnId);
+                iTamasInCallService.reassertAudioSilence();
+                return "media_ready";
+            }
+            if (mediaRunning && staleDialingSession) {
+                BridgeLog.info("remote_relay_reopening_pcm_on_active call_id=" + effectiveOwnId);
             }
             stopMediaLocked(app);
             try {
@@ -371,6 +424,8 @@ public final class RemoteRelayBridge {
                 activePcm = opened;
                 activeCallId = callId;
                 mediaRunning = true;
+                mediaStartedWhileActive = callIsNowActive;
+                DOWNLINK_FRAMES_SENT.set(0L);
                 UPLINK_QUEUE.clear();
                 RemoteRelayClient relay = RemoteRelayClient.get(app);
                 relay.clearAudioQueues();
@@ -404,6 +459,7 @@ public final class RemoteRelayBridge {
                                 if (n < 0) throw new java.io.EOFException("remote_pcm_eof");
                                 if (n > 0) off += n;
                             }
+                            DOWNLINK_FRAMES_SENT.incrementAndGet();
                             relay.sendAudioPcm(frame.clone());
                         }
                     } catch (Exception err) {
@@ -417,7 +473,7 @@ public final class RemoteRelayBridge {
                                 BridgeLog.info("remote_relay_bridge_auto_recovering call_id=" + recoverId);
                                 new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
                                     if (!mediaRunning && CallRepository.state(recoverId) == android.telecom.Call.STATE_ACTIVE) {
-                                        new Thread(() -> startMedia(app, recoverId), "itamas-remote-recover").start();
+                                        new Thread(() -> startMedia(app, recoverId, true), "itamas-remote-recover").start();
                                     }
                                 }, 300L);
                             }
@@ -460,6 +516,8 @@ public final class RemoteRelayBridge {
 
     private static void stopMediaLocked(Context app) {
         mediaRunning = false;
+        mediaStartedWhileActive = false;
+        DOWNLINK_FRAMES_SENT.set(0L);
         RemoteRelayClient.get(app).setAudioListener(null);
         RemoteRelayClient.get(app).clearAudioQueues();
         UPLINK_QUEUE.clear();

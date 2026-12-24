@@ -2,13 +2,34 @@ package com.airsim.bridge;
 
 final class BridgeSessionGate {
     private Object owner;
+    private Runnable ownerEvict;
 
     synchronized boolean tryAcquire(Object candidate) {
         if (candidate == null || owner != null) {
             return false;
         }
         owner = candidate;
+        ownerEvict = null;
         return true;
+    }
+
+    synchronized void registerEvictAction(Object candidate, Runnable evictAction) {
+        if (owner == candidate) {
+            ownerEvict = evictAction;
+        }
+    }
+
+    void evictCurrent() {
+        Runnable action;
+        synchronized (this) {
+            action = ownerEvict;
+        }
+        if (action != null) {
+            try {
+                action.run();
+            } catch (Throwable ignored) {
+            }
+        }
     }
 
     synchronized boolean awaitAcquire(Object candidate, long timeoutMillis) {
@@ -25,12 +46,14 @@ final class BridgeSessionGate {
             }
         }
         owner = candidate;
+        ownerEvict = null;
         return true;
     }
 
     synchronized void release(Object candidate) {
         if (owner == candidate) {
             owner = null;
+            ownerEvict = null;
             notifyAll();
         }
     }

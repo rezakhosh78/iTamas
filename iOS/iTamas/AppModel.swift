@@ -4509,6 +4509,9 @@ final class AppModel: ObservableObject {
         let dedupKey = sms.deliveryID.isEmpty
             ? "\(sms.sender)|\(sms.content)|\(sms.timestamp)"
             : "id:\(sms.deliveryID)"
+        if !sms.deliveryID.isEmpty && remoteRelay.isReadyForCommands {
+            remoteRelay.acknowledgeSMS(deliveryID: sms.deliveryID)
+        }
         if recentIncomingSMSKeys.contains(dedupKey) { return }
         recentIncomingSMSKeys.append(dedupKey)
         if recentIncomingSMSKeys.count > 64 { recentIncomingSMSKeys.removeFirst(16) }
@@ -4595,6 +4598,7 @@ final class AppModel: ObservableObject {
                 return
             }
             if remoteRelay.isReadyForCommands {
+                await remoteRelay.requestSMSRefresh()
                 reloadMessagesFromLocalStore()
                 if !silently { errorMessage = nil }
                 return
@@ -6516,8 +6520,7 @@ extension AppModel: CallKitActionHandling {
         if remoteRelay.hasActiveCall {
             backgroundStandby.suspendForCall()
             remoteRelay.setCallKitAudioActive(true)
-            if remoteRelay.activeCallState == "active" || remoteRelay.activeCallState == "dialing"
-                || callLifecycleSnapshot.state == .active {
+            if remoteRelay.activeCallState == "active" || callLifecycleSnapshot.state == .active {
                 Task {
                     await remoteRelay.ensureRemoteAudioStarted(managedByCallKit: true, callKitAudioActive: true)
                 }
@@ -6566,6 +6569,7 @@ extension AppModel: CallKitActionHandling {
         if currentCallTransport == .cloud || IPhoneCloudCallSession.shared.isPrepared {
             audio.callKitDidDeactivate()
             IPhoneCloudCallSession.shared.stopAudio()
+            backgroundStandby.resumeAfterCall()
             return
         }
         if disconnectCueID != nil && callLifecycleSnapshot.state.isTerminal && !audio.active {
@@ -6903,14 +6907,8 @@ extension AppModel {
             callPresentationSurface = .app
             callKit.synchronize(call: record, previous: nil, callerName: contacts.displayName(for: record.number))
             notifyObjectWillChangeOnMain()
-            if dir == "outgoing" {
-                Task {
-                    await remoteRelay.ensureRemoteAudioStarted(
-                        managedByCallKit: callKit.managesCurrentCall,
-                        callKitAudioActive: callKit.audioSessionIsActive
-                    )
-                }
-            }
+            // Wait for STATE_ACTIVE before opening full-duplex MODE_CALL_REDIRECT PCM on Android
+            // (opening full-duplex PSTN redirection during dialing stalls MediaTek Android 15 HALs).
             return
         }
 
@@ -6952,10 +6950,14 @@ extension AppModel {
                 callKit.reportCurrentOutgoingConnected()
             }
             notifyObjectWillChangeOnMain()
+            backgroundStandby.suspendForCall()
             Task {
+                // Force start_media on `active` so an earlier `dialing` PCM attempt that stalled
+                // before STATE_ACTIVE never leaves Android's microphone live and iPhone silent!
                 await remoteRelay.ensureRemoteAudioStarted(
                     managedByCallKit: callKit.managesCurrentCall,
-                    callKitAudioActive: callKit.audioSessionIsActive
+                    callKitAudioActive: callKit.audioSessionIsActive,
+                    forceMediaStart: true
                 )
             }
         }

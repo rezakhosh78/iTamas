@@ -244,18 +244,9 @@ public final class PhoneAudioBridge {
                     while (!server.isClosed()) {
                         Socket client = server.accept();
                         try { client.setTcpNoDelay(true); } catch (IOException ignored) { }
-                        if (!gate.awaitAcquire(client, 2_500L)) {
-                            stats.recordRejectedClient();
-                            emit(started, "client_rejected", statsFields(stats.snapshot()));
-                            client.close();
-                            continue;
-                        }
+                        final ServerSocket activeServer = server;
                         Thread session = new Thread(() -> {
-                            try {
-                                handleClient(client, started, stats);
-                            } finally {
-                                gate.release(client);
-                            }
+                            handleClient(client, started, stats, gate, activeServer);
                         }, "airsim-phone-audio-session");
                         session.start();
                     }
@@ -288,15 +279,16 @@ public final class PhoneAudioBridge {
         throw new IOException("AVF private IPv4 unavailable: " + arguments.listenInterface());
     }
 
-    private static void handleClient(Socket client, long started, BridgeStats stats) {
+    private static void handleClient(Socket client, long started, BridgeStats stats,
+            BridgeSessionGate gate, ServerSocket server) {
         boolean probe = false;
+        boolean gateAcquired = false;
         try (client) {
             client.setKeepAlive(true);
             client.setTcpNoDelay(true);
             client.setSoTimeout(1_000);
-            // Validate the hello before touching audio endpoints. A bare TCP
-            // liveness probe (VoWLANGatewayService.portOpen) closes immediately;
-            // never start AudioRecord/AudioTrack or record a session failure for it.
+            // Validate the hello BEFORE touching BridgeSessionGate or audio endpoints.
+            // Bare TCP liveness probes & PREWARM commands must NEVER evict an active call!
             BridgeProtocol.MediaMode mediaMode = BridgeProtocol.readMediaMode(client.getInputStream());
             if (mediaMode == BridgeProtocol.MediaMode.PREWARM) {
                 probe = true;
@@ -316,8 +308,24 @@ public final class PhoneAudioBridge {
                 scheduleStopAndroid11ForegroundAsync(0L);
                 return;
             }
-            if (mediaMode == BridgeProtocol.MediaMode.RECEIVE_ONLY) streamEarlyAudio(client, started, stats);
-            else streamCallAudio(client, started, stats, mediaMode == BridgeProtocol.MediaMode.INCOMING_FULL_DUPLEX);
+            if (!gate.tryAcquire(client)) {
+                // Real audio session requested while an earlier session still holds the gate:
+                // immediately evict any lingering/zombie previous session!
+                emit(started, "evicting_previous_session", statsFields(stats.snapshot()));
+                gate.evictCurrent();
+                if (!gate.awaitAcquire(client, 1_200L)) {
+                    stats.recordRejectedClient();
+                    emit(started, "client_rejected_hal_wedged", statsFields(stats.snapshot()));
+                    try { if (server != null) server.close(); } catch (IOException ignored) { }
+                    // Old session is deadlocked inside vendor native HAL; exit so supervisor
+                    // immediately respawns a clean, unwedged PhoneAudioBridge.
+                    System.exit(2);
+                    return;
+                }
+            }
+            gateAcquired = true;
+            if (mediaMode == BridgeProtocol.MediaMode.RECEIVE_ONLY) streamEarlyAudio(client, started, stats, gate);
+            else streamCallAudio(client, started, stats, mediaMode == BridgeProtocol.MediaMode.INCOMING_FULL_DUPLEX, gate);
         } catch (BridgeProtocol.ProbeClosed closed) {
             probe = true;
         } catch (Throwable error) {
@@ -327,11 +335,12 @@ public final class PhoneAudioBridge {
                 "error_message", safeMessage(error),
                 "result", "error"));
         } finally {
+            if (gateAcquired) gate.release(client);
             if (!probe) emit(started, "client_closed", statsFields(stats.snapshot()));
         }
     }
 
-    private static void streamEarlyAudio(Socket client, long started, BridgeStats stats) throws Exception {
+    private static void streamEarlyAudio(Socket client, long started, BridgeStats stats, BridgeSessionGate gate) throws Exception {
         // NEVER enter MODE_CALL_REDIRECT during outgoing STATE_DIALING early media!
         // On Android 13-15 MediaTek/VoLTE HALs, switching AudioManager into MODE_CALL_REDIRECT
         // before Telecom reaches STATE_ACTIVE wedges the modem downlink capture tap (rx_peak=0
@@ -382,7 +391,8 @@ public final class PhoneAudioBridge {
                     finally { stop.run(); }
                 },"airsim-early-disconnect");
                 disconnect.setDaemon(true); disconnect.start();
-                Thread reporter=new Thread(() -> reportStats(started,stats,running),"airsim-early-stats");
+                if (gate != null) gate.registerEvictAction(client, stop);
+                Thread reporter=new Thread(() -> reportStats(started,stats,running,stop),"airsim-early-stats");
                 reporter.setDaemon(true); reporter.start();
                 try { captureDownlink(recorder,true,client,stats,running,stop,true); }
                 finally { stop.run(); reporter.interrupt(); }
@@ -391,7 +401,7 @@ public final class PhoneAudioBridge {
         } catch (Exception | LinkageError error) { throw new AudioStartupFailure(phase,error); }
     }
 
-    private static void streamCallAudio(Socket client, long started, BridgeStats stats, boolean incomingCall)
+    private static void streamCallAudio(Socket client, long started, BridgeStats stats, boolean incomingCall, BridgeSessionGate gate)
             throws Exception {
         // Prefer Android 13+ PSTN call audio redirection (iTell method) first so
         // AudioPolicyManager decouples the local speaker/earpiece in MODE_CALL_REDIRECT
@@ -401,7 +411,7 @@ public final class PhoneAudioBridge {
             Map<String, Object> probe = PstnAudioEndpoints.probeFields();
             emit(started, "pstn_probe", probe);
             pstnAttempted = true;
-            if (streamRedirectedAudio(client, started, stats, false, incomingCall)) return;
+            if (streamRedirectedAudio(client, started, stats, false, incomingCall, gate)) return;
             // Retry PSTN redirection up to 4 times when the device supports it:
             // carrier/VoLTE transitions or early-media teardown can briefly delay mode readiness,
             // and falling back to legacy VOICE_DOWNLINK on Android 13+ produces silent downlink.
@@ -420,7 +430,7 @@ public final class PhoneAudioBridge {
                         return;
                     }
                     emit(started, "pstn_retry", PstnAudioEndpoints.probeFields());
-                    if (streamRedirectedAudio(client, started, stats, false, incomingCall)) return;
+                    if (streamRedirectedAudio(client, started, stats, false, incomingCall, gate)) return;
                 }
             }
         }
@@ -605,8 +615,9 @@ public final class PhoneAudioBridge {
                         () -> playUplink(track, playbackRoute, redmi9, finalPlaybackRate, finalPlaybackChannels,
                                 client, started, stats, running, stop, null),
                         "airsim-phone-uplink");
+                    if (gate != null) gate.registerEvictAction(client, stop);
                     Thread reporter = new Thread(
-                        () -> reportStats(started, stats, running),
+                        () -> reportStats(started, stats, running, stop),
                         "airsim-phone-stats");
                     downlink.start();
                     uplink.start();
@@ -629,7 +640,7 @@ public final class PhoneAudioBridge {
                 evidence.put("error_message", safeMessage(error));
                 emit(started, "direct_audio_fallback", evidence);
                 try {
-                    if (streamRedirectedAudio(client, started, stats, false, incomingCall)) return;
+                    if (streamRedirectedAudio(client, started, stats, false, incomingCall, gate)) return;
                 } catch (Exception | LinkageError fallbackError) {
                     error.addSuppressed(fallbackError);
                 }
@@ -639,7 +650,7 @@ public final class PhoneAudioBridge {
     }
 
     private static boolean streamRedirectedAudio(
-            Socket client, long started, BridgeStats stats, boolean receiveOnly, boolean incomingCall)
+            Socket client, long started, BridgeStats stats, boolean receiveOnly, boolean incomingCall, BridgeSessionGate gate)
             throws Exception {
         PstnAudioEndpoints opened = null;
         String phase = "open_pstn_endpoints";
@@ -753,13 +764,22 @@ public final class PhoneAudioBridge {
                         playUplink(endpoints.track, PlaybackRoute.PSTN_REDIRECTION,
                                 false, false, client, started, stats, running, stop, endpoints);
                     }, "itamas-pstn-uplink");
-            Thread reporter = new Thread(() -> reportStats(started, stats, running), "itamas-pstn-stats");
+            if (gate != null) gate.registerEvictAction(client, stop);
+            Thread reporter = new Thread(() -> reportStats(started, stats, running, stop), "itamas-pstn-stats");
             try {
                 downlink.start(); uplink.start(); reporter.start();
                 downlink.join(); uplink.join();
             } finally {
                 stop.run(); reporter.interrupt();
-                downlink.join(); uplink.join(); reporter.join();
+                downlink.join(1_500L);
+                uplink.join(1_500L);
+                reporter.join(500L);
+                if (downlink.isAlive() || uplink.isAlive()) {
+                    emit(started, "pstn_teardown_hal_wedged", Map.of(
+                            "downlink_alive", downlink.isAlive(),
+                            "uplink_alive", uplink.isAlive()));
+                    System.exit(3);
+                }
             }
         }
         return true;
@@ -1101,7 +1121,7 @@ public final class PhoneAudioBridge {
                         if (beforeWrite != null && beforeWrite.getType() != AudioDeviceInfo.TYPE_TELEPHONY)
                             throw new IOException("playback is not routed to Telephony Tx");
                         try {
-                            writeTrackFrame(cur, nativeFrame, nativeCount);
+                            writeTrackFrame(cur, nativeFrame, nativeCount, running);
                         } catch (IOException | IllegalStateException writeErr) {
                             if (running.get() && pstnEndpoints.currentTrack() != cur) continue;
                             throw writeErr;
@@ -1112,7 +1132,7 @@ public final class PhoneAudioBridge {
                     AudioDeviceInfo beforeWrite = strictTelephony ? initialTrack.getRoutedDevice() : null;
                     if (beforeWrite != null && beforeWrite.getType() != AudioDeviceInfo.TYPE_TELEPHONY)
                         throw new IOException("playback is not routed to Telephony Tx");
-                    writeTrackFrame(initialTrack, nativeFrame, nativeCount);
+                    writeTrackFrame(initialTrack, nativeFrame, nativeCount, running);
                     if (checkRoute) routed = initialTrack.getRoutedDevice();
                 }
                 stats.recordUplink(frame, count);
@@ -1184,15 +1204,21 @@ public final class PhoneAudioBridge {
         return offset;
     }
 
-    private static void writeTrackFrame(AudioTrack track, byte[] frame, int count)
+    private static void writeTrackFrame(AudioTrack track, byte[] frame, int count, AtomicBoolean running)
             throws IOException {
         int offset = 0;
-        while (offset < count) {
-            int written = track.write(frame, offset, count - offset, AudioTrack.WRITE_BLOCKING);
+        long deadline = SystemClock.elapsedRealtime() + 150L;
+        while (offset < count && running.get()) {
+            int written = track.write(frame, offset, count - offset, AudioTrack.WRITE_NON_BLOCKING);
             if (written < 0) {
                 throw new IOException("AudioTrack write failed: " + written);
             }
             if (written == 0) {
+                if (SystemClock.elapsedRealtime() >= deadline) {
+                    // Never deadlock holding trackLock if the vendor PSTN HAL stalls!
+                    return;
+                }
+                SystemClock.sleep(5L);
                 continue;
             }
             offset += written;
@@ -1241,7 +1267,10 @@ public final class PhoneAudioBridge {
         return null;
     }
 
-    private static void reportStats(long started, BridgeStats stats, AtomicBoolean running) {
+    private static void reportStats(long started, BridgeStats stats, AtomicBoolean running, Runnable stop) {
+        long lastDownBytes = -1L;
+        long lastUpBytes = -1L;
+        int idleSeconds = 0;
         while (running.get()) {
             try {
                 Thread.sleep(1000);
@@ -1249,8 +1278,22 @@ public final class PhoneAudioBridge {
                 Thread.currentThread().interrupt();
                 return;
             }
-            if (running.get()) {
-                emit(started, "pcm_stats", statsFields(stats.snapshot()));
+            if (!running.get()) return;
+            BridgeStats.Snapshot snap = stats.snapshot();
+            emit(started, "pcm_stats", statsFields(snap));
+            if (snap.downlinkBytes() == lastDownBytes && snap.uplinkBytes() == lastUpBytes) {
+                idleSeconds++;
+                if (idleSeconds >= 6) {
+                    // Both downlink and uplink have been completely frozen for >=6 seconds
+                    // (e.g., call ended while vendor HAL stalled). Tear down zombie session!
+                    emit(started, "pcm_session_idle_evicted", statsFields(snap));
+                    if (stop != null) stop.run();
+                    return;
+                }
+            } else {
+                lastDownBytes = snap.downlinkBytes();
+                lastUpBytes = snap.uplinkBytes();
+                idleSeconds = 0;
             }
         }
     }

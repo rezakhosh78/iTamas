@@ -515,6 +515,10 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
         return result;
     }
 
+    public static void acknowledgeSmsFromRemote(Context context, String deliveryId) {
+        removeBleSmsOutbox(context, deliveryId);
+    }
+
     private static void removeBleSmsOutbox(Context context, String deliveryId) {
         if (context == null || deliveryId == null || deliveryId.isEmpty()) return;
         synchronized (BLE_SMS_OUTBOX_LOCK) {
@@ -2690,8 +2694,12 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                     BridgeLog.info("voble_media_handoff_retry reason=" + handoffBusy.getClass().getSimpleName());
                     java.io.IOException lastIo = handoffBusy;
                     boolean started = false;
-                    long[] delaysMs = {120L, 250L, 450L};
-                    for (long delayMs : delaysMs) {
+                    long[] delaysMs = {120L, 250L, 450L, 600L};
+                    for (int retryIdx = 0; retryIdx < delaysMs.length; retryIdx++) {
+                        long delayMs = delaysMs[retryIdx];
+                        if (retryIdx == 1) {
+                            networkQueue.execute(() -> com.itamas.ItamasBridgeManager.ensureAudioBridgeReady(this));
+                        }
                         try { Thread.sleep(delayMs); }
                         catch (InterruptedException ie) { Thread.currentThread().interrupt(); throw handoffBusy; }
                         int ioRetryState = CallRepository.state(envelope.callId());
