@@ -1499,15 +1499,21 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
         if let peripheral {
             staleNotifiableCharacteristics.removeAll { $0.0 == peripheral.identifier }
         }
-        // Keep the live BLE link open across 3 retries (~2.6s total) aligned with
-        // Android's 250ms nudge AND 1,150ms real SERVICE_UUID remove+re-add Service Changed (0x2A05)!
-        guard retry <= 3, let peripheral else {
+        // Keep the live BLE link open across 4 retries (~6.2s total) aligned with
+        // Android's 700ms and 2,400ms stable-handle Services Nudge (Service Changed 0x2A05)
+        // so CoreBluetooth receives didModifyServices while connected and refreshes handles cleanly!
+        guard retry <= 4, let peripheral else {
             writeBatches.removeAll()
             staleHandleErrorCount = min(6, staleHandleErrorCount + 1)
-            // Enforce a real ACL teardown cooldown (2.6s..3.8s) EVEN in background so
-            // iOS bluetoothd actually closes the physical ACL link and flushes its stale cache
-            // instead of 5ms rapid-looping on the exact same broken ATT session!
-            let cooldownSec: TimeInterval = staleHandleErrorCount == 1 ? 2.6 : 3.8
+            // Progressive ACL teardown cooldown so iOS bluetoothd closes the physical link
+            // cleanly without thrashing BLE or interfering with active Remote Server calls.
+            let cooldownSec: TimeInterval
+            switch staleHandleErrorCount {
+            case 1: cooldownSec = 2.5
+            case 2: cooldownSec = 4.0
+            case 3: cooldownSec = 6.0
+            default: cooldownSec = 8.0
+            }
             let until = Date().addingTimeInterval(cooldownSec)
             connectCooldownUntil = until
             staleHandleCooldownUntil = until
@@ -1532,7 +1538,13 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
         }
         discoveryRetries = retry
         let retryRev = connectionRevision
-        let delayMs = retry == 1 ? 300 : (retry == 2 ? 850 : 1_450)
+        let delayMs: Int
+        switch retry {
+        case 1: delayMs = 500
+        case 2: delayMs = 1_200
+        case 3: delayMs = 2_000
+        default: delayMs = 2_500
+        }
         DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(delayMs)) { [weak self, weak peripheral] in
             guard let self, let peripheral,
                   self.connectionRevision == retryRev,

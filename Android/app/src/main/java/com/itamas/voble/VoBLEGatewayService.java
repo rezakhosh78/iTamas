@@ -323,7 +323,9 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                         startAdvertisingWithRetry();
                     }
                 };
-                mainHandler.postDelayed(pendingBluetoothRestart, 40L);
+                // Wait 350ms after STATE_ON so Android's system GATT services finish registering
+                // their deterministic initial handles first, preventing ATT handle drift on iOS!
+                mainHandler.postDelayed(pendingBluetoothRestart, 350L);
             } else if (state == BluetoothAdapter.STATE_TURNING_OFF || state == BluetoothAdapter.STATE_OFF) {
                 if (state == BluetoothAdapter.STATE_TURNING_OFF) {
                     notifyPeerDisconnectingBeforeClose();

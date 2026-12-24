@@ -120,8 +120,13 @@ public final class VoBLEGattServer implements AutoCloseable {
     private boolean adapterNameChanged;
     private boolean includeAdvertisedName = true;
     private long generation;
-    private static final UUID SERVICE_CHANGED_TRIGGER_UUID =
-            UUID.fromString("7E57A000-7A17-4D9F-9A3C-41A17B1E00FF");
+    private static final String SERVICE_CHANGED_TRIGGER_PREFIX = "7e57a000-7a17-4d9f-9a3c-41a17b1e00f";
+    private int serviceChangedNudgeSeq;
+
+    private static boolean isServiceChangedTriggerUuid(UUID uuid) {
+        return uuid != null && uuid.toString().toLowerCase(java.util.Locale.US)
+                .startsWith(SERVICE_CHANGED_TRIGGER_PREFIX);
+    }
     private static final String PEER_PREFS = "itamas_voble_peer_prefs";
     private static final String KEY_LAST_AUTH_PEER = "last_authenticated_peer_addr";
     private BluetoothGattService activeService;
@@ -646,9 +651,9 @@ public final class VoBLEGattServer implements AutoCloseable {
         @Override public void onServiceAdded(int status, BluetoothGattService service) {
             synchronized (VoBLEGattServer.this) {
                 if (!isCurrent(token)) return;
-                if (SERVICE_CHANGED_TRIGGER_UUID.equals(service.getUuid())) {
-                    // iTell Services Nudge: remove placeholder right after stack commits it so
-                    // AOSP emits Service Changed (0x2A05) while SERVICE_UUID handles stay static.
+                if (isServiceChangedTriggerUuid(service.getUuid())) {
+                    // iTell Services Nudge: hold placeholder briefly then remove so AOSP emits a
+                    // genuine Service Changed (0x2A05) indication while SERVICE_UUID handles stay static.
                     final BluetoothGattServer targetServer = server;
                     final BluetoothGattService placeholder = service;
                     new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
@@ -659,7 +664,7 @@ public final class VoBLEGattServer implements AutoCloseable {
                                 pendingServiceChangedTrigger = null;
                             }
                         }
-                    }, 180L);
+                    }, 220L);
                     return;
                 }
                 if (!SERVICE_UUID.equals(service.getUuid())) return;
@@ -727,7 +732,7 @@ public final class VoBLEGattServer implements AutoCloseable {
                         } else {
                             shortUnauthDropCount++;
                         }
-                        if (shortUnauthDropCount >= 3) {
+                        if (shortUnauthDropCount >= 4) {
                             shortUnauthDropCount = 0;
                             shortUnauthDropWindowStart = 0L;
                             scheduleServerReopenLocked(token, "short_unauth_drops");
@@ -992,7 +997,9 @@ public final class VoBLEGattServer implements AutoCloseable {
         lastPeerActivityAt.put(id, connectedAt);
         lastValidHandshakeAt.put(id, connectedAt);
         android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
-        // Step 1a (250ms) — Fast companion Service Changed nudge:
+        // Step 1a (700ms) — iTell-style Services Nudge #1 via companion placeholder service.
+        // Never remove/re-add SERVICE_UUID (which shifts ATT handles and causes CBATTError 1),
+        // and never gate on bondState/address because iOS RPAs rotate across BT off/on cycles!
         main.postDelayed(() -> {
             synchronized (VoBLEGattServer.this) {
                 if (!isCurrent(watchToken) || server == null) return;
@@ -1000,19 +1007,15 @@ public final class VoBLEGattServer implements AutoCloseable {
                 int bondState = BluetoothDevice.BOND_NONE;
                 try { bondState = device.getBondState(); } catch (Throwable ignored) { }
                 if (bondState == BluetoothDevice.BOND_BONDING) return;
-                boolean knownPeer = (bondState == BluetoothDevice.BOND_BONDED)
-                        || id.equals(rememberedPeerAddress());
-                if (!knownPeer) return;
                 Long hs = lastValidHandshakeAt.get(id);
                 if (hs == null || hs <= connectedAt) {
-                    com.itamas.BridgeLog.info("voble_gatt_services_nudge_ms=250");
+                    com.itamas.BridgeLog.info("voble_gatt_services_nudge_ms=700");
                     triggerServiceChangedLocked();
                 }
             }
-        }, 250L);
-        // Step 1b (1,150ms) — Real SERVICE_UUID remove+re-add so AOSP emits a genuine
-        // Service Changed (0x2A05) covering SERVICE_UUID's handle range AND rotates the
-        // BT 5.1 GATT Database Hash (0x2B2A) when iOS is hitting stale handles (CBATTError 1/3)!
+        }, 700L);
+        // Step 1b (2,400ms) — Services Nudge #2 with a fresh placeholder UUID while keeping
+        // SERVICE_UUID's ATT handle range 100% immutable.
         main.postDelayed(() -> {
             synchronized (VoBLEGattServer.this) {
                 if (!isCurrent(watchToken) || server == null) return;
@@ -1020,17 +1023,14 @@ public final class VoBLEGattServer implements AutoCloseable {
                 int bondState = BluetoothDevice.BOND_NONE;
                 try { bondState = device.getBondState(); } catch (Throwable ignored) { }
                 if (bondState == BluetoothDevice.BOND_BONDING) return;
-                boolean knownPeer = (bondState == BluetoothDevice.BOND_BONDED)
-                        || id.equals(rememberedPeerAddress());
-                if (!knownPeer) return;
                 Long hs = lastValidHandshakeAt.get(id);
                 if (hs == null || hs <= connectedAt) {
-                    com.itamas.BridgeLog.info("voble_gatt_primary_service_refresh_ms=1150");
-                    refreshPrimaryServiceLocked(watchToken);
+                    com.itamas.BridgeLog.info("voble_gatt_services_nudge_ms=2400");
+                    triggerServiceChangedLocked();
                 }
             }
-        }, 1_150L);
-        // Step 2 (5,500ms) — Safe stale-link drop: ONLY cancelConnection(), NEVER
+        }, 2_400L);
+        // Step 2 (6,500ms) — Safe stale-link drop: ONLY cancelConnection(), NEVER
         // server.connect(device, false) which triggers BOND_BONDED -> BOND_NONE bond loss
         // on Android 15 MediaTek stacks!
         main.postDelayed(() -> {
@@ -1040,9 +1040,6 @@ public final class VoBLEGattServer implements AutoCloseable {
                 int bondState = BluetoothDevice.BOND_NONE;
                 try { bondState = device.getBondState(); } catch (Throwable ignored) { }
                 if (bondState == BluetoothDevice.BOND_BONDING) return;
-                boolean knownPeer = (bondState == BluetoothDevice.BOND_BONDED)
-                        || id.equals(rememberedPeerAddress());
-                if (!knownPeer) return;
                 Long hs = lastValidHandshakeAt.get(id);
                 if (hs == null || hs <= connectedAt) {
                     int kicks = consecutiveStaleKicks.getOrDefault(id, 0) + 1;
@@ -1056,8 +1053,8 @@ public final class VoBLEGattServer implements AutoCloseable {
                     }
                 }
             }
-        }, 5_500L);
-        // Step 3 (11,000ms) — GATT server reopen if the link STILL did not drop or handshake.
+        }, 6_500L);
+        // Step 3 (12,000ms) — GATT server reopen if the link STILL did not drop or handshake.
         main.postDelayed(() -> {
             synchronized (VoBLEGattServer.this) {
                 if (!isCurrent(watchToken) || server == null) return;
@@ -1065,15 +1062,12 @@ public final class VoBLEGattServer implements AutoCloseable {
                 int bondState = BluetoothDevice.BOND_NONE;
                 try { bondState = device.getBondState(); } catch (Throwable ignored) { }
                 if (bondState == BluetoothDevice.BOND_BONDING) return;
-                boolean knownPeer = (bondState == BluetoothDevice.BOND_BONDED)
-                        || id.equals(rememberedPeerAddress());
-                if (!knownPeer) return;
                 Long hs = lastValidHandshakeAt.get(id);
                 if (hs == null || hs <= connectedAt) {
-                    scheduleServerReopenLocked(watchToken, "stale_link_11s");
+                    scheduleServerReopenLocked(watchToken, "stale_link_12s");
                 }
             }
-        }, 11_000L);
+        }, 12_000L);
     }
 
     @SuppressLint("MissingPermission")
@@ -1106,7 +1100,7 @@ public final class VoBLEGattServer implements AutoCloseable {
                 if (!started) {
                     listener.onAdvertisingFailed(-6);
                 }
-            }, 350L);
+            }, 450L);
         }, 120L);
     }
 
@@ -1419,12 +1413,20 @@ public final class VoBLEGattServer implements AutoCloseable {
         try {
             com.itamas.BridgeLog.info("voble_gatt_emitting_service_changed_stable_handles");
             // Never remove/re-add activeService (SERVICE_UUID), which shifts its ATT handles.
-            // Adding & removing a tiny companion service triggers AOSP's Service Changed (0x2A05)
-            // while keeping SERVICE_UUID's ATT handles 100% static and valid!
+            // Adding & removing a tiny rotating placeholder service triggers AOSP's Service Changed
+            // (0x2A05) & BT 5.1 Database Hash update while keeping SERVICE_UUID handles 100% static!
+            if (pendingServiceChangedTrigger != null) {
+                try { targetServer.removeService(pendingServiceChangedTrigger); } catch (RuntimeException ignored) { }
+                pendingServiceChangedTrigger = null;
+            }
+            int seq = (serviceChangedNudgeSeq++) & 0x0F;
+            char hex = "0123456789abcdef".charAt(seq);
+            UUID triggerUuid = UUID.fromString(SERVICE_CHANGED_TRIGGER_PREFIX + hex);
+            UUID triggerCharUuid = UUID.fromString("7e57a001-7a17-4d9f-9a3c-41a17b1e00f" + hex);
             final BluetoothGattService trigger = new BluetoothGattService(
-                    SERVICE_CHANGED_TRIGGER_UUID, BluetoothGattService.SERVICE_TYPE_PRIMARY);
+                    triggerUuid, BluetoothGattService.SERVICE_TYPE_PRIMARY);
             trigger.addCharacteristic(new BluetoothGattCharacteristic(
-                    UUID.fromString("7E57A001-7A17-4D9F-9A3C-41A17B1E00FF"),
+                    triggerCharUuid,
                     BluetoothGattCharacteristic.PROPERTY_READ,
                     BluetoothGattCharacteristic.PERMISSION_READ));
             pendingServiceChangedTrigger = trigger;

@@ -363,7 +363,7 @@ final class RemoteRelayController: ObservableObject {
     @Published var preferRemoteOnly: Bool {
         didSet {
             UserDefaults.standard.set(preferRemoteOnly, forKey: Self.preferRemoteOnlyKey)
-            onConnectionChanged?()
+            notifyConnectionStateIfChanged()
         }
     }
 
@@ -410,6 +410,15 @@ final class RemoteRelayController: ObservableObject {
     private var wsDelegate: SocketDelegate?
     private var socketTask: URLSessionWebSocketTask?
     private var loopTask: Task<Void, Never>?
+    private var loopGeneration: UInt64 = 0
+    private var lastReportedConnectionKey = ""
+
+    private func notifyConnectionStateIfChanged(force: Bool = false) {
+        let key = "\(enabled)|\(isConnected)|\(androidOnline)|\(e2eeVerified)|\(preferRemoteOnly)"
+        guard force || key != lastReportedConnectionKey else { return }
+        lastReportedConnectionKey = key
+        onConnectionChanged?()
+    }
     private var pingTask: Task<Void, Never>?
     private var pendingRelayPingSentAt: Date?
     private var pending: [String: (CheckedContinuation<(ok: Bool, code: String, detail: String), Error>, Task<Void, Never>)] = [:]
@@ -558,9 +567,11 @@ final class RemoteRelayController: ObservableObject {
             return
         }
         if loopTask != nil { return }
+        loopGeneration &+= 1
+        let myGen = loopGeneration
         lastError = nil
         loopTask = Task { @MainActor [weak self] in
-            await self?.runConnectionLoop()
+            await self?.runConnectionLoop(generation: myGen)
         }
     }
 
@@ -583,6 +594,7 @@ final class RemoteRelayController: ObservableObject {
     }
 
     func stop() {
+        loopGeneration &+= 1
         stopAudio()
         loopTask?.cancel(); loopTask = nil
         pingTask?.cancel(); pingTask = nil
@@ -591,21 +603,29 @@ final class RemoteRelayController: ObservableObject {
         wsSession?.invalidateAndCancel()
         wsSession = nil
         wsDelegate = nil
-        let wasConnected = isConnected || androidOnline || e2eeVerified
         isConnected = false
         androidOnline = false
         e2eeVerified = false
+        pingMs = nil
+        pendingRelayPingSentAt = nil
         failAllPending(RemoteRelayError.notConnected)
-        if wasConnected { onConnectionChanged?() }
+        notifyConnectionStateIfChanged()
     }
 
     func applyConfig(enabled: Bool, url: String, room: String, secret: String, token: String, barkOn: Bool? = nil, bark: String? = nil, preferRemoteOnly: Bool? = nil) {
         var cleanURL = url.trimmingCharacters(in: .whitespacesAndNewlines)
         while cleanURL.hasSuffix("/") { cleanURL.removeLast() }
+        let cleanRoom = room.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanSecret = secret.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanToken = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        let transportChanged = (cleanURL != self.serverURL)
+            || (cleanRoom != self.roomID)
+            || (cleanSecret != self.secret)
+            || (cleanToken != self.authToken)
         self.serverURL = cleanURL
-        self.roomID = room.trimmingCharacters(in: .whitespacesAndNewlines)
-        self.secret = secret.trimmingCharacters(in: .whitespacesAndNewlines)
-        self.authToken = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.roomID = cleanRoom
+        self.secret = cleanSecret
+        self.authToken = cleanToken
         if let barkOn {
             self.barkEnabled = barkOn
         }
@@ -622,7 +642,12 @@ final class RemoteRelayController: ObservableObject {
         }
         self.enabled = enabled
         if enabled && !cleanURL.isEmpty {
-            restart()
+            if !transportChanged && loopTask != nil && isConnected {
+                syncBarkConfigToServer()
+                notifyConnectionStateIfChanged()
+            } else {
+                restart()
+            }
         } else {
             stop()
         }
@@ -804,11 +829,11 @@ final class RemoteRelayController: ObservableObject {
         return comps.url
     }
 
-    private func runConnectionLoop() async {
+    private func runConnectionLoop(generation myGen: UInt64) async {
         var backoff: Double = 2.0
-        while !Task.isCancelled && enabled {
+        while !Task.isCancelled && enabled && loopGeneration == myGen {
             guard let wsURL = buildWebSocketURL() else {
-                lastError = "Invalid server URL"
+                if loopGeneration == myGen { lastError = "Invalid server URL" }
                 break
             }
             let hostLabel = wsURL.host ?? "unknown"
@@ -840,15 +865,16 @@ final class RemoteRelayController: ObservableObject {
 
             delegate.onOpen = { [weak self, weak task] openedTask in
                 Task { @MainActor [weak self, weak task] in
-                    guard let self, let task, self.socketTask === task, openedTask === task else { return }
+                    guard let self, let task, self.loopGeneration == myGen,
+                          self.socketTask === task, openedTask === task else { return }
                     self.isConnected = true
                     self.lastError = nil
                     self.syncBarkConfigToServer()
-                    if self.hasActiveCall, let cid = self.activeCallID {
+                    if self.hasActiveCall && self.activeCallState == "active", let cid = self.activeCallID {
                         self.mediaRequestedForCallID = nil
-                self.mediaStartInFlightForCallID = nil
+                        self.mediaStartInFlightForCallID = nil
                         Task { @MainActor [weak self] in
-                            guard let self else { return }
+                            guard let self, self.loopGeneration == myGen else { return }
                             await self.ensureRemoteAudioStarted(
                                 managedByCallKit: CallKitController.shared.managesCurrentCall,
                                 callKitAudioActive: CallKitController.shared.audioSessionIsActive
@@ -856,7 +882,7 @@ final class RemoteRelayController: ObservableObject {
                             _ = cid
                         }
                     }
-                    self.onConnectionChanged?()
+                    self.notifyConnectionStateIfChanged()
                     await AgentVerboseTraceRecorder.shared.recordEvent(
                         source: "ios", category: "remote_relay", phase: "connected",
                         title: "Remote Server connected", fields: ["host": hostLabel]
@@ -865,7 +891,8 @@ final class RemoteRelayController: ObservableObject {
             }
             delegate.onClose = { [weak self, weak task] closedTask, code, _ in
                 Task { @MainActor [weak self, weak task] in
-                    guard let self, let task, self.socketTask === task, closedTask === task else { return }
+                    guard let self, let task, self.loopGeneration == myGen,
+                          self.socketTask === task, closedTask === task else { return }
                     await AgentVerboseTraceRecorder.shared.recordEvent(
                         source: "ios", category: "remote_relay", phase: "closed",
                         title: "Remote Server closed", fields: ["code": String(code.rawValue)]
@@ -878,10 +905,11 @@ final class RemoteRelayController: ObservableObject {
             pingTask?.cancel()
             pingTask = Task { @MainActor [weak self, weak task] in
                 var firstTick = true
-                while !Task.isCancelled, let self, let task, self.socketTask === task {
+                while !Task.isCancelled, let self, let task, self.loopGeneration == myGen, self.socketTask === task {
                     try? await Task.sleep(for: .seconds(firstTick ? 1.5 : 12))
                     firstTick = false
-                    guard !Task.isCancelled, self.socketTask === task, self.isConnected else { continue }
+                    guard !Task.isCancelled, self.loopGeneration == myGen,
+                          self.socketTask === task, self.isConnected else { continue }
                     // Send app-level relay_ping so both VPS (server.js) and Cloudflare Worker
                     // (WebSocket Hibernation auto-response) stay alive past 100s idle timeout
                     // and report accurate round-trip latency!
@@ -897,12 +925,13 @@ final class RemoteRelayController: ObservableObject {
             }
 
             do {
-                while !Task.isCancelled && enabled && socketTask === task {
+                while !Task.isCancelled && enabled && loopGeneration == myGen && socketTask === task {
                     let message = try await task.receive()
+                    guard loopGeneration == myGen && socketTask === task else { break }
                     if !isConnected {
                         isConnected = true
                         lastError = nil
-                        onConnectionChanged?()
+                        notifyConnectionStateIfChanged()
                     }
                     backoff = 2.0
                     switch message {
@@ -919,9 +948,9 @@ final class RemoteRelayController: ObservableObject {
                     }
                 }
             } catch {
-                if !Task.isCancelled && enabled {
+                if !Task.isCancelled && enabled && loopGeneration == myGen {
                     let errMsg = error.localizedDescription
-                    lastError = errMsg
+                    if lastError != errMsg { lastError = errMsg }
                     Task {
                         await AgentVerboseTraceRecorder.shared.recordEvent(
                             source: "ios", category: "remote_relay", phase: "error",
@@ -933,26 +962,30 @@ final class RemoteRelayController: ObservableObject {
                 }
             }
 
-            pingTask?.cancel(); pingTask = nil
             task.cancel(with: .goingAway, reason: nil)
             session.invalidateAndCancel()
+            // Strict generation fence: an older cancelled loop MUST NEVER touch the newer
+            // loop's socketTask, pingTask, loopTask, or connection state!
+            guard loopGeneration == myGen else { return }
+            pingTask?.cancel(); pingTask = nil
             if socketTask === task { socketTask = nil }
             if wsSession === session { wsSession = nil; wsDelegate = nil }
-            let hadLink = isConnected || androidOnline || e2eeVerified
             isConnected = false
             androidOnline = false
             e2eeVerified = false
             pingMs = nil
             pendingRelayPingSentAt = nil
             failAllPending(RemoteRelayError.notConnected)
-            if hadLink { onConnectionChanged?() }
+            notifyConnectionStateIfChanged()
 
-            guard !Task.isCancelled && enabled else { break }
-            let waitSec = hasActiveCall ? min(backoff, 0.8) : backoff
+            guard !Task.isCancelled && enabled && loopGeneration == myGen else { break }
+            let waitSec = hasActiveCall ? min(backoff, 1.0) : backoff
             try? await Task.sleep(for: .seconds(waitSec))
-            backoff = hasActiveCall ? 0.8 : min(15.0, backoff * 2.0)
+            backoff = hasActiveCall ? 1.0 : min(15.0, backoff * 2.0)
         }
-        loopTask = nil
+        if loopGeneration == myGen {
+            loopTask = nil
+        }
     }
 
     private func handleIncomingText(_ text: String) {
@@ -967,7 +1000,7 @@ final class RemoteRelayController: ObservableObject {
                 if !online {
                     e2eeVerified = false
                 }
-                if changed { onConnectionChanged?() }
+                if changed { notifyConnectionStateIfChanged() }
                 if online && (changed || !e2eeVerified) {
                     verifyE2EEHandshake()
                 }
@@ -1002,7 +1035,7 @@ final class RemoteRelayController: ObservableObject {
             let changed = e2eeVerified || lastError != mismatchMsg
             e2eeVerified = false
             lastError = mismatchMsg
-            if changed { onConnectionChanged?() }
+            if changed { notifyConnectionStateIfChanged() }
             let errDetail = error.localizedDescription
             Task {
                 await AgentVerboseTraceRecorder.shared.recordEvent(
@@ -1018,7 +1051,7 @@ final class RemoteRelayController: ObservableObject {
             if lastError?.contains("mismatch") == true || lastError?.contains("E2EE") == true {
                 lastError = nil
             }
-            onConnectionChanged?()
+            notifyConnectionStateIfChanged()
         }
 
         let kind = envelope["type"] as? String ?? ""

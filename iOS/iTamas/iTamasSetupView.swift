@@ -5177,9 +5177,66 @@ private struct DashboardConnectionIconButton: View {
 }
 
 
-struct RemoteRelaySettingsView: View {
-    @EnvironmentObject private var model: AppModel
+private struct RemoteRelayLiveStatusSection: View {
     @ObservedObject var relay: RemoteRelayController
+    let onDisconnected: () -> Void
+
+    var body: some View {
+        Section {
+            HStack(spacing: 12) {
+                Circle()
+                    .fill(
+                        (relay.lastError?.contains("mismatch") == true || relay.lastError?.contains("E2EE") == true)
+                            ? Color.red
+                            : ((relay.isReadyForCommands && relay.e2eeVerified)
+                                ? Color.green
+                                : (relay.isConnected ? Color.orange : Color.secondary))
+                    )
+                    .frame(width: 10, height: 10)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(dashboardText(relay.statusTextEN, relay.statusTextFA))
+                        .font(.subheadline.weight(.semibold))
+                    if let err = relay.lastError, !err.isEmpty, relay.enabled && (!relay.isConnected || !relay.e2eeVerified) {
+                        Text(err).font(.caption).foregroundStyle(.red)
+                    }
+                }
+                Spacer(minLength: 4)
+                if relay.isConnected, let ms = relay.pingMs {
+                    Text("\(ms) ms")
+                        .font(.caption.bold().monospacedDigit())
+                        .foregroundStyle(ms <= 120 ? .green : (ms <= 280 ? .orange : .red))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background((ms <= 120 ? Color.green : (ms <= 280 ? Color.orange : Color.red)).opacity(0.12), in: Capsule())
+                        .environment(\.layoutDirection, .leftToRight)
+                }
+            }
+            Text(dashboardText(
+                "Connect Android and iPhone over the internet via your own VPS or Cloudflare Worker (AES-256-GCM end-to-end encrypted) for voice calls, SMS, live metrics, and network control.",
+                "اتصال اینترنتی امن بین اندروید و آیفون از طریق سرور مجازی (VPS) یا ورکر کلادفلر شما (رمزنگاری سرتاسری AES-256-GCM) برای تماس صوتی، پیامک، آنتن و کنترل شبکه."
+            ))
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+
+            if relay.enabled || relay.isConnected {
+                Button(role: .destructive) {
+                    relay.disconnect()
+                    onDisconnected()
+                } label: {
+                    HStack {
+                        Spacer()
+                        Label(dashboardText("Disconnect", "قطع اتصال از سرور"), systemImage: "xmark.circle.fill")
+                            .fontWeight(.semibold)
+                        Spacer()
+                    }
+                }
+            }
+        }
+    }
+}
+
+struct RemoteRelaySettingsView: View {
+    let relay: RemoteRelayController
     @State private var enabledDraft: Bool
     @State private var urlDraft: String
     @State private var roomDraft: String
@@ -5214,56 +5271,9 @@ struct RemoteRelaySettingsView: View {
 
     var body: some View {
         Form {
-            Section {
-                HStack(spacing: 12) {
-                    Circle()
-                        .fill(
-                            (relay.lastError?.contains("mismatch") == true || relay.lastError?.contains("E2EE") == true)
-                                ? Color.red
-                                : ((relay.isReadyForCommands && relay.e2eeVerified)
-                                    ? Color.green
-                                    : (relay.isConnected ? Color.orange : Color.secondary))
-                        )
-                        .frame(width: 10, height: 10)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(dashboardText(relay.statusTextEN, relay.statusTextFA))
-                            .font(.subheadline.weight(.semibold))
-                        if let err = relay.lastError, !err.isEmpty, relay.enabled && (!relay.isConnected || !relay.e2eeVerified) {
-                            Text(err).font(.caption).foregroundStyle(.red)
-                        }
-                    }
-                    Spacer(minLength: 4)
-                    if relay.isConnected, let ms = relay.pingMs {
-                        Text("\(ms) ms")
-                            .font(.caption.bold().monospacedDigit())
-                            .foregroundStyle(ms <= 120 ? .green : (ms <= 280 ? .orange : .red))
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background((ms <= 120 ? Color.green : (ms <= 280 ? Color.orange : Color.red)).opacity(0.12), in: Capsule())
-                            .environment(\.layoutDirection, .leftToRight)
-                    }
-                }
-                Text(dashboardText(
-                    "Connect Android and iPhone over the internet via your own VPS or Cloudflare Worker (AES-256-GCM end-to-end encrypted) for voice calls, SMS, live metrics, and network control.",
-                    "اتصال اینترنتی امن بین اندروید و آیفون از طریق سرور مجازی (VPS) یا ورکر کلادفلر شما (رمزنگاری سرتاسری AES-256-GCM) برای تماس صوتی، پیامک، آنتن و کنترل شبکه."
-                ))
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-
-                if relay.enabled || relay.isConnected {
-                    Button(role: .destructive) {
-                        relay.disconnect()
-                        enabledDraft = false
-                        statusBanner = dashboardText("Disconnected from remote server.", "اتصال از سرور از راه دور قطع شد.")
-                    } label: {
-                        HStack {
-                            Spacer()
-                            Label(dashboardText("Disconnect", "قطع اتصال از سرور"), systemImage: "xmark.circle.fill")
-                                .fontWeight(.semibold)
-                            Spacer()
-                        }
-                    }
-                }
+            RemoteRelayLiveStatusSection(relay: relay) {
+                enabledDraft = false
+                statusBanner = dashboardText("Disconnected from remote server.", "اتصال از سرور از راه دور قطع شد.")
             }
 
             Section(dashboardText("Quick Setup", "تنظیم سریع")) {

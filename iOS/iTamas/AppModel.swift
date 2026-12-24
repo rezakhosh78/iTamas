@@ -2222,17 +2222,22 @@ final class AppModel: ObservableObject {
         }
         remoteRelay.onConnectionChanged = { [weak self] in
             guard let self else { return }
-            if self.remoteRelay.isReadyForCommands {
+            let remoteReady = self.remoteRelay.isReadyForCommands
+            if remoteReady {
                 // Cancel any pending/delivered Bluetooth left-behind alert while Remote Server is online!
                 let center = UNUserNotificationCenter.current()
                 center.removePendingNotificationRequests(withIdentifiers: ["itamas.alert.left_behind"])
                 center.removeDeliveredNotifications(withIdentifiers: ["itamas.alert.left_behind"])
                 Task { await self.remoteRelay.refreshDeviceInformation() }
             }
-            self.notifyObjectWillChangeOnMain()
+            // Only trigger a global AppModel UI refresh when Remote state is actually relevant
+            // (or when Bluetooth is not already ready), preventing Settings page refresh jitter!
+            if remoteReady || self.voble.state != .ready || self.remoteRelay.preferRemoteOnly {
+                self.notifyObjectWillChangeOnMain()
+            }
             self.publishWidgetSnapshot()
             // Never bypass BLE's reconnect/restore grace window when Remote Server disconnects or fails TLS.
-            self.refreshVoBLELiveActivity(force: self.remoteRelay.isReadyForCommands, allowGraceBypass: false)
+            self.refreshVoBLELiveActivity(force: remoteReady, allowGraceBypass: false)
         }
         vobleHub.onSessionCreated = { [weak self] bundle in self?.configureVoBLESession(bundle) }
         configureVoBLESession(vobleHub.placeholder)
