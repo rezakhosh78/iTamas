@@ -2,6 +2,7 @@ import AVFoundation
 import Combine
 import CryptoKit
 import Foundation
+import Network
 import UIKit
 
 enum RemoteRelayError: LocalizedError {
@@ -421,6 +422,12 @@ final class RemoteRelayController: ObservableObject {
     }
     private var pingTask: Task<Void, Never>?
     private var pendingRelayPingSentAt: Date?
+    private var lastServerActivityAt: Date = .distantPast
+    private var lastAndroidActivityAt: Date = .distantPast
+    private var androidLivenessProbeInFlight = false
+    private var pathMonitor: NWPathMonitor?
+    private var lastNetworkSatisfied: Bool?
+    private var lastNetworkInterfaceSignature: String?
     private var pending: [String: (CheckedContinuation<(ok: Bool, code: String, detail: String), Error>, Task<Void, Never>)] = [:]
 
     var isReadyForCommands: Bool {
@@ -566,6 +573,7 @@ final class RemoteRelayController: ObservableObject {
               !secret.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             return
         }
+        startNetworkPathMonitorIfNeeded()
         if loopTask != nil { return }
         loopGeneration &+= 1
         let myGen = loopGeneration
@@ -573,6 +581,62 @@ final class RemoteRelayController: ObservableObject {
         loopTask = Task { @MainActor [weak self] in
             await self?.runConnectionLoop(generation: myGen)
         }
+    }
+
+    private func startNetworkPathMonitorIfNeeded() {
+        guard pathMonitor == nil else { return }
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { [weak self] path in
+            let satisfied = (path.status == .satisfied)
+            var ifaceParts: [String] = []
+            if path.usesInterfaceType(.wifi) { ifaceParts.append("wifi") }
+            if path.usesInterfaceType(.cellular) { ifaceParts.append("cell") }
+            if path.usesInterfaceType(.wiredEthernet) { ifaceParts.append("eth") }
+            let sig = ifaceParts.joined(separator: ",")
+            Task { @MainActor [weak self] in
+                guard let self, self.enabled else { return }
+                let prevSatisfied = self.lastNetworkSatisfied
+                let prevSig = self.lastNetworkInterfaceSignature
+                self.lastNetworkSatisfied = satisfied
+                self.lastNetworkInterfaceSignature = sig
+                if !satisfied {
+                    // iPhone lost internet completely: tear down any half-open WebSocket IMMEDIATELY
+                    // so Dynamic Island & UI drop to Offline right away instead of hanging on TCP!
+                    if self.isConnected || self.androidOnline || self.socketTask != nil {
+                        self.lastError = "No internet connection"
+                        self.socketTask?.cancel(with: .goingAway, reason: nil)
+                        self.wsSession?.invalidateAndCancel()
+                        self.pingTask?.cancel(); self.pingTask = nil
+                        self.socketTask = nil
+                        self.wsSession = nil
+                        self.wsDelegate = nil
+                        self.isConnected = false
+                        self.androidOnline = false
+                        self.e2eeVerified = false
+                        self.pingMs = nil
+                        self.pendingRelayPingSentAt = nil
+                        self.failAllPending(RemoteRelayError.notConnected)
+                        self.notifyConnectionStateIfChanged()
+                    }
+                } else if prevSatisfied == false || (prevSig != nil && prevSig != sig && !sig.isEmpty) {
+                    // Network returned or switched interface (e.g. Wi-Fi <-> 5G): verify/reconnect fast!
+                    if self.isConnected {
+                        self.measurePingNow()
+                    } else if self.enabled {
+                        self.restart()
+                    }
+                }
+            }
+        }
+        monitor.start(queue: DispatchQueue(label: "com.itamas.remote.pathmonitor", qos: .utility))
+        pathMonitor = monitor
+    }
+
+    private func stopNetworkPathMonitor() {
+        pathMonitor?.cancel()
+        pathMonitor = nil
+        lastNetworkSatisfied = nil
+        lastNetworkInterfaceSignature = nil
     }
 
     func restart() {
@@ -595,6 +659,7 @@ final class RemoteRelayController: ObservableObject {
 
     func stop() {
         loopGeneration &+= 1
+        stopNetworkPathMonitor()
         stopAudio()
         loopTask?.cancel(); loopTask = nil
         pingTask?.cancel(); pingTask = nil
@@ -608,6 +673,7 @@ final class RemoteRelayController: ObservableObject {
         e2eeVerified = false
         pingMs = nil
         pendingRelayPingSentAt = nil
+        androidLivenessProbeInFlight = false
         failAllPending(RemoteRelayError.notConnected)
         notifyConnectionStateIfChanged()
     }
@@ -742,7 +808,7 @@ final class RemoteRelayController: ObservableObject {
                         if self.lastError?.contains("mismatch") == true || self.lastError?.contains("E2EE") == true {
                             self.lastError = nil
                         }
-                        self.onConnectionChanged?()
+                        self.notifyConnectionStateIfChanged()
                     }
                     await self.refreshDeviceInformation()
                 }
@@ -754,12 +820,24 @@ final class RemoteRelayController: ObservableObject {
 
     func measurePingNow() {
         guard isConnected, let task = socketTask else { return }
-        pendingRelayPingSentAt = Date()
-        task.send(.string("{\"relay_ping\":true}")) { [weak self] err in
+        let sentAt = Date()
+        pendingRelayPingSentAt = sentAt
+        task.send(.string("{\"relay_ping\":true}")) { [weak self, weak task] err in
             if let err {
-                Task { @MainActor [weak self] in
-                    self?.lastError = err.localizedDescription
+                Task { @MainActor [weak self, weak task] in
+                    guard let self, let task, self.socketTask === task else { return }
+                    self.lastError = err.localizedDescription
+                    task.cancel(with: .goingAway, reason: nil)
                 }
+            }
+        }
+        // Fail fast if a background-resumed socket is half-open and ignores the ping.
+        Task { @MainActor [weak self, weak task] in
+            try? await Task.sleep(for: .seconds(5.0))
+            guard let self, let task, self.socketTask === task, self.isConnected else { return }
+            if let pending = self.pendingRelayPingSentAt, pending == sentAt {
+                self.lastError = "Remote Server ping timed out"
+                task.cancel(with: .goingAway, reason: nil)
             }
         }
     }
@@ -868,6 +946,7 @@ final class RemoteRelayController: ObservableObject {
                     guard let self, let task, self.loopGeneration == myGen,
                           self.socketTask === task, openedTask === task else { return }
                     self.isConnected = true
+                    self.lastServerActivityAt = Date()
                     self.lastError = nil
                     self.syncBarkConfigToServer()
                     if self.hasActiveCall && self.activeCallState == "active", let cid = self.activeCallID {
@@ -893,6 +972,7 @@ final class RemoteRelayController: ObservableObject {
                 Task { @MainActor [weak self, weak task] in
                     guard let self, let task, self.loopGeneration == myGen,
                           self.socketTask === task, closedTask === task else { return }
+                    task.cancel(with: .goingAway, reason: nil)
                     await AgentVerboseTraceRecorder.shared.recordEvent(
                         source: "ios", category: "remote_relay", phase: "closed",
                         title: "Remote Server closed", fields: ["code": String(code.rawValue)]
@@ -906,18 +986,61 @@ final class RemoteRelayController: ObservableObject {
             pingTask = Task { @MainActor [weak self, weak task] in
                 var firstTick = true
                 while !Task.isCancelled, let self, let task, self.loopGeneration == myGen, self.socketTask === task {
-                    try? await Task.sleep(for: .seconds(firstTick ? 1.5 : 12))
+                    try? await Task.sleep(for: .seconds(firstTick ? 1.5 : 8))
                     firstTick = false
                     guard !Task.isCancelled, self.loopGeneration == myGen,
                           self.socketTask === task, self.isConnected else { continue }
-                    // Send app-level relay_ping so both VPS (server.js) and Cloudflare Worker
-                    // (WebSocket Hibernation auto-response) stay alive past 100s idle timeout
-                    // and report accurate round-trip latency!
-                    self.pendingRelayPingSentAt = Date()
-                    task.send(.string("{\"relay_ping\":true}")) { [weak self] err in
+                    let now = Date()
+                    // 1. Dead-socket detector: if our previous relay_ping got ZERO relay_pong
+                    //    within 7s (half-open TCP / silent network drop), cancel immediately so
+                    //    Dynamic Island & UI flip to Offline instead of staying stuck online!
+                    if let unansweredAt = self.pendingRelayPingSentAt,
+                       now.timeIntervalSince(unansweredAt) >= 7.0 {
+                        self.lastError = "Remote Server timed out"
+                        self.pendingRelayPingSentAt = nil
+                        task.cancel(with: .goingAway, reason: nil)
+                        break
+                    }
+                    // 2. Send app-level relay_ping (keeps VPS & Cloudflare Worker alive + measures RTT).
+                    self.pendingRelayPingSentAt = now
+                    task.send(.string("{\"relay_ping\":true}")) { [weak self, weak task] err in
                         if let err {
-                            Task { @MainActor [weak self] in
-                                self?.lastError = err.localizedDescription
+                            Task { @MainActor [weak self, weak task] in
+                                guard let self, let task, self.loopGeneration == myGen,
+                                      self.socketTask === task else { return }
+                                self.lastError = err.localizedDescription
+                                task.cancel(with: .goingAway, reason: nil)
+                            }
+                        }
+                    }
+                    // 3. Silent Android peer detector (critical for Cloudflare Worker hibernation
+                    //    or silent Android cellular/Wi-Fi loss where relay_pong still succeeds):
+                    //    if Android hasn't sent any E2EE frame for >=22s, send a lightweight E2EE ping.
+                    if self.androidOnline,
+                       !self.androidLivenessProbeInFlight,
+                       now.timeIntervalSince(self.lastAndroidActivityAt) >= 22.0 {
+                        self.androidLivenessProbeInFlight = true
+                        Task { @MainActor [weak self, weak task] in
+                            guard let self, let task else { return }
+                            defer { self.androidLivenessProbeInFlight = false }
+                            do {
+                                let started = Date()
+                                let reply = try await self.sendCommand("ping", timeout: 6)
+                                guard self.loopGeneration == myGen, self.socketTask === task else { return }
+                                if reply.ok {
+                                    self.lastAndroidActivityAt = Date()
+                                    let rtt = max(1, Int((Date().timeIntervalSince(started) * 1000).rounded()))
+                                    if rtt < 15_000 { self.pingMs = rtt }
+                                }
+                            } catch {
+                                guard self.loopGeneration == myGen, self.socketTask === task else { return }
+                                // Android stopped answering E2EE ping -> mark Android offline immediately
+                                // so Dynamic Island drops its signal bars to 0 instead of staying full!
+                                if self.androidOnline || self.e2eeVerified {
+                                    self.androidOnline = false
+                                    self.e2eeVerified = false
+                                    self.notifyConnectionStateIfChanged()
+                                }
                             }
                         }
                     }
@@ -928,6 +1051,7 @@ final class RemoteRelayController: ObservableObject {
                 while !Task.isCancelled && enabled && loopGeneration == myGen && socketTask === task {
                     let message = try await task.receive()
                     guard loopGeneration == myGen && socketTask === task else { break }
+                    lastServerActivityAt = Date()
                     if !isConnected {
                         isConnected = true
                         lastError = nil
@@ -939,6 +1063,7 @@ final class RemoteRelayController: ObservableObject {
                         handleIncomingText(text)
                     case .data(let data):
                         if data.first == Self.audioMagic {
+                            lastAndroidActivityAt = Date()
                             handleIncomingBinary(data)
                         } else if let text = String(data: data, encoding: .utf8) {
                             handleIncomingText(text)
@@ -997,7 +1122,9 @@ final class RemoteRelayController: ObservableObject {
                 let online = wrapper["android_online"] as? Bool ?? false
                 let changed = androidOnline != online
                 androidOnline = online
-                if !online {
+                if online {
+                    lastAndroidActivityAt = Date()
+                } else {
                     e2eeVerified = false
                 }
                 if changed { notifyConnectionStateIfChanged() }
@@ -1008,7 +1135,7 @@ final class RemoteRelayController: ObservableObject {
                 if androidOnline || e2eeVerified {
                     androidOnline = false
                     e2eeVerified = false
-                    onConnectionChanged?()
+                    notifyConnectionStateIfChanged()
                 }
             }
             return
@@ -1045,6 +1172,11 @@ final class RemoteRelayController: ObservableObject {
                 )
             }
             return
+        }
+        lastAndroidActivityAt = Date()
+        if !androidOnline {
+            androidOnline = true
+            notifyConnectionStateIfChanged()
         }
         if !e2eeVerified {
             e2eeVerified = true

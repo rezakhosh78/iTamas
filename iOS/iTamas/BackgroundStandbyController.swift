@@ -279,7 +279,7 @@ final class iTamasNotificationDelegate: NSObject, UIApplicationDelegate, @precon
         if blePaired {
             model.vobleHub.armAutoReconnectForTermination()
         }
-        LiveActivityController.prepareForTermination(bluetoothReady: bluetoothReady || remoteReady || blePaired)
+        LiveActivityController.prepareForTermination(bluetoothReady: bluetoothReady)
         if remoteEnabled && !bluetoothReady {
             AppReopenReminder.scheduleForRemoteTermination()
         }

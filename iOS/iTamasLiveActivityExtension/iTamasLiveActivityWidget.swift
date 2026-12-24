@@ -391,8 +391,9 @@ struct iTamasLiveActivityWidget: Widget {
     private func cellularDetails(_ state: iTamasCallActivityAttributes.ContentState, compact: Bool = false) -> some View {
         HStack(spacing: compact ? 6 : 14) {
             ForEach(Array((state.cellularSIMs ?? []).prefix(2).enumerated()), id: \.offset) { index, sim in
+                let displayLevel = state.phase == .offline ? 0 : sim.level
                 HStack(spacing: compact ? 4 : 6) {
-                    cellularBars(sim.level, color: cellularSignalColor(sim.level), stacked: false, compact: compact)
+                    cellularBars(displayLevel, color: cellularSignalColor(displayLevel), stacked: false, compact: compact)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(sim.name)
                             .font(compact ? .system(size: 9, weight: .medium) : .subheadline.weight(.medium))
@@ -804,7 +805,7 @@ struct iTamasLiveActivityWidget: Widget {
         _ state: iTamasCallActivityAttributes.ContentState
     ) -> some View {
         let levels = Array((state.cellularSIMs ?? []).prefix(2).map { $0.level })
-        let primaryLevel = min(4, max(0, levels.first.flatMap { $0 } ?? 0))
+        let primaryLevel = state.phase == .offline ? 0 : min(4, max(0, levels.first.flatMap { $0 } ?? 0))
         let isDual = levels.count >= 2
         let barHeights: [CGFloat] = isDual ? [4.2, 6.2, 8.4, 10.6] : [4.4, 6.8, 9.4, 12.0]
         VStack(alignment: .center, spacing: 2.0) {
@@ -816,7 +817,7 @@ struct iTamasLiveActivityWidget: Widget {
                 }
             }
             if isDual {
-                let secondaryLevel = min(4, max(0, levels[1] ?? 0))
+                let secondaryLevel = state.phase == .offline ? 0 : min(4, max(0, levels[1] ?? 0))
                 HStack(spacing: 2.0) {
                     ForEach(0..<4, id: \.self) { index in
                         Circle()

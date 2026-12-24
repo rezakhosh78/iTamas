@@ -2236,8 +2236,13 @@ final class AppModel: ObservableObject {
                 self.notifyObjectWillChangeOnMain()
             }
             self.publishWidgetSnapshot()
-            // Never bypass BLE's reconnect/restore grace window when Remote Server disconnects or fails TLS.
-            self.refreshVoBLELiveActivity(force: remoteReady, allowGraceBypass: false)
+            // When Remote Server disconnects while Bluetooth is NOT ready and NOT actively
+            // handshaking (e.g. BLE is scanning/stopped/unavailable), update Dynamic Island to
+            // `.offline` (0 bars) IMMEDIATELY instead of stalling behind BLE's reconnect grace!
+            let bleState = self.voble.state
+            let bleActivelyHandshaking = (bleState == .connecting || bleState == .connected || bleState == .authenticating)
+            let bypassGrace = !remoteReady && bleState != .ready && !bleActivelyHandshaking
+            self.refreshVoBLELiveActivity(force: remoteReady || bypassGrace, allowGraceBypass: bypassGrace)
         }
         vobleHub.onSessionCreated = { [weak self] bundle in self?.configureVoBLESession(bundle) }
         configureVoBLESession(vobleHub.placeholder)
@@ -2666,6 +2671,7 @@ final class AppModel: ObservableObject {
         updateApplicationIconBadge()
         if voble.state == .ready { Task { await voble.refreshDeviceInformation() } }
         remoteRelay.startIfEnabled()
+        if remoteRelay.isConnected { remoteRelay.measurePingNow() }
         if remoteRelay.isReadyForCommands { Task { await remoteRelay.refreshDeviceInformation() } }
         if #available(iOS 18.0, *) {
             ControlCenter.shared.reloadAllControls()

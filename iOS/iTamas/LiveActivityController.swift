@@ -167,27 +167,33 @@ enum LiveActivityStateBuilder {
         let relayOnline = agent?.cloudOnline ?? cloudOnline
         let languageCode = L10n.effectiveLanguage.rawValue
         guard localOnline || relayOnline else {
+            let zeroedCellLevels = agent?.cellLevels.map { _ in 0 }
+            let zeroedSIMs = agent?.cellularSIMs.map { sim in
+                iTamasCallActivityAttributes.ContentState.CellularSIM(
+                    name: sim.name, mode: "", dbm: nil, level: 0
+                )
+            }
             return iTamasCallActivityAttributes.ContentState(
                 callID: "",
                 number: "",
                 displayName: "Agent is offline",
                 phase: .offline,
                 startedAt: idleStartedAt,
-                bluetoothSignalLevel: agent?.bluetoothSignalLevel,
-                bluetoothRSSI: agent?.bluetoothRSSI,
+                bluetoothSignalLevel: nil,
+                bluetoothRSSI: nil,
                 agentDeviceName: agent?.deviceName,
                 agentPhoneNumber: agent?.phoneNumber,
                 agentBatteryPercent: agent?.batteryPercent,
                 agentBatteryCharging: agent?.batteryCharging,
                 agentKind: agent?.agentKind,
                 pairedAgentCount: agent?.pairedAgentCount,
-                vowlanOnline: agent?.vowlanOnline,
-                bluetoothOnline: agent?.bluetoothOnline,
-                cloudOnline: agent?.cloudOnline,
+                vowlanOnline: false,
+                bluetoothOnline: false,
+                cloudOnline: false,
                 agents: agent?.agents,
                 agentPage: agent?.page,
-                cellLevels: agent?.cellLevels,
-                cellularSIMs: agent?.cellularSIMs,
+                cellLevels: zeroedCellLevels,
+                cellularSIMs: zeroedSIMs,
                 missedCallCount: agent?.missedCallCount,
                 latestSMSName: agent?.latestSMSName,
                 latestSMSSnippet: agent?.latestSMSSnippet,
@@ -554,11 +560,13 @@ final class LiveActivityController {
         Task.detached(priority: .userInitiated) {
             for activity in active {
                 let current = activity.content.state
-                guard current.vowlanOnline != true, current.cloudOnline != true else { continue }
-                if bluetoothReady {
-                    // Keep Dynamic Island & Lock Screen online across background relaunch without
-                    // a 90s staleDate timeout; CoreBluetooth state restoration reports real drops.
-                    if current.phase == .standby, current.bluetoothOnline == true {
+                guard current.vowlanOnline != true else { continue }
+                // Only preserve live standby across termination when Bluetooth (AccessorySetupKit +
+                // CoreBluetooth state restoration) is actually connected. Remote Server WebSockets
+                // terminate with the process, so cloud-only activities MUST flip to `.offline`!
+                let keepLiveOverBLE = bluetoothReady && current.bluetoothOnline == true
+                if keepLiveOverBLE {
+                    if current.phase == .standby {
                         await activity.update(ActivityContent(
                             state: current,
                             staleDate: nil,
@@ -566,6 +574,12 @@ final class LiveActivityController {
                         ))
                     }
                 } else if current.phase != .offline {
+                    let zeroedCellLevels = current.cellLevels?.map { _ in 0 }
+                    let zeroedSIMs = current.cellularSIMs?.map { sim in
+                        iTamasCallActivityAttributes.ContentState.CellularSIM(
+                            name: sim.name, mode: "", dbm: nil, level: 0
+                        )
+                    }
                     let offline = iTamasCallActivityAttributes.ContentState(
                         callID: "",
                         number: "",
@@ -586,8 +600,8 @@ final class LiveActivityController {
                         cloudOnline: false,
                         agents: current.agents,
                         agentPage: current.agentPage,
-                        cellLevels: current.cellLevels,
-                        cellularSIMs: current.cellularSIMs,
+                        cellLevels: zeroedCellLevels,
+                        cellularSIMs: zeroedSIMs,
                         missedCallCount: current.missedCallCount,
                         latestSMSName: current.latestSMSName,
                         latestSMSSnippet: current.latestSMSSnippet,
