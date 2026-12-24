@@ -679,16 +679,10 @@ public final class ItamasBridgeUserService extends Binder {
             if (reservedAnswerOutput && passive) {
                 audioOperations.run(() -> setVirtualHeadphoneState(shellAudioManager(), false));
             }
-            String result = outputMute.setMuted(true);
-            if (reserve && Build.VERSION.SDK_INT >= 33 && (!virtualHeadphoneActive || reservedAnswerOutput)) {
-                try {
-                    String route = audioOperations.run(() -> reserveAnswerOutput(shellAudioManager()));
-                    return result + " answer_output=" + route;
-                } catch (Exception unavailable) {
-                    return result + " answer_output=deferred";
-                }
-            }
-            return result;
+            // On Android 13+ PSTN redirection devices, never hot-plug a virtual headphone
+            // via reserveAnswerOutput during incoming answer: it deadlocks AudioPolicyService
+            // for 2-3.5s on MediaTek HALs. MODE_CALL_REDIRECT + per-device zeroing silences locally.
+            return outputMute.setMuted(true);
         }
     }
 
@@ -1005,24 +999,17 @@ public final class ItamasBridgeUserService extends Binder {
         try {
             boolean pstnRedirectDevice = isPstnRedirectionSupported(audio);
             if (connect) {
-                if (reservedAnswerOutput) {
-                    int mode = audio.getMode();
-                    if (mode != 5 || !pcmEvidence.isInitialized()) return "deferred_until_redirect";
+                if (pstnRedirectDevice) {
+                    // Android 13+ PSTN redirection (MODE_CALL_REDIRECT) already decouples
+                    // local speaker/earpiece and zeroes built-in voice outputs per-device.
+                    // Hot-plugging a virtual wired headphone via setDeviceConnectionState
+                    // freezes MediaTek AudioRecord capture for 2-3s at the start of incoming calls.
                     reservedAnswerOutput = false;
-                    if (awaitWiredOutputDevice(audio, activeVirtualDeviceType, 0L) == null)
-                        setVirtualHeadphoneState(audio, false);
+                    return "skipped_pstn_redirect";
                 }
                 if (virtualHeadphoneActive) {
                     routeToVirtualHeadphone(audio);
                     return "ok_reassert_" + activeVirtualDeviceType;
-                }
-                if (pstnRedirectDevice && (audio.getMode() != 5 /* MODE_CALL_REDIRECT */
-                        || !pcmEvidence.isInitialized())) {
-                    // Stage 1: defer virtual headset hot-plug until PhoneAudioBridge has
-                    // ALREADY finished opening AudioRecord+AudioTrack (client_ready) in
-                    // MODE_CALL_REDIRECT (5). Hot-plugging before or during open() deadlocks
-                    // AudioPolicyService for 2+ seconds on Android 13-16 MediaTek HALs.
-                    return "deferred_until_redirect";
                 }
 
                 if (virtualHeadphoneUnsupported) {

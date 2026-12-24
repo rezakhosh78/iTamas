@@ -638,11 +638,6 @@ public final class iTamasInCallService extends InCallService {
                 active.updateLocalAudioPolicy();
                 if (android.os.Build.VERSION.SDK_INT < 33) {
                     active.localAudio.reassertIfSilencing();
-                } else {
-                    // Stage 2 silencing on Android 13+: MODE_CALL_REDIRECT is already live
-                    // before onRemoteMediaStarted() fires. Attach output-only TYPE_WIRED_HEADPHONES
-                    // now that audio is flowing (zero contention with PstnAudioEndpoints.open()).
-                    active.localAudio.forceReassertIfSilencing();
                 }
             });
         }
@@ -802,12 +797,8 @@ public final class iTamasInCallService extends InCallService {
             if (audioState == null) return;
             int supported = audioState.getSupportedRouteMask();
             int route = audioState.getRoute();
-            boolean redirectLive = android.os.Build.VERSION.SDK_INT >= 33 && !pstnMediaActiveCallId.isEmpty();
-            boolean remoteIncoming = android.os.Build.VERSION.SDK_INT >= 33 && callStates.size() == 1
-                    && (remoteAnswerPending || (!pstnMediaActiveCallId.isEmpty()
-                    && CallRepository.isRemoteOwned(pstnMediaActiveCallId)
-                    && CallRepository.isIncoming(pstnMediaActiveCallId)));
-            if ((!redirectLive || remoteIncoming) && (supported & android.telecom.CallAudioState.ROUTE_WIRED_HEADSET) != 0) {
+            if (android.os.Build.VERSION.SDK_INT < 33
+                    && (supported & android.telecom.CallAudioState.ROUTE_WIRED_HEADSET) != 0) {
                 if (route != android.telecom.CallAudioState.ROUTE_WIRED_HEADSET) {
                     setAudioRoute(android.telecom.CallAudioState.ROUTE_WIRED_HEADSET);
                     BridgeLog.info("local_route_switched_to_virtual_headphone");

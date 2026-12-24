@@ -360,7 +360,7 @@ public final class CallRepository {
                         if (state == Call.STATE_RINGING) {
                             if ((dispatchOnly || remoteIncoming) && (!isRemoteOwned(command.callId) || CALLS.get(command.callId) != call))
                                 throw new IllegalStateException("answer ownership changed");
-                            if (dispatchOnly && !remoteIncoming)
+                            if (dispatchOnly || (remoteIncoming && android.os.Build.VERSION.SDK_INT >= 33))
                                 iTamasInCallService.armBluetoothAnswer(command.callId);
                             if (remoteIncoming) REMOTE_ANSWER_INVOKED.add(command.callId);
                             try { call.answer(VideoProfile.STATE_AUDIO_ONLY); }
@@ -396,7 +396,7 @@ public final class CallRepository {
             }
         };
         IncomingAnswerDispatch dispatch = new IncomingAnswerDispatch(telecomTask);
-        if (remoteIncoming) {
+        if (remoteIncoming && android.os.Build.VERSION.SDK_INT < 33) {
             mainHandler.postAtFrontOfQueue(() -> {
                 if (CALLS.get(command.callId) != call || call.getState() != Call.STATE_RINGING
                         || !isRemoteOwned(command.callId)) {

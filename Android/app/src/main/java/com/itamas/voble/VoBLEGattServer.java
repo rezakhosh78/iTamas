@@ -146,6 +146,14 @@ public final class VoBLEGattServer implements AutoCloseable {
         lastProactiveConnectAt = 0L;
     }
 
+    public synchronized boolean hasReadyPeer() {
+        return server != null && channel.hasReadyOwner();
+    }
+
+    public synchronized boolean hasFreshActiveLink() {
+        return server != null && !devices.isEmpty();
+    }
+
     public synchronized void markAuthenticated(String deviceId) {
         if (deviceId == null || deviceId.isEmpty()) return;
         lastAuthenticatedPeerAddr = deviceId;
@@ -983,10 +991,10 @@ public final class VoBLEGattServer implements AutoCloseable {
         lastPeerActivityAt.put(id, connectedAt);
         lastValidHandshakeAt.put(id, connectedAt);
         android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
-        // Step 1a (1,000ms) & 1b (2,200ms) — iTell Services Nudge:
-        // Emit non-destructive Service Changed (0x2A05) on all Android versions whenever a
-        // reconnecting peer stays idle without handshake. Never disturb BOND_BONDING!
-        for (final long nudgeDelay : new long[]{1_000L, 2_200L}) {
+        // Step 1a (180ms) & 1b (950ms) — Fast Services Nudge:
+        // Flush iOS's stale pre-toggle ATT handle cache immediately upon reconnect so
+        // authentication completes in ~1.2s instead of stalling on CBATTError 1/3 for 8s.
+        for (final long nudgeDelay : new long[]{180L, 950L}) {
             main.postDelayed(() -> {
                 synchronized (VoBLEGattServer.this) {
                     if (!isCurrent(watchToken) || server == null) return;
@@ -1005,8 +1013,8 @@ public final class VoBLEGattServer implements AutoCloseable {
                 }
             }, nudgeDelay);
         }
-        // Step 2 (5,000ms) — iTell real stale-link drop: connect(false) then cancelConnection()
-        // because a plain cancelConnection on Samsung/Xiaomi/MediaTek often leaves bonded links wedged.
+        // Step 2 (2,600ms) — Real stale-link drop: connect(false) then cancelConnection()
+        // so bonded links that ignored Service Changed recycle immediately.
         main.postDelayed(() -> {
             synchronized (VoBLEGattServer.this) {
                 if (!isCurrent(watchToken) || server == null) return;
@@ -1030,7 +1038,7 @@ public final class VoBLEGattServer implements AutoCloseable {
                                 try { server.cancelConnection(device); } catch (RuntimeException ignored) { }
                             }
                         }
-                    }, 150L);
+                    }, 120L);
                     restartAdvertisingLocked(watchToken);
                     if (kicks >= 3) {
                         consecutiveStaleKicks.remove(id);
@@ -1038,8 +1046,8 @@ public final class VoBLEGattServer implements AutoCloseable {
                     }
                 }
             }
-        }, 5_000L);
-        // Step 3 (10,500ms) — iTell GATT server reopen if the link STILL did not drop or handshake.
+        }, 2_600L);
+        // Step 3 (6,500ms) — GATT server reopen if the link STILL did not drop or handshake.
         main.postDelayed(() -> {
             synchronized (VoBLEGattServer.this) {
                 if (!isCurrent(watchToken) || server == null) return;
@@ -1052,10 +1060,10 @@ public final class VoBLEGattServer implements AutoCloseable {
                 if (!knownPeer) return;
                 Long hs = lastValidHandshakeAt.get(id);
                 if (hs == null || hs <= connectedAt) {
-                    scheduleServerReopenLocked(watchToken, "stale_link_10s");
+                    scheduleServerReopenLocked(watchToken, "stale_link_6s");
                 }
             }
-        }, 10_500L);
+        }, 6_500L);
     }
 
     @SuppressLint("MissingPermission")
@@ -1264,8 +1272,7 @@ public final class VoBLEGattServer implements AutoCloseable {
                     com.itamas.BridgeLog.info("voble_gatt_watchdog_reviving_advertising");
                     advertise(generation);
                 }
-            }
-            proactiveAutoConnectRememberedPeerLocked(generation); else if (!pruned.isEmpty()
+            } else if (!pruned.isEmpty()
                     || (forceRefreshIfIdle && advAgeMs >= 8_000L)
                     || advAgeMs >= IDLE_ADVERTISING_REFRESH_MS) {
                 String reason = !pruned.isEmpty() ? "zombie_pruned"
@@ -1273,6 +1280,7 @@ public final class VoBLEGattServer implements AutoCloseable {
                 com.itamas.BridgeLog.info("voble_gatt_watchdog_refreshing_idle_advertising reason=" + reason);
                 restartAdvertisingLocked(generation);
             }
+            proactiveAutoConnectRememberedPeerLocked(generation);
         }
         return true;
     }
@@ -1388,7 +1396,7 @@ public final class VoBLEGattServer implements AutoCloseable {
     private void triggerServiceChangedLocked() {
         if (server == null || activeService == null) return;
         long now = android.os.SystemClock.elapsedRealtime();
-        if (now - lastServiceChangedAt < 1_000L) return;
+        if (now - lastServiceChangedAt < 550L) return;
         lastServiceChangedAt = now;
         final BluetoothGattServer targetServer = server;
         final long currentGen = generation;

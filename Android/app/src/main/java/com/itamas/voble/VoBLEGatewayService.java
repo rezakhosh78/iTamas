@@ -158,7 +158,15 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
     private volatile String lastPushedMetrics = "";
     private volatile String lastPushedCoreMetrics = "";
     private volatile long lastPushedMetricsAt = 0L;
+    private volatile long lastSignalDeltaAt = 0L;
     private volatile boolean forceNextMetricsPush = false;
+    private final AtomicBoolean coalescedSignalPending = new AtomicBoolean();
+    private final Runnable coalescedSignalPush = () -> {
+        coalescedSignalPending.set(false);
+        if (destroyed) return;
+        try { controlQueue.execute(this::pushLiveMetricsTick); }
+        catch (java.util.concurrent.RejectedExecutionException ignored) { }
+    };
     private volatile boolean destroyed;
     private final AtomicBoolean instantMetricsPending = new AtomicBoolean();
     private final Runnable debouncedMetricsPush = () -> {
@@ -300,13 +308,19 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                     pendingBluetoothRestart = null;
                     if (!destroyed) {
                         if (gatt != null) {
+                            // Never kill a fresh GATT server that already accepted/authenticated the iPhone!
+                            if (gatt.hasReadyPeer() || gatt.hasFreshActiveLink()) {
+                                BridgeLog.info("voble_bluetooth_on_kept_live_link");
+                                gatt.ensureAdvertisingAlive();
+                                return;
+                            }
                             gatt.close();
                             gatt.markBluetoothToggled();
                         }
                         startAdvertisingWithRetry();
                     }
                 };
-                mainHandler.postDelayed(pendingBluetoothRestart, 550L);
+                mainHandler.postDelayed(pendingBluetoothRestart, 220L);
             } else if (state == BluetoothAdapter.STATE_TURNING_OFF || state == BluetoothAdapter.STATE_OFF) {
                 if (state == BluetoothAdapter.STATE_TURNING_OFF) {
                     notifyPeerDisconnectingBeforeClose();
@@ -1531,13 +1545,28 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
             String fullFingerprint = metricsFingerprint(metrics, battery, true);
             long now = android.os.SystemClock.elapsedRealtime();
             boolean forced = forceNextMetricsPush;
-            if (!forced && !lastPushedMetrics.isEmpty()) {
-                // 20s leash beat keeps the bonded BLE link responsive and detects dead links rapidly.
-                if (fullFingerprint.equals(lastPushedMetrics) && now - lastPushedMetricsAt < 20_000L) return;
-                // Passive signal-bar fluctuations must never flood iOS BLE background wakes!
-                // Push immediately on user-visible toggle/battery/carrier/network changes,
-                // and rate-limit signal-only telemetry updates to at most once every 12 seconds.
-                if (coreFingerprint.equals(lastPushedCoreMetrics) && now - lastPushedMetricsAt < 12_000L) return;
+            boolean criticalChanged = forced
+                    || lastPushedMetrics.isEmpty()
+                    || !coreFingerprint.equals(lastPushedCoreMetrics);
+            boolean signalChanged = !fullFingerprint.equals(lastPushedMetrics);
+            if (!criticalChanged) {
+                if (!signalChanged) {
+                    // Tier 2 (Idle Heartbeat): 25s leash beat when nothing changed.
+                    if (now - lastPushedMetricsAt < 25_000L) return;
+                } else {
+                    // Tier 1 (Signal bars / normal delta): trailing-edge 1.5s coalescer!
+                    // Fast (~1.5s) accurate bars on iOS, zero storm during rapid 3<->4 flicker.
+                    long elapsedSincePush = now - lastPushedMetricsAt;
+                    if (elapsedSincePush < 1_500L) {
+                        if (coalescedSignalPending.compareAndSet(false, true)) {
+                            mainHandler.postDelayed(coalescedSignalPush, Math.max(250L, 1_500L - elapsedSincePush));
+                        }
+                        return;
+                    }
+                }
+            }
+            if (coalescedSignalPending.getAndSet(false)) {
+                mainHandler.removeCallbacks(coalescedSignalPush);
             }
             forceNextMetricsPush = false;
             lastPushedCoreMetrics = coreFingerprint;
@@ -1576,12 +1605,16 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
             for (int i = 0; i < slots.length(); i++) {
                 JSONObject s = slots.optJSONObject(i);
                 if (s == null) continue;
+                int level = s.optInt("signal_level", -1);
+                boolean hasSignal = level > 0 && s.optBoolean("in_service", true);
                 sb.append(s.optInt("slot_index", i)).append(',')
                   .append(s.optString("carrier_name", "")).append(',')
                   .append(s.optBoolean("in_service", true)).append(',')
-                  .append(s.optString("service_state", "")).append(',');
+                  .append(s.optString("service_state", "")).append(',')
+                  // Tier 0 critical: crossing No Service (0 bars) <-> In Service (>0 bars) pushes INSTANTLY!
+                  .append(hasSignal).append(',');
                 if (includeSignalBars) {
-                    sb.append(s.optInt("signal_level", -1)).append(',');
+                    sb.append(level).append(',');
                 }
                 sb.append(s.optString("network_mode", "")).append(',')
                   .append(s.optBoolean("default_data", false)).append(';');
@@ -1651,6 +1684,8 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
     private void unregisterInstantMetricsObservers() {
         mainHandler.removeCallbacks(debouncedMetricsPush);
         instantMetricsPending.set(false);
+        mainHandler.removeCallbacks(coalescedSignalPush);
+        coalescedSignalPending.set(false);
         try { unregisterReceiver(metricsEventReceiver); } catch (RuntimeException ignored) { }
         if (Build.VERSION.SDK_INT >= 31) {
             for (android.util.Pair<android.telephony.TelephonyManager, Object> pair : telephonyCallbacks) {
@@ -3093,7 +3128,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                     track.release();
                 }
             } catch (Throwable err) {
-                BridgeLog.warn("find_phone_track_failed err=" + err.getClass().getSimpleName());
+                BridgeLog.error("find_phone_track_failed", err);
             }
 
             if (!played) {

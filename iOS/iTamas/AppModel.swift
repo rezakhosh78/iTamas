@@ -2223,9 +2223,6 @@ final class AppModel: ObservableObject {
         }
         vobleHub.onSessionCreated = { [weak self] bundle in self?.configureVoBLESession(bundle) }
         configureVoBLESession(vobleHub.placeholder)
-        if ConnectionModeRuntimePolicy(mode: ConnectionModePreference.selected()).startsBluetooth {
-            vobleHub.restoreInBackgroundIfAuthorized()
-        }
         // PushKit may have reported the call to the cold-launch handler before
         // this model existed. Adopt that exact surviving call before an answer
         // captures lifecycle validity; never replay an ended/replaced UUID.
@@ -2514,10 +2511,10 @@ final class AppModel: ObservableObject {
                     if self.bleOfflineLiveActivityTask == nil {
                         let isActivelyHandshaking = bleState != .scanning
                         let graceSeconds: Double = isActivelyHandshaking
-                            ? (self.appIsActive ? 4.0 : 7.0)
-                            : (self.appIsActive ? 2.5 : 5.5)
+                            ? (self.appIsActive ? 1.5 : 2.5)
+                            : (self.appIsActive ? 1.0 : 2.0)
                         if !self.appIsActive {
-                            self.vobleHub.radio.extendBackgroundWake(seconds: graceSeconds + 3.5)
+                            self.vobleHub.radio.extendBackgroundWake(seconds: graceSeconds + 1.5)
                         }
                         self.bleOfflineLiveActivityTask = Task { @MainActor [weak self] in
                             try? await Task.sleep(for: .seconds(graceSeconds))
@@ -2534,8 +2531,8 @@ final class AppModel: ObservableObject {
                     // following a Recents swipe, CBCentralManager may briefly report .stopped
                     // before willRestoreState fires. Hold the live Dynamic Island cleanly!
                     if self.bleOfflineLiveActivityTask == nil {
-                        let remaining = max(2.0, self.coldLaunchGraceUntil.timeIntervalSinceNow)
-                        self.vobleHub.radio.extendBackgroundWake(seconds: remaining + 3.0)
+                        let remaining = min(3.5, max(1.5, self.coldLaunchGraceUntil.timeIntervalSinceNow))
+                        self.vobleHub.radio.extendBackgroundWake(seconds: remaining + 1.5)
                         self.bleOfflineLiveActivityTask = Task { @MainActor [weak self] in
                             try? await Task.sleep(for: .seconds(remaining))
                             guard !Task.isCancelled, let self else { return }
@@ -2594,32 +2591,38 @@ final class AppModel: ObservableObject {
         guard !hasStarted else { return }
         hasStarted = true
         appIsActive = sceneIsActive
-        requestMicrophoneOnForegroundIfNeeded()
-        startCloudStatusQueryIfNeeded()
         let storedValue = UserDefaults.standard.object(forKey: backgroundStandbyKey)
             .map { _ in UserDefaults.standard.bool(forKey: backgroundStandbyKey) }
         let storedLowPowerValue = UserDefaults.standard.object(forKey: lowPowerModeKey) as? Bool
         lowPowerModeEnabled = storedLowPowerValue ?? true
         liveActivity.setEnabled(LiveActivityVisibilityPreference.isEnabled())
         backgroundStandby.setEnabled(storedValue ?? false)
-        // Load your phone copy first, then start polling to avoid the interface showing up empty when the module is temporarily offline.
-        restoreLocalHistory()
-        updateApplicationIconBadge()
-        if sceneIsActive { ensureBadgeAuthorizationIfNeeded() }
-        Task { await flushSeen() }
-        Task { await contacts.loadIfAuthorized() }
-        if IncomingCallPresentationRequest.isPending() { presentCurrentCallInApp() }
-        presentManagedCallAfterForegroundTransition()
-        // Only reconcile Live Activity immediately when launched in foreground; on cold
-        // background wakes, let CoreBluetooth state restoration finish first so Dynamic
-        // Island never flashes offline before the restored peripheral authenticates.
         if sceneIsActive {
+            requestMicrophoneOnForegroundIfNeeded()
+            startCloudStatusQueryIfNeeded()
+            // Full history & contact-photo hydration runs ONLY on foreground launch;
+            // running CNContactThumbnailImageData enumeration in cold background wakes
+            // spikes RAM past iOS's strict background Jetsam limit and causes crash loops!
+            restoreLocalHistory()
+            updateApplicationIconBadge()
+            ensureBadgeAuthorizationIfNeeded()
+            Task { await flushSeen() }
+            Task { await contacts.loadIfAuthorized() }
+            if IncomingCallPresentationRequest.isPending() { presentCurrentCallInApp() }
+            presentManagedCallAfterForegroundTransition()
             refreshVoBLELiveActivity()
+            publishWidgetSnapshot()
+        } else {
+            // Lean cold-background path: restore minimal history off the critical BLE launch tick
+            // without loading contact thumbnails or hammering WidgetKit/Cloud endpoints.
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(450)) { [weak self] in
+                guard let self, self.messages.isEmpty, self.callHistory.isEmpty else { return }
+                self.restoreLocalHistory()
+            }
         }
-        publishWidgetSnapshot()
         let startPolicy = ConnectionModeRuntimePolicy(mode: ConnectionModePreference.selected())
         if !sceneIsActive && startPolicy.startsBluetooth && !BridgeUserConnection.paused {
-            coldLaunchGraceUntil = Date().addingTimeInterval(8.0)
+            coldLaunchGraceUntil = Date().addingTimeInterval(3.5)
         }
         if startPolicy.startsBluetooth && !BridgeUserConnection.paused {
             vobleHub.setApplicationIsBackground(!sceneIsActive)
@@ -2632,6 +2635,9 @@ final class AppModel: ObservableObject {
     /// Drop the old connection every time you come back from the lock screen or background, avoiding the pre-dormant timeout overwriting the new state.
     func didBecomeActive() {
         appIsActive = true
+        if messages.isEmpty && callHistory.isEmpty {
+            restoreLocalHistory()
+        }
         if LiveActivityVisibilityPreference.isEnabled() {
             liveActivity.setEnabled(true)
             VoIPPushController.shared.setLiveActivityEnabled(true)
@@ -7490,7 +7496,13 @@ extension AppModel {
         syncAirplaneControlCenterState()
         syncMobileDataControlCenterState()
         syncHotspotControlCenterState()
-        guard stateChanged || now.timeIntervalSince(lastWidgetReloadAt) >= 60 else { return }
+        if !appIsActive {
+            let linkOrCountChanged = lastWidgetSnapshot?.devices.map { "\($0.id)|\($0.transport)|\($0.recentlyReachable)|\($0.unreadMessages ?? 0)|\($0.unseenMissedCalls ?? 0)" }
+                != devices.map { "\($0.id)|\($0.transport)|\($0.recentlyReachable)|\($0.unreadMessages ?? 0)|\($0.unseenMissedCalls ?? 0)" }
+            guard linkOrCountChanged || (stateChanged && now.timeIntervalSince(lastWidgetReloadAt) >= 15) else { return }
+        } else {
+            guard stateChanged || now.timeIntervalSince(lastWidgetReloadAt) >= 60 else { return }
+        }
         lastWidgetSnapshot = snapshot
         lastWidgetReloadAt = now
         let deviceCount = devices.count

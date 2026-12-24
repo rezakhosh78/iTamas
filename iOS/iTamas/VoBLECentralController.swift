@@ -1203,13 +1203,12 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
             deviceInformationRefreshTask = Task { [weak self] in
                 while !Task.isCancelled {
                     let foreground = UIApplication.shared.applicationState == .active
-                    do { try await Task.sleep(for: .milliseconds(foreground ? 3000 : 20000)) } catch { return }
+                    do { try await Task.sleep(for: .seconds(foreground ? 10 : 30)) } catch { return }
                     guard let self, self.state == .ready else { return }
-                    // Android pushes instant metrics_update on changes and a keepalive every 40s.
-                    // In background only probe if a keepalive was missed (>50s) to detect dead links
-                    // without burning iOS background budget.
+                    // Android runs a 3-tier event-driven delta push (0ms critical, 1.5s signal, 25s heartbeat).
+                    // Only probe from iOS as a dead-link safety net when a push was missed (no polling storm!).
                     let sinceLastPush = Date().timeIntervalSince(self.lastMetricsUpdateAt)
-                    if sinceLastPush < (foreground ? 4.0 : 50.0) { continue }
+                    if sinceLastPush < (foreground ? 16.0 : 45.0) { continue }
                     if !CallKitController.shared.managesCurrentCall {
                         await self.refreshDeviceInformation(preserveCachedUntilResponse: true, lightweight: true)
                     }
@@ -1458,13 +1457,12 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
         if let peripheral {
             staleNotifiableCharacteristics.removeAll { $0.0 == peripheral.identifier }
         }
-        // Keep the live BLE link open across 3 retries (~3.4s total) so Android's 1,200ms
-        // synchronous Service Changed (0x2A05) ALWAYS arrives and triggers didModifyServices!
-        guard retry <= 3, let peripheral else {
+        // Keep the live BLE link open across 2 fast retries (~950ms total) aligned with
+        // Android's 180ms & 950ms Service Changed (0x2A05) nudges.
+        guard retry <= 2, let peripheral else {
             writeBatches.removeAll()
-            // Hold a real 2.5s cooldown after disconnecting so the physical BLE ACL link
-            // terminates cleanly instead of re-attaching in 5ms to the same stale GATT cache!
-            connectCooldownUntil = Date().addingTimeInterval(2.5)
+            // Brief 0.55s settle cooldown so the ACL drops cleanly and reconnects fast.
+            connectCooldownUntil = Date().addingTimeInterval(0.55)
             let failingID = peripheral?.identifier
             cancelCurrentConnection()
             resetConnection()
@@ -1486,7 +1484,7 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
         }
         discoveryRetries = retry
         let retryRev = connectionRevision
-        let delayMs = retry == 1 ? 650 : (retry == 2 ? 1_250 : 1_500)
+        let delayMs = retry == 1 ? 260 : 700
         DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(delayMs)) { [weak self, weak peripheral] in
             guard let self, let peripheral,
                   self.connectionRevision == retryRev,
@@ -1605,9 +1603,10 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
                     disconnectCode: dcCode,
                     disconnectReason: dcReason?.isEmpty == false ? dcReason : nil))
             } else if envelope.command == "peer_disconnecting" {
-                radio.extendBackgroundWake(seconds: 5.0)
+                radio.extendBackgroundWake(seconds: 3.5)
                 traceConnectionEvent(phase: "peer_disconnecting", title: "Android Bluetooth turning off")
-                connectCooldownUntil = Date().addingTimeInterval(2.4)
+                onPeerDisconnecting?()
+                connectCooldownUntil = Date().addingTimeInterval(0.85)
                 recoverFromStaleReadyConnection(reason: "Android Bluetooth turned off. Waiting to reconnect…")
                 // Clear AFTER recoverFromStaleReadyConnection() -> resetConnection() so dead pre-toggle
                 // handles are NEVER queued into RECONNECT_CCCD_RESET!

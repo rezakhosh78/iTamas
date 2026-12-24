@@ -691,9 +691,17 @@ final class LiveActivityController {
                         let hydratingMissingMetrics =
                             (selected.state.agentBatteryPercent == nil && request.state.agentBatteryPercent != nil)
                             || ((selected.state.cellularSIMs?.isEmpty ?? true) && !(request.state.cellularSIMs?.isEmpty ?? true))
+                        let oldServiceMask = (selected.state.cellularSIMs ?? []).map { ($0.level ?? 0) > 0 }
+                        let newServiceMask = (request.state.cellularSIMs ?? []).map { ($0.level ?? 0) > 0 }
+                        let oldCellMask = (selected.state.cellLevels ?? []).map { $0 > 0 }
+                        let newCellMask = (request.state.cellLevels ?? []).map { $0 > 0 }
+                        let serviceAvailabilityChanged = oldServiceMask != newServiceMask
+                            || oldCellMask != newCellMask
+                            || selected.state.networkMode != request.state.networkMode
                         let criticalChange = request.force
                             || phaseChanged
                             || hydratingMissingMetrics
+                            || serviceAvailabilityChanged
                             || selected.state.agentBatteryCharging != request.state.agentBatteryCharging
                             || selected.state.missedCallCount != request.state.missedCallCount
                             || selected.state.latestSMSName != request.state.latestSMSName
@@ -718,21 +726,22 @@ final class LiveActivityController {
                             let wait = minInterval - elapsed
                             deferredSyncTask?.cancel()
                             deferredSyncTask = Task { @MainActor [weak self] in
-                                var bgTask: UIBackgroundTaskIdentifier = .invalid
-                                if UIApplication.shared.applicationState != .active {
-                                    bgTask = UIApplication.shared.beginBackgroundTask(withName: "iTamas.LiveActivityDeferred") {
-                                        if bgTask != .invalid {
-                                            UIApplication.shared.endBackgroundTask(bgTask)
-                                            bgTask = .invalid
+                                final class DeferredBGToken: @unchecked Sendable {
+                                    var id: UIBackgroundTaskIdentifier = .invalid
+                                    @MainActor func endIfNeeded() {
+                                        if id != .invalid {
+                                            UIApplication.shared.endBackgroundTask(id)
+                                            id = .invalid
                                         }
                                     }
                                 }
-                                defer {
-                                    if bgTask != .invalid {
-                                        UIApplication.shared.endBackgroundTask(bgTask)
-                                        bgTask = .invalid
+                                let bgToken = DeferredBGToken()
+                                if UIApplication.shared.applicationState != .active {
+                                    bgToken.id = UIApplication.shared.beginBackgroundTask(withName: "iTamas.LiveActivityDeferred") {
+                                        Task { @MainActor in bgToken.endIfNeeded() }
                                     }
                                 }
+                                defer { bgToken.endIfNeeded() }
                                 try? await Task.sleep(for: .seconds(wait))
                                 guard !Task.isCancelled, let self else { return }
                                 self.deferredSyncTask = nil
