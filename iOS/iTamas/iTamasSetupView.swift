@@ -637,6 +637,7 @@ struct iTamasSettingsView: View {
     @AppStorage(SMSVerificationCodeClipboard.enabledKey) private var autoCopySMSCode = true
     @AppStorage(SMSSendVibrationPreference.key) private var smsSendVibrationEnabled = true
     @AppStorage(UnknownSendersPreference.filterKey) private var filterUnknownSenders = false
+    @AppStorage(UnknownSendersPreference.spamFilterEnabledKey) private var spamFilterEnabled = false
     @AppStorage(CallEndBeepPreference.key) private var callEndBeepEnabled = true
     @AppStorage(CallRingtonePreference.sim1Key) private var sim1RingtoneID = CallRingtonePreference.defaultValue
     @AppStorage(CallRingtonePreference.sim2Key) private var sim2RingtoneID = CallRingtonePreference.defaultValue
@@ -836,11 +837,9 @@ struct iTamasSettingsView: View {
                             sim2RingtoneID: $sim2RingtoneID
                         )
                     } label: {
-                        let sim1Opt = CallRingtonePreference.option(for: sim1RingtoneID)
-                        let sim2Opt = CallRingtonePreference.option(for: sim2RingtoneID)
-                        let summaryText = sim1Opt.id == sim2Opt.id
-                            ? dashboardText(sim1Opt.englishTitle, sim1Opt.persianTitle)
-                            : "\(dashboardText(sim1Opt.englishTitle, sim1Opt.persianTitle)) / \(dashboardText(sim2Opt.englishTitle, sim2Opt.persianTitle))"
+                        let sim1Name = CallRingtonePreference.displayTitle(forSlot: 0, id: sim1RingtoneID)
+                        let sim2Name = CallRingtonePreference.displayTitle(forSlot: 1, id: sim2RingtoneID)
+                        let summaryText = sim1Name == sim2Name ? sim1Name : "\(sim1Name) / \(sim2Name)"
                         bridgeSettingsRow(
                             dashboardText("SIM Ringtones", "زنگ تماس سیم‌کارت‌ها"),
                             "music.note.list", .pink
@@ -861,25 +860,11 @@ struct iTamasSettingsView: View {
                     }
                     .buttonStyle(.plain)
                     Divider().padding(.leading, 42)
-                    Toggle(isOn: $carrierRingbackEnabled) {
-                        bridgeSettingsRow(dashboardText("Early Ringback", "صدای بوق پیش از وصل"), "speaker.wave.2", .green) { EmptyView() }
-                    }
-                    .disabled(updateCallBusy)
-                    Divider().padding(.leading, 42)
-                    VStack(alignment: .leading, spacing: 6) {
-                        Toggle(isOn: $callEndBeepEnabled) {
-                            bridgeSettingsRow(
-                                dashboardText("Call End Beep", "بوق پایان مکالمه"),
-                                "phone.down.waves.left.and.right", .teal
-                            ) { EmptyView() }
-                        }
-                        Text(dashboardText(
-                            "Plays a short disconnect beep when a call ends, even when the iPhone screen is locked.",
-                            "هنگام پایان تماس یک بوق کوتاه پخش می‌کند؛ حتی زمانی که صفحه آیفون قفل باشد."
-                        ))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .padding(.leading, 42)
+                    Toggle(isOn: $callEndBeepEnabled) {
+                        bridgeSettingsRow(
+                            dashboardText("Call End Beep", "بوق پایان مکالمه"),
+                            "phone.down.waves.left.and.right", .teal
+                        ) { EmptyView() }
                     }
                     Divider().padding(.leading, 42)
                     Toggle(isOn: $backgroundStandbyEnabled) {
@@ -887,34 +872,23 @@ struct iTamasSettingsView: View {
                     }
                     .onChange(of: backgroundStandbyEnabled) { model.setBackgroundStandbyEnabled($0) }
                     Divider().padding(.leading, 42)
-                    VStack(alignment: .leading, spacing: 6) {
-                        Toggle(isOn: Binding(
-                            get: { model.androidKeepScreenOffInCalls },
-                            set: { newValue in
-                                guard !keepScreenOffBusy else { return }
-                                keepScreenOffBusy = true
-                                Task {
-                                    _ = await model.setAndroidKeepScreenOffInCalls(newValue)
-                                    keepScreenOffBusy = false
-                                }
+                    Toggle(isOn: Binding(
+                        get: { model.androidKeepScreenOffInCalls },
+                        set: { newValue in
+                            guard !keepScreenOffBusy else { return }
+                            keepScreenOffBusy = true
+                            Task {
+                                _ = await model.setAndroidKeepScreenOffInCalls(newValue)
+                                keepScreenOffBusy = false
                             }
-                        )) {
-                            bridgeSettingsRow(
-                                dashboardText("Keep Screen Off in Calls", "خاموش نگه داشتن صفحه هنگام تماس"),
-                                "iphone.slash", .purple
-                            ) { EmptyView() }
                         }
-                        .disabled(!model.canToggleAndroidKeepScreenOffInCalls || keepScreenOffBusy)
-                        Text(dashboardText(
-                            "When a call wakes the Android phone in your bag or pocket, iTamas turns its screen off again so nothing is tapped by mistake. Off: its screen stays on.",
-                            "وقتی تماسی صفحه گوشی اندروید را در کیف یا جیب روشن می‌کند، iTamas دوباره صفحه را خاموش می‌کند تا چیزی به‌اشتباه لمس نشود. در حالت خاموش: صفحه روشن می‌ماند."
-                        ))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .padding(.leading, 42)
+                    )) {
+                        bridgeSettingsRow(
+                            dashboardText("Keep Screen Off in Calls", "خاموش نگه داشتن صفحه هنگام تماس"),
+                            "iphone.slash", .purple
+                        ) { EmptyView() }
                     }
-                    Divider().padding(.leading, 42)
-                    bridgeSettingsLink(.audioBuffer, dashboardText("Audio buffering", "بافر صدا"), "waveform", .orange)
+                    .disabled(!model.canToggleAndroidKeepScreenOffInCalls || keepScreenOffBusy)
                     Divider().padding(.leading, 42)
                     bridgeSettingsLink(.importCallHistory,
                         dashboardText("Import Calls History", "انتقال تاریخچهٔ تماس"),
@@ -929,15 +903,16 @@ struct iTamasSettingsView: View {
                     } label: {
                         bridgeSettingsRow(dashboardText("Unknown Senders", "فرستندگان ناشناس"),
                             "person.crop.circle.badge.questionmark", .indigo) {
+                            let anySMSFilterOn = filterUnknownSenders || spamFilterEnabled
                             HStack(spacing: 6) {
-                                Text(filterUnknownSenders
+                                Text(anySMSFilterOn
                                     ? dashboardText("On", "فعال")
                                     : dashboardText("Off", "غیرفعال"))
                                     .font(.caption.bold())
-                                    .foregroundStyle(filterUnknownSenders ? .blue : .secondary)
+                                    .foregroundStyle(anySMSFilterOn ? .blue : .secondary)
                                     .padding(.horizontal, 8)
                                     .padding(.vertical, 5)
-                                    .background((filterUnknownSenders ? Color.blue : Color.secondary).opacity(0.09), in: Capsule())
+                                    .background((anySMSFilterOn ? Color.blue : Color.secondary).opacity(0.09), in: Capsule())
                                 Image(systemName: "chevron.forward")
                                     .font(.caption.weight(.semibold))
                                     .foregroundStyle(.tertiary)
@@ -4256,6 +4231,7 @@ private struct SIMRingtonesSettingsView: View {
     @EnvironmentObject private var model: AppModel
     @Binding var sim1RingtoneID: String
     @Binding var sim2RingtoneID: String
+    @State private var refreshRevision = 0
 
     private func simTitle(slotIndex: Int) -> String {
         let base = dashboardText("SIM \(slotIndex + 1)", "سیم‌کارت \(slotIndex + 1)")
@@ -4264,60 +4240,68 @@ private struct SIMRingtonesSettingsView: View {
         if let slot = slots.first(where: { $0.slotIndex == slotIndex }) {
             let label = CompactSIMSelectionPanel.title(for: slot)
             if !label.isEmpty && label != base {
-                return "\(base) · \(label)"
+                return PresentationLocalizer.formatPersianBiDi("\(base) · \(label)")
             }
         }
         return base
     }
 
     var body: some View {
+        let _ = refreshRevision
         List {
             Section {
                 NavigationLink {
                     SIMRingtonePickerView(
                         title: simTitle(slotIndex: 0),
                         slotIndex: 0,
-                        selectedRingtoneID: $sim1RingtoneID
+                        selectedRingtoneID: $sim1RingtoneID,
+                        onCustomChanged: { refreshRevision &+= 1 }
                     )
                 } label: {
-                    let opt = CallRingtonePreference.option(for: sim1RingtoneID)
-                    HStack {
-                        Label(simTitle(slotIndex: 0), systemImage: "simcard.fill")
+                    let currentTitle = CallRingtonePreference.displayTitle(forSlot: 0, id: sim1RingtoneID)
+                    HStack(spacing: 12) {
+                        DashboardIcon(symbol: "simcard.fill", color: .blue)
+                        Text(simTitle(slotIndex: 0))
                             .foregroundStyle(.primary)
                         Spacer()
-                        Text(dashboardText(opt.englishTitle, opt.persianTitle))
+                        Text(currentTitle)
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
+                            .lineLimit(1)
                     }
                 }
                 NavigationLink {
                     SIMRingtonePickerView(
                         title: simTitle(slotIndex: 1),
                         slotIndex: 1,
-                        selectedRingtoneID: $sim2RingtoneID
+                        selectedRingtoneID: $sim2RingtoneID,
+                        onCustomChanged: { refreshRevision &+= 1 }
                     )
                 } label: {
-                    let opt = CallRingtonePreference.option(for: sim2RingtoneID)
-                    HStack {
-                        Label(simTitle(slotIndex: 1), systemImage: "simcard.2.fill")
+                    let currentTitle = CallRingtonePreference.displayTitle(forSlot: 1, id: sim2RingtoneID)
+                    HStack(spacing: 12) {
+                        DashboardIcon(symbol: "simcard.2.fill", color: .orange)
+                        Text(simTitle(slotIndex: 1))
                             .foregroundStyle(.primary)
                         Spacer()
-                        Text(dashboardText(opt.englishTitle, opt.persianTitle))
+                        Text(currentTitle)
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
+                            .lineLimit(1)
                     }
                 }
             } header: {
                 Text(dashboardText("Incoming Ringtone per SIM", "زنگ تماس مجزا برای هر سیم‌کارت"))
             } footer: {
                 Text(dashboardText(
-                    "Choose a distinct ringtone for SIM 1 and SIM 2 so you can immediately tell which line is ringing even on the Lock Screen.",
-                    "برای سیم‌کارت ۱ و سیم‌کارت ۲ زنگ تماس جداگانه انتخاب کنید تا حتی روی صفحه قفل آیفون بلافاصله متوجه شوید کدام خط زنگ می‌خورد."
+                    "Choose a built-in ringtone or pick your own audio file from iPhone Files for SIM 1 and SIM 2.",
+                    "برای سیم‌کارت ۱ و سیم‌کارت ۲ زنگ پیش‌فرض یا آهنگ دلخواه خود را از برنامه Files آیفون انتخاب کنید."
                 ))
             }
         }
         .navigationTitle(dashboardText("SIM Ringtones", "زنگ تماس سیم‌کارت‌ها"))
         .navigationBarTitleDisplayMode(.inline)
+        .onAppear { refreshRevision &+= 1 }
     }
 }
 
@@ -4325,8 +4309,13 @@ private struct SIMRingtonePickerView: View {
     let title: String
     let slotIndex: Int
     @Binding var selectedRingtoneID: String
+    var onCustomChanged: () -> Void = {}
     @State private var previewPlayer: AVAudioPlayer?
     @State private var previewingID: String?
+    @State private var showingFileImporter = false
+    @State private var importingCustom = false
+    @State private var customError: String?
+    @State private var customRevision = 0
 
     @ViewBuilder
     private func ringtoneRow(_ option: CallRingtonePreference.Option) -> some View {
@@ -4339,7 +4328,7 @@ private struct SIMRingtonePickerView: View {
             if wasPreviewingSame {
                 stopPreview()
             } else {
-                previewRingtone(option)
+                previewRingtone(id: option.id)
             }
         } label: {
             HStack(spacing: 10) {
@@ -4368,7 +4357,92 @@ private struct SIMRingtonePickerView: View {
     }
 
     var body: some View {
+        let _ = customRevision
+        let customName = CallRingtonePreference.customDisplayName(forSlot: slotIndex)
         List {
+            Section {
+                if let customName {
+                    Button {
+                        let wasPreviewingSame = (previewingID == CallRingtonePreference.customOptionID && previewPlayer?.isPlaying == true)
+                        selectedRingtoneID = CallRingtonePreference.customOptionID
+                        CallKitController.shared.applyRingtoneConfiguration(forSlot: slotIndex)
+                        if wasPreviewingSame {
+                            stopPreview()
+                        } else {
+                            previewRingtone(id: CallRingtonePreference.customOptionID)
+                        }
+                    } label: {
+                        HStack(spacing: 10) {
+                            DashboardIcon(symbol: "music.note", color: .pink)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(customName)
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+                                Text(dashboardText("Custom audio from Files", "آهنگ انتخاب‌شده از Files"))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            if previewingID == CallRingtonePreference.customOptionID && previewPlayer?.isPlaying == true {
+                                Image(systemName: "speaker.wave.2.fill")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.pink)
+                            }
+                            if selectedRingtoneID == CallRingtonePreference.customOptionID {
+                                Image(systemName: "checkmark")
+                                    .font(.body.weight(.semibold))
+                                    .foregroundStyle(.blue)
+                            }
+                        }
+                    }
+                    .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                        Button(role: .destructive) {
+                            stopPreview()
+                            CallRingtonePreference.removeCustomRingtone(forSlot: slotIndex)
+                            if selectedRingtoneID == CallRingtonePreference.customOptionID {
+                                selectedRingtoneID = CallRingtonePreference.defaultValue
+                            }
+                            CallKitController.shared.applyRingtoneConfiguration(forSlot: slotIndex)
+                            customRevision &+= 1
+                            onCustomChanged()
+                        } label: {
+                            Label(dashboardText("Remove", "حذف"), systemImage: "trash")
+                        }
+                    }
+                }
+
+                Button {
+                    customError = nil
+                    showingFileImporter = true
+                } label: {
+                    HStack(spacing: 10) {
+                        DashboardIcon(symbol: "folder.fill.badge.plus", color: .purple)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(customName == nil
+                                ? dashboardText("Choose Audio from Files", "انتخاب آهنگ از Files آیفون")
+                                : dashboardText("Replace Audio from Files", "تغییر آهنگ از Files آیفون"))
+                                .foregroundStyle(.primary)
+                            Text(dashboardText("MP3, M4A, M4R, WAV or CAF (up to 29s)", "فرمت MP3، M4A، M4R، WAV یا CAF (تا ۲۹ ثانیه)"))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        if importingCustom {
+                            ProgressView().controlSize(.small)
+                        }
+                    }
+                }
+                .disabled(importingCustom)
+
+                if let customError {
+                    Text(customError)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                }
+            } header: {
+                Text(dashboardText("Custom Ringtone", "زنگ دلخواه"))
+            }
+
             Section(dashboardText("Ringtones", "زنگ‌های تماس")) {
                 ForEach(CallRingtonePreference.ringtoneOptions) { option in
                     ringtoneRow(option)
@@ -4382,6 +4456,19 @@ private struct SIMRingtonePickerView: View {
         }
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
+        .fileImporter(
+            isPresented: $showingFileImporter,
+            allowedContentTypes: [.audio],
+            allowsMultipleSelection: false
+        ) { result in
+            switch result {
+            case .success(let urls):
+                guard let url = urls.first else { return }
+                importSelectedAudio(from: url)
+            case .failure(let error):
+                customError = error.localizedDescription
+            }
+        }
         .toolbar {
             if previewPlayer?.isPlaying == true {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -4396,21 +4483,45 @@ private struct SIMRingtonePickerView: View {
         }
     }
 
+    private func importSelectedAudio(from url: URL) {
+        stopPreview()
+        importingCustom = true
+        customError = nil
+        let targetSlot = slotIndex
+        Task.detached(priority: .userInitiated) {
+            do {
+                _ = try CallRingtonePreference.importCustomRingtone(from: url, forSlot: targetSlot)
+                await MainActor.run {
+                    importingCustom = false
+                    selectedRingtoneID = CallRingtonePreference.customOptionID
+                    CallKitController.shared.applyRingtoneConfiguration(forSlot: targetSlot)
+                    customRevision &+= 1
+                    onCustomChanged()
+                    previewRingtone(id: CallRingtonePreference.customOptionID)
+                }
+            } catch {
+                await MainActor.run {
+                    importingCustom = false
+                    customError = error.localizedDescription
+                }
+            }
+        }
+    }
+
     private func stopPreview() {
         previewPlayer?.stop()
         previewPlayer = nil
         previewingID = nil
     }
 
-    private func previewRingtone(_ option: CallRingtonePreference.Option) {
+    private func previewRingtone(id: String) {
         stopPreview()
-        guard let fileName = option.fileName else {
-            AudioServicesPlaySystemSound(1005)
+        guard let url = CallRingtonePreference.soundFileURL(forSlot: slotIndex, id: id) else {
+            if id == CallRingtonePreference.defaultValue {
+                AudioServicesPlaySystemSound(1005)
+            }
             return
         }
-        let base = (fileName as NSString).deletingPathExtension
-        let ext = (fileName as NSString).pathExtension
-        guard let url = Bundle.main.url(forResource: base, withExtension: ext) else { return }
         do {
             try AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, options: [.mixWithOthers])
             try AVAudioSession.sharedInstance().setActive(true)
@@ -4420,7 +4531,7 @@ private struct SIMRingtonePickerView: View {
             player.prepareToPlay()
             player.play()
             previewPlayer = player
-            previewingID = option.id
+            previewingID = id
         } catch {
             var soundID: SystemSoundID = 0
             if AudioServicesCreateSystemSoundID(url as CFURL, &soundID) == kAudioServicesNoError {
@@ -4597,28 +4708,27 @@ private struct AlertsAndShortcutsView: View {
             Section {
                 Button {
                     guard !findPhoneBusy else { return }
-                    let stopping = model.isFindingAndroidPhone
+                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                     findPhoneBusy = true
                     Task {
-                        _ = await model.triggerFindAndroidPhone(stop: stopping)
+                        _ = await model.triggerFindAndroidPhone(stop: false)
                         findPhoneBusy = false
                     }
                 } label: {
                     HStack(spacing: 12) {
-                        Image(systemName: model.isFindingAndroidPhone ? "stop.circle.fill" : "iphone.radiowaves.left.and.right")
-                            .font(.title3)
-                            .foregroundStyle(model.isFindingAndroidPhone ? .red : .blue)
+                        DashboardIcon(
+                            symbol: model.isFindingAndroidPhone ? "speaker.wave.3.fill" : "iphone.radiowaves.left.and.right",
+                            color: model.isFindingAndroidPhone ? .green : .blue
+                        )
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(model.isFindingAndroidPhone
-                                ? dashboardText("Stop Ringing Android Phone", "توقف زنگ گوشی اندروید")
-                                : dashboardText("Ring Android Phone", "زنگ زدن گوشی اندروید"))
+                            Text(dashboardText("Ring Android Phone", "پخش صدای گوشی اندروید"))
                                 .font(.body.weight(.medium))
-                                .foregroundStyle(model.isFindingAndroidPhone ? .red : .primary)
+                                .foregroundStyle(.primary)
                             Text(model.isFindingAndroidPhone
-                                ? dashboardText("Playing loud alarm sound on your Android phone...", "در حال پخش صدای بلند روی گوشی اندروید...")
-                                : dashboardText("Plays a loud alarm sound even if your Android phone is on Silent.", "حتی اگر گوشی اندروید روی سایلنت باشد، صدای زنگ بلند پخش می‌کند."))
+                                ? dashboardText("Playing sound on your Android phone...", "در حال پخش صدا روی گوشی اندروید...")
+                                : dashboardText("Tap to play a loud ping sound on Android, even on Silent.", "با هر بار لمس، صدای بلند از اندروید پخش می‌کند؛ حتی در حالت سایلنت."))
                                 .font(.caption)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(model.isFindingAndroidPhone ? .green : .secondary)
                         }
                         Spacer()
                         if findPhoneBusy {
@@ -4632,8 +4742,8 @@ private struct AlertsAndShortcutsView: View {
             } footer: {
                 if !model.canFindAndroidPhone {
                     Text(dashboardText(
-                        "Connect your Android phone over Bluetooth or Remote Server to ring it.",
-                        "برای زنگ زدن گوشی اندروید باید اتصال بلوتوث یا سرور از راه دور برقرار باشد."
+                        "Connect your Android phone over Bluetooth or Remote Server to play a sound on it.",
+                        "برای پخش صدا روی گوشی اندروید باید اتصال بلوتوث یا سرور از راه دور برقرار باشد."
                     ))
                 }
             }
@@ -4869,6 +4979,18 @@ private struct AlertsAndShortcutsView: View {
 private struct UnknownSendersSettingsView: View {
     @AppStorage(UnknownSendersPreference.filterKey) private var filterEnabled = false
     @AppStorage(UnknownSendersPreference.silenceNotificationsKey) private var silenceNotifications = false
+    @AppStorage(UnknownSendersPreference.spamFilterEnabledKey) private var spamFilterEnabled = false
+    @State private var spamKeywords: [String] = UnknownSendersPreference.spamKeywords()
+    @State private var newKeywordInput = ""
+
+    private func addKeyword(_ raw: String? = nil) {
+        let candidate = (raw ?? newKeywordInput).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !candidate.isEmpty else { return }
+        spamKeywords = UnknownSendersPreference.addSpamKeyword(candidate)
+        if raw == nil {
+            newKeywordInput = ""
+        }
+    }
 
     var body: some View {
         Form {
@@ -4901,12 +5023,110 @@ private struct UnknownSendersSettingsView: View {
                     ))
                 }
             }
+
+            Section {
+                Toggle(isOn: $spamFilterEnabled) {
+                    Label(
+                        dashboardText("Filter Spam by Keywords", "فیلتر هرزنامه با کلمات دلخواه"),
+                        systemImage: "exclamationmark.octagon.fill"
+                    )
+                }
+
+                if spamFilterEnabled {
+                    HStack(spacing: 8) {
+                        TextField(
+                            dashboardText("Add spam word (e.g. promo, discount)", "کلمه تبلیغاتی را وارد کنید (مثلاً: تخفیف، لغو 11)"),
+                            text: $newKeywordInput
+                        )
+                        .submitLabel(.done)
+                        .onSubmit { addKeyword() }
+
+                        Button(dashboardText("Add", "افزودن")) {
+                            addKeyword()
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .disabled(newKeywordInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+
+                    let unusedSuggestions = UnknownSendersPreference.suggestedPersianSpamKeywords.filter { suggestion in
+                        let norm = UnknownSendersPreference.normalizeForSpamMatch(suggestion)
+                        return !spamKeywords.contains(where: { UnknownSendersPreference.normalizeForSpamMatch($0) == norm })
+                    }
+                    if !unusedSuggestions.isEmpty {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 7) {
+                                ForEach(unusedSuggestions, id: \.self) { suggestion in
+                                    Button {
+                                        addKeyword(suggestion)
+                                    } label: {
+                                        HStack(spacing: 4) {
+                                            Image(systemName: "plus")
+                                                .font(.caption2.bold())
+                                            Text(suggestion)
+                                                .font(.caption.weight(.medium))
+                                        }
+                                        .foregroundStyle(.blue)
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 5)
+                                        .background(Color.blue.opacity(0.10), in: Capsule())
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            .padding(.vertical, 2)
+                        }
+                    }
+
+                    if spamKeywords.isEmpty {
+                        Text(dashboardText(
+                            "No spam keywords added yet.",
+                            "هنوز هیچ کلمه کلیدی برای فیلتر هرزنامه اضافه نشده است."
+                        ))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(spamKeywords, id: \.self) { keyword in
+                            HStack {
+                                Image(systemName: "tag.slash.fill")
+                                    .font(.caption)
+                                    .foregroundStyle(.orange)
+                                Text(keyword)
+                                    .foregroundStyle(.primary)
+                                Spacer()
+                                Button {
+                                    spamKeywords = UnknownSendersPreference.removeSpamKeyword(keyword)
+                                } label: {
+                                    Image(systemName: "minus.circle.fill")
+                                        .foregroundStyle(.red)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .onDelete { offsets in
+                            for index in offsets.sorted(by: >) where spamKeywords.indices.contains(index) {
+                                spamKeywords = UnknownSendersPreference.removeSpamKeyword(spamKeywords[index])
+                            }
+                        }
+                    }
+                }
+            } header: {
+                Text(dashboardText("Spam Keyword Filter", "فیلتر هرزنامه (Spam)"))
+            } footer: {
+                Text(dashboardText(
+                    "Messages from unknown senders containing any of these words (except OTP codes) are automatically muted and moved to the Spam section in Messages.",
+                    "پیامک‌های فرستندگان ناشناس که شامل هر یک از این کلمات باشند (به‌جز پیامک‌های حاوی کد تأیید) به‌طور خودکار بی‌صدا شده و به بخش هرزنامه (Spam) در پیام‌ها منتقل می‌شوند."
+                ))
+            }
         }
         .formStyle(.grouped)
         .scrollContentBackground(.hidden)
         .background(PhoneBackdrop())
         .navigationTitle(dashboardText("Unknown Senders", "فرستندگان ناشناس"))
         .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            spamKeywords = UnknownSendersPreference.spamKeywords()
+        }
     }
 }
 

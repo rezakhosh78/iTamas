@@ -19,6 +19,25 @@ enum CallRingtonePreference {
     static let sim1Key = "itamas.call-ringtone.sim1"
     static let sim2Key = "itamas.call-ringtone.sim2"
     static let defaultValue = "system"
+    static let customOptionID = "custom"
+    private static let customFileKeySIM1 = "itamas.call-ringtone.custom-file.sim1"
+    private static let customFileKeySIM2 = "itamas.call-ringtone.custom-file.sim2"
+    private static let customNameKeySIM1 = "itamas.call-ringtone.custom-name.sim1"
+    private static let customNameKeySIM2 = "itamas.call-ringtone.custom-name.sim2"
+
+    enum CustomImportError: LocalizedError {
+        case unreadableAudio
+        case conversionFailed
+
+        var errorDescription: String? {
+            switch self {
+            case .unreadableAudio:
+                return dashboardText("Could not open the selected audio file.", "باز کردن فایل صوتی انتخاب‌شده ممکن نبود.")
+            case .conversionFailed:
+                return dashboardText("Could not convert this audio file for CallKit ringtone.", "تبدیل این فایل صوتی برای زنگ تماس ممکن نشد.")
+            }
+        }
+    }
 
     struct Option: Identifiable, Equatable {
         let id: String
@@ -62,8 +81,45 @@ enum CallRingtonePreference {
         slotIndex == 1 ? sim2Key : sim1Key
     }
 
+    private static func customFileKey(forSlot slotIndex: Int?) -> String {
+        slotIndex == 1 ? customFileKeySIM2 : customFileKeySIM1
+    }
+
+    private static func customNameKey(forSlot slotIndex: Int?) -> String {
+        slotIndex == 1 ? customNameKeySIM2 : customNameKeySIM1
+    }
+
+    static func librarySoundsDirectory() -> URL {
+        let lib = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        let dir = lib.appendingPathComponent("Sounds", isDirectory: true)
+        if !FileManager.default.fileExists(atPath: dir.path) {
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+        return dir
+    }
+
+    static func customFileName(forSlot slotIndex: Int?, defaults: UserDefaults = .standard) -> String? {
+        guard let name = defaults.string(forKey: customFileKey(forSlot: slotIndex)), !name.isEmpty else {
+            return nil
+        }
+        let url = librarySoundsDirectory().appendingPathComponent(name)
+        return FileManager.default.fileExists(atPath: url.path) ? name : nil
+    }
+
+    static func customDisplayName(forSlot slotIndex: Int?, defaults: UserDefaults = .standard) -> String? {
+        guard customFileName(forSlot: slotIndex, defaults: defaults) != nil else { return nil }
+        if let saved = defaults.string(forKey: customNameKey(forSlot: slotIndex)), !saved.isEmpty {
+            return saved
+        }
+        return dashboardText("Custom Audio", "آهنگ دلخواه")
+    }
+
     static func selectedID(forSlot slotIndex: Int?, defaults: UserDefaults = .standard) -> String {
         let saved = defaults.string(forKey: key(forSlot: slotIndex)) ?? defaultValue
+        if saved == customOptionID && customFileName(forSlot: slotIndex, defaults: defaults) != nil {
+            return customOptionID
+        }
         return options.contains(where: { $0.id == saved }) ? saved : defaultValue
     }
 
@@ -71,8 +127,176 @@ enum CallRingtonePreference {
         options.first(where: { $0.id == id }) ?? options[0]
     }
 
+    static func displayTitle(forSlot slotIndex: Int?, id: String, defaults: UserDefaults = .standard) -> String {
+        if id == customOptionID, let name = customDisplayName(forSlot: slotIndex, defaults: defaults) {
+            return name
+        }
+        let opt = option(for: id)
+        return dashboardText(opt.englishTitle, opt.persianTitle)
+    }
+
     static func callKitRingtoneFileName(forSlot slotIndex: Int?, defaults: UserDefaults = .standard) -> String? {
-        option(for: selectedID(forSlot: slotIndex, defaults: defaults)).fileName
+        let current = selectedID(forSlot: slotIndex, defaults: defaults)
+        if current == customOptionID {
+            return customFileName(forSlot: slotIndex, defaults: defaults)
+        }
+        return option(for: current).fileName
+    }
+
+    static func soundFileURL(forSlot slotIndex: Int?, id: String, defaults: UserDefaults = .standard) -> URL? {
+        if id == customOptionID {
+            guard let fileName = customFileName(forSlot: slotIndex, defaults: defaults) else { return nil }
+            let url = librarySoundsDirectory().appendingPathComponent(fileName)
+            return FileManager.default.fileExists(atPath: url.path) ? url : nil
+        }
+        guard let fileName = option(for: id).fileName else { return nil }
+        let base = (fileName as NSString).deletingPathExtension
+        let ext = (fileName as NSString).pathExtension
+        return Bundle.main.url(forResource: base, withExtension: ext)
+    }
+
+    static func removeCustomRingtone(forSlot slotIndex: Int, defaults: UserDefaults = .standard) {
+        if let existing = defaults.string(forKey: customFileKey(forSlot: slotIndex)), !existing.isEmpty {
+            let url = librarySoundsDirectory().appendingPathComponent(existing)
+            try? FileManager.default.removeItem(at: url)
+        }
+        defaults.removeObject(forKey: customFileKey(forSlot: slotIndex))
+        defaults.removeObject(forKey: customNameKey(forSlot: slotIndex))
+        if defaults.string(forKey: key(forSlot: slotIndex)) == customOptionID {
+            defaults.set(defaultValue, forKey: key(forSlot: slotIndex))
+        }
+    }
+
+    /// Imports an audio file chosen from iPhone Files, converts & trims it to <= 29s
+    /// 44.1 kHz mono 16-bit PCM .caf inside Library/Sounds/ so CallKit plays it natively.
+    static func importCustomRingtone(from sourceURL: URL, forSlot slotIndex: Int, defaults: UserDefaults = .standard) throws -> String {
+        let accessed = sourceURL.startAccessingSecurityScopedResource()
+        defer { if accessed { sourceURL.stopAccessingSecurityScopedResource() } }
+
+        let inputFile: AVAudioFile
+        do {
+            inputFile = try AVAudioFile(forReading: sourceURL)
+        } catch {
+            throw CustomImportError.unreadableAudio
+        }
+
+        let targetSampleRate: Double = 44_100
+        let maxDurationSeconds: Double = 29.0
+        let maxOutputFrames = AVAudioFrameCount(targetSampleRate * maxDurationSeconds)
+
+        guard let processingFormat = AVAudioFormat(
+            commonFormat: .pcmFormatFloat32,
+            sampleRate: targetSampleRate,
+            channels: 1,
+            interleaved: false
+        ), let converter = AVAudioConverter(from: inputFile.processingFormat, to: processingFormat) else {
+            throw CustomImportError.conversionFailed
+        }
+
+        let soundsDir = librarySoundsDirectory()
+        let prefix = "custom-sim\(slotIndex + 1)-"
+        if let existingFiles = try? FileManager.default.contentsOfDirectory(at: soundsDir, includingPropertiesForKeys: nil) {
+            for f in existingFiles where f.lastPathComponent.hasPrefix(prefix) {
+                try? FileManager.default.removeItem(at: f)
+            }
+        }
+
+        let newFileName = "\(prefix)\(UUID().uuidString.prefix(8).lowercased()).caf"
+        let destURL = soundsDir.appendingPathComponent(newFileName)
+        let outputSettings: [String: Any] = [
+            AVFormatIDKey: kAudioFormatLinearPCM,
+            AVSampleRateKey: targetSampleRate,
+            AVNumberOfChannelsKey: 1,
+            AVLinearPCMBitDepthKey: 16,
+            AVLinearPCMIsFloatKey: false,
+            AVLinearPCMIsBigEndianKey: false,
+            AVLinearPCMIsNonInterleaved: false
+        ]
+
+        let outputFile: AVAudioFile
+        do {
+            outputFile = try AVAudioFile(
+                forWriting: destURL,
+                settings: outputSettings,
+                commonFormat: .pcmFormatFloat32,
+                interleaved: false
+            )
+        } catch {
+            throw CustomImportError.conversionFailed
+        }
+
+        let inputChunk: AVAudioFrameCount = 8_192
+        let outputChunk: AVAudioFrameCount = 8_192
+        var writtenFrames: AVAudioFrameCount = 0
+        var reachedEOF = false
+
+        while writtenFrames < maxOutputFrames && !reachedEOF {
+            let remaining = maxOutputFrames - writtenFrames
+            let desiredOut = min(outputChunk, remaining)
+            guard let outBuf = AVAudioPCMBuffer(pcmFormat: processingFormat, frameCapacity: desiredOut) else {
+                throw CustomImportError.conversionFailed
+            }
+            var conversionError: NSError?
+            let status = converter.convert(to: outBuf, error: &conversionError) { _, outStatus in
+                guard let inBuf = AVAudioPCMBuffer(pcmFormat: inputFile.processingFormat, frameCapacity: inputChunk) else {
+                    outStatus.pointee = .endOfStream
+                    return nil
+                }
+                do {
+                    try inputFile.read(into: inBuf)
+                    if inBuf.frameLength == 0 {
+                        outStatus.pointee = .endOfStream
+                        return nil
+                    }
+                    outStatus.pointee = .haveData
+                    return inBuf
+                } catch {
+                    outStatus.pointee = .endOfStream
+                    return nil
+                }
+            }
+            if conversionError != nil {
+                try? FileManager.default.removeItem(at: destURL)
+                throw CustomImportError.conversionFailed
+            }
+            if outBuf.frameLength > 0 {
+                // Smooth fade-out on the final 0.35s if hitting the 29s CallKit limit
+                let fadeStart = maxOutputFrames > 15_435 ? (maxOutputFrames - 15_435) : 0
+                if writtenFrames + outBuf.frameLength > fadeStart, let ch = outBuf.floatChannelData?[0] {
+                    let count = Int(outBuf.frameLength)
+                    for idx in 0..<count {
+                        let globalPos = writtenFrames + AVAudioFrameCount(idx)
+                        if globalPos >= fadeStart {
+                            let progress = Float(globalPos - fadeStart) / Float(max(1, maxOutputFrames - fadeStart))
+                            ch[idx] *= max(0, 1.0 - progress)
+                        }
+                    }
+                }
+                do {
+                    try outputFile.write(from: outBuf)
+                } catch {
+                    try? FileManager.default.removeItem(at: destURL)
+                    throw CustomImportError.conversionFailed
+                }
+                writtenFrames += outBuf.frameLength
+            }
+            if status == .endOfStream || outBuf.frameLength == 0 {
+                reachedEOF = true
+            }
+        }
+
+        guard writtenFrames > 0 else {
+            try? FileManager.default.removeItem(at: destURL)
+            throw CustomImportError.unreadableAudio
+        }
+
+        let displayName = sourceURL.deletingPathExtension().lastPathComponent
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanTitle = displayName.isEmpty ? dashboardText("Custom Audio", "آهنگ دلخواه") : displayName
+        defaults.set(newFileName, forKey: customFileKey(forSlot: slotIndex))
+        defaults.set(cleanTitle, forKey: customNameKey(forSlot: slotIndex))
+        defaults.set(customOptionID, forKey: key(forSlot: slotIndex))
+        return cleanTitle
     }
 }
 
@@ -737,8 +961,7 @@ final class AudioSessionController: ObservableObject {
         }
 
         if call.direction == "incoming", ["incoming", "waiting"].contains(call.state) {
-            let selectedID = CallRingtonePreference.selectedID(forSlot: call.physicalSIMIndex)
-            let ringtone = CallRingtonePreference.option(for: selectedID).fileName
+            let ringtone = CallRingtonePreference.callKitRingtoneFileName(forSlot: call.physicalSIMIndex)
                 ?? (UserDefaults.standard.string(forKey: "airsim.ringtone") ?? "Hero")
             playCallTone(.incoming(ringtone), looping: true)
         } else if call.direction != "incoming", ["dialing", "alerting"].contains(call.state) {
@@ -1490,6 +1713,11 @@ private enum SynthesizedCallTone {
 
     static func wavData(for tone: CallTone) -> Data {
         if case let .incoming(name) = tone, name.hasSuffix(".caf") {
+            let customURL = CallRingtonePreference.librarySoundsDirectory().appendingPathComponent(name)
+            if FileManager.default.fileExists(atPath: customURL.path),
+               let customData = try? Data(contentsOf: customURL) {
+                return customData
+            }
             let base = (name as NSString).deletingPathExtension
             let ext = (name as NSString).pathExtension
             if let url = Bundle.main.url(forResource: base, withExtension: ext),

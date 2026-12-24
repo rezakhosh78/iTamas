@@ -75,6 +75,12 @@ enum AppTheme: String, CaseIterable, Identifiable {
 enum UnknownSendersPreference {
     static let filterKey = "airsim.sms-filter-unknown-senders"
     static let silenceNotificationsKey = "airsim.sms-silence-unknown-senders"
+    static let spamFilterEnabledKey = "airsim.sms-spam-keyword-filter-enabled"
+    static let spamKeywordsKey = "airsim.sms-spam-keywords"
+
+    static let suggestedPersianSpamKeywords: [String] = [
+        "لغو11", "لغو 11", "تخفیف", "جشنواره", "قرعه‌کشی", "فروش ویژه", "تبلیغات", "وام"
+    ]
 
     static func isFilterEnabled(defaults: UserDefaults = .standard) -> Bool {
         defaults.bool(forKey: filterKey)
@@ -82,6 +88,98 @@ enum UnknownSendersPreference {
 
     static func isSilenceNotificationsEnabled(defaults: UserDefaults = .standard) -> Bool {
         defaults.bool(forKey: silenceNotificationsKey)
+    }
+
+    static func isSpamFilterEnabled(defaults: UserDefaults = .standard) -> Bool {
+        defaults.bool(forKey: spamFilterEnabledKey)
+    }
+
+    static func spamKeywords(defaults: UserDefaults = .standard) -> [String] {
+        defaults.stringArray(forKey: spamKeywordsKey) ?? []
+    }
+
+    static func setSpamKeywords(_ keywords: [String], defaults: UserDefaults = .standard) {
+        defaults.set(keywords, forKey: spamKeywordsKey)
+    }
+
+    @discardableResult
+    static func addSpamKeyword(_ raw: String, defaults: UserDefaults = .standard) -> [String] {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return spamKeywords(defaults: defaults) }
+        var current = spamKeywords(defaults: defaults)
+        let normNew = normalizeForSpamMatch(trimmed)
+        guard !normNew.isEmpty else { return current }
+        if !current.contains(where: { normalizeForSpamMatch($0) == normNew }) {
+            current.append(trimmed)
+            setSpamKeywords(current, defaults: defaults)
+        }
+        return current
+    }
+
+    @discardableResult
+    static func removeSpamKeyword(_ keyword: String, defaults: UserDefaults = .standard) -> [String] {
+        var current = spamKeywords(defaults: defaults)
+        let normTarget = normalizeForSpamMatch(keyword)
+        current.removeAll { normalizeForSpamMatch($0) == normTarget }
+        setSpamKeywords(current, defaults: defaults)
+        return current
+    }
+
+    static func normalizeForSpamMatch(_ text: String) -> String {
+        var scalars = String.UnicodeScalarView()
+        scalars.reserveCapacity(text.unicodeScalars.count)
+        for s in text.lowercased().unicodeScalars {
+            let v = s.value
+            if v >= 0x06F0 && v <= 0x06F9 {
+                scalars.append(UnicodeScalar(0x0030 + (v - 0x06F0))!)
+            } else if v >= 0x0660 && v <= 0x0669 {
+                scalars.append(UnicodeScalar(0x0030 + (v - 0x0660))!)
+            } else if v == 0x064A || v == 0x0649 || v == 0x0626 {
+                scalars.append(UnicodeScalar(0x06CC)!)
+            } else if v == 0x0643 {
+                scalars.append(UnicodeScalar(0x06A9)!)
+            } else if v == 0x0622 || v == 0x0623 || v == 0x0625 || v == 0x0671 {
+                scalars.append(UnicodeScalar(0x0627)!)
+            } else if v == 0x0629 || v == 0x06C0 {
+                scalars.append(UnicodeScalar(0x0647)!)
+            } else if v == 0x200C || v == 0x00A0 || v == 0x200E || v == 0x200F {
+                scalars.append(UnicodeScalar(0x0020)!)
+            } else {
+                scalars.append(s)
+            }
+        }
+        return String(scalars)
+            .components(separatedBy: .whitespacesAndNewlines)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+    }
+
+    static func matchesSpamKeyword(content: String, sender: String, defaults: UserDefaults = .standard) -> Bool {
+        guard isSpamFilterEnabled(defaults: defaults) else { return false }
+        let keywords = spamKeywords(defaults: defaults)
+        guard !keywords.isEmpty else { return false }
+        let haystack = normalizeForSpamMatch(content + " " + sender)
+        guard !haystack.isEmpty else { return false }
+        let compactHaystack = haystack.replacingOccurrences(of: " ", with: "")
+        for kw in keywords {
+            let normKW = normalizeForSpamMatch(kw)
+            guard !normKW.isEmpty else { continue }
+            if haystack.contains(normKW) { return true }
+            let compactKW = normKW.replacingOccurrences(of: " ", with: "")
+            if compactKW.count >= 3 && compactHaystack.contains(compactKW) { return true }
+        }
+        return false
+    }
+
+    static func isSpamMessage(
+        content: String,
+        sender: String,
+        isKnownContact: Bool,
+        hasVerificationCode: Bool,
+        defaults: UserDefaults = .standard
+    ) -> Bool {
+        guard !isKnownContact, !hasVerificationCode else { return false }
+        return matchesSpamKeyword(content: content, sender: sender, defaults: defaults)
     }
 }
 

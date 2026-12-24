@@ -2943,10 +2943,63 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
     }
 
     private static final Object FIND_PHONE_LOCK = new Object();
-    private static android.media.MediaPlayer findPhonePlayer;
+    private static android.media.AudioTrack findPhoneTrack;
+    private static android.media.ToneGenerator findPhoneToneGen;
+    private static android.media.AudioFocusRequest findPhoneFocusReq;
+    private static android.os.PowerManager.WakeLock findPhoneWakeLock;
     private static android.os.Handler findPhoneHandler;
     private static Runnable findPhoneAutoStop;
     private static int findPhoneSavedAlarmVol = -1;
+    private static short[] findPhonePingPcmCache;
+
+    private static short[] buildFindPhonePingPcm() {
+        if (findPhonePingPcmCache != null) return findPhonePingPcmCache;
+        final int sr = 44_100;
+        final double totalSec = 1.55;
+        final int totalSamples = (int) (sr * totalSec);
+        double[] mix = new double[totalSamples];
+
+        // 3 bright resonant Find-My-style sonar chime pulses that cut clearly through bags/pockets
+        final double[][] pulses = {
+                {0.00, 0.34, 1318.5, 2637.0, 1975.5}, // E6 shimmer
+                {0.38, 0.34, 1568.0, 3136.0, 2349.3}, // G6 shimmer
+                {0.76, 0.76, 2093.0, 1046.5, 3136.0}  // C7 resonant bell tail
+        };
+        for (double[] p : pulses) {
+            int start = (int) (p[0] * sr);
+            int len = Math.min(totalSamples - start, (int) (p[1] * sr));
+            double f1 = p[2], f2 = p[3], f3 = p[4];
+            double decay = p[1] * 0.38;
+            for (int i = 0; i < len; i++) {
+                double t = i / (double) sr;
+                double attack = 1.0 - Math.exp(-t / 0.0035);
+                double env = attack * Math.exp(-t / decay);
+                if (i > len - 600) {
+                    env *= Math.max(0.0, (len - i) / 600.0);
+                }
+                double wave = 0.62 * Math.sin(2.0 * Math.PI * f1 * t)
+                        + 0.28 * Math.sin(2.0 * Math.PI * f2 * t) * Math.exp(-t / (decay * 0.65))
+                        + 0.22 * Math.sin(2.0 * Math.PI * f3 * t) * Math.exp(-t / (decay * 0.50));
+                mix[start + i] += wave * env;
+            }
+        }
+        double peak = 0.0;
+        for (double v : mix) {
+            double a = Math.abs(v);
+            if (a > peak) peak = a;
+        }
+        double scale = peak > 1e-6 ? (0.95 / peak) : 1.0;
+        short[] pcm = new short[totalSamples];
+        for (int i = 0; i < totalSamples; i++) {
+            double s = Math.tanh(mix[i] * scale * 1.15) / Math.tanh(1.15) * 0.94;
+            int val = (int) Math.round(s * 32767.0);
+            if (val > 32767) val = 32767;
+            else if (val < -32768) val = -32768;
+            pcm[i] = (short) val;
+        }
+        findPhonePingPcmCache = pcm;
+        return pcm;
+    }
 
     public static String startFindPhoneAlert(android.content.Context context) {
         if (context == null) return "no_context";
@@ -2961,56 +3014,103 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                     }
                 }
             } catch (Throwable ignored) { }
-            stopFindPhoneAlertLocked(app);
+
+            // Stop any previous ping track without restoring volume yet so rapid taps stay seamless
+            releaseFindPhonePlayersLocked();
+            if (findPhoneHandler != null && findPhoneAutoStop != null) {
+                findPhoneHandler.removeCallbacks(findPhoneAutoStop);
+                findPhoneAutoStop = null;
+            }
+
+            try {
+                android.os.PowerManager pm = app.getSystemService(android.os.PowerManager.class);
+                if (pm != null) {
+                    if (findPhoneWakeLock == null) {
+                        findPhoneWakeLock = pm.newWakeLock(
+                                android.os.PowerManager.PARTIAL_WAKE_LOCK, "iTamas:FindPhonePing");
+                        findPhoneWakeLock.setReferenceCounted(false);
+                    }
+                    findPhoneWakeLock.acquire(3_500L);
+                }
+            } catch (Throwable ignored) { }
+
+            android.media.AudioAttributes alarmAttrs = new android.media.AudioAttributes.Builder()
+                    .setUsage(android.media.AudioAttributes.USAGE_ALARM)
+                    .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build();
+
             try {
                 android.media.AudioManager am = app.getSystemService(android.media.AudioManager.class);
                 if (am != null) {
                     int maxVol = am.getStreamMaxVolume(android.media.AudioManager.STREAM_ALARM);
                     int curVol = am.getStreamVolume(android.media.AudioManager.STREAM_ALARM);
-                    int targetVol = Math.max(1, (int) Math.round(maxVol * 0.8));
+                    int targetVol = Math.max(1, (int) Math.round(maxVol * 0.85));
                     if (curVol < targetVol) {
-                        findPhoneSavedAlarmVol = curVol;
+                        if (findPhoneSavedAlarmVol < 0) {
+                            findPhoneSavedAlarmVol = curVol;
+                        }
                         try { am.setStreamVolume(android.media.AudioManager.STREAM_ALARM, targetVol, 0); }
                         catch (Throwable ignored) { }
+                    }
+                    if (android.os.Build.VERSION.SDK_INT >= 26) {
+                        findPhoneFocusReq = new android.media.AudioFocusRequest.Builder(
+                                android.media.AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                                .setAudioAttributes(alarmAttrs)
+                                .build();
+                        try { am.requestAudioFocus(findPhoneFocusReq); } catch (Throwable ignored) { }
                     }
                 }
             } catch (Throwable ignored) { }
 
+            boolean played = false;
             try {
-                android.net.Uri uri = android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_ALARM);
-                if (uri == null) {
-                    uri = android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_RINGTONE);
+                short[] pcm = buildFindPhonePingPcm();
+                int byteLen = pcm.length * 2;
+                android.media.AudioFormat fmt = new android.media.AudioFormat.Builder()
+                        .setSampleRate(44_100)
+                        .setEncoding(android.media.AudioFormat.ENCODING_PCM_16BIT)
+                        .setChannelMask(android.media.AudioFormat.CHANNEL_OUT_MONO)
+                        .build();
+                android.media.AudioTrack track = new android.media.AudioTrack.Builder()
+                        .setAudioAttributes(alarmAttrs)
+                        .setAudioFormat(fmt)
+                        .setTransferMode(android.media.AudioTrack.MODE_STATIC)
+                        .setBufferSizeInBytes(byteLen)
+                        .build();
+                if (track.getState() == android.media.AudioTrack.STATE_INITIALIZED) {
+                    int written = track.write(pcm, 0, pcm.length);
+                    if (written > 0) {
+                        track.setVolume(android.media.AudioTrack.getMaxVolume());
+                        track.play();
+                        findPhoneTrack = track;
+                        played = true;
+                    } else {
+                        track.release();
+                    }
+                } else {
+                    track.release();
                 }
-                if (uri == null) {
-                    uri = android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_NOTIFICATION);
-                }
-                if (uri != null) {
-                    android.media.MediaPlayer player = new android.media.MediaPlayer();
-                    player.setAudioAttributes(new android.media.AudioAttributes.Builder()
-                            .setUsage(android.media.AudioAttributes.USAGE_ALARM)
-                            .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                            .build());
-                    player.setDataSource(app, uri);
-                    player.setLooping(true);
-                    player.prepare();
-                    player.start();
-                    findPhonePlayer = player;
-                }
-            } catch (Throwable ignored) {
+            } catch (Throwable err) {
+                BridgeLog.warn("find_phone_track_failed err=" + err.getClass().getSimpleName());
+            }
+
+            if (!played) {
                 try {
                     android.media.ToneGenerator tg = new android.media.ToneGenerator(
                             android.media.AudioManager.STREAM_ALARM, 100);
-                    tg.startTone(android.media.ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD, 4000);
-                } catch (Throwable ignored2) { }
+                    tg.startTone(android.media.ToneGenerator.TONE_PROP_BEEP2, 1_400);
+                    findPhoneToneGen = tg;
+                    played = true;
+                } catch (Throwable ignored) { }
             }
 
             if (findPhoneHandler == null) {
                 findPhoneHandler = new android.os.Handler(android.os.Looper.getMainLooper());
             }
             findPhoneAutoStop = () -> stopFindPhoneAlert(app);
-            findPhoneHandler.postDelayed(findPhoneAutoStop, 20_000L);
-            BridgeLog.info("find_phone_started");
-            return "ringing";
+            findPhoneHandler.postDelayed(findPhoneAutoStop, 1_900L);
+            BridgeLog.info("find_phone_ping played=" + played);
+            return played ? "pinged" : "audio_unavailable";
         }
     }
 
@@ -3021,25 +3121,46 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
         }
     }
 
+    private static void releaseFindPhonePlayersLocked() {
+        if (findPhoneTrack != null) {
+            try { findPhoneTrack.pause(); } catch (Throwable ignored) { }
+            try { findPhoneTrack.flush(); } catch (Throwable ignored) { }
+            try { findPhoneTrack.stop(); } catch (Throwable ignored) { }
+            try { findPhoneTrack.release(); } catch (Throwable ignored) { }
+            findPhoneTrack = null;
+        }
+        if (findPhoneToneGen != null) {
+            try { findPhoneToneGen.stopTone(); } catch (Throwable ignored) { }
+            try { findPhoneToneGen.release(); } catch (Throwable ignored) { }
+            findPhoneToneGen = null;
+        }
+    }
+
     private static void stopFindPhoneAlertLocked(android.content.Context app) {
         if (findPhoneHandler != null && findPhoneAutoStop != null) {
             findPhoneHandler.removeCallbacks(findPhoneAutoStop);
             findPhoneAutoStop = null;
         }
-        if (findPhonePlayer != null) {
-            try { findPhonePlayer.stop(); } catch (Throwable ignored) { }
-            try { findPhonePlayer.release(); } catch (Throwable ignored) { }
-            findPhonePlayer = null;
-            BridgeLog.info("find_phone_stopped");
-        }
-        if (findPhoneSavedAlarmVol >= 0 && app != null) {
+        releaseFindPhonePlayersLocked();
+        if (app != null) {
             try {
                 android.media.AudioManager am = app.getSystemService(android.media.AudioManager.class);
                 if (am != null) {
-                    am.setStreamVolume(android.media.AudioManager.STREAM_ALARM, findPhoneSavedAlarmVol, 0);
+                    if (findPhoneFocusReq != null && android.os.Build.VERSION.SDK_INT >= 26) {
+                        try { am.abandonAudioFocusRequest(findPhoneFocusReq); } catch (Throwable ignored) { }
+                        findPhoneFocusReq = null;
+                    }
+                    if (findPhoneSavedAlarmVol >= 0) {
+                        am.setStreamVolume(android.media.AudioManager.STREAM_ALARM, findPhoneSavedAlarmVol, 0);
+                    }
                 }
             } catch (Throwable ignored) { }
-            findPhoneSavedAlarmVol = -1;
+        }
+        findPhoneSavedAlarmVol = -1;
+        if (findPhoneWakeLock != null) {
+            try {
+                if (findPhoneWakeLock.isHeld()) findPhoneWakeLock.release();
+            } catch (Throwable ignored) { }
         }
     }
 

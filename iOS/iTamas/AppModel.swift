@@ -4479,10 +4479,18 @@ final class AppModel: ObservableObject {
         )
         if let agentID, !agentID.isEmpty { message.sourceAgentID = agentID }
         let hasVerificationCode = SMSVerificationCodeExtractor.extract(from: message.content) != nil
-        let silenceUnknown = !hasVerificationCode
-            && UnknownSendersPreference.isFilterEnabled()
-            && UnknownSendersPreference.isSilenceNotificationsEnabled()
-            && contacts.contact(for: message.sender) == nil
+        let isKnownContact = contacts.contact(for: message.sender) != nil
+        let isSpamSMS = UnknownSendersPreference.isSpamMessage(
+            content: message.content,
+            sender: message.sender,
+            isKnownContact: isKnownContact,
+            hasVerificationCode: hasVerificationCode
+        )
+        let silenceUnknown = isSpamSMS
+            || (!hasVerificationCode
+                && UnknownSendersPreference.isFilterEnabled()
+                && UnknownSendersPreference.isSilenceNotificationsEnabled()
+                && !isKnownContact)
         if !silenceUnknown && historyStore.canNotifyBeforeIngestion(message) {
             let pendingBadge = unreadMessageIDs.count
                 + (unreadMessageIDs.contains(message.id) ? 0 : 1)
@@ -8099,14 +8107,20 @@ private enum AndroidAlertCooldown {
 
 extension AppModel {
     var canFindAndroidPhone: Bool {
-        flightModeCentral?.state == .ready || remoteRelay.isReadyForCommands
+        (flightModeCentral?.state == .ready)
+            || (readyBluetoothCentral != nil)
+            || remoteRelay.isReadyForCommands
     }
 
     @discardableResult
     func triggerFindAndroidPhone(stop: Bool = false) async -> Bool {
         let command = stop ? "find_phone_stop" : "find_phone"
         var succeeded = false
-        if let central = flightModeCentral, central.state == .ready {
+        let liveCentral: VoBLECentralController? = {
+            if let central = flightModeCentral, central.state == .ready { return central }
+            return readyBluetoothCentral
+        }()
+        if let central = liveCentral {
             do {
                 try await central.updateAndroidRecord(command, fields: [:])
                 succeeded = true
@@ -8130,7 +8144,7 @@ extension AppModel {
         } else {
             isFindingAndroidPhone = true
             findPhoneResetTask = Task { @MainActor [weak self] in
-                try? await Task.sleep(for: .seconds(20))
+                try? await Task.sleep(for: .milliseconds(1_700))
                 guard !Task.isCancelled else { return }
                 self?.isFindingAndroidPhone = false
                 self?.findPhoneResetTask = nil

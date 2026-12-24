@@ -853,10 +853,29 @@ final class SMSConversationTimelineController: UIViewController, UICollectionVie
 
 /// Context-bound codes used only for bubble highlighting; no backend field is required.
 enum SMSCodeHighlight {
+    static func containsPersianOrArabic(_ text: String) -> Bool {
+        text.unicodeScalars.contains { $0.value >= 0x0600 && $0.value <= 0x06FF }
+    }
+
+    static func paragraphStyle(for text: String) -> NSParagraphStyle {
+        let style = NSMutableParagraphStyle()
+        if containsPersianOrArabic(text) {
+            style.baseWritingDirection = .rightToLeft
+            style.alignment = .right
+        } else {
+            style.baseWritingDirection = .natural
+            style.alignment = .natural
+        }
+        return style
+    }
+
     static func renderedBody(in text: String, outgoing: Bool) -> (text: NSAttributedString, code: String)? {
         guard let match = match(in: text) else { return nil }
         let attributed = NSMutableAttributedString(string: text, attributes: [
-            .font: UIFont.preferredFont(forTextStyle: .body), .foregroundColor: outgoing ? UIColor.white : UIColor.label])
+            .font: UIFont.preferredFont(forTextStyle: .body),
+            .foregroundColor: outgoing ? UIColor.white : UIColor.label,
+            .paragraphStyle: paragraphStyle(for: text)
+        ])
         attributed.addAttributes([.font: UIFont.preferredFont(forTextStyle: .headline),
             .backgroundColor: UIColor.systemYellow.withAlphaComponent(0.22),
             .link: URL(string: "airsim-code://copy/" + match.code)!], range: match.range)
@@ -1003,6 +1022,12 @@ private final class SMSConversationCell: UICollectionViewCell, UIEditMenuInterac
         if !emojiOnly, let highlighted = SMSCodeHighlight.renderedBody(in: item.message.content, outgoing: outgoing) {
             body.attributedText = highlighted.text
             highlightedCode = highlighted.code
+        } else if !emojiOnly, SMSCodeHighlight.containsPersianOrArabic(item.message.content) {
+            body.attributedText = NSAttributedString(string: item.message.content, attributes: [
+                .font: UIFont.preferredFont(forTextStyle: .body),
+                .foregroundColor: outgoing ? UIColor.white : UIColor.label,
+                .paragraphStyle: SMSCodeHighlight.paragraphStyle(for: item.message.content)
+            ])
         }
         body.linkTextAttributes = [.foregroundColor: outgoing ? UIColor.white : UIColor.link,
                                    .underlineStyle: NSUnderlineStyle.single.rawValue]

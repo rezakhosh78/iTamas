@@ -2513,6 +2513,7 @@ enum SMSConversationFilter: String, CaseIterable, Identifiable {
     case all
     case known
     case unknown
+    case spam
 
     var id: String { rawValue }
 
@@ -2521,6 +2522,7 @@ enum SMSConversationFilter: String, CaseIterable, Identifiable {
         case .all: return dashboardText("All", "همه")
         case .known: return dashboardText("Known", "مخاطبین")
         case .unknown: return dashboardText("Unknown", "ناشناس")
+        case .spam: return dashboardText("Spam", "هرزنامه")
         }
     }
 
@@ -2529,7 +2531,28 @@ enum SMSConversationFilter: String, CaseIterable, Identifiable {
         case .all: return dashboardText("All Messages", "همه پیام‌ها")
         case .known: return dashboardText("Known Senders", "فرستندگان آشنا")
         case .unknown: return dashboardText("Unknown Senders", "فرستندگان ناشناس")
+        case .spam: return dashboardText("Spam", "هرزنامه")
         }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .all: return "tray.2"
+        case .known: return "person.crop.circle.badge.checkmark"
+        case .unknown: return "person.crop.circle.badge.questionmark"
+        case .spam: return "exclamationmark.octagon"
+        }
+    }
+
+    static func visibleCases(filterUnknown: Bool, filterSpam: Bool) -> [SMSConversationFilter] {
+        var result: [SMSConversationFilter] = [.all]
+        if filterUnknown {
+            result.append(contentsOf: [.known, .unknown])
+        }
+        if filterSpam {
+            result.append(.spam)
+        }
+        return result
     }
 }
 
@@ -2600,18 +2623,18 @@ struct SMSConversationListToolbar: ToolbarContent {
         }
         phoneMorphingToolbarItem(placement: .topBarTrailing, id: "messages-actions", shape: .circle) {
             Menu {
-                if UnknownSendersPreference.isFilterEnabled() {
+                let showUnknown = UnknownSendersPreference.isFilterEnabled()
+                let showSpam = UnknownSendersPreference.isSpamFilterEnabled()
+                if showUnknown || showSpam {
                     Section {
-                        ForEach(SMSConversationFilter.allCases) { filter in
+                        ForEach(SMSConversationFilter.visibleCases(filterUnknown: showUnknown, filterSpam: showSpam)) { filter in
                             Button {
                                 state.activeFilter = filter
                             } label: {
                                 if state.activeFilter == filter {
                                     Label(filter.menuTitle, systemImage: "checkmark")
                                 } else {
-                                    Label(filter.menuTitle, systemImage: filter == .all ? "tray.2"
-                                          : (filter == .known ? "person.crop.circle.badge.checkmark"
-                                             : "person.crop.circle.badge.questionmark"))
+                                    Label(filter.menuTitle, systemImage: filter.systemImage)
                                 }
                             }
                         }
@@ -2707,11 +2730,13 @@ struct SMSConversationListToolbar: ToolbarContent {
             state.requestClearAll(Set(model.messages.map(\.id)))
         })
         var menuChildren: [UIMenuElement] = []
-        if UnknownSendersPreference.isFilterEnabled() {
-            let filterActions = SMSConversationFilter.allCases.map { filter in
+        let showUnknown = UnknownSendersPreference.isFilterEnabled()
+        let showSpam = UnknownSendersPreference.isSpamFilterEnabled()
+        if showUnknown || showSpam {
+            let filterActions = SMSConversationFilter.visibleCases(filterUnknown: showUnknown, filterSpam: showSpam).map { filter in
                 UIAction(
                     title: filter.menuTitle,
-                    image: UIImage(systemName: filter == .all ? "tray.2" : (filter == .known ? "person.crop.circle.badge.checkmark" : "person.crop.circle.badge.questionmark")),
+                    image: UIImage(systemName: filter.systemImage),
                     state: state.activeFilter == filter ? .on : .off
                 ) { _ in
                     state.activeFilter = filter
@@ -2752,6 +2777,7 @@ struct MessagesView: View {
     @Binding var pendingRecipient: String?
     @Binding var state: SMSConversationListState
     @AppStorage(UnknownSendersPreference.filterKey) private var filterUnknownSenders = false
+    @AppStorage(UnknownSendersPreference.spamFilterEnabledKey) private var filterSpamByKeywords = false
     @State private var sentComposerRecipient: String?
     @State private var didInitialLoad = false
     @State private var bottomAnchorY: CGFloat = 0
@@ -2789,11 +2815,28 @@ struct MessagesView: View {
                 let ordered = values.sorted { $0.timestamp == $1.timestamp ? $0.id < $1.id : $0.timestamp < $1.timestamp }
                 let sender = ordered.last?.sender ?? key
                 let matchedContact = contacts.contact(for: sender)
-                if filterUnknownSenders {
+                let isSpamConversation: Bool = {
+                    guard filterSpamByKeywords, matchedContact == nil else { return false }
+                    let incomingMessages = ordered.filter { !$0.isOutgoing }
+                    guard let latestIncoming = incomingMessages.last else { return false }
+                    let hasOTP = SMSVerificationCodeExtractor.extract(from: latestIncoming.content) != nil
+                    return UnknownSendersPreference.isSpamMessage(
+                        content: latestIncoming.content,
+                        sender: sender,
+                        isKnownContact: false,
+                        hasVerificationCode: hasOTP
+                    )
+                }()
+                if filterUnknownSenders || filterSpamByKeywords {
                     switch state.activeFilter {
-                    case .all: break
-                    case .known: if matchedContact == nil { return nil }
-                    case .unknown: if matchedContact != nil { return nil }
+                    case .all:
+                        if isSpamConversation { return nil }
+                    case .known:
+                        if matchedContact == nil { return nil }
+                    case .unknown:
+                        if matchedContact != nil || isSpamConversation { return nil }
+                    case .spam:
+                        if !isSpamConversation { return nil }
                     }
                 }
                 if hasQuery && !PhoneContentSearch.smsMatches(sender: sender, contactName: matchedContact?.name,
@@ -2877,6 +2920,9 @@ struct MessagesView: View {
             List(selection: state.editMode.isEditing ? $state.selectedConversations : nil) {
                 if usesEmbeddedHeader {
                     messagesLargeTitleRow
+                }
+                if filterUnknownSenders || filterSpamByKeywords {
+                    messagesFilterStripRow
                 }
                 if allConversations.isEmpty {
                     EmptyStateView(title: state.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -3124,6 +3170,52 @@ struct MessagesView: View {
     }
 
 
+    private var messagesFilterStripRow: some View {
+        let cases = SMSConversationFilter.visibleCases(
+            filterUnknown: filterUnknownSenders,
+            filterSpam: filterSpamByKeywords
+        )
+        return ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(cases) { filter in
+                    let selected = state.activeFilter == filter
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.18)) {
+                            state.activeFilter = filter
+                        }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: filter.systemImage)
+                                .font(.caption.weight(.semibold))
+                            Text(filter.title)
+                                .font(.caption.weight(.semibold))
+                        }
+                        .foregroundStyle(selected ? Color.white : (filter == .spam ? Color.red : Color.primary))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(
+                            selected
+                                ? (filter == .spam ? Color.red : Color.blue)
+                                : Color.primary.opacity(0.08),
+                            in: Capsule()
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.vertical, 4)
+        }
+        .listRowInsets(.init(
+            top: 0,
+            leading: PhoneListMetrics.horizontalInset,
+            bottom: 4,
+            trailing: PhoneListMetrics.horizontalInset
+        ))
+        .listRowSeparator(.hidden)
+        .listRowBackground(Color.clear)
+        .messagesNonSelectableRow()
+    }
+
     private var messagesLargeTitleRow: some View {
         Text(L10n.t("Messages"))
             .font(.system(size: 34, weight: .bold))
@@ -3170,21 +3262,16 @@ struct MessagesView: View {
                 .offset(y: (1 - CGFloat(inlineTitleProgress)) * 5)
                 .allowsHitTesting(false)
         } trailingMenu: {
-            if UnknownSendersPreference.isFilterEnabled() {
+            if filterUnknownSenders || filterSpamByKeywords {
                 Section {
-                    ForEach(SMSConversationFilter.allCases) { filter in
+                    ForEach(SMSConversationFilter.visibleCases(filterUnknown: filterUnknownSenders, filterSpam: filterSpamByKeywords)) { filter in
                         Button {
                             state.activeFilter = filter
                         } label: {
                             if state.activeFilter == filter {
                                 Label(filter.menuTitle, systemImage: "checkmark")
                             } else {
-                                Label(
-                                    filter.menuTitle,
-                                    systemImage: filter == .all ? "tray.2"
-                                        : (filter == .known ? "person.crop.circle.badge.checkmark"
-                                           : "person.crop.circle.badge.questionmark")
-                                )
+                                Label(filter.menuTitle, systemImage: filter.systemImage)
                             }
                         }
                     }
@@ -3499,7 +3586,7 @@ struct MessagesView: View {
                                 .accessibilityIdentifier("smsConversation.unread.\(sender)")
                         }
                     }
-                    Text(previewText)
+                    Text(PresentationLocalizer.formatPersianBiDi(previewText))
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                         .lineLimit(2)

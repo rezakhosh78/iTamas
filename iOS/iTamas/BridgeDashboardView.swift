@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 
 func dashboardText(_ english: String, _ persian: String) -> String {
-    L10n.effectiveLanguage == .fa ? persian : english
+    L10n.effectiveLanguage == .fa ? PresentationLocalizer.formatPersianBiDi(persian) : english
 }
 
 struct BridgeDashboardView: View {
