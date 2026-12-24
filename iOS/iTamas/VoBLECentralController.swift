@@ -1499,20 +1499,20 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
         if let peripheral {
             staleNotifiableCharacteristics.removeAll { $0.0 == peripheral.identifier }
         }
-        // Keep the live BLE link open across 4 retries (~6.2s total) aligned with
-        // Android's 700ms and 2,400ms stable-handle Services Nudge (Service Changed 0x2A05)
-        // so CoreBluetooth receives didModifyServices while connected and refreshes handles cleanly!
-        guard retry <= 4, let peripheral else {
+        // Keep the live BLE link open across 2 fast retries (~1.25s total) aligned with
+        // Android's immediate 250ms/1,500ms iTell-style empty-placeholder Services Nudge
+        // so CoreBluetooth receives didModifyServices quickly or drops & flushes fast!
+        guard retry <= 2, let peripheral else {
             writeBatches.removeAll()
             staleHandleErrorCount = min(6, staleHandleErrorCount + 1)
-            // Progressive ACL teardown cooldown so iOS bluetoothd closes the physical link
-            // cleanly without thrashing BLE or interfering with active Remote Server calls.
+            // Compact progressive ACL teardown cooldown so iOS bluetoothd flushes its
+            // stale ATT handle cache quickly without waiting 17-22 seconds across loops.
             let cooldownSec: TimeInterval
             switch staleHandleErrorCount {
-            case 1: cooldownSec = 2.5
-            case 2: cooldownSec = 4.0
-            case 3: cooldownSec = 6.0
-            default: cooldownSec = 8.0
+            case 1: cooldownSec = 1.2
+            case 2: cooldownSec = 2.0
+            case 3: cooldownSec = 3.0
+            default: cooldownSec = 4.0
             }
             let until = Date().addingTimeInterval(cooldownSec)
             connectCooldownUntil = until
@@ -1538,13 +1538,7 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
         }
         discoveryRetries = retry
         let retryRev = connectionRevision
-        let delayMs: Int
-        switch retry {
-        case 1: delayMs = 500
-        case 2: delayMs = 1_200
-        case 3: delayMs = 2_000
-        default: delayMs = 2_500
-        }
+        let delayMs: Int = retry == 1 ? 350 : 900
         DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(delayMs)) { [weak self, weak peripheral] in
             guard let self, let peripheral,
                   self.connectionRevision == retryRev,
@@ -1666,12 +1660,17 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
                 radio.extendBackgroundWake(seconds: 3.5)
                 traceConnectionEvent(phase: "peer_disconnecting", title: "Android Bluetooth turning off")
                 onPeerDisconnecting?()
-                connectCooldownUntil = Date().addingTimeInterval(0.85)
-                recoverFromStaleReadyConnection(reason: "Android Bluetooth turned off. Waiting to reconnect…")
-                // Clear AFTER recoverFromStaleReadyConnection() -> resetConnection() so dead pre-toggle
-                // handles are NEVER queued into RECONNECT_CCCD_RESET!
+                connectCooldownUntil = Date().addingTimeInterval(0.45)
+                consecutiveMetadataFailures = 0
+                failPending(with: VoBLECentralError.disconnected)
+                cancelCurrentConnection()
+                resetConnection()
+                // Clear AFTER resetConnection() so pre-toggle handles are NEVER queued into RECONNECT_CCCD_RESET!
                 staleNotifiableCharacteristics.removeAll()
+                onDisconnected?()
+                apply(.disconnected("Android Bluetooth turned off. Waiting to reconnect…"))
                 radio.rearmScan()
+                if enabled, reconnectBarrier.permitsConnection { restoreOrScan() }
             } else if envelope.command == "metrics_update" {
                 lastMetricsUpdateAt = Date()
                 consecutiveMetadataFailures = 0
