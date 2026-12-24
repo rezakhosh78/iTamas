@@ -1325,14 +1325,60 @@ enum DialToneTiming {
 /// Pixel-identical embedded top header shared by Recents and Messages so the
 /// leading Edit/Done pill and trailing 3-line filter circle never shift position,
 /// size, or glass material when switching between tabs.
-private struct PhoneEmbeddedTabHeader<CenterContent: View, TrailingMenuContent: View>: View {
+/// Stable UIKit menu trigger overlay backed by `UIDeferredMenuElement.uncached`.
+/// `button.menu` is assigned ONCE in `makeUIView` and NEVER replaced during SwiftUI
+/// re-renders (e.g. AppModel battery/signal ticks), preventing open menus on Recents
+/// and Messages from flickering or refreshing while displayed!
+private struct PhoneStableMenuOverlayButton: UIViewRepresentable {
+    let accessibilityLabelText: String
+    let accessibilityID: String
+    let buildMenuElements: () -> [UIMenuElement]
+
+    final class Coordinator {
+        var buildMenuElements: () -> [UIMenuElement]
+        init(buildMenuElements: @escaping () -> [UIMenuElement]) {
+            self.buildMenuElements = buildMenuElements
+        }
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(buildMenuElements: buildMenuElements)
+    }
+
+    func makeUIView(context: Context) -> UIButton {
+        let button = UIButton(type: .custom)
+        button.backgroundColor = .clear
+        button.showsMenuAsPrimaryAction = true
+        button.accessibilityLabel = accessibilityLabelText
+        button.accessibilityIdentifier = accessibilityID
+        let coordinator = context.coordinator
+        let deferred = UIDeferredMenuElement.uncached { completion in
+            completion(coordinator.buildMenuElements())
+        }
+        button.menu = UIMenu(children: [deferred])
+        return button
+    }
+
+    func updateUIView(_ button: UIButton, context: Context) {
+        context.coordinator.buildMenuElements = buildMenuElements
+        if button.accessibilityLabel != accessibilityLabelText {
+            button.accessibilityLabel = accessibilityLabelText
+        }
+        if button.accessibilityIdentifier != accessibilityID {
+            button.accessibilityIdentifier = accessibilityID
+        }
+        // Intentionally NEVER reassign `button.menu` here so open menus never flash or reload!
+    }
+}
+
+private struct PhoneEmbeddedTabHeader<CenterContent: View>: View {
     let editTitle: String
     let isEditing: Bool
     let editDisabled: Bool
     let onToggleEdit: () -> Void
     let trailingAccessibilityID: String
     @ViewBuilder let center: () -> CenterContent
-    @ViewBuilder let trailingMenu: () -> TrailingMenuContent
+    let trailingMenuElements: () -> [UIMenuElement]
 
     var body: some View {
         let chrome = ZStack {
@@ -1349,14 +1395,18 @@ private struct PhoneEmbeddedTabHeader<CenterContent: View, TrailingMenuContent: 
 
                 Spacer()
 
-                Menu {
-                    trailingMenu()
-                } label: {
+                ZStack {
                     PhoneTopBarFilterIconLabel()
                         .smsComposerCircleGlass(interactive: true)
+                        .allowsHitTesting(false)
+                    PhoneStableMenuOverlayButton(
+                        accessibilityLabelText: L10n.t("Filter"),
+                        accessibilityID: trailingAccessibilityID,
+                        buildMenuElements: trailingMenuElements
+                    )
+                    .frame(width: PhoneTopBarButtonMetrics.height, height: PhoneTopBarButtonMetrics.height)
                 }
-                .accessibilityLabel(L10n.t("Filter"))
-                .accessibilityIdentifier(trailingAccessibilityID)
+                .frame(width: PhoneTopBarButtonMetrics.height, height: PhoneTopBarButtonMetrics.height)
             }
         }
         .frame(height: PhoneTopBarButtonMetrics.height)
@@ -1714,85 +1764,81 @@ struct RecentsView: View {
             .frame(width: 164, height: 40)
             .smsComposerGlass(interactive: false)
             .accessibilityIdentifier("recents.filter")
-        } trailingMenu: {
-            recentsActionsMenuContent(displayedGroups: displayedGroups)
+        } trailingMenuElements: {
+            recentsActionsMenuElements(displayedGroups: displayedGroups)
         }
     }
 
-    @ViewBuilder
-    private func recentsActionsMenuContent(displayedGroups: [RecentCallGroup]) -> some View {
+    private func recentsActionsMenuElements(displayedGroups: [RecentCallGroup]) -> [UIMenuElement] {
         let allSelected = !displayedGroups.isEmpty && displayedGroups.allSatisfy { selectedGroupIDs.contains($0.id) }
-        Section {
-            Button {
-                missedOnly = false
-            } label: {
-                if !missedOnly {
-                    Label(L10n.t("All"), systemImage: "checkmark")
+        let allAction = UIAction(
+            title: L10n.t("All"),
+            image: UIImage(systemName: !missedOnly ? "checkmark" : "phone"),
+            state: !missedOnly ? .on : .off
+        ) { _ in
+            missedOnly = false
+        }
+        let missedAction = UIAction(
+            title: L10n.t("Missed"),
+            image: UIImage(systemName: missedOnly ? "checkmark" : "phone.arrow.down.left"),
+            state: missedOnly ? .on : .off
+        ) { _ in
+            missedOnly = true
+        }
+        let selectCalls = UIAction(
+            title: editing ? L10n.t("Done") : dashboardText("Select Calls", "انتخاب دسته‌ای تماس‌ها"),
+            image: UIImage(systemName: editing ? "checkmark" : "checkmark.circle"),
+            attributes: (displayedGroups.isEmpty && !editing) ? [.disabled] : []
+        ) { _ in
+            toggleRecentsEditMode()
+        }
+        let markMissedRead = UIAction(
+            title: L10n.t("Mark all missed calls as read"),
+            image: UIImage(systemName: "checkmark.circle"),
+            attributes: model.unseenMissedCallIDs.isEmpty ? [.disabled] : []
+        ) { _ in
+            model.markMissedCallsSeen()
+        }
+        var management: [UIMenuElement] = []
+        if editing {
+            let selectAll = UIAction(
+                title: allSelected ? dashboardText("Deselect All", "لغو انتخاب همه") : dashboardText("Select All", "انتخاب همه"),
+                image: UIImage(systemName: allSelected ? "circle" : "checkmark.circle.badge.plus"),
+                attributes: displayedGroups.isEmpty ? [.disabled] : []
+            ) { _ in
+                if allSelected {
+                    selectedGroupIDs = []
                 } else {
-                    Label(L10n.t("All"), systemImage: "phone")
+                    selectedGroupIDs = Set(displayedGroups.map(\.id))
                 }
             }
-            Button {
-                missedOnly = true
-            } label: {
-                if missedOnly {
-                    Label(L10n.t("Missed"), systemImage: "checkmark")
-                } else {
-                    Label(L10n.t("Missed"), systemImage: "phone.arrow.down.left")
-                }
+            let deleteSelected = UIAction(
+                title: dashboardText("Delete Selected Calls", "حذف تماس‌های انتخاب‌شده"),
+                image: UIImage(systemName: "trash"),
+                attributes: selectedGroupIDs.isEmpty ? [.destructive, .disabled] : [.destructive]
+            ) { _ in
+                let ids = selectedRecordIDs(in: displayedGroups)
+                guard !ids.isEmpty else { return }
+                pendingDeletion = ids
+                showingBatchDeleteConfirmation = true
             }
+            management.append(selectAll)
+            management.append(deleteSelected)
         }
-        Section {
-            Button {
-                toggleRecentsEditMode()
-            } label: {
-                Label(
-                    editing ? L10n.t("Done") : dashboardText("Select Calls", "انتخاب دسته‌ای تماس‌ها"),
-                    systemImage: editing ? "checkmark" : "checkmark.circle"
-                )
-            }
-            .disabled(displayedGroups.isEmpty && !editing)
-            Button {
-                model.markMissedCallsSeen()
-            } label: {
-                Label(L10n.t("Mark all missed calls as read"), systemImage: "checkmark.circle")
-            }
-            .disabled(model.unseenMissedCallIDs.isEmpty)
+        let clearAll = UIAction(
+            title: dashboardText("Clear All Recent Call", "پاک کردن همه تماس‌های اخیر"),
+            image: UIImage(systemName: "trash"),
+            attributes: model.callHistory.isEmpty ? [.destructive, .disabled] : [.destructive]
+        ) { _ in
+            pendingDeletion = Set(model.callHistory.map(\.id))
+            showingClearConfirmation = true
         }
-        Section {
-            if editing {
-                Button {
-                    if allSelected {
-                        selectedGroupIDs = []
-                    } else {
-                        selectedGroupIDs = Set(displayedGroups.map(\.id))
-                    }
-                } label: {
-                    Label(
-                        allSelected ? dashboardText("Deselect All", "لغو انتخاب همه") : dashboardText("Select All", "انتخاب همه"),
-                        systemImage: allSelected ? "circle" : "checkmark.circle.badge.plus"
-                    )
-                }
-                .disabled(displayedGroups.isEmpty)
-                Button(role: .destructive) {
-                    let ids = selectedRecordIDs(in: displayedGroups)
-                    guard !ids.isEmpty else { return }
-                    pendingDeletion = ids
-                    showingBatchDeleteConfirmation = true
-                } label: {
-                    Label(dashboardText("Delete Selected Calls", "حذف تماس‌های انتخاب‌شده"), systemImage: "trash")
-                }
-                .disabled(selectedGroupIDs.isEmpty)
-            }
-            Button(role: .destructive) {
-                pendingDeletion = Set(model.callHistory.map(\.id))
-                showingClearConfirmation = true
-            } label: {
-                Label(dashboardText("Clear All Recent Call", "پاک کردن همه تماس‌های اخیر"), systemImage: "trash")
-            }
-            .disabled(model.callHistory.isEmpty)
-            .accessibilityIdentifier("recents-clear-all")
-        }
+        management.append(clearAll)
+        return [
+            UIMenu(options: .displayInline, children: [allAction, missedAction]),
+            UIMenu(options: .displayInline, children: [selectCalls, markMissedRead]),
+            UIMenu(options: .displayInline, children: management)
+        ]
     }
 
     @ViewBuilder
@@ -2756,6 +2802,14 @@ struct SMSConversationListToolbar: ToolbarContent {
 /// Native compact menu metrics, with the same glass toolbar shell as compose.
 private struct SMSCompactActionsMenu: UIViewRepresentable {
     let menu: UIMenu
+
+    final class Coordinator {
+        var latestMenu: UIMenu
+        init(menu: UIMenu) { self.latestMenu = menu }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(menu: menu) }
+
     func makeUIView(context: Context) -> UIButton {
         let button = UIButton(type: .system)
         button.setImage(UIImage(systemName: "line.3.horizontal.decrease"), for: .normal)
@@ -2763,9 +2817,19 @@ private struct SMSCompactActionsMenu: UIViewRepresentable {
         button.showsMenuAsPrimaryAction = true
         button.accessibilityLabel = L10n.t("Message Actions")
         button.accessibilityIdentifier = "sms-list-actions"
+        let coordinator = context.coordinator
+        let deferred = UIDeferredMenuElement.uncached { completion in
+            completion(coordinator.latestMenu.children)
+        }
+        let stableMenu = UIMenu(children: [deferred])
+        stableMenu.preferredElementSize = .small
+        button.menu = stableMenu
         return button
     }
-    func updateUIView(_ button: UIButton, context: Context) { button.menu = menu }
+
+    func updateUIView(_ button: UIButton, context: Context) {
+        context.coordinator.latestMenu = menu
+    }
 }
 
 struct MessagesView: View {
@@ -3237,71 +3301,76 @@ struct MessagesView: View {
                 .opacity(inlineTitleProgress)
                 .offset(y: (1 - CGFloat(inlineTitleProgress)) * 5)
                 .allowsHitTesting(false)
-        } trailingMenu: {
+        } trailingMenuElements: {
+            var sections: [UIMenuElement] = []
             if filterUnknownSenders || filterSpamByKeywords {
-                Section {
-                    ForEach(SMSConversationFilter.visibleCases(filterUnknown: filterUnknownSenders, filterSpam: filterSpamByKeywords)) { filter in
-                        Button {
-                            state.activeFilter = filter
-                        } label: {
-                            if state.activeFilter == filter {
-                                Label(filter.menuTitle, systemImage: "checkmark")
-                            } else {
-                                Label(filter.menuTitle, systemImage: filter.systemImage)
-                            }
-                        }
+                let filters = SMSConversationFilter.visibleCases(
+                    filterUnknown: filterUnknownSenders,
+                    filterSpam: filterSpamByKeywords
+                ).map { filter in
+                    UIAction(
+                        title: filter.menuTitle,
+                        image: UIImage(systemName: state.activeFilter == filter ? "checkmark" : filter.systemImage),
+                        state: state.activeFilter == filter ? .on : .off
+                    ) { _ in
+                        state.activeFilter = filter
                     }
                 }
+                sections.append(UIMenu(options: .displayInline, children: filters))
             }
-            Section {
-                Button {
-                    toggleEditMode()
-                } label: {
-                    Label(
-                        state.editMode.isEditing ? L10n.t("Done") : L10n.t("Select Conversations"),
-                        systemImage: "checkmark.circle"
-                    )
-                }
-                Button {
-                    Task { await model.refreshMessages() }
-                } label: {
-                    Label(L10n.t("Refresh SMS"), systemImage: "arrow.clockwise")
-                }
-                Button {
-                    model.markMessagesRead(model.messages)
-                } label: {
-                    Label(L10n.t("All read"), systemImage: "checkmark.circle")
-                }
-                .disabled(model.unreadMessageIDs.isEmpty)
+            let toggle = UIAction(
+                title: state.editMode.isEditing ? L10n.t("Done") : L10n.t("Select Conversations"),
+                image: UIImage(systemName: "checkmark.circle")
+            ) { _ in
+                toggleEditMode()
             }
-            Section {
-                if state.editMode.isEditing {
-                    if state.selectedConversations.count == 1, let sender = state.selectedConversations.first {
-                        let pinned = state.pinnedSenders.contains(SMSConversationPresentation.conversationKey(sender))
-                        Button {
-                            state.togglePin(sender)
-                            state.selectedConversations = []
-                            state.editMode = .inactive
-                        } label: {
-                            Label(L10n.t(pinned ? "Unpin" : "Pin"), systemImage: "pin")
-                        }
-                    }
-                    Button(role: .destructive) {
-                        state.requestDelete(Set(model.messages.filter {
-                            state.selectedConversations.contains(SMSConversationPresentation.conversationKey($0.sender))
-                        }.map(\.id)))
-                    } label: {
-                        Label(L10n.t("Delete Selected Conversations"), systemImage: "trash")
-                    }
-                    .disabled(state.selectedConversations.isEmpty)
-                }
-                Button(role: .destructive) {
-                    state.requestClearAll(Set(model.messages.map(\.id)))
-                } label: {
-                    Label(L10n.t("Clear all SMS"), systemImage: "trash")
-                }
-                .disabled(model.messages.isEmpty)
+            let refresh = UIAction(
+                title: L10n.t("Refresh SMS"),
+                image: UIImage(systemName: "arrow.clockwise")
+            ) { _ in
+                Task { await model.refreshMessages() }
             }
+            let markRead = UIAction(
+                title: L10n.t("All read"),
+                image: UIImage(systemName: "checkmark.circle"),
+                attributes: model.unreadMessageIDs.isEmpty ? [.disabled] : []
+            ) { _ in
+                model.markMessagesRead(model.messages)
+            }
+            sections.append(UIMenu(options: .displayInline, children: [toggle, refresh, markRead]))
+
+            var management: [UIMenuElement] = []
+            if state.editMode.isEditing {
+                if state.selectedConversations.count == 1, let sender = state.selectedConversations.first {
+                    let pinned = state.pinnedSenders.contains(SMSConversationPresentation.conversationKey(sender))
+                    management.append(UIAction(
+                        title: L10n.t(pinned ? "Unpin" : "Pin"),
+                        image: UIImage(systemName: "pin")
+                    ) { _ in
+                        state.togglePin(sender)
+                        state.selectedConversations = []
+                        state.editMode = .inactive
+                    })
+                }
+                management.append(UIAction(
+                    title: L10n.t("Delete Selected Conversations"),
+                    image: UIImage(systemName: "trash"),
+                    attributes: state.selectedConversations.isEmpty ? [.destructive, .disabled] : [.destructive]
+                ) { _ in
+                    state.requestDelete(Set(model.messages.filter {
+                        state.selectedConversations.contains(SMSConversationPresentation.conversationKey($0.sender))
+                    }.map(\.id)))
+                })
+            }
+            management.append(UIAction(
+                title: L10n.t("Clear all SMS"),
+                image: UIImage(systemName: "trash"),
+                attributes: model.messages.isEmpty ? [.destructive, .disabled] : [.destructive]
+            ) { _ in
+                state.requestClearAll(Set(model.messages.map(\.id)))
+            })
+            sections.append(UIMenu(options: .displayInline, children: management))
+            return sections
         }
         .background(
             GeometryReader { geo in
@@ -4211,8 +4280,8 @@ struct MessageThreadView: View {
         .background(chatCanvasColor.ignoresSafeArea())
         .background(
             ChatInteractivePopRestorer(
-                isEnabled: !selection.isSelecting && !showingProfile && horizontalSizeClass != .regular,
-                isRTL: L10n.effectiveLanguage == .fa,
+                isEnabled: !selection.isSelecting && horizontalSizeClass != .regular,
+                isRTL: false,
                 isKeyboardFocused: composerFocused,
                 onDismiss: {
                     composerFocused = false
@@ -4422,6 +4491,9 @@ private struct ChatInteractivePopRestorer: UIViewControllerRepresentable {
             super.didMove(toParent: parent)
             if parent != nil {
                 installPopGesturesIfNeeded()
+                DispatchQueue.main.async { [weak self] in
+                    self?.installPopGesturesIfNeeded()
+                }
             }
         }
 
@@ -4433,6 +4505,9 @@ private struct ChatInteractivePopRestorer: UIViewControllerRepresentable {
         override func viewDidAppear(_ animated: Bool) {
             super.viewDidAppear(animated)
             installPopGesturesIfNeeded()
+            DispatchQueue.main.async { [weak self] in
+                self?.refreshNativePopGestures()
+            }
         }
 
         override func viewDidDisappear(_ animated: Bool) {
@@ -4604,13 +4679,15 @@ private struct ChatInteractivePopRestorer: UIViewControllerRepresentable {
 
             if let pan = gestureRecognizer as? UIPanGestureRecognizer {
                 let velocity = pan.velocity(in: navView)
-                // Require clear horizontal intent in the pop direction so vertical scrolling
-                // and opposite-direction timestamp reveal remain 100% smooth.
-                guard abs(velocity.x) > abs(velocity.y) * 1.15 else { return false }
-                if isRTLDirection {
-                    return velocity.x < -15
+                // Always match UIKit's REAL UINavigationController layout direction (LTR = left-to-right
+                // swipe `velocity.x > 0`, RTL = right-to-left `velocity.x < 0`) so in-app Persian mode
+                // on an LTR iOS navigation stack NEVER blocks native left-to-right swipe-back!
+                let navIsRTL = navView.effectiveUserInterfaceLayoutDirection == .rightToLeft
+                guard abs(velocity.x) > abs(velocity.y) * 1.1 else { return false }
+                if navIsRTL {
+                    return velocity.x < -12
                 } else {
-                    return velocity.x > 15
+                    return velocity.x > 12
                 }
             }
             return true
@@ -4644,8 +4721,9 @@ private struct ChatInteractivePopRestorer: UIViewControllerRepresentable {
             let rawX = pan.translation(in: navView).x
             let rawVx = pan.velocity(in: navView).x
 
-            let directionalDist = isRTLDirection ? max(0, -rawX) : max(0, rawX)
-            let directionalVel = isRTLDirection ? -rawVx : rawVx
+            let navIsRTL = navView.effectiveUserInterfaceLayoutDirection == .rightToLeft
+            let directionalDist = navIsRTL ? max(0, -rawX) : max(0, rawX)
+            let directionalVel = navIsRTL ? -rawVx : rawVx
             let travelSpan = width
             let progress = min(0.995, max(0.002, directionalDist / travelSpan))
 
@@ -5113,8 +5191,9 @@ struct SettingsFullScreenPopInstaller: UIViewControllerRepresentable {
             let rawX = pan.translation(in: navView).x
             let rawVx = pan.velocity(in: navView).x
 
-            let directionalDist = isRTLDirection ? max(0, -rawX) : max(0, rawX)
-            let directionalVel = isRTLDirection ? -rawVx : rawVx
+            let navIsRTL = navView.effectiveUserInterfaceLayoutDirection == .rightToLeft
+            let directionalDist = navIsRTL ? max(0, -rawX) : max(0, rawX)
+            let directionalVel = navIsRTL ? -rawVx : rawVx
             let travelSpan = width + ChatSpringInteractivePopTransition.exitOvershoot
             let progress = min(0.995, max(0.002, directionalDist / travelSpan))
 
@@ -6733,7 +6812,7 @@ private struct MessageContactProfile: View {
         .background(
             ChatInteractivePopRestorer(
                 isEnabled: true,
-                isRTL: L10n.effectiveLanguage == .fa,
+                isRTL: false,
                 isKeyboardFocused: false,
                 onDismiss: {
                     var tx = Transaction()

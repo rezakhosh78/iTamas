@@ -158,10 +158,12 @@ final class PstnAudioEndpoints implements AutoCloseable {
         long openStartNanos = System.nanoTime();
         int initialMode = manager.getMode();
         boolean waitedForCallMode = (initialMode != 2 && initialMode != 4 && initialMode != 5);
-        // A confirmed incoming answer must not sit in the old 1.6 s mode
-        // poll. Try redirection promptly; the bridge retains its retry and fallback.
+        // When pre-started right after iPhone answers an incoming call, poll every 5ms (up to
+        // 850ms) for Telecom to transition AudioManager from MODE_RINGTONE -> MODE_IN_CALL (2),
+        // then immediately lock MODE_CALL_REDIRECT (5) so Android's physical mic & earpiece are
+        // hardware-decoupled BEFORE STATE_ACTIVE finishes!
         boolean fastIncoming = Build.VERSION.SDK_INT >= 33 && incomingCall && !receiveOnly;
-        long waitMs = fastIncoming ? 180L : 1_600L;
+        long waitMs = fastIncoming ? 850L : 1_600L;
         long pollMs = receiveOnly ? 20L : 5L;
         long modeWaitDeadline = openStartNanos + TimeUnit.MILLISECONDS.toNanos(waitMs);
         while (initialMode != 2 && initialMode != 4 && initialMode != 5
@@ -171,12 +173,6 @@ final class PstnAudioEndpoints implements AutoCloseable {
                 Thread.currentThread().interrupt();
                 break;
             }
-            initialMode = manager.getMode();
-        }
-        if (!receiveOnly && waitedForCallMode && (initialMode == 2 || initialMode == 4)) {
-            // Minimal settle when AudioManager just transitioned from MODE_RINGTONE -> MODE_IN_CALL.
-            try { Thread.sleep(10L); }
-            catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
             initialMode = manager.getMode();
         }
         if (receiveOnly && initialMode != 2 && initialMode != 4 && initialMode != 5) {
@@ -367,8 +363,10 @@ final class PstnAudioEndpoints implements AutoCloseable {
             try {
                 int cap = built.getBufferCapacityInFrames();
                 if (cap > 0) {
-                    built.setStartThresholdInFrames(Math.min(cap, 80));
-                    built.setBufferSizeInFrames(Math.min(cap, 320));
+                    // 20ms start threshold for instant opening words + 160ms active buffer
+                    // so 30-60ms BLE uplink bursts & jitter NEVER underrun or drop syllables!
+                    built.setStartThresholdInFrames(Math.min(cap, 160));
+                    built.setBufferSizeInFrames(Math.min(cap, 1280));
                 }
             } catch (RuntimeException ignored) { }
         }
@@ -419,14 +417,14 @@ final class PstnAudioEndpoints implements AutoCloseable {
         return Math.max(minBuffer, Math.max(BridgeProtocol.FRAME_BYTES * 10, sampleRate / 50 * 8));
     }
 
-    /** Low-latency downlink capture buffer (~80 ms or HAL minimum) to cut peer->iPhone delay. */
+    /** 160 ms downlink capture buffer prevents AudioRecord underruns during long calls. */
     private static int recommendedRecordBuffer(int minBuffer) {
-        return Math.max(minBuffer, BridgeProtocol.FRAME_BYTES * 4);
+        return Math.max(minBuffer, BridgeProtocol.FRAME_BYTES * 8);
     }
 
-    /** Low-latency uplink injection buffer (~40 ms or HAL minimum) to keep iPhone->peer voice snappy. */
+    /** 160 ms uplink injection buffer absorbs BLE burst jitter without dropping or cutting words. */
     private static int recommendedTrackBuffer(int minBuffer) {
-        return Math.max(minBuffer, BridgeProtocol.FRAME_BYTES * 2);
+        return Math.max(minBuffer, BridgeProtocol.FRAME_BYTES * 8);
     }
 
     private static AudioFormat format(int channels) {

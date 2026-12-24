@@ -48,7 +48,7 @@ public final class VoBLEMediaSession implements Closeable {
     private final java.util.function.Consumer<VoBLEMediaSession> onFailure;
     private VoBLEProtocol.AudioReassembler uplinkReassembler =
             new VoBLEProtocol.AudioReassembler();
-    private final VoBLEAudioQueue uplinkQueue = new VoBLEAudioQueue(16);
+    private final VoBLEAudioQueue uplinkQueue = new VoBLEAudioQueue(32);
     private final Map<Integer, Long> uplinkSequences = new HashMap<>();
     private final AtomicLong downlinkFrames = new AtomicLong();
     private final AtomicLong uplinkFrames = new AtomicLong();
@@ -249,7 +249,7 @@ public final class VoBLEMediaSession implements Closeable {
                 VoBLEProtocol.AudioPacket packet = new VoBLEProtocol.AudioPacket(
                         flags, codec, 1, current, timestamp,
                         encrypted.payload(), encrypted.authenticationTag());
-                long deadline = System.nanoTime() + (useHfp ? 45_000_000L : 25_000_000L);
+                long deadline = System.nanoTime() + (useHfp ? 80_000_000L : 60_000_000L);
                 boolean accepted = false;
                 while (running && System.nanoTime() < deadline && !(accepted = downlink.offer(packet))) {
                     Thread.sleep(2);

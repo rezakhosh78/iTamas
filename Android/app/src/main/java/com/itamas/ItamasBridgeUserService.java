@@ -53,7 +53,7 @@ public final class ItamasBridgeUserService extends Binder {
     private volatile LocalOutputMuteController outputMute;
     private volatile String outputStrategy = "vowlan";
     private volatile CallOutputPolicyMute callOutputPolicyMute;
-    static final int SERVICE_REVISION = Build.VERSION.SDK_INT >= 33 ? 44 : 42;
+    static final int SERVICE_REVISION = Build.VERSION.SDK_INT >= 33 ? 45 : 43;
     private final StandbyCallOutput standby = new StandbyCallOutput();
     private Object standbyClient;
     private boolean standbyLocal;

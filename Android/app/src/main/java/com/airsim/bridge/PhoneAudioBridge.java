@@ -1081,8 +1081,8 @@ public final class PhoneAudioBridge {
                 // per connection interval — NEVER drop normal BLE bursts! Only trim if true
                 // stall/drift exceeds 200ms (10 frames), preserving 4 frames (80ms) of speech.
                 int available = input.available();
-                if (available >= BridgeProtocol.FRAME_BYTES * 10) {
-                    int excessFrames = (available / BridgeProtocol.FRAME_BYTES) - 4;
+                if (available >= BridgeProtocol.FRAME_BYTES * 18) {
+                    int excessFrames = (available / BridgeProtocol.FRAME_BYTES) - 6;
                     for (int s = 0; s < excessFrames && running.get(); s++) {
                         int skipped = readFrame(input, frame);
                         if (skipped < 0) return;
@@ -1207,7 +1207,7 @@ public final class PhoneAudioBridge {
     private static void writeTrackFrame(AudioTrack track, byte[] frame, int count, AtomicBoolean running)
             throws IOException {
         int offset = 0;
-        long deadline = SystemClock.elapsedRealtime() + 150L;
+        long deadline = SystemClock.elapsedRealtime() + 260L;
         while (offset < count && running.get()) {
             int written = track.write(frame, offset, count - offset, AudioTrack.WRITE_NON_BLOCKING);
             if (written < 0) {
@@ -1218,7 +1218,7 @@ public final class PhoneAudioBridge {
                     // Never deadlock holding trackLock if the vendor PSTN HAL stalls!
                     return;
                 }
-                SystemClock.sleep(5L);
+                SystemClock.sleep(3L);
                 continue;
             }
             offset += written;

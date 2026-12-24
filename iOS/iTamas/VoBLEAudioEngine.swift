@@ -37,7 +37,9 @@ final class VoBLEAudioEngine: ObservableObject {
     private var engineStartedAt: TimeInterval = 0
     private var watchdogRestartCount = 0
     private var playbackGeneration = UUID()
-    private var playbackQueue = PlaybackQueueTracker(maximumFrames: 960)
+    private var playbackQueue = PlaybackQueueTracker(maximumFrames: 1280)
+    private var lastRealDownlinkPCM: Data?
+    private var hardwarePLCStreak = 0
     private var pendingCapture = Data()
     private var muted = false
     private(set) var receiveOnly = false
@@ -348,6 +350,8 @@ final class VoBLEAudioEngine: ObservableObject {
             startRetryCount = 0
             playbackGeneration = engineGeneration
             playbackQueue.reset()
+            lastRealDownlinkPCM = nil
+            hardwarePLCStreak = 0
             syncRouteCoexistenceProfile(notify: false)
             let nowUptime = ProcessInfo.processInfo.systemUptime
             engineStartedAt = nowUptime
@@ -497,8 +501,34 @@ final class VoBLEAudioEngine: ObservableObject {
                 schedulePlayback(pendingEarlyFrames.removeFirst())
                 continue
             }
-            guard let frame = transport.dequeuePlayback() else { return }
-            schedulePlayback(frame)
+            if let frame = transport.dequeuePlayback() {
+                if !frame.concealed {
+                    lastRealDownlinkPCM = frame.pcm
+                    hardwarePLCStreak = 0
+                }
+                schedulePlayback(frame)
+                continue
+            }
+            // Genuine hardware underrun PLC ONLY when AVAudioPlayerNode has 0 frames left!
+            if !receiveOnly, playbackQueue.scheduledFrames == 0,
+               let prev = lastRealDownlinkPCM, hardwarePLCStreak < 2 {
+                hardwarePLCStreak += 1
+                let factor: Float = hardwarePLCStreak == 1 ? 0.65 : 0.35
+                var faded = Data(capacity: prev.count)
+                let totalSamples = prev.count / 2
+                prev.withUnsafeBytes { raw in
+                    let bytes = raw.bindMemory(to: UInt8.self)
+                    for i in 0..<totalSamples {
+                        let bits = UInt16(bytes[i * 2]) | (UInt16(bytes[i * 2 + 1]) << 8)
+                        let sample = Int16(bitPattern: bits)
+                        var out = Int16(max(-32_768, min(32_767, Int(Float(sample) * factor)))).littleEndian
+                        withUnsafeBytes(of: &out) { faded.append(contentsOf: $0) }
+                    }
+                }
+                lastRealDownlinkPCM = faded
+                schedulePlayback(VoBLEPlaybackFrame(sequence: 0, pcm: faded, concealed: true))
+            }
+            return
         }
     }
 
@@ -522,7 +552,7 @@ final class VoBLEAudioEngine: ObservableObject {
 
     private func syncRouteCoexistenceProfile(notify: Bool) {
         let isHFP = !receiveOnly && Self.isBluetoothHFPRouteActive()
-        playbackQueue.maximumFrames = isHFP ? 1280 : 960
+        playbackQueue.maximumFrames = 1280
         if isHFP != lastObservedHFP {
             lastObservedHFP = isHFP
             if notify {
@@ -598,8 +628,10 @@ final class VoBLEAudioEngine: ObservableObject {
         }
         playbackGeneration = UUID()
         lastObservedHFP = false
-        playbackQueue.maximumFrames = 960
+        playbackQueue.maximumFrames = 1280
         playbackQueue.reset()
+        lastRealDownlinkPCM = nil
+        hardwarePLCStreak = 0
         pendingCapture.removeAll(keepingCapacity: true)
         if let engine {
             try? ObjCExceptionBridge.run {

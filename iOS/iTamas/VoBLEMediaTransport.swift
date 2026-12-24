@@ -251,8 +251,8 @@ struct VoBLEJitterBuffer: Sendable {
     private(set) var skippedFrames = 0
     private var hfpMode = false
 
-    init(targetFrames: Int = 3) {
-        self.targetFrames = min(5, max(3, targetFrames))
+    init(targetFrames: Int = 2) {
+        self.targetFrames = min(5, max(2, targetFrames))
     }
 
     mutating func setHfpMode(_ enabled: Bool) {
@@ -262,7 +262,7 @@ struct VoBLEJitterBuffer: Sendable {
     mutating func insert(sequence: UInt32, pcm: Data) -> Bool {
         guard (pcm.count == 320 || pcm.count == 640), !seen.contains(sequence) else { return false }
         if let expected, sequence < expected { return false }
-        let maxQueued = hfpMode ? 12 : 14
+        let maxQueued = hfpMode ? 16 : 24
         if frames.count >= maxQueued, let oldest = frames.keys.min() {
             guard sequence > oldest else { return false }
             frames.removeValue(forKey: oldest)
@@ -286,20 +286,22 @@ struct VoBLEJitterBuffer: Sendable {
 
     mutating func dequeue() -> VoBLEPlaybackFrame? {
         guard started, var sequence = expected else { return nil }
+        // Never fabricate fake concealed frames or reset `started = false` while waiting for
+        // the next real 20ms BLE packet: AVAudioPlayerNode already holds queued real audio!
+        // Real hardware underrun PLC is handled directly at the output player only when empty.
         guard let next = frames.keys.min() else {
-            // Smooth 2-frame PLC across brief BLE interval hiccups without advancing expected sequence
-            // so the late packet is STILL played cleanly when it arrives milliseconds later!
-            if let previous = lastPCM, consecutiveConcealed < 2 {
-                consecutiveConcealed += 1
-                let faded = Self.attenuateFrame(previous, factor: consecutiveConcealed == 1 ? 0.72 : 0.42)
-                lastPCM = faded
-                return VoBLEPlaybackFrame(sequence: sequence, pcm: faded, concealed: true)
-            }
-            consecutiveConcealed = 0
-            started = false
             return nil
         }
-        if next > sequence, next - sequence > 8 {
+        // Long-call clock-drift guard: if Android 8kHz AudioRecord runs slightly faster than
+        // iPhone's 48kHz AVAudioEngine over many minutes, gently trim 1 single frame when
+        // backlog reaches >= 14 frames (280ms) instead of slamming into maxQueued!
+        if hasDequeued && frames.count >= 14 && next == sequence {
+            frames.removeValue(forKey: sequence)
+            skippedFrames += 1
+            sequence = sequence &+ 1
+            expected = sequence
+        }
+        if next > sequence, next - sequence > 12 {
             skippedFrames += Int(next - sequence)
             sequence = next
             if hasDequeued { noteDiscontinuity() }
@@ -310,7 +312,7 @@ struct VoBLEJitterBuffer: Sendable {
             lastPCM = pcm
             consecutiveConcealed = 0
             stableFrameCount += 1
-            if stableFrameCount >= 200, targetFrames > 3 {
+            if stableFrameCount >= 200, targetFrames > 2 {
                 targetFrames -= 1
                 stableFrameCount = 0
             }
@@ -671,7 +673,10 @@ final class VoBLEGATTMediaTransport {
         } else {
             payloadPCM = pcm
         }
-        let discontinuity = queued.count + captured.count + (encodingEpoch == epoch ? 1 : 0) >= 10
+        // Keep up to 400ms (20 frames) of opening speech while awaiting Android PCM bridge,
+        // and 320ms (16 frames) during live calls so BLE interval bursts never drop spoken words!
+        let maxUplinkBuffered = awaitingBridge ? 20 : 16
+        let discontinuity = queued.count + captured.count + (encodingEpoch == epoch ? 1 : 0) >= maxUplinkBuffered
         if discontinuity {
             if !queued.isEmpty { queued.removeFirst() }
             else if !captured.isEmpty { captured.removeFirst() }

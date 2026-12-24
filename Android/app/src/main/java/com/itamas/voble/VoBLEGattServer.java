@@ -168,6 +168,20 @@ public final class VoBLEGattServer implements AutoCloseable {
         shortUnauthDropWindowStart = 0L;
         lastValidHandshakeAt.put(deviceId, android.os.SystemClock.elapsedRealtime());
         handleShiftedSinceSecure = false;
+        // Request LE 2M PHY (iTell pattern) to double BLE audio throughput and halve 2.4GHz airtime!
+        if (Build.VERSION.SDK_INT >= 26 && server != null && adapter != null && hasBluetoothPermissions()) {
+            try {
+                if (adapter.isLe2MPhySupported()) {
+                    BluetoothDevice peer = devices.get(deviceId);
+                    if (peer != null) {
+                        server.setPreferredPhy(peer,
+                                BluetoothDevice.PHY_LE_2M_MASK,
+                                BluetoothDevice.PHY_LE_2M_MASK,
+                                BluetoothDevice.PHY_OPTION_NO_PREFERRED);
+                    }
+                }
+            } catch (Throwable ignored) { }
+        }
         try {
             android.content.SharedPreferences.Editor ed = context
                     .getSharedPreferences(PEER_PREFS, Context.MODE_PRIVATE)
@@ -200,7 +214,7 @@ public final class VoBLEGattServer implements AutoCloseable {
     // Up to 80 ms of audio, including the in-flight packet. Keep the next
     // frame queued so onNotificationSent can feed the stack immediately rather
     // than waiting for the PCM producer's 5 ms retry (which can miss a BLE event).
-    private static final int MAX_QUEUED_AUDIO_FRAMES = 3;
+    private static final int MAX_QUEUED_AUDIO_FRAMES = 10;
     private record Outbound(BluetoothGattCharacteristic characteristic, byte[] value,
                             boolean confirm, boolean packetEnd) {}
 
