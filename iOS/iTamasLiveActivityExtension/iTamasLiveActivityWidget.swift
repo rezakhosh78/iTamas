@@ -881,7 +881,7 @@ struct iTamasLiveActivityWidget: Widget {
         }
         .padding(.leading, 6)
         .padding(.trailing, 3)
-        .frame(minWidth: 18, maxWidth: bothActive ? 32 : 22, height: 15, alignment: .trailing)
+        .frame(minWidth: 18, maxWidth: bothActive ? 32 : 22, minHeight: 15, maxHeight: 15, alignment: .trailing)
         .clipped()
         .environment(\.layoutDirection, .leftToRight)
     }

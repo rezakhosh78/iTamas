@@ -847,8 +847,8 @@ final class AudioSessionController: ObservableObject {
                 buffer, _ in
                 let pcm = encoder.encode(buffer)
                 if !pcm.isEmpty {
-                    let outbound = SmartVoicemailController.shared.interceptUplinkPCM(pcm)
-                    CallRecordingEngine.shared.feedUplinkPCM(outbound)
+                    let outbound = SmartVoicemailController.interceptUplinkPCM(pcm)
+                    CallRecordingEngine.feedUplinkPCM(outbound)
                     transport.sendPCM(outbound)
                 }
             }
@@ -1548,7 +1548,7 @@ final class AudioSessionController: ObservableObject {
     private func schedulePlayback(_ pcm: Data) {
         guard active, let player, !pcm.isEmpty else { return }
         if !receiveOnly {
-            CallRecordingEngine.shared.feedDownlinkPCM(pcm)
+            CallRecordingEngine.feedDownlinkPCM(pcm)
         }
         let frames = pcm.count / MemoryLayout<Int16>.size
         guard frames > 0, playbackQueue.reserve(frames: frames) else { return }
@@ -1591,7 +1591,7 @@ final class AudioSessionController: ObservableObject {
                 recordStartup("first_downlink")
             }
         }
-        let silentScreening = !receiveOnly && SmartVoicemailController.shared.shouldMuteLocalPlayback
+        let silentScreening = !receiveOnly && SmartVoicemailController.shouldMuteLocalPlayback
         pcm.withUnsafeBytes { rawBuffer in
             let bytes = rawBuffer.bindMemory(to: UInt8.self)
             for frame in 0 ..< frames {

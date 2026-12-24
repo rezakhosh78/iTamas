@@ -343,7 +343,8 @@ final class CallRecordingEngine: ObservableObject {
     @Published private(set) var activeDurationSeconds: Double = 0
     @Published private(set) var entries: [CallRecordingEntry] = []
 
-    private let audioCore = CallRecordingAudioCore()
+    private nonisolated static let sharedAudioCore = CallRecordingAudioCore()
+    private var audioCore: CallRecordingAudioCore { Self.sharedAudioCore }
     private var activeMeta: (id: String, fileName: String, kind: CallRecordingEntry.Kind, callerName: String, phoneNumber: String, direction: String, startedAt: Date, simLabel: String?)?
     private var durationTimer: Task<Void, Never>?
 
@@ -373,12 +374,20 @@ final class CallRecordingEngine: ObservableObject {
         Self.storageDirectory().appendingPathComponent(entry.fileName)
     }
 
+    nonisolated static func feedDownlinkPCM(_ pcm16: Data) {
+        sharedAudioCore.feedDownlink(pcm16)
+    }
+
+    nonisolated static func feedUplinkPCM(_ pcm16: Data) {
+        sharedAudioCore.feedUplink(pcm16)
+    }
+
     nonisolated func feedDownlinkPCM(_ pcm16: Data) {
-        audioCore.feedDownlink(pcm16)
+        Self.sharedAudioCore.feedDownlink(pcm16)
     }
 
     nonisolated func feedUplinkPCM(_ pcm16: Data) {
-        audioCore.feedUplink(pcm16)
+        Self.sharedAudioCore.feedUplink(pcm16)
     }
 
     @discardableResult
@@ -621,7 +630,8 @@ final class SmartVoicemailController: ObservableObject {
     var onRequestAutoAnswer: ((String) async -> Void)?
     var onRequestHangup: (() async -> Void)?
 
-    private let audioCore = VoicemailAudioCore()
+    private nonisolated static let sharedAudioCore = VoicemailAudioCore()
+    private var audioCore: VoicemailAudioCore { Self.sharedAudioCore }
     private var pendingAutoAnswerCallID: String?
     private var ringTimerTask: Task<Void, Never>?
     private var maxDurationTask: Task<Void, Never>?
@@ -638,12 +648,20 @@ final class SmartVoicemailController: ObservableObject {
         CallRecordingEngine.storageDirectory().appendingPathComponent("voicemail-greeting.wav")
     }
 
+    nonisolated static func interceptUplinkPCM(_ original: Data) -> Data {
+        sharedAudioCore.interceptUplinkPCM(original)
+    }
+
+    nonisolated static var shouldMuteLocalPlayback: Bool {
+        sharedAudioCore.shouldMuteLocalPlayback
+    }
+
     nonisolated func interceptUplinkPCM(_ original: Data) -> Data {
-        audioCore.interceptUplinkPCM(original)
+        Self.sharedAudioCore.interceptUplinkPCM(original)
     }
 
     nonisolated var shouldMuteLocalPlayback: Bool {
-        audioCore.shouldMuteLocalPlayback
+        Self.sharedAudioCore.shouldMuteLocalPlayback
     }
 
     func isArmed(for callID: String) -> Bool {

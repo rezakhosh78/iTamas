@@ -305,7 +305,7 @@ final class RemoteRelayAudioEngine {
                   let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(sampleCount)),
                   let channel = buffer.floatChannelData?[0] else { continue }
             buffer.frameLength = AVAudioFrameCount(sampleCount)
-            let silentScreening = SmartVoicemailController.shared.shouldMuteLocalPlayback
+            let silentScreening = SmartVoicemailController.shouldMuteLocalPlayback
             pcm.withUnsafeBytes { raw in
                 let ints = raw.bindMemory(to: Int16.self)
                 for i in 0..<sampleCount {
@@ -714,8 +714,8 @@ final class RemoteRelayController: ObservableObject {
 
     private func sendAudioPCM(_ pcm16: Data) {
         guard enabled, isConnected, hasActiveCall, let socket = socketTask else { return }
-        let outbound = SmartVoicemailController.shared.interceptUplinkPCM(pcm16)
-        CallRecordingEngine.shared.feedUplinkPCM(outbound)
+        let outbound = SmartVoicemailController.interceptUplinkPCM(pcm16)
+        CallRecordingEngine.feedUplinkPCM(outbound)
         let mulaw = VoBLEMULaw.encode(outbound)
         guard !mulaw.isEmpty else { return }
         let seq = audioUplinkSeq
@@ -735,7 +735,7 @@ final class RemoteRelayController: ObservableObject {
             onConnectionChanged?()
         }
         let pcm16 = VoBLEMULaw.decode(mulaw)
-        CallRecordingEngine.shared.feedDownlinkPCM(pcm16)
+        CallRecordingEngine.feedDownlinkPCM(pcm16)
         audioEngine.enqueueDownlinkPCM(pcm16)
     }
 

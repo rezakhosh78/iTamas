@@ -454,8 +454,8 @@ final class VoBLEAudioEngine: ObservableObject {
         pendingCapture.append(data)
         while pendingCapture.count >= 320 {
             let rawChunk = Data(pendingCapture.prefix(320))
-            let outboundChunk = SmartVoicemailController.shared.interceptUplinkPCM(rawChunk)
-            CallRecordingEngine.shared.feedUplinkPCM(outboundChunk)
+            let outboundChunk = SmartVoicemailController.interceptUplinkPCM(rawChunk)
+            CallRecordingEngine.feedUplinkPCM(outboundChunk)
             transport.enqueueCapturedPCM(outboundChunk)
 #if DEBUG
             capturedFrames += 1
@@ -546,9 +546,9 @@ final class VoBLEAudioEngine: ObservableObject {
               let output = buffer.floatChannelData?[0] else { return }
         buffer.frameLength = AVAudioFrameCount(samples)
         if !receiveOnly {
-            CallRecordingEngine.shared.feedDownlinkPCM(frame.pcm)
+            CallRecordingEngine.feedDownlinkPCM(frame.pcm)
         }
-        let silentScreening = !receiveOnly && SmartVoicemailController.shared.shouldMuteLocalPlayback
+        let silentScreening = !receiveOnly && SmartVoicemailController.shouldMuteLocalPlayback
         var framePeak = 0
         frame.pcm.withUnsafeBytes { raw in
             let bytes = raw.bindMemory(to: UInt8.self)
