@@ -393,6 +393,7 @@ struct AndroidAgentMetadata: Codable, Equatable, Sendable {
     var mobileDataEnabled: Bool? = nil
     var wifiEnabled: Bool? = nil
     var wifiSSID: String? = nil
+    var keepScreenOffInCalls: Bool? = nil
     var radioSlots: [AndroidSIMSlot]? = nil
     var battery: AndroidBatteryReading? = nil
     let agentID: String
@@ -404,12 +405,13 @@ struct AndroidAgentMetadata: Codable, Equatable, Sendable {
     init(agentID: String, deviceName: String, phoneNumber: String?, agentKind: String?,
          callGeneration: UInt64? = nil, simSlots: [AndroidSIMSlot]? = nil, battery: AndroidBatteryReading? = nil,
          airplaneMode: Bool? = nil, hotspotEnabled: Bool? = nil, mobileDataEnabled: Bool? = nil,
-         wifiEnabled: Bool? = nil, wifiSSID: String? = nil, radioSlots: [AndroidSIMSlot]? = nil) {
+         wifiEnabled: Bool? = nil, wifiSSID: String? = nil, keepScreenOffInCalls: Bool? = nil, radioSlots: [AndroidSIMSlot]? = nil) {
         self.airplaneMode = airplaneMode
         self.hotspotEnabled = hotspotEnabled
         self.mobileDataEnabled = mobileDataEnabled
         self.wifiEnabled = wifiEnabled
         self.wifiSSID = wifiSSID
+        self.keepScreenOffInCalls = keepScreenOffInCalls
         self.radioSlots = radioSlots
         self.agentID = agentID; self.deviceName = deviceName; self.phoneNumber = phoneNumber
         self.agentKind = agentKind; self.callGeneration = callGeneration; self.simSlots = simSlots
@@ -421,6 +423,7 @@ struct AndroidAgentMetadata: Codable, Equatable, Sendable {
         case mobileDataEnabled = "mobile_data_enabled"
         case wifiEnabled = "wifi_enabled"
         case wifiSSID = "wifi_ssid"
+        case keepScreenOffInCalls = "keep_screen_off_in_calls"
         case radioSlots = "radio_slots"
         case battery
         case agentID = "agent_id", deviceName = "device_name"
@@ -436,7 +439,7 @@ struct AndroidAgentMetadata: Codable, Equatable, Sendable {
                     phoneNumber: number?.isEmpty == false ? number : nil, agentKind: value.agentKind,
                     callGeneration: value.callGeneration, simSlots: value.simSlots ?? [], battery: value.battery,
                     airplaneMode: value.airplaneMode, hotspotEnabled: value.hotspotEnabled, mobileDataEnabled: value.mobileDataEnabled,
-                    wifiEnabled: value.wifiEnabled, wifiSSID: value.wifiSSID, radioSlots: value.radioSlots)
+                    wifiEnabled: value.wifiEnabled, wifiSSID: value.wifiSSID, keepScreenOffInCalls: value.keepScreenOffInCalls, radioSlots: value.radioSlots)
     }
 
     static func mergingMetrics(_ data: Data, expectedID: String, into previous: Self) throws -> Self {
@@ -456,6 +459,7 @@ struct AndroidAgentMetadata: Codable, Equatable, Sendable {
             mobileDataEnabled: metrics.mobileDataEnabled ?? previous.mobileDataEnabled,
             wifiEnabled: metrics.wifiEnabled ?? previous.wifiEnabled,
             wifiSSID: metrics.wifiSSID ?? previous.wifiSSID,
+            keepScreenOffInCalls: metrics.keepScreenOffInCalls ?? previous.keepScreenOffInCalls,
             radioSlots: metrics.radioSlots ?? previous.radioSlots)
     }
 
@@ -469,6 +473,7 @@ struct AndroidAgentMetadata: Codable, Equatable, Sendable {
             && mobileDataEnabled == other.mobileDataEnabled
             && wifiEnabled == other.wifiEnabled
             && wifiSSID == other.wifiSSID
+            && keepScreenOffInCalls == other.keepScreenOffInCalls
             && battery?.percent == other.battery?.percent
             && battery?.charging == other.battery?.charging
             && simSlots == other.simSlots
@@ -486,6 +491,7 @@ private struct AndroidAgentMetrics: Decodable {
     let mobileDataEnabled: Bool?
     let wifiEnabled: Bool?
     let wifiSSID: String?
+    let keepScreenOffInCalls: Bool?
     let radioSlots: [AndroidSIMSlot]?
 
     enum CodingKeys: String, CodingKey {
@@ -498,6 +504,7 @@ private struct AndroidAgentMetrics: Decodable {
         case mobileDataEnabled = "mobile_data_enabled"
         case wifiEnabled = "wifi_enabled"
         case wifiSSID = "wifi_ssid"
+        case keepScreenOffInCalls = "keep_screen_off_in_calls"
         case radioSlots = "radio_slots"
     }
 }
@@ -1629,8 +1636,18 @@ enum DialOperationRecoveryError: LocalizedError {
     }
 }
 
+enum SIMSelectionMode {
+    static let askEveryTimeID = "__ask__"
+}
+
 enum SMSSIMPreference {
     static func key(_ agentID: String) -> String { "airsim.sms-sim-account.\(agentID)" }
+    static func isAskEveryTime(agentID: String, defaults: UserDefaults = .standard) -> Bool {
+        defaults.string(forKey: key(agentID)) == SIMSelectionMode.askEveryTimeID
+    }
+    static func selectAskEveryTime(agentID: String, defaults: UserDefaults = .standard) {
+        defaults.set(SIMSelectionMode.askEveryTimeID, forKey: key(agentID))
+    }
     private static func conversationsKey(_ agentID: String) -> String { "airsim.sms-conversation-lines.\(agentID)" }
     private static func recipientKey(_ recipient: String) -> String {
         let normalized = recipient.filter { !$0.isWhitespace && !"()-".contains($0) }

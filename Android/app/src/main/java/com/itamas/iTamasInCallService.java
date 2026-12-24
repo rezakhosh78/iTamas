@@ -241,7 +241,10 @@ public final class iTamasInCallService extends InCallService {
         }
         emit(call, call.getState());
         if ("incoming".equals(dir) && call.getState() == Call.STATE_RINGING) {
-            if (AppConfig.shouldShowIncomingCallScreen(this)) {
+            if (AppConfig.keepScreenOffInCalls(this)) {
+                BridgeLog.info("incoming_screen_sleep_scheduled call_id=" + DebugRedactor.safeIdentifier(callId));
+                scheduleKeepScreenOffForCall(callId, 280L, 900L);
+            } else if (AppConfig.shouldShowIncomingCallScreen(this)) {
                 wakeScreenForIncomingCallIfNeeded();
                 showFullScreenIncoming(callId);
             } else {
@@ -450,6 +453,12 @@ public final class iTamasInCallService extends InCallService {
             BridgeLog.info("local_mic_muted_for_remote_call muted=true");
         } else if (wantMicMute) {
             try { setMuted(true); } catch (RuntimeException ignored) { }
+            try {
+                android.media.AudioManager am = getSystemService(android.media.AudioManager.class);
+                if (am != null && !am.isMicrophoneMute()) {
+                    localAudio.setMicMuted(true);
+                }
+            } catch (RuntimeException ignored) { }
         } else if (!wantMicMute && remoteMicMutedByService) {
             try { setMuted(false); } catch (RuntimeException ignored) { }
             if (!usesPstnRedirection) localAudio.setMicMuted(false);
@@ -461,6 +470,9 @@ public final class iTamasInCallService extends InCallService {
             String activeCallId = sole != null ? CallRepository.id(sole) : (liveCalls.isEmpty() ? "" : liveCalls.get(0));
             if (!activeCallId.isEmpty() && !activeCallId.equals(lastSleptCallId)) {
                 lastSleptCallId = activeCallId;
+                if (AppConfig.keepScreenOffInCalls(this)) {
+                    scheduleKeepScreenOffForCall(activeCallId, 180L, 750L);
+                }
                 MAIN.postDelayed(() -> {
                     if (instance == this && localAudio != null && activeCallId.equals(lastSleptCallId)) {
                         if (!usesPstnRedirection) {
@@ -503,6 +515,19 @@ public final class iTamasInCallService extends InCallService {
         localAudio.updateWatchdog(shouldSilence && !preSilenceIncomingPstn,
                 liveCalls.toString() + transports, transports);
 	}
+
+    private void scheduleKeepScreenOffForCall(String callId, long... delaysMs) {
+        if (!AppConfig.keepScreenOffInCalls(this) || callId == null || callId.isEmpty()) return;
+        for (long delayMs : delaysMs) {
+            MAIN.postDelayed(() -> {
+                if (instance != this || localAudio == null || !AppConfig.keepScreenOffInCalls(this)) return;
+                if (CallRepository.isLocallyOwnedOnAndroid(callId)) return;
+                int st = CallRepository.state(callId);
+                if (st == Call.STATE_DISCONNECTED || st < 0) return;
+                localAudio.sleepScreen();
+            }, delayMs);
+        }
+    }
 
     @SuppressWarnings("deprecation")
     private void wakeScreenForIncomingCallIfNeeded() {

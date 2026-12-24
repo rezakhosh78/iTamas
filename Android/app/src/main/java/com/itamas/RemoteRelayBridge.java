@@ -138,6 +138,15 @@ public final class RemoteRelayBridge {
                         .put("code", res.success ? "ok" : "telecom_failed")
                         .put("detail", res.success ? "accepted" : (res.error == null ? "failed" : res.error));
             }
+            if ("find_phone".equals(action)) {
+                String res = com.itamas.voble.VoBLEGatewayService.startFindPhoneAlert(app);
+                boolean ok = !"in_call".equals(res);
+                return new JSONObject().put("ok", ok).put("code", ok ? "ok" : "in_call").put("detail", res);
+            }
+            if ("find_phone_stop".equals(action)) {
+                com.itamas.voble.VoBLEGatewayService.stopFindPhoneAlert(app);
+                return new JSONObject().put("ok", true).put("code", "ok").put("detail", "stopped");
+            }
             if ("airplane_set".equals(action)) {
                 ItamasBridgeManager.setAirplaneMode(app, body.getBoolean("enabled"));
                 pushMetricsAsync(app);

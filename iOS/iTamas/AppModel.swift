@@ -391,6 +391,9 @@ final class AppModel: ObservableObject {
     private var disconnectCueID: UUID?
     private var carrierEarlyMediaEnabled = CarrierRingbackPreference.isEnabled()
     @Published private(set) var carrierEarlyMediaNotice: String?
+    @Published private(set) var isFindingAndroidPhone = false
+    private var findPhoneResetTask: Task<Void, Never>?
+    private var oneTimeCallSIMOverride: (agentID: String, slotID: String, expiresAt: Date)?
     private var earlyMediaTask: Task<Void, Never>?
     private var earlyMediaAttempted = Set<UUID>()
     @Published private var cachedHotspotSSIDs: [String: String] = [:]
@@ -1061,7 +1064,8 @@ final class AppModel: ObservableObject {
                ConnectionModeRuntimePolicy(mode: ConnectionModePreference.selected()).usesCallKit {
                 let incoming = IncomingVoIPCall(bluetoothCallID: id, uuid: route.systemUUID,
                     generation: key.generation, number: event.number,
-                    callerName: resolvedCallerName, agentID: key.agentID)
+                    callerName: resolvedCallerName, agentID: key.agentID,
+                    slotIndex: event.slotIndex ?? record.physicalSIMIndex)
                 callKit.reportIncomingPush(incoming) { [weak self] error in
                     guard let self, self.presentedDeviceCall == key, let error else { return }
                     self.errorMessage = error.localizedDescription
@@ -1504,10 +1508,35 @@ final class AppModel: ObservableObject {
     func selectedSIMSlotID(for agentID: String) -> String? {
         let slots = simSlots(for: agentID)
         guard !slots.isEmpty else { return nil }
+        if let override = oneTimeCallSIMOverride,
+           override.agentID == agentID,
+           override.expiresAt > Date(),
+           slots.contains(where: { $0.id == override.slotID }) {
+            return override.slotID
+        }
         let key = simSlotPreferenceKey(agentID)
         if let saved = UserDefaults.standard.string(forKey: key),
+           saved != SIMSelectionMode.askEveryTimeID,
            slots.contains(where: { $0.id == saved }) { return saved }
         return slots.first(where: { $0.isDefault == true })?.id ?? slots.first?.id
+    }
+
+    func isCallSIMAskMode(for agentID: String) -> Bool {
+        UserDefaults.standard.string(forKey: simSlotPreferenceKey(agentID)) == SIMSelectionMode.askEveryTimeID
+    }
+
+    func selectCallSIMAskMode(for agentID: String) {
+        UserDefaults.standard.set(SIMSelectionMode.askEveryTimeID, forKey: simSlotPreferenceKey(agentID))
+        objectWillChange.send()
+    }
+
+    func isSMSSIMAskMode(for agentID: String) -> Bool {
+        SMSSIMPreference.isAskEveryTime(agentID: agentID)
+    }
+
+    func selectSMSSIMAskMode(for agentID: String) {
+        SMSSIMPreference.selectAskEveryTime(agentID: agentID)
+        objectWillChange.send()
     }
 
     func selectedSIMSlot(for agentID: String) -> AndroidSIMSlot? {
@@ -2283,6 +2312,8 @@ final class AppModel: ObservableObject {
                 self.refreshVoBLELiveActivity()
                 self.publishWidgetSnapshot()
                 self.evaluateAndroidBatteryAlert(information?.battery)
+                self.evaluateAndroidSignalAlert(slots: information?.radioSlots ?? information?.simSlots,
+                                                airplaneMode: information?.airplaneMode)
             }
             .store(in: &cancellables)
         bundle.audio.objectWillChange
@@ -3739,12 +3770,17 @@ final class AppModel: ObservableObject {
         objectWillChange.send()
     }
 
-    func dial(explicitNumber: String? = nil) async {
+    func dial(explicitNumber: String? = nil, simSlotIDOverride: String? = nil) async {
+        if let simSlotIDOverride,
+           let targetAgent = AndroidAgentBindingPreference.selected() ?? currentAndroidAgent?.id {
+            oneTimeCallSIMOverride = (targetAgent, simSlotIDOverride, Date().addingTimeInterval(12))
+        }
         let rawInput = explicitNumber ?? numberInput
         let rawTrimmed = Self.normalizeUSSDCode(rawInput)
         if (rawTrimmed.hasPrefix("*") || rawTrimmed.hasPrefix("#")),
            rawTrimmed.hasSuffix("#"), rawTrimmed.count >= 3 {
             await sendUSSDCode(rawTrimmed)
+            oneTimeCallSIMOverride = nil
             return
         }
         let number = Self.validatedNumber(rawInput)
@@ -4209,7 +4245,7 @@ final class AppModel: ObservableObject {
 #endif
     }
 
-    func sendSMS(to phone: String, content: String) async -> Bool {
+    func sendSMS(to phone: String, content: String, simSlotIDOverride: String? = nil) async -> Bool {
         let boundAtStart = boundAgentID
         let target = Self.validatedNumber(phone)
         let body = content.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -4232,7 +4268,7 @@ final class AppModel: ObservableObject {
             let smsAgentID = preferRemote
                 ? (remoteRelay.deviceInformation?.agentID ?? boundAtStart ?? currentAndroidAgent?.id)
                 : (boundAtStart ?? currentAndroidAgent?.id)
-            let smsSlot = smsAgentID.flatMap { selectedSMSSlotID(for: $0, recipient: target) }
+            let smsSlot = simSlotIDOverride ?? smsAgentID.flatMap { selectedSMSSlotID(for: $0, recipient: target) }
             let voBLEReady = voble.state == .ready
                 && (boundAtStart == nil || voble.authenticatedIdentity == boundAtStart)
             if preferRemote {
@@ -5180,15 +5216,19 @@ final class AppModel: ObservableObject {
             self.callEndNoticeIsRejection = !locallyEnded
             self.callEndNotice = dashboardText("Call Ended", "تماس قطع شد")
             self.callEndFeedbackRevision &+= 1
+            guard CallEndBeepPreference.isEnabled() else { return }
             var attempts = 0
-            for _ in 0..<32 {
-                do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
+            for iteration in 0..<32 {
+                if iteration > 0 {
+                    do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
+                }
                 guard stillEnded() else { return }
-                if self.callKit.audioSessionIsActive || self.audio.active { continue }
+                if self.audio.active { continue }
                 attempted = true
                 attempts += 1
                 if self.audio.playCallEndedTone(locallyEnded: locallyEnded) {
-                    // A late system deactivation can interrupt startup even after play() succeeds.
+                    // A late CallKit deactivation can interrupt startup even after play() succeeds;
+                    // if interrupted, the next iteration replays seamlessly on the post-CallKit route.
                     do { try await Task.sleep(for: .milliseconds(80)) } catch { return }
                     guard stillEnded() else { return }
                     if self.audio.disconnectCuePlaying {
@@ -5198,7 +5238,7 @@ final class AppModel: ObservableObject {
                         return
                     }
                 }
-                if attempts >= 6 { break }
+                if attempts >= 8 { break }
             }
             self.traceTerminalProcessing("disconnect_cue_unavailable", fields: [
                 "attempts": String(attempts), "callkit_active": String(self.callKit.audioSessionIsActive)])
@@ -7202,6 +7242,26 @@ extension AppModel {
                       userInfo: [NSLocalizedDescriptionKey: "Connect the Android phone via Bluetooth or Remote Server"])
     }
 
+    var androidKeepScreenOffInCalls: Bool {
+        flightModeCentral?.deviceInformation?.keepScreenOffInCalls ?? false
+    }
+
+    var canToggleAndroidKeepScreenOffInCalls: Bool {
+        flightModeCentral?.state == .ready
+    }
+
+    func setAndroidKeepScreenOffInCalls(_ enabled: Bool) async -> Bool {
+        guard let central = flightModeCentral, central.state == .ready else { return false }
+        do {
+            try await central.updateAndroidRecord("keep_screen_off_set", fields: ["enabled": enabled])
+            await central.refreshDeviceInformation(preserveCachedUntilResponse: true)
+            return true
+        } catch {
+            errorMessage = error.localizedDescription
+            return false
+        }
+    }
+
     func changeAndroidAirplaneMode(_ enabled: Bool) async -> Bool {
         if let central = flightModeCentral {
             let identity = central.authenticatedIdentity ?? central.recoverableIdentity ?? currentAndroidAgent?.id
@@ -7812,6 +7872,8 @@ extension AppModel {
             }
             if #available(iOS 18.0, *) { ControlCenter.shared.reloadAllControls() }
             return ok
+        case "find_phone":
+            return await triggerFindAndroidPhone(stop: target == "stop")
         default: return false
         }
         publishWidgetSnapshot()
@@ -8027,75 +8089,207 @@ private enum AndroidHistoryTransferError: LocalizedError {
 private enum AndroidAlertCooldown {
     static var lastLowBatteryAlertAt: Date?
     static var lowBatteryAlertArmed = true
+    static var lastFullBatteryAlertAt: Date?
+    static var fullBatteryAlertArmed = true
+    static var lastNoServiceAlertAt: Date?
+    static var noServiceAlertArmed = true
     static var hasEverConnectedThisSession = false
+    static var disconnectedAt: Date?
 }
 
 extension AppModel {
+    var canFindAndroidPhone: Bool {
+        flightModeCentral?.state == .ready || remoteRelay.isReadyForCommands
+    }
+
+    @discardableResult
+    func triggerFindAndroidPhone(stop: Bool = false) async -> Bool {
+        let command = stop ? "find_phone_stop" : "find_phone"
+        var succeeded = false
+        if let central = flightModeCentral, central.state == .ready {
+            do {
+                try await central.updateAndroidRecord(command, fields: [:])
+                succeeded = true
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+        } else if remoteRelay.isReadyForCommands {
+            do {
+                let reply = try await remoteRelay.sendCommand(command, body: [:], timeout: 12)
+                succeeded = reply.ok
+                if !reply.ok { errorMessage = reply.detail.isEmpty ? reply.code : reply.detail }
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+        }
+        guard succeeded else { return false }
+        findPhoneResetTask?.cancel()
+        findPhoneResetTask = nil
+        if stop {
+            isFindingAndroidPhone = false
+        } else {
+            isFindingAndroidPhone = true
+            findPhoneResetTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(20))
+                guard !Task.isCancelled else { return }
+                self?.isFindingAndroidPhone = false
+                self?.findPhoneResetTask = nil
+            }
+        }
+        return true
+    }
+
     func resetAndroidAlertCooldowns() {
         AndroidAlertCooldown.lowBatteryAlertArmed = true
         AndroidAlertCooldown.lastLowBatteryAlertAt = nil
+        AndroidAlertCooldown.fullBatteryAlertArmed = true
+        AndroidAlertCooldown.lastFullBatteryAlertAt = nil
+        AndroidAlertCooldown.noServiceAlertArmed = true
+        AndroidAlertCooldown.lastNoServiceAlertAt = nil
         if !AlertsAndShortcutsPreferences.leftBehindEnabled {
             UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: ["itamas.alert.left_behind"])
         }
-        if let agent = currentAndroidAgent {
-            evaluateAndroidBatteryAlert(vobleHub.session(for: agent.id)?.deviceInformation?.battery)
+        if let agent = currentAndroidAgent,
+           let info = vobleHub.session(for: agent.id)?.deviceInformation {
+            evaluateAndroidBatteryAlert(info.battery)
+            evaluateAndroidSignalAlert(slots: info.radioSlots ?? info.simSlots, airplaneMode: info.airplaneMode)
         }
     }
 
     func evaluateAndroidBatteryAlert(_ battery: AndroidBatteryReading?) {
-        guard AlertsAndShortcutsPreferences.lowBatteryEnabled, let battery else { return }
-        let threshold = AlertsAndShortcutsPreferences.lowBatteryThreshold
-        if battery.charging == true || battery.percent > threshold + 5 {
-            AndroidAlertCooldown.lowBatteryAlertArmed = true
-            return
-        }
-        guard battery.percent <= threshold, AndroidAlertCooldown.lowBatteryAlertArmed else { return }
+        guard let battery else { return }
         let now = Date()
-        if let last = AndroidAlertCooldown.lastLowBatteryAlertAt, now.timeIntervalSince(last) < 1800 {
+
+        // 1. Low battery alert
+        if AlertsAndShortcutsPreferences.lowBatteryEnabled {
+            let threshold = AlertsAndShortcutsPreferences.lowBatteryThreshold
+            if battery.charging == true || battery.percent > threshold + 5 {
+                AndroidAlertCooldown.lowBatteryAlertArmed = true
+            } else if battery.percent <= threshold, AndroidAlertCooldown.lowBatteryAlertArmed,
+                      AndroidAlertCooldown.lastLowBatteryAlertAt.map({ now.timeIntervalSince($0) >= 1800 }) ?? true {
+                AndroidAlertCooldown.lowBatteryAlertArmed = false
+                AndroidAlertCooldown.lastLowBatteryAlertAt = now
+                postAndroidAlertNotification(
+                    identifier: "itamas.alert.low_battery",
+                    title: dashboardText("Android Battery Low", "شارژ گوشی اندروید کم است"),
+                    body: dashboardText(
+                        "Your Android phone battery is at \(battery.percent)%.",
+                        "شارژ گوشی اندروید شما به \(battery.percent)٪ رسیده است."
+                    ),
+                    delaySeconds: nil
+                )
+            }
+        }
+
+        // 2. Full battery (100%) alert
+        if AlertsAndShortcutsPreferences.fullBatteryEnabled {
+            if battery.percent <= 95 {
+                AndroidAlertCooldown.fullBatteryAlertArmed = true
+            } else if battery.percent >= 100, battery.charging == true,
+                      AndroidAlertCooldown.fullBatteryAlertArmed,
+                      AndroidAlertCooldown.lastFullBatteryAlertAt.map({ now.timeIntervalSince($0) >= 3600 }) ?? true {
+                AndroidAlertCooldown.fullBatteryAlertArmed = false
+                AndroidAlertCooldown.lastFullBatteryAlertAt = now
+                postAndroidAlertNotification(
+                    identifier: "itamas.alert.full_battery",
+                    title: dashboardText("Android Battery Full", "شارژ گوشی اندروید کامل شد"),
+                    body: dashboardText(
+                        "Your Android phone is charged to 100%. You can unplug it now.",
+                        "شارژ گوشی اندروید به ۱۰۰٪ رسید. می‌توانید آن را از شارژر جدا کنید."
+                    ),
+                    delaySeconds: nil
+                )
+            }
+        }
+    }
+
+    func evaluateAndroidSignalAlert(slots: [AndroidSIMSlot]?, airplaneMode: Bool?) {
+        guard AlertsAndShortcutsPreferences.noServiceEnabled,
+              airplaneMode != true,
+              let slots, !slots.isEmpty else { return }
+        let anyHasService = slots.contains { !$0.isNoService(airplaneMode: airplaneMode) }
+        if anyHasService {
+            AndroidAlertCooldown.noServiceAlertArmed = true
             return
         }
-        AndroidAlertCooldown.lowBatteryAlertArmed = false
-        AndroidAlertCooldown.lastLowBatteryAlertAt = now
-        let content = UNMutableNotificationContent()
-        content.title = dashboardText("Android Battery Low", "شارژ گوشی اندروید کم است")
-        content.body = dashboardText(
-            "Your Android phone battery is at \(battery.percent)%.",
-            "شارژ گوشی اندروید شما به \(battery.percent)٪ رسیده است."
-        )
-        content.sound = .default
-        if #available(iOS 15.0, *) {
-            content.interruptionLevel = .timeSensitive
+        let now = Date()
+        guard AndroidAlertCooldown.noServiceAlertArmed,
+              AndroidAlertCooldown.lastNoServiceAlertAt.map({ now.timeIntervalSince($0) >= 900 }) ?? true else {
+            return
         }
-        let request = UNNotificationRequest(identifier: "itamas.alert.low_battery", content: content, trigger: nil)
-        UNUserNotificationCenter.current().add(request)
+        AndroidAlertCooldown.noServiceAlertArmed = false
+        AndroidAlertCooldown.lastNoServiceAlertAt = now
+        postAndroidAlertNotification(
+            identifier: "itamas.alert.no_service",
+            title: dashboardText("Android SIM No Service", "آنتن سیم‌کارت اندروید قطع شد"),
+            body: dashboardText(
+                "Your Android phone currently has no cellular signal. Calls and SMS may not arrive.",
+                "گوشی اندروید در حال حاضر آنتن شبکه ندارد و ممکن است تماس‌ها و پیامک‌ها دریافت نشوند."
+            ),
+            delaySeconds: nil
+        )
     }
 
     func handleVoBLEConnectionAlert(connected: Bool) {
         let center = UNUserNotificationCenter.current()
+        let delay = TimeInterval(AlertsAndShortcutsPreferences.leftBehindDelaySeconds)
         if connected {
+            let droppedAt = AndroidAlertCooldown.disconnectedAt
+            AndroidAlertCooldown.disconnectedAt = nil
             AndroidAlertCooldown.hasEverConnectedThisSession = true
             center.removePendingNotificationRequests(withIdentifiers: ["itamas.alert.left_behind"])
             center.removeDeliveredNotifications(withIdentifiers: ["itamas.alert.left_behind"])
+            if AlertsAndShortcutsPreferences.reconnectedEnabled,
+               let droppedAt,
+               Date().timeIntervalSince(droppedAt) >= delay {
+                postAndroidAlertNotification(
+                    identifier: "itamas.alert.reconnected",
+                    title: dashboardText("Android Phone Reconnected", "گوشی اندروید دوباره متصل شد"),
+                    body: dashboardText(
+                        "Your Android phone is back in range over Bluetooth.",
+                        "ارتباط بلوتوث با گوشی اندروید دوباره برقرار شد."
+                    ),
+                    delaySeconds: nil
+                )
+            }
             return
         }
         guard AndroidAlertCooldown.hasEverConnectedThisSession,
-              AlertsAndShortcutsPreferences.leftBehindEnabled,
               !BridgeUserConnection.paused else { return }
-        let content = UNMutableNotificationContent()
-        content.title = dashboardText("Android Phone Disconnected", "اتصال گوشی اندروید قطع شد")
-        content.body = dashboardText(
-            "Did you leave it behind? A little farther and calls won't ring on this iPhone.",
-            "آیا گوشی اندروید جا مانده است؟ اگر دورتر شوید تماس‌ها روی این آیفون زنگ نمی‌خورند."
+        if AndroidAlertCooldown.disconnectedAt == nil {
+            AndroidAlertCooldown.disconnectedAt = Date()
+        }
+        guard AlertsAndShortcutsPreferences.leftBehindEnabled else { return }
+        center.removePendingNotificationRequests(withIdentifiers: ["itamas.alert.left_behind"])
+        postAndroidAlertNotification(
+            identifier: "itamas.alert.left_behind",
+            title: dashboardText("Android Phone Disconnected", "اتصال گوشی اندروید قطع شد"),
+            body: dashboardText(
+                "Did you leave it behind? A little farther and calls won't ring on this iPhone.",
+                "آیا گوشی اندروید جا مانده است؟ اگر دورتر شوید تماس‌ها روی این آیفون زنگ نمی‌خورند."
+            ),
+            delaySeconds: max(5, delay)
         )
+    }
+
+    private func postAndroidAlertNotification(
+        identifier: String,
+        title: String,
+        body: String,
+        delaySeconds: TimeInterval?
+    ) {
+        let content = UNMutableNotificationContent()
+        content.title = title
+        content.body = body
         content.sound = .default
         if #available(iOS 15.0, *) {
             content.interruptionLevel = .timeSensitive
         }
-        // Use a system-scheduled trigger so iOS delivers it even if the app is suspended in background.
-        let trigger = UNTimeIntervalNotificationTrigger(timeInterval: 15, repeats: false)
-        let request = UNNotificationRequest(identifier: "itamas.alert.left_behind", content: content, trigger: trigger)
-        center.removePendingNotificationRequests(withIdentifiers: ["itamas.alert.left_behind"])
-        center.add(request)
+        let trigger: UNNotificationTrigger? = delaySeconds.map {
+            UNTimeIntervalNotificationTrigger(timeInterval: $0, repeats: false)
+        }
+        let request = UNNotificationRequest(identifier: identifier, content: content, trigger: trigger)
+        UNUserNotificationCenter.current().add(request)
     }
 }
 

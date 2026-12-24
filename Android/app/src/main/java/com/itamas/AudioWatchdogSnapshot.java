@@ -44,6 +44,11 @@ record AudioWatchdogSnapshot(boolean muted, int volume, int mode, boolean speake
     boolean targetSatisfied() {
         if (preservesVolume) return true; // User volume is not an output-policy fault.
         if (speaker) return false;
+        if (pcm && mode == 2 && mediaEvidence != null
+                && mediaEvidence.contains("pcm_profile=direct_pstn_redirection")
+                && mediaEvidence.contains("pcm_initialized=true")) {
+            return false;
+        }
         boolean virtualHp = mediaEvidence != null && mediaEvidence.contains("virtual_hp=true");
         return minimumVolumePolicy
                 ? minimumVolume >= (requiresUnmutedCapture ? 1 : 0) && volume == minimumVolume

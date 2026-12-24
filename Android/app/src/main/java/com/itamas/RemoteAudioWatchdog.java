@@ -12,8 +12,8 @@ final class RemoteAudioWatchdog {
     }
     private final Backend backend;
     private final Consumer<String> logger;
-    private int anomalies, attempts;
-    private long lastAttempt;
+    private int anomalies, attempts, healthyStreak;
+    private long lastAttempt, lastHealthyProbe;
     private boolean attempted, exhaustedLogged;
 
     RemoteAudioWatchdog(Backend backend, Consumer<String> logger) {
@@ -22,6 +22,7 @@ final class RemoteAudioWatchdog {
 
     void tick(long now, BooleanSupplier eligible) {
         if (!eligible.getAsBoolean()) return;
+        if (healthyStreak >= 3 && now - lastHealthyProbe < 10_000L) return;
         AudioWatchdogSnapshot before;
         long start = System.nanoTime();
         try {
@@ -45,7 +46,8 @@ final class RemoteAudioWatchdog {
             }
             return;
         }
-        if (before.targetSatisfied()) { anomalies = 0; return; }
+        if (before.targetSatisfied()) { anomalies = 0; healthyStreak = Math.min(10, healthyStreak + 1); lastHealthyProbe = now; return; }
+        healthyStreak = 0;
         if (!before.pcm()) {
             anomalies = 0;
             log("state=unverified reason=pcm_not_running repair=skipped");

@@ -1,6 +1,80 @@
 import AVFoundation
+import AudioToolbox
 import UIKit
 import Network
+
+enum CallEndBeepPreference {
+    static let key = "itamas.call-end-beep-enabled"
+
+    static func isEnabled(defaults: UserDefaults = .standard) -> Bool {
+        defaults.object(forKey: key) as? Bool ?? true
+    }
+
+    static func setEnabled(_ enabled: Bool, defaults: UserDefaults = .standard) {
+        defaults.set(enabled, forKey: key)
+    }
+}
+
+enum CallRingtonePreference {
+    static let sim1Key = "itamas.call-ringtone.sim1"
+    static let sim2Key = "itamas.call-ringtone.sim2"
+    static let defaultValue = "system"
+
+    struct Option: Identifiable, Equatable {
+        let id: String
+        let englishTitle: String
+        let persianTitle: String
+        let fileName: String?
+        let isLongRingtone: Bool
+        let englishSubtitle: String?
+        let persianSubtitle: String?
+    }
+
+    static let ringtoneOptions: [Option] = [
+        Option(id: "system", englishTitle: "iOS Default", persianTitle: "پیش‌فرض iOS", fileName: nil, isLongRingtone: true, englishSubtitle: "System ringtone", persianSubtitle: "زنگ پیش‌فرض سیستم"),
+        Option(id: "aurora", englishTitle: "Aurora", persianTitle: "آرورا", fileName: "ringtone-aurora.caf", isLongRingtone: true, englishSubtitle: "Modern glassy chime · 10s", persianSubtitle: "ملودی مدرن و شفاف · ۱۰ ثانیه"),
+        Option(id: "marimba", englishTitle: "Marimba Pulse", persianTitle: "ماریمبا", fileName: "ringtone-marimba.caf", isLongRingtone: true, englishSubtitle: "Upbeat wooden rhythm · 8s", persianSubtitle: "ریتم شاد چوبی · ۸ ثانیه"),
+        Option(id: "persian_harp", englishTitle: "Persian Strings", persianTitle: "نوای ایرانی", fileName: "ringtone-persian-harp.caf", isLongRingtone: true, englishSubtitle: "Santur & setar melody · 10s", persianSubtitle: "ملودی سنتور و سه‌تار · ۱۰ ثانیه"),
+        Option(id: "horizon", englishTitle: "Horizon Chime", persianTitle: "افق", fileName: "ringtone-horizon.caf", isLongRingtone: true, englishSubtitle: "Warm electric piano · 9s", persianSubtitle: "پیانو الکتریک گرم · ۹ ثانیه"),
+        Option(id: "classic_ring", englishTitle: "Classic Ring", persianTitle: "زنگ کلاسیک", fileName: "ringtone-classic-bell.caf", isLongRingtone: true, englishSubtitle: "Crisp telephone bell · 8s", persianSubtitle: "زنگ تلفن کلاسیک و رسا · ۸ ثانیه"),
+        Option(id: "crystal", englishTitle: "Crystal Cascade", persianTitle: "کریستال", fileName: "ringtone-crystal.caf", isLongRingtone: true, englishSubtitle: "Bright sparkling bells · 9s", persianSubtitle: "زنگوله‌های شفاف و پرانرژی · ۹ ثانیه"),
+        Option(id: "midnight", englishTitle: "Midnight Pulse", persianTitle: "نیمه‌شب", fileName: "ringtone-midnight.caf", isLongRingtone: true, englishSubtitle: "Smooth calm synth · 10s", persianSubtitle: "ملودی آرام و مدرن · ۱۰ ثانیه"),
+        Option(id: "executive", englishTitle: "Executive Pulse", persianTitle: "تایم کاری", fileName: "ringtone-digital-triad.caf", isLongRingtone: true, englishSubtitle: "Clear 3-note work chime · 8s", persianSubtitle: "مناسب خط کاری · ۸ ثانیه"),
+    ]
+
+    static let shortToneOptions: [Option] = [
+        Option(id: "itamas", englishTitle: "iTamas", persianTitle: "آی‌تماس", fileName: "iTamasTextTone.caf", isLongRingtone: false, englishSubtitle: nil, persianSubtitle: nil),
+        Option(id: "santur", englishTitle: "Santur", persianTitle: "سنتور", fileName: "itell-santur.caf", isLongRingtone: false, englishSubtitle: nil, persianSubtitle: nil),
+        Option(id: "tar", englishTitle: "Tar", persianTitle: "تار", fileName: "itell-tar.caf", isLongRingtone: false, englishSubtitle: nil, persianSubtitle: nil),
+        Option(id: "daf", englishTitle: "Daf", persianTitle: "دف", fileName: "itell-daf.caf", isLongRingtone: false, englishSubtitle: nil, persianSubtitle: nil),
+        Option(id: "kalimba", englishTitle: "Kalimba", persianTitle: "کالیمبا", fileName: "itell-kalimba.caf", isLongRingtone: false, englishSubtitle: nil, persianSubtitle: nil),
+        Option(id: "glass", englishTitle: "Glass", persianTitle: "شیشه", fileName: "itell-glass.caf", isLongRingtone: false, englishSubtitle: nil, persianSubtitle: nil),
+        Option(id: "bubble", englishTitle: "Bubble", persianTitle: "حباب", fileName: "itell-bubble.caf", isLongRingtone: false, englishSubtitle: nil, persianSubtitle: nil),
+        Option(id: "drop", englishTitle: "Drop", persianTitle: "قطره", fileName: "itell-drop.caf", isLongRingtone: false, englishSubtitle: nil, persianSubtitle: nil),
+        Option(id: "space", englishTitle: "Space", persianTitle: "فضا", fileName: "itell-space.caf", isLongRingtone: false, englishSubtitle: nil, persianSubtitle: nil),
+        Option(id: "sparrow", englishTitle: "Sparrow", persianTitle: "گنجشک", fileName: "itell-sparrow.caf", isLongRingtone: false, englishSubtitle: nil, persianSubtitle: nil),
+        Option(id: "telegraph", englishTitle: "Telegraph", persianTitle: "تلگراف", fileName: "itell-telegraph.caf", isLongRingtone: false, englishSubtitle: nil, persianSubtitle: nil),
+    ]
+
+    static let options: [Option] = ringtoneOptions + shortToneOptions
+
+    static func key(forSlot slotIndex: Int?) -> String {
+        slotIndex == 1 ? sim2Key : sim1Key
+    }
+
+    static func selectedID(forSlot slotIndex: Int?, defaults: UserDefaults = .standard) -> String {
+        let saved = defaults.string(forKey: key(forSlot: slotIndex)) ?? defaultValue
+        return options.contains(where: { $0.id == saved }) ? saved : defaultValue
+    }
+
+    static func option(for id: String) -> Option {
+        options.first(where: { $0.id == id }) ?? options[0]
+    }
+
+    static func callKitRingtoneFileName(forSlot slotIndex: Int?, defaults: UserDefaults = .standard) -> String? {
+        option(for: selectedID(forSlot: slotIndex, defaults: defaults)).fileName
+    }
+}
 
 /// Converts Objective-C NSException throws (such as AVAudioEngine graph/state assertions during
 /// CallKit route changes) into catchable Swift Errors instead of terminating the app process.
@@ -71,6 +145,7 @@ final class SystemCallToneOutput: CallToneOutput {
     private let receiverOnly: Bool
     private var player: AVAudioPlayer?
     private var selectedBuiltInInput = false
+    private var systemSoundActive = false
 
     init(receiverOnly: Bool = false) {
         self.receiverOnly = receiverOnly
@@ -80,41 +155,97 @@ final class SystemCallToneOutput: CallToneOutput {
         ports == [.builtInReceiver]
     }
 
-    var isPlaying: Bool { player?.isPlaying == true }
+    var isPlaying: Bool { player?.isPlaying == true || systemSoundActive }
+
     func play(_ data: Data, looping: Bool, volume: Float, configureSession: Bool) throws {
+        systemSoundActive = false
         let session = AVAudioSession.sharedInstance()
         if configureSession {
             if receiverOnly {
-                // Use the phone's receiver route without starting a recording engine.
-                // Exclude defaultToSpeaker, Bluetooth HFP and A2DP for this finite cue.
-                try session.setCategory(.playAndRecord, mode: .default, options: [])
-                try session.setActive(true)
-                try session.overrideOutputAudioPort(.none)
-                if let mic = session.availableInputs?.first(where: { $0.portType == .builtInMic }),
-                   session.preferredInput?.uid != mic.uid {
-                    try? session.setPreferredInput(mic)
-                    selectedBuiltInInput = session.preferredInput?.uid == mic.uid
+                let isForegroundActive = Thread.isMainThread
+                    ? (UIApplication.shared.applicationState == .active)
+                    : false
+                let currentOutputs = session.currentRoute.outputs.map { $0.portType }
+                let externalAudioActive = currentOutputs.contains {
+                    $0 == .bluetoothHFP || $0 == .bluetoothA2DP || $0 == .bluetoothLE
+                        || $0 == .headphones || $0 == .carAudio
+                }
+                var configuredReceiver = false
+                if isForegroundActive && !externalAudioActive {
+                    do {
+                        try session.setCategory(.playAndRecord, mode: .default, options: [])
+                        try session.setActive(true)
+                        try session.overrideOutputAudioPort(.none)
+                        if let mic = session.availableInputs?.first(where: { $0.portType == .builtInMic }),
+                           session.preferredInput?.uid != mic.uid {
+                            try? session.setPreferredInput(mic)
+                            selectedBuiltInInput = session.preferredInput?.uid == mic.uid
+                        }
+                        configuredReceiver = true
+                    } catch {
+                        configuredReceiver = false
+                    }
+                }
+                if !configuredReceiver {
+                    // On Lock Screen / background (or Bluetooth/AirPods), iOS rejects activating a
+                    // fresh .playAndRecord session. Use .playback with .mixWithOthers so the finite
+                    // call-end beep still plays audibly through the current route.
+                    do {
+                        try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+                        try session.setActive(true)
+                    } catch {
+                        if !looping, playViaSystemSoundFallback(data) {
+                            return
+                        }
+                        throw error
+                    }
                 }
             } else {
                 try session.setCategory(.playback, mode: .default, options: [.duckOthers])
                 try session.setActive(true)
             }
         }
-        let player = try AVAudioPlayer(data: data)
-        player.numberOfLoops = looping ? -1 : 0; player.volume = volume
-        player.prepareToPlay()
-        if receiverOnly {
-            let outputs = session.currentRoute.outputs.map { $0.portType }
-            guard Self.receiverRouteReady(outputs) else {
-                // The caller retries after the system finishes the route change.
-                throw VoiceAudioError.tonePlaybackFailed
+        do {
+            let player = try AVAudioPlayer(data: data)
+            player.numberOfLoops = looping ? -1 : 0; player.volume = volume
+            player.prepareToPlay()
+            guard player.play() else { throw VoiceAudioError.tonePlaybackFailed }
+            self.player = player
+        } catch {
+            if receiverOnly && !looping && playViaSystemSoundFallback(data) {
+                return
             }
+            throw error
         }
-        guard player.play() else { throw VoiceAudioError.tonePlaybackFailed }
-        self.player = player
     }
+
+    private func playViaSystemSoundFallback(_ data: Data) -> Bool {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("itamas-call-end-cue-\(data.count).wav")
+        do {
+            if !FileManager.default.fileExists(atPath: url.path) {
+                try data.write(to: url, options: .atomic)
+            }
+            var soundID: SystemSoundID = 0
+            guard AudioServicesCreateSystemSoundID(url as CFURL, &soundID) == kAudioServicesNoError else {
+                return false
+            }
+            systemSoundActive = true
+            AudioServicesPlaySystemSoundWithCompletion(soundID) { [weak self] in
+                AudioServicesDisposeSystemSoundID(soundID)
+                DispatchQueue.main.async {
+                    self?.systemSoundActive = false
+                }
+            }
+            return true
+        } catch {
+            return false
+        }
+    }
+
     func stop(deactivateSession: Bool) {
         player?.stop(); player = nil
+        systemSoundActive = false
         guard deactivateSession, !CallKitController.shared.audioSessionIsActive else { return }
         let session = AVAudioSession.sharedInstance()
         if selectedBuiltInInput {
@@ -606,7 +737,9 @@ final class AudioSessionController: ObservableObject {
         }
 
         if call.direction == "incoming", ["incoming", "waiting"].contains(call.state) {
-            let ringtone = UserDefaults.standard.string(forKey: "airsim.ringtone") ?? "Hero"
+            let selectedID = CallRingtonePreference.selectedID(forSlot: call.physicalSIMIndex)
+            let ringtone = CallRingtonePreference.option(for: selectedID).fileName
+                ?? (UserDefaults.standard.string(forKey: "airsim.ringtone") ?? "Hero")
             playCallTone(.incoming(ringtone), looping: true)
         } else if call.direction != "incoming", ["dialing", "alerting"].contains(call.state) {
             playCallTone(.outgoingWaiting, looping: true)
@@ -634,7 +767,7 @@ final class AudioSessionController: ObservableObject {
     }
 
     func playOutgoingEndedTone() {
-        guard !active else { return }
+        guard CallEndBeepPreference.isEnabled(), !active else { return }
         playCallTone(.outgoingEnded, looping: false)
         endedToneTask = Task { @MainActor [weak self] in
             do { try await Task.sleep(for: .milliseconds(650)) } catch { return }
@@ -645,11 +778,13 @@ final class AudioSessionController: ObservableObject {
 
     @discardableResult
     func playCallEndedTone(locallyEnded: Bool) -> Bool {
-        guard !active, !CallKitController.shared.audioSessionIsActive else { return false }
+        guard CallEndBeepPreference.isEnabled(), !active else { return false }
         let tone: CallTone = locallyEnded ? .callEndedLocal : .callEndedRemote
+        let useLiveCallKitSession = CallKitController.shared.audioSessionIsActive
         do {
             try disconnectOutput.play(SynthesizedCallTone.wavData(for: tone),
-                                      looping: false, volume: tone.volume, configureSession: true)
+                                      looping: false, volume: tone.volume,
+                                      configureSession: !useLiveCallKitSession)
             return true
         } catch {
             disconnectOutput.stop(deactivateSession: false)
@@ -1354,6 +1489,14 @@ private enum SynthesizedCallTone {
     private static let sampleRate = 16_000
 
     static func wavData(for tone: CallTone) -> Data {
+        if case let .incoming(name) = tone, name.hasSuffix(".caf") {
+            let base = (name as NSString).deletingPathExtension
+            let ext = (name as NSString).pathExtension
+            if let url = Bundle.main.url(forResource: base, withExtension: ext),
+               let bundled = try? Data(contentsOf: url) {
+                return bundled
+            }
+        }
         let segments = pattern(for: tone)
         var samples = [Int16]()
         samples.reserveCapacity(Int(segments.reduce(0) { $0 + $1.duration } * Double(sampleRate)))

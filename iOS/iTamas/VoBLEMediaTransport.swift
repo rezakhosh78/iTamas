@@ -261,7 +261,7 @@ struct VoBLEJitterBuffer: Sendable {
     mutating func insert(sequence: UInt32, pcm: Data) -> Bool {
         guard (pcm.count == 320 || pcm.count == 640), !seen.contains(sequence) else { return false }
         if let expected, sequence < expected { return false }
-        let maxQueued = hfpMode ? 6 : 5
+        let maxQueued = hfpMode ? 8 : 7
         if frames.count >= maxQueued, let oldest = frames.keys.min() {
             guard sequence > oldest else { return false }
             frames.removeValue(forKey: oldest)
@@ -301,7 +301,7 @@ struct VoBLEJitterBuffer: Sendable {
         if let pcm = frames.removeValue(forKey: sequence) {
             lastPCM = pcm
             stableFrameCount += 1
-            if stableFrameCount >= 25, targetFrames > 2 {
+            if stableFrameCount >= 150, targetFrames > 2 {
                 targetFrames -= 1
                 stableFrameCount = 0
             }

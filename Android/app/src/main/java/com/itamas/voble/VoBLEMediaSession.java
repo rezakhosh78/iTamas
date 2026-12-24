@@ -48,7 +48,7 @@ public final class VoBLEMediaSession implements Closeable {
     private final java.util.function.Consumer<VoBLEMediaSession> onFailure;
     private VoBLEProtocol.AudioReassembler uplinkReassembler =
             new VoBLEProtocol.AudioReassembler();
-    private final VoBLEAudioQueue uplinkQueue = new VoBLEAudioQueue(3);
+    private final VoBLEAudioQueue uplinkQueue = new VoBLEAudioQueue(6);
     private final Map<Integer, Long> uplinkSequences = new HashMap<>();
     private final AtomicLong downlinkFrames = new AtomicLong();
     private final AtomicLong uplinkFrames = new AtomicLong();

@@ -1,3 +1,4 @@
+import AppIntents
 import AudioToolbox
 import AVFoundation
 import SwiftUI
@@ -636,6 +637,10 @@ struct iTamasSettingsView: View {
     @AppStorage(SMSVerificationCodeClipboard.enabledKey) private var autoCopySMSCode = true
     @AppStorage(SMSSendVibrationPreference.key) private var smsSendVibrationEnabled = true
     @AppStorage(UnknownSendersPreference.filterKey) private var filterUnknownSenders = false
+    @AppStorage(CallEndBeepPreference.key) private var callEndBeepEnabled = true
+    @AppStorage(CallRingtonePreference.sim1Key) private var sim1RingtoneID = CallRingtonePreference.defaultValue
+    @AppStorage(CallRingtonePreference.sim2Key) private var sim2RingtoneID = CallRingtonePreference.defaultValue
+    @State private var keepScreenOffBusy = false
     @AppStorage(IPhoneSMSNotificationSound.preferenceKey, store: IPhoneSMSNotificationSound.sharedDefaults)
     private var smsNotificationSound = IPhoneSMSNotificationSound.defaultValue
     @AppStorage(IPhoneSMSNotificationSound.modePreferenceKey, store: IPhoneSMSNotificationSound.sharedDefaults)
@@ -825,15 +830,89 @@ struct iTamasSettingsView: View {
                 bridgeSettingsGroup("Call", "تماس") {
                     bridgeSettingsSIMRow(sms: false)
                     Divider().padding(.leading, 42)
+                    NavigationLink {
+                        SIMRingtonesSettingsView(
+                            sim1RingtoneID: $sim1RingtoneID,
+                            sim2RingtoneID: $sim2RingtoneID
+                        )
+                    } label: {
+                        let sim1Opt = CallRingtonePreference.option(for: sim1RingtoneID)
+                        let sim2Opt = CallRingtonePreference.option(for: sim2RingtoneID)
+                        let summaryText = sim1Opt.id == sim2Opt.id
+                            ? dashboardText(sim1Opt.englishTitle, sim1Opt.persianTitle)
+                            : "\(dashboardText(sim1Opt.englishTitle, sim1Opt.persianTitle)) / \(dashboardText(sim2Opt.englishTitle, sim2Opt.persianTitle))"
+                        bridgeSettingsRow(
+                            dashboardText("SIM Ringtones", "زنگ تماس سیم‌کارت‌ها"),
+                            "music.note.list", .pink
+                        ) {
+                            HStack(spacing: 6) {
+                                Text(summaryText)
+                                    .font(.caption.bold())
+                                    .foregroundStyle(.blue)
+                                    .lineLimit(1)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 5)
+                                    .background(Color.blue.opacity(0.09), in: Capsule())
+                                Image(systemName: "chevron.forward")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.tertiary)
+                            }
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    Divider().padding(.leading, 42)
                     Toggle(isOn: $carrierRingbackEnabled) {
                         bridgeSettingsRow(dashboardText("Early Ringback", "صدای بوق پیش از وصل"), "speaker.wave.2", .green) { EmptyView() }
                     }
                     .disabled(updateCallBusy)
                     Divider().padding(.leading, 42)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Toggle(isOn: $callEndBeepEnabled) {
+                            bridgeSettingsRow(
+                                dashboardText("Call End Beep", "بوق پایان مکالمه"),
+                                "phone.down.waves.left.and.right", .teal
+                            ) { EmptyView() }
+                        }
+                        Text(dashboardText(
+                            "Plays a short disconnect beep when a call ends, even when the iPhone screen is locked.",
+                            "هنگام پایان تماس یک بوق کوتاه پخش می‌کند؛ حتی زمانی که صفحه آیفون قفل باشد."
+                        ))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .padding(.leading, 42)
+                    }
+                    Divider().padding(.leading, 42)
                     Toggle(isOn: $backgroundStandbyEnabled) {
                         bridgeSettingsRow(L10n.t("Silent Audio Maintenance"), "waveform", .indigo) { EmptyView() }
                     }
                     .onChange(of: backgroundStandbyEnabled) { model.setBackgroundStandbyEnabled($0) }
+                    Divider().padding(.leading, 42)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Toggle(isOn: Binding(
+                            get: { model.androidKeepScreenOffInCalls },
+                            set: { newValue in
+                                guard !keepScreenOffBusy else { return }
+                                keepScreenOffBusy = true
+                                Task {
+                                    _ = await model.setAndroidKeepScreenOffInCalls(newValue)
+                                    keepScreenOffBusy = false
+                                }
+                            }
+                        )) {
+                            bridgeSettingsRow(
+                                dashboardText("Keep Screen Off in Calls", "خاموش نگه داشتن صفحه هنگام تماس"),
+                                "iphone.slash", .purple
+                            ) { EmptyView() }
+                        }
+                        .disabled(!model.canToggleAndroidKeepScreenOffInCalls || keepScreenOffBusy)
+                        Text(dashboardText(
+                            "When a call wakes the Android phone in your bag or pocket, iTamas turns its screen off again so nothing is tapped by mistake. Off: its screen stays on.",
+                            "وقتی تماسی صفحه گوشی اندروید را در کیف یا جیب روشن می‌کند، iTamas دوباره صفحه را خاموش می‌کند تا چیزی به‌اشتباه لمس نشود. در حالت خاموش: صفحه روشن می‌ماند."
+                        ))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .padding(.leading, 42)
+                    }
                     Divider().padding(.leading, 42)
                     bridgeSettingsLink(.audioBuffer, dashboardText("Audio buffering", "بافر صدا"), "waveform", .orange)
                     Divider().padding(.leading, 42)
@@ -1424,17 +1503,30 @@ struct iTamasSettingsView: View {
             if let agent = model.currentAndroidAgent {
                 let slots = sms ? model.smsSIMSlots(for: agent.id) : model.simSlots(for: agent.id)
                 if !slots.isEmpty {
-                    CompactSIMPicker(slots: slots,
-                        selectedID: sms ? model.selectedSMSSlotID(for: agent.id) : model.selectedSIMSlotID(for: agent.id),
+                    let isAsk = sms ? model.isSMSSIMAskMode(for: agent.id) : model.isCallSIMAskMode(for: agent.id)
+                    let activeID = sms ? model.selectedSMSSlotID(for: agent.id) : model.selectedSIMSlotID(for: agent.id)
+                    let pillTitle: String = isAsk
+                        ? dashboardText("Ask", "هر بار بپرس")
+                        : (slots.first { $0.id == activeID }.map { CompactSIMSelectionPanel.title(for: $0) } ?? L10n.t("Switch SIM"))
+                    CompactSIMPicker(
+                        slots: slots,
+                        selectedID: isAsk ? nil : activeID,
+                        includeAskOption: true,
+                        isAskSelected: isAsk,
+                        onSelectAsk: {
+                            if sms { model.selectSMSSIMAskMode(for: agent.id) }
+                            else { model.selectCallSIMAskMode(for: agent.id) }
+                        },
                         select: { slot in
                             if sms { model.selectSMSSlot(slot.id, for: agent.id) }
                             else { model.selectSIMSlot(slot.id, for: agent.id) }
-                        }) {
-                            Text(slots.first { $0.id == (sms ? model.selectedSMSSlotID(for: agent.id)
-                                : model.selectedSIMSlotID(for: agent.id)) }.map { CompactSIMSelectionPanel.title(for: $0) } ?? L10n.t("Switch SIM"))
-                                .font(.caption.bold()).foregroundStyle(.blue)
-                                .padding(6).background(Color.blue.opacity(0.09), in: Capsule())
                         }
+                    ) {
+                        Text(pillTitle)
+                            .font(.caption.bold()).foregroundStyle(.blue)
+                            .padding(.horizontal, 8).padding(.vertical, 5)
+                            .background(Color.blue.opacity(0.09), in: Capsule())
+                    }
                 }
             }
         }
@@ -2606,6 +2698,9 @@ struct AndroidSIMNetworkSettings: View {
     @Environment(\.scenePhase) private var scenePhase
     let slot: AndroidSIMSlot
     @State private var simName: String
+    @State private var networkBusy = false
+    @State private var networkStatus: String?
+    @State private var networkRevision = 0
 
     init(slot: AndroidSIMSlot) {
         self.slot = slot
@@ -2685,6 +2780,15 @@ struct AndroidSIMNetworkSettings: View {
                     .bridgeCard()
                 }
 
+                let _ = networkRevision
+                let currentMode = shownPreferredMode ?? ""
+                let modes: [(id: String, label: String)] = [
+                    ("5g", "5G"),
+                    ("lte", "4G / LTE"),
+                    ("3g", "3G")
+                ]
+                let canControlNetwork = model.currentAndroidAgent.map { model.canChangeAndroidHotspot(for: $0.id) } ?? model.remoteRelay.isReadyForCommands
+
                 VStack(alignment: .leading, spacing: 7) {
                     Text(dashboardText("Network Settings", "تنظیمات شبکه"))
                         .font(.caption.bold())
@@ -2692,31 +2796,54 @@ struct AndroidSIMNetworkSettings: View {
                         .padding(.horizontal, 5)
                         .accessibilityAddTraits(.isHeader)
 
-                    VStack(alignment: .leading, spacing: 10) {
-                        NavigationLink {
-                            AndroidSIMPreferredNetworkView(slot: current).environmentObject(model)
-                        } label: {
-                            HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 11) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack(spacing: 10) {
                                 DashboardIcon(symbol: "antenna.radiowaves.left.and.right", color: .blue)
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text(dashboardText("Preferred Network", "نوع شبکهٔ ترجیحی"))
-                                        .font(.body)
+                                    Text(dashboardText("Network Type", "نوع شبکه"))
+                                        .font(.subheadline.weight(.semibold))
                                         .foregroundStyle(.primary)
-                                    if let mode = shownPreferredMode, !mode.isEmpty {
-                                        Text(mode)
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
-                                    }
+                                    Text(currentMode.isEmpty
+                                        ? dashboardText("Select 5G, 4G or 3G", "انتخاب 5G، 4G یا 3G")
+                                        : (currentMode == "LTE" ? "4G / LTE" : currentMode))
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
                                 }
-                                Spacer(minLength: 8)
-                                Image(systemName: "chevron.forward")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(.tertiary)
+                                Spacer(minLength: 6)
+                                if networkBusy {
+                                    ProgressView().controlSize(.small)
+                                }
                             }
-                            .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
-                            .contentShape(Rectangle())
+
+                            HStack(spacing: 8) {
+                                ForEach(modes, id: \.id) { item in
+                                    let selected = isPreferredNetworkSelected(item.id, current: currentMode)
+                                    Button {
+                                        applyPreferredNetwork(item.id, for: current)
+                                    } label: {
+                                        Text(item.label)
+                                            .font(.caption.bold())
+                                            .foregroundStyle(selected ? Color.white : Color.primary)
+                                            .frame(maxWidth: .infinity)
+                                            .padding(.vertical, 8)
+                                            .background(
+                                                selected ? Color.blue : Color.primary.opacity(0.07),
+                                                in: RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                            )
+                                    }
+                                    .buttonStyle(.plain)
+                                    .disabled(!canControlNetwork || networkBusy || current.subID == nil)
+                                }
+                            }
+                            .environment(\.layoutDirection, .leftToRight)
+
+                            if let networkStatus, !networkStatus.isEmpty {
+                                Text(networkStatus)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
                         }
-                        .buttonStyle(.plain)
 
                         Divider().padding(.leading, 42)
 
@@ -2727,7 +2854,7 @@ struct AndroidSIMNetworkSettings: View {
                                 DashboardIcon(symbol: "network", color: .teal)
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text("APN")
-                                        .font(.body)
+                                        .font(.subheadline.weight(.semibold))
                                         .foregroundStyle(.primary)
                                     Text(dashboardText("Access Point Names", "نام نقاط دسترسی"))
                                         .font(.caption)
@@ -2759,6 +2886,56 @@ struct AndroidSIMNetworkSettings: View {
                 try? await Task.sleep(for: .seconds(3))
                 guard !Task.isCancelled, scenePhase == .active else { break }
                 await model.refreshLiveSIMManagerNow()
+            }
+        }
+    }
+
+    private func isPreferredNetworkSelected(_ mode: String, current raw: String) -> Bool {
+        let current = raw.uppercased()
+        if mode == "5g" { return current.contains("NR") || current.contains("5G") }
+        if mode == "lte" { return (current.contains("LTE") || current.contains("4G")) && !current.contains("5G") && !current.contains("NR") }
+        return ["3G", "UMTS", "HSPA", "HSDPA", "HSUPA", "WCDMA"].contains { current.contains($0) }
+    }
+
+    private func applyPreferredNetwork(_ mode: String, for targetSlot: AndroidSIMSlot) {
+        guard !networkBusy, targetSlot.subID != nil else { return }
+        let target = mode == "5g" ? "5G" : mode.uppercased()
+        let previous = SIMPreferredNetworkStore.resolvedNetworkMode(for: targetSlot)
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        SIMPreferredNetworkStore.save(target, for: targetSlot)
+        networkRevision &+= 1
+        model.refreshAfterPreferredNetworkChange()
+        networkBusy = true
+        networkStatus = nil
+
+        Task { @MainActor in
+            defer {
+                networkBusy = false
+                networkRevision &+= 1
+            }
+            do {
+                _ = try await model.androidNetworkCommand("network_set", slot: targetSlot, value: mode)
+                SIMPreferredNetworkStore.save(target, for: targetSlot)
+                model.refreshAfterPreferredNetworkChange()
+                for delayMs in [1_200, 2_200] {
+                    try? await Task.sleep(for: .milliseconds(delayMs))
+                    if let agentID = model.currentAndroidAgent?.id,
+                       let central = model.vobleHub.session(for: agentID),
+                       central.state == .ready {
+                        await central.refreshDeviceInformation(preserveCachedUntilResponse: true)
+                    } else if model.remoteRelay.isReadyForCommands {
+                        await model.remoteRelay.refreshDeviceInformation()
+                    }
+                    model.refreshAfterPreferredNetworkChange()
+                }
+                networkStatus = dashboardText("Applied on Android", "روی اندروید اعمال شد")
+            } catch {
+                let msg = error.localizedDescription
+                if msg.localizedCaseInsensitiveContains("connect") && !previous.isEmpty {
+                    SIMPreferredNetworkStore.save(previous, for: targetSlot)
+                    model.refreshAfterPreferredNetworkChange()
+                }
+                networkStatus = msg
             }
         }
     }
@@ -4035,12 +4212,25 @@ private extension View {
 
 enum AlertsAndShortcutsPreferences {
     static let leftBehindEnabledKey = "itamas.alerts.left_behind"
+    static let leftBehindDelayKey = "itamas.alerts.left_behind_delay"
+    static let reconnectedEnabledKey = "itamas.alerts.reconnected"
     static let lowBatteryEnabledKey = "itamas.alerts.low_battery"
     static let lowBatteryThresholdKey = "itamas.alerts.low_battery_threshold"
+    static let fullBatteryEnabledKey = "itamas.alerts.full_battery"
+    static let noServiceEnabledKey = "itamas.alerts.no_service"
 
     static var leftBehindEnabled: Bool {
         if UserDefaults.standard.object(forKey: leftBehindEnabledKey) == nil { return true }
         return UserDefaults.standard.bool(forKey: leftBehindEnabledKey)
+    }
+
+    static var leftBehindDelaySeconds: Int {
+        let saved = UserDefaults.standard.integer(forKey: leftBehindDelayKey)
+        return saved > 0 ? saved : 15
+    }
+
+    static var reconnectedEnabled: Bool {
+        UserDefaults.standard.bool(forKey: reconnectedEnabledKey)
     }
 
     static var lowBatteryEnabled: Bool {
@@ -4051,6 +4241,194 @@ enum AlertsAndShortcutsPreferences {
     static var lowBatteryThreshold: Int {
         let saved = UserDefaults.standard.integer(forKey: lowBatteryThresholdKey)
         return saved > 0 ? saved : 20
+    }
+
+    static var fullBatteryEnabled: Bool {
+        UserDefaults.standard.bool(forKey: fullBatteryEnabledKey)
+    }
+
+    static var noServiceEnabled: Bool {
+        UserDefaults.standard.bool(forKey: noServiceEnabledKey)
+    }
+}
+
+private struct SIMRingtonesSettingsView: View {
+    @EnvironmentObject private var model: AppModel
+    @Binding var sim1RingtoneID: String
+    @Binding var sim2RingtoneID: String
+
+    private func simTitle(slotIndex: Int) -> String {
+        let base = dashboardText("SIM \(slotIndex + 1)", "سیم‌کارت \(slotIndex + 1)")
+        guard let agent = model.currentAndroidAgent else { return base }
+        let slots = model.simSlots(for: agent.id)
+        if let slot = slots.first(where: { $0.slotIndex == slotIndex }) {
+            let label = CompactSIMSelectionPanel.title(for: slot)
+            if !label.isEmpty && label != base {
+                return "\(base) · \(label)"
+            }
+        }
+        return base
+    }
+
+    var body: some View {
+        List {
+            Section {
+                NavigationLink {
+                    SIMRingtonePickerView(
+                        title: simTitle(slotIndex: 0),
+                        slotIndex: 0,
+                        selectedRingtoneID: $sim1RingtoneID
+                    )
+                } label: {
+                    let opt = CallRingtonePreference.option(for: sim1RingtoneID)
+                    HStack {
+                        Label(simTitle(slotIndex: 0), systemImage: "simcard.fill")
+                            .foregroundStyle(.primary)
+                        Spacer()
+                        Text(dashboardText(opt.englishTitle, opt.persianTitle))
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                NavigationLink {
+                    SIMRingtonePickerView(
+                        title: simTitle(slotIndex: 1),
+                        slotIndex: 1,
+                        selectedRingtoneID: $sim2RingtoneID
+                    )
+                } label: {
+                    let opt = CallRingtonePreference.option(for: sim2RingtoneID)
+                    HStack {
+                        Label(simTitle(slotIndex: 1), systemImage: "simcard.2.fill")
+                            .foregroundStyle(.primary)
+                        Spacer()
+                        Text(dashboardText(opt.englishTitle, opt.persianTitle))
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            } header: {
+                Text(dashboardText("Incoming Ringtone per SIM", "زنگ تماس مجزا برای هر سیم‌کارت"))
+            } footer: {
+                Text(dashboardText(
+                    "Choose a distinct ringtone for SIM 1 and SIM 2 so you can immediately tell which line is ringing even on the Lock Screen.",
+                    "برای سیم‌کارت ۱ و سیم‌کارت ۲ زنگ تماس جداگانه انتخاب کنید تا حتی روی صفحه قفل آیفون بلافاصله متوجه شوید کدام خط زنگ می‌خورد."
+                ))
+            }
+        }
+        .navigationTitle(dashboardText("SIM Ringtones", "زنگ تماس سیم‌کارت‌ها"))
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+private struct SIMRingtonePickerView: View {
+    let title: String
+    let slotIndex: Int
+    @Binding var selectedRingtoneID: String
+    @State private var previewPlayer: AVAudioPlayer?
+    @State private var previewingID: String?
+
+    @ViewBuilder
+    private func ringtoneRow(_ option: CallRingtonePreference.Option) -> some View {
+        Button {
+            let wasPreviewingSame = (previewingID == option.id && previewPlayer?.isPlaying == true)
+            selectedRingtoneID = option.id
+            if slotIndex == 0 {
+                CallKitController.shared.applyRingtoneConfiguration(forSlot: 0)
+            }
+            if wasPreviewingSame {
+                stopPreview()
+            } else {
+                previewRingtone(option)
+            }
+        } label: {
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(dashboardText(option.englishTitle, option.persianTitle))
+                        .foregroundStyle(.primary)
+                    if let enSub = option.englishSubtitle, let faSub = option.persianSubtitle {
+                        Text(dashboardText(enSub, faSub))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                Spacer()
+                if previewingID == option.id && previewPlayer?.isPlaying == true {
+                    Image(systemName: "speaker.wave.2.fill")
+                        .font(.subheadline)
+                        .foregroundStyle(.pink)
+                }
+                if selectedRingtoneID == option.id {
+                    Image(systemName: "checkmark")
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(.blue)
+                }
+            }
+        }
+    }
+
+    var body: some View {
+        List {
+            Section(dashboardText("Ringtones", "زنگ‌های تماس")) {
+                ForEach(CallRingtonePreference.ringtoneOptions) { option in
+                    ringtoneRow(option)
+                }
+            }
+            Section(dashboardText("Short Tones", "زنگ‌های کوتاه")) {
+                ForEach(CallRingtonePreference.shortToneOptions) { option in
+                    ringtoneRow(option)
+                }
+            }
+        }
+        .navigationTitle(title)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if previewPlayer?.isPlaying == true {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button(dashboardText("Stop", "توقف")) {
+                        stopPreview()
+                    }
+                }
+            }
+        }
+        .onDisappear {
+            stopPreview()
+        }
+    }
+
+    private func stopPreview() {
+        previewPlayer?.stop()
+        previewPlayer = nil
+        previewingID = nil
+    }
+
+    private func previewRingtone(_ option: CallRingtonePreference.Option) {
+        stopPreview()
+        guard let fileName = option.fileName else {
+            AudioServicesPlaySystemSound(1005)
+            return
+        }
+        let base = (fileName as NSString).deletingPathExtension
+        let ext = (fileName as NSString).pathExtension
+        guard let url = Bundle.main.url(forResource: base, withExtension: ext) else { return }
+        do {
+            try AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, options: [.mixWithOthers])
+            try AVAudioSession.sharedInstance().setActive(true)
+            let player = try AVAudioPlayer(contentsOf: url)
+            player.numberOfLoops = 0
+            player.volume = 0.9
+            player.prepareToPlay()
+            player.play()
+            previewPlayer = player
+            previewingID = option.id
+        } catch {
+            var soundID: SystemSoundID = 0
+            if AudioServicesCreateSystemSoundID(url as CFURL, &soundID) == kAudioServicesNoError {
+                AudioServicesPlaySystemSoundWithCompletion(soundID) {
+                    AudioServicesDisposeSystemSoundID(soundID)
+                }
+            }
+        }
     }
 }
 
@@ -4102,25 +4480,165 @@ private struct SMSNotificationSoundPickerView: View {
     }
 }
 
+struct FindAndroidPhoneShortcutIntent: AppIntent {
+    static var title: LocalizedStringResource = "Find Android Phone"
+    static var description = IntentDescription("Rings the paired Android phone loudly even if it is on Silent.")
+    static var openAppWhenRun: Bool = false
+
+    func perform() async throws -> some IntentResult {
+        _ = await iTamasWidgetControlBridge.perform(action: "find_phone", expected: "", target: "ring")
+        return .result()
+    }
+}
+
+struct ToggleAndroidAirplaneShortcutIntent: AppIntent {
+    static var title: LocalizedStringResource = "Toggle Android Airplane Mode"
+    static var description = IntentDescription("Toggles Airplane Mode on the paired Android phone.")
+    static var openAppWhenRun: Bool = false
+
+    func perform() async throws -> some IntentResult {
+        _ = await iTamasWidgetControlBridge.perform(action: "airplane", expected: "", target: "toggle")
+        return .result()
+    }
+}
+
+struct ToggleAndroidMobileDataShortcutIntent: AppIntent {
+    static var title: LocalizedStringResource = "Toggle Android Mobile Data"
+    static var description = IntentDescription("Toggles Mobile Data on the paired Android phone.")
+    static var openAppWhenRun: Bool = false
+
+    func perform() async throws -> some IntentResult {
+        _ = await iTamasWidgetControlBridge.perform(action: "mobile_data", expected: "", target: "toggle")
+        return .result()
+    }
+}
+
+struct SwitchAndroidDataSIMShortcutIntent: AppIntent {
+    static var title: LocalizedStringResource = "Switch Android Data SIM"
+    static var description = IntentDescription("Switches the active Mobile Data SIM on the paired Android phone.")
+    static var openAppWhenRun: Bool = false
+
+    func perform() async throws -> some IntentResult {
+        _ = await iTamasWidgetControlBridge.perform(action: "data_sim", expected: "", target: "next")
+        return .result()
+    }
+}
+
+struct ToggleAndroidHotspotShortcutIntent: AppIntent {
+    static var title: LocalizedStringResource = "Toggle Android Hotspot"
+    static var description = IntentDescription("Toggles Wi-Fi Hotspot on the paired Android phone.")
+    static var openAppWhenRun: Bool = false
+
+    func perform() async throws -> some IntentResult {
+        _ = await iTamasWidgetControlBridge.perform(action: "hotspot", expected: "", target: "toggle")
+        return .result()
+    }
+}
+
+struct iTamasAppShortcuts: AppShortcutsProvider {
+    static var appShortcuts: [AppShortcut] {
+        AppShortcut(
+            intent: FindAndroidPhoneShortcutIntent(),
+            phrases: [
+                "Find my Android phone with \(.applicationName)",
+                "Ring my Android phone in \(.applicationName)"
+            ]
+        )
+        AppShortcut(
+            intent: ToggleAndroidAirplaneShortcutIntent(),
+            phrases: [
+                "Toggle Android Airplane Mode in \(.applicationName)"
+            ]
+        )
+        AppShortcut(
+            intent: ToggleAndroidMobileDataShortcutIntent(),
+            phrases: [
+                "Toggle Android Mobile Data in \(.applicationName)"
+            ]
+        )
+        AppShortcut(
+            intent: SwitchAndroidDataSIMShortcutIntent(),
+            phrases: [
+                "Switch Android Data SIM in \(.applicationName)"
+            ]
+        )
+        AppShortcut(
+            intent: ToggleAndroidHotspotShortcutIntent(),
+            phrases: [
+                "Toggle Android Hotspot in \(.applicationName)"
+            ]
+        )
+    }
+}
+
 private struct AlertsAndShortcutsView: View {
     @EnvironmentObject private var model: AppModel
     @AppStorage(AlertsAndShortcutsPreferences.leftBehindEnabledKey) private var leftBehindEnabled = true
+    @AppStorage(AlertsAndShortcutsPreferences.leftBehindDelayKey) private var leftBehindDelay = 15
+    @AppStorage(AlertsAndShortcutsPreferences.reconnectedEnabledKey) private var reconnectedEnabled = false
     @AppStorage(AlertsAndShortcutsPreferences.lowBatteryEnabledKey) private var lowBatteryEnabled = true
     @AppStorage(AlertsAndShortcutsPreferences.lowBatteryThresholdKey) private var lowBatteryThreshold = 20
+    @AppStorage(AlertsAndShortcutsPreferences.fullBatteryEnabledKey) private var fullBatteryEnabled = false
+    @AppStorage(AlertsAndShortcutsPreferences.noServiceEnabledKey) private var noServiceEnabled = false
     @State private var testSent = false
+    @State private var findPhoneBusy = false
 
     var body: some View {
         List {
             Section {
                 Text(dashboardText(
-                    "Your Android phone is in your bag, out of sight. iTamas lets you know here on the iPhone if it's getting left behind or its battery is low. If you wear an Apple Watch, these notices show on it too while the iPhone is locked.",
-                    "گوشی اندرویدتان توی کیف است و آن را نمی‌بینید. اگر دارد جا می‌ماند یا شارژش کم شده، آی‌تماس همین‌جا روی آیفون خبرتان می‌کند. اگر اپل واچ دارید، این خبرها وقتی آیفون قفل است روی ساعت هم می‌آیند."
+                    "Your Android phone is in your bag, out of sight. iTamas lets you know here on the iPhone if it's getting left behind, loses signal, or its battery is low. If you wear an Apple Watch, these notices show on it too while the iPhone is locked.",
+                    "گوشی اندرویدتان توی کیف است و آن را نمی‌بینید. اگر دارد جا می‌ماند، آنتنش قطع شده یا شارژش کم است، آی‌تماس همین‌جا روی آیفون خبرتان می‌کند. اگر اپل واچ دارید، این خبرها وقتی آیفون قفل است روی ساعت هم می‌آیند."
                 ))
                 .font(.footnote)
                 .foregroundStyle(.secondary)
             }
 
-            Section(dashboardText("Android Phone Alerts", "هشدارهای گوشی اندروید")) {
+            Section {
+                Button {
+                    guard !findPhoneBusy else { return }
+                    let stopping = model.isFindingAndroidPhone
+                    findPhoneBusy = true
+                    Task {
+                        _ = await model.triggerFindAndroidPhone(stop: stopping)
+                        findPhoneBusy = false
+                    }
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: model.isFindingAndroidPhone ? "stop.circle.fill" : "iphone.radiowaves.left.and.right")
+                            .font(.title3)
+                            .foregroundStyle(model.isFindingAndroidPhone ? .red : .blue)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(model.isFindingAndroidPhone
+                                ? dashboardText("Stop Ringing Android Phone", "توقف زنگ گوشی اندروید")
+                                : dashboardText("Ring Android Phone", "زنگ زدن گوشی اندروید"))
+                                .font(.body.weight(.medium))
+                                .foregroundStyle(model.isFindingAndroidPhone ? .red : .primary)
+                            Text(model.isFindingAndroidPhone
+                                ? dashboardText("Playing loud alarm sound on your Android phone...", "در حال پخش صدای بلند روی گوشی اندروید...")
+                                : dashboardText("Plays a loud alarm sound even if your Android phone is on Silent.", "حتی اگر گوشی اندروید روی سایلنت باشد، صدای زنگ بلند پخش می‌کند."))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        if findPhoneBusy {
+                            ProgressView().controlSize(.small)
+                        }
+                    }
+                }
+                .disabled(!model.canFindAndroidPhone || findPhoneBusy)
+            } header: {
+                Text(dashboardText("Find Android Phone", "پیدا کردن گوشی اندروید"))
+            } footer: {
+                if !model.canFindAndroidPhone {
+                    Text(dashboardText(
+                        "Connect your Android phone over Bluetooth or Remote Server to ring it.",
+                        "برای زنگ زدن گوشی اندروید باید اتصال بلوتوث یا سرور از راه دور برقرار باشد."
+                    ))
+                }
+            }
+
+            Section(dashboardText("Connection & Left-Behind Alerts", "هشدار اتصال و جا ماندن")) {
                 Toggle(isOn: $leftBehindEnabled) {
                     VStack(alignment: .leading, spacing: 3) {
                         Text(dashboardText("Left-behind alert", "هشدار جا ماندن گوشی"))
@@ -4137,6 +4655,35 @@ private struct AlertsAndShortcutsView: View {
                     model.resetAndroidAlertCooldowns()
                 }
 
+                if leftBehindEnabled {
+                    Picker(dashboardText("Alert delay", "تأخیر ارسال هشدار"), selection: $leftBehindDelay) {
+                        Text(dashboardText("10 seconds", "۱۰ ثانیه")).tag(10)
+                        Text(dashboardText("15 seconds", "۱۵ ثانیه")).tag(15)
+                        Text(dashboardText("30 seconds", "۳۰ ثانیه")).tag(30)
+                        Text(dashboardText("60 seconds", "۶۰ ثانیه")).tag(60)
+                    }
+                    .onChange(of: leftBehindDelay) { _ in
+                        model.resetAndroidAlertCooldowns()
+                    }
+                }
+
+                Toggle(isOn: $reconnectedEnabled) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(dashboardText("Reconnected alert", "اعلان اتصال مجدد"))
+                        Text(dashboardText(
+                            "Notify when your Android phone comes back into Bluetooth range.",
+                            "وقتی گوشی اندروید دوباره در محدودهٔ بلوتوث قرار گرفت و متصل شد، خبر بدهد."
+                        ))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    }
+                }
+                .onChange(of: reconnectedEnabled) { enabled in
+                    if enabled { requestNotificationPermission() }
+                }
+            }
+
+            Section(dashboardText("Battery & Signal Alerts", "هشدارهای باتری و آنتن")) {
                 Toggle(isOn: $lowBatteryEnabled) {
                     VStack(alignment: .leading, spacing: 3) {
                         Text(dashboardText("Low battery alert", "هشدار شارژ کم اندروید"))
@@ -4159,10 +4706,43 @@ private struct AlertsAndShortcutsView: View {
                         Text("15%").tag(15)
                         Text("20%").tag(20)
                         Text("25%").tag(25)
+                        Text("30%").tag(30)
                     }
                     .onChange(of: lowBatteryThreshold) { _ in
                         model.resetAndroidAlertCooldowns()
                     }
+                }
+
+                Toggle(isOn: $fullBatteryEnabled) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(dashboardText("Full battery alert (100%)", "هشدار تکمیل شارژ (۱۰۰٪)"))
+                        Text(dashboardText(
+                            "Notify when your Android phone finishes charging to 100%.",
+                            "وقتی شارژ گوشی اندروید به ۱۰۰٪ رسید، خبر بدهد."
+                        ))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    }
+                }
+                .onChange(of: fullBatteryEnabled) { enabled in
+                    if enabled { requestNotificationPermission() }
+                    model.resetAndroidAlertCooldowns()
+                }
+
+                Toggle(isOn: $noServiceEnabled) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(dashboardText("No service alert", "هشدار قطع آنتن سیم‌کارت"))
+                        Text(dashboardText(
+                            "Notify if all SIM cards on your Android phone lose signal while Airplane Mode is off.",
+                            "اگر در حالت عادی (خاموش بودن حالت هواپیما) آنتن سیم‌کارت‌های اندروید قطع شود، هشدار بدهد."
+                        ))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    }
+                }
+                .onChange(of: noServiceEnabled) { enabled in
+                    if enabled { requestNotificationPermission() }
+                    model.resetAndroidAlertCooldowns()
                 }
 
                 Button {
@@ -4177,7 +4757,38 @@ private struct AlertsAndShortcutsView: View {
                 }
             }
 
-            Section(dashboardText("Shortcuts", "میان‌برها")) {
+            Section {
+                VStack(alignment: .leading, spacing: 8) {
+                    shortcutCapabilityRow(
+                        icon: "bell.and.waves.left.and.right.fill", color: .pink,
+                        title: dashboardText("Find Android Phone", "پیدا کردن گوشی اندروید"),
+                        subtitle: dashboardText("Ring your Android phone via Siri or Action Button", "زنگ زدن اندروید با سیری یا دکمه اکشن")
+                    )
+                    Divider()
+                    shortcutCapabilityRow(
+                        icon: "airplane", color: .orange,
+                        title: dashboardText("Toggle Airplane Mode", "تغییر حالت هواپیما"),
+                        subtitle: dashboardText("Turn Android Airplane Mode on or off in automations", "روشن و خاموش کردن حالت هواپیما در اتوماسیون‌ها")
+                    )
+                    Divider()
+                    shortcutCapabilityRow(
+                        icon: "antenna.radiowaves.left.and.right", color: .green,
+                        title: dashboardText("Toggle Mobile Data & Switch SIM", "تغییر اینترنت همراه و سیم‌کارت دیتا"),
+                        subtitle: dashboardText("Control Android Mobile Data or switch active Data SIM", "کنترل اینترنت همراه یا جابه‌جایی سیم‌کارت اینترنت")
+                    )
+                    Divider()
+                    shortcutCapabilityRow(
+                        icon: "personalhotspot", color: .blue,
+                        title: dashboardText("Toggle Hotspot", "روشن/خاموش کردن هات‌اسپات"),
+                        subtitle: dashboardText("Start or stop Android Wi-Fi Hotspot from Shortcuts", "روشن و خاموش کردن هات‌اسپات اندروید از Shortcuts")
+                    )
+                }
+                .padding(.vertical, 4)
+
+                ShortcutsLink()
+                    .frame(maxWidth: .infinity, alignment: .center)
+                    .padding(.vertical, 4)
+
                 Button {
                     if let url = URL(string: "shortcuts://") {
                         UIApplication.shared.open(url)
@@ -4195,13 +4806,38 @@ private struct AlertsAndShortcutsView: View {
                     Label(dashboardText("Open iPhone Settings for iTamas", "باز کردن تنظیمات آیفون برای آی‌تماس"),
                           systemImage: "gear")
                 }
+            } header: {
+                Text(dashboardText("Shortcuts & Siri", "میان‌برها و سیری"))
+            } footer: {
+                Text(dashboardText(
+                    "Use Apple Shortcuts, Siri, Back Tap, or the Action Button to trigger iTamas actions without opening the app.",
+                    "می‌توانید از طریق برنامه Apple Shortcuts، سیری، Back Tap یا دکمه اکشن آیفون، دستورهای آی‌تماس را بدون باز کردن برنامه اجرا کنید."
+                ))
             }
         }
-        .navigationTitle(dashboardText("Alert", "هشدارها"))
+        .navigationTitle(dashboardText("Alert & Shortcuts", "هشدارها و میان‌برها"))
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
-            if leftBehindEnabled || lowBatteryEnabled {
+            if leftBehindEnabled || lowBatteryEnabled || fullBatteryEnabled || noServiceEnabled || reconnectedEnabled {
                 requestNotificationPermission()
+            }
+        }
+    }
+
+    private func shortcutCapabilityRow(icon: String, color: Color, title: String, subtitle: String) -> some View {
+        HStack(spacing: 11) {
+            Image(systemName: icon)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.white)
+                .frame(width: 28, height: 28)
+                .background(color, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.primary)
+                Text(subtitle)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
         }
     }

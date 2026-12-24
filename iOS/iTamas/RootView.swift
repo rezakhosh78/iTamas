@@ -404,10 +404,10 @@ struct RootView: View {
     }
 
     private func dial(_ number: String) {
-        // Always obey Default Call SIM from Settings when tapping a number in Contacts/Recents/Dashboard.
-        // Only fall back to the SIM chooser if multiple SIMs exist and no default SIM could be resolved.
+        // Obey Default Call SIM from Settings; when set to Ask (or unresolved), prompt the user to pick a SIM first.
         let agentID = AndroidAgentBindingPreference.selected() ?? model.currentAndroidAgent?.id
-        if let agentID, model.selectedSIMSlotID(for: agentID) == nil {
+        if let agentID,
+           (model.isCallSIMAskMode(for: agentID) || model.selectedSIMSlotID(for: agentID) == nil) {
             let slots = model.simSlots(for: agentID)
             if slots.count > 1 {
                 callbackSIMRequest = .init(agentID: agentID, number: number, slots: slots)
@@ -425,16 +425,19 @@ struct RootView: View {
             model.errorMessage = L10n.t("equipment or SIM Card has changed, please dial again")
             return
         }
-        model.selectSIMSlot(slot.id, for: request.agentID)
+        let keepAskMode = model.isCallSIMAskMode(for: request.agentID)
+        if !keepAskMode {
+            model.selectSIMSlot(slot.id, for: request.agentID)
+        }
         callbackSIMRequest = nil
-        dialUsingCurrentSIM(request.number)
+        dialUsingCurrentSIM(request.number, simSlotIDOverride: keepAskMode ? slot.id : nil)
     }
 
-    private func dialUsingCurrentSIM(_ number: String) {
+    private func dialUsingCurrentSIM(_ number: String, simSlotIDOverride: String? = nil) {
         showingConversation = false
         model.numberInput = number
         selectedTab = .dial
-        Task { await model.dial(explicitNumber: number) }
+        Task { await model.dial(explicitNumber: number, simSlotIDOverride: simSlotIDOverride) }
     }
 
     private func composeMessage(_ number: String) {
@@ -913,7 +916,7 @@ private struct CallbackSIMDialChoice: ViewModifier {
             Color.clear.frame(width: 1, height: 1)
                 .popover(item: $request) { captured in
                     CompactSIMSelectionPanel(slots: captured.slots,
-                        selectedID: model.selectedSIMSlotID(for: captured.agentID),
+                        selectedID: model.isCallSIMAskMode(for: captured.agentID) ? nil : model.selectedSIMSlotID(for: captured.agentID),
                         title: L10n.t("Card for Dialing"),
                         subtitle: captured.number) { slot in
                         choose(captured, slot)

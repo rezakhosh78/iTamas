@@ -451,9 +451,12 @@ final class iTamasNotificationDelegate: NSObject, UIApplicationDelegate, @precon
         }
         let info = response.notification.request.content.userInfo
         let event = info["event"] as? String
-        if actionIdentifier == "itamas.sms.copy_code",
-           let otp = info["otp_code"] as? String, !otp.isEmpty {
-            UIPasteboard.general.string = otp
+        if actionIdentifier == "itamas.sms.copy_code" {
+            let otp = (info["otp_code"] as? String).flatMap({ $0.isEmpty ? nil : $0 })
+                ?? SMSVerificationCodeExtractor.extract(from: response.notification.request.content.body)
+            if let otp, !otp.isEmpty {
+                UIPasteboard.general.string = otp
+            }
             completionHandler()
             return
         }

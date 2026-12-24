@@ -141,6 +141,14 @@
 		C1D60DB315834729804A9008 /* itell-sparrow.caf in Resources */ = {isa = PBXBuildFile; fileRef = AF31D633935E49C98D2D9008 /* itell-sparrow.caf */; };
 		C1D60DB315834729804A9009 /* itell-tar.caf in Resources */ = {isa = PBXBuildFile; fileRef = AF31D633935E49C98D2D9009 /* itell-tar.caf */; };
 		C1D60DB315834729804A9010 /* itell-telegraph.caf in Resources */ = {isa = PBXBuildFile; fileRef = AF31D633935E49C98D2D9010 /* itell-telegraph.caf */; };
+		C1D60DB315834729804A9101 /* ringtone-aurora.caf in Resources */ = {isa = PBXBuildFile; fileRef = AF31D633935E49C98D2D9101 /* ringtone-aurora.caf */; };
+		C1D60DB315834729804A9102 /* ringtone-marimba.caf in Resources */ = {isa = PBXBuildFile; fileRef = AF31D633935E49C98D2D9102 /* ringtone-marimba.caf */; };
+		C1D60DB315834729804A9103 /* ringtone-persian-harp.caf in Resources */ = {isa = PBXBuildFile; fileRef = AF31D633935E49C98D2D9103 /* ringtone-persian-harp.caf */; };
+		C1D60DB315834729804A9104 /* ringtone-horizon.caf in Resources */ = {isa = PBXBuildFile; fileRef = AF31D633935E49C98D2D9104 /* ringtone-horizon.caf */; };
+		C1D60DB315834729804A9105 /* ringtone-classic-bell.caf in Resources */ = {isa = PBXBuildFile; fileRef = AF31D633935E49C98D2D9105 /* ringtone-classic-bell.caf */; };
+		C1D60DB315834729804A9106 /* ringtone-crystal.caf in Resources */ = {isa = PBXBuildFile; fileRef = AF31D633935E49C98D2D9106 /* ringtone-crystal.caf */; };
+		C1D60DB315834729804A9107 /* ringtone-midnight.caf in Resources */ = {isa = PBXBuildFile; fileRef = AF31D633935E49C98D2D9107 /* ringtone-midnight.caf */; };
+		C1D60DB315834729804A9108 /* ringtone-digital-triad.caf in Resources */ = {isa = PBXBuildFile; fileRef = AF31D633935E49C98D2D9108 /* ringtone-digital-triad.caf */; };
 		C2CC120BB7FF4F9F9BA8B8C4 /* IPhoneSMSNotificationSound.swift in Sources */ = {isa = PBXBuildFile; fileRef = 028D27ECCFDF42A385A7D2BB /* IPhoneSMSNotificationSound.swift */; };
 		B763B2C5A20C4629B9BFD3C6 /* IPhoneSMSNotificationSound.swift in Sources */ = {isa = PBXBuildFile; fileRef = 028D27ECCFDF42A385A7D2BB /* IPhoneSMSNotificationSound.swift */; };
 /* End PBXBuildFile section */
@@ -329,6 +337,14 @@
 		AF31D633935E49C98D2D9008 /* itell-sparrow.caf */ = {isa = PBXFileReference; lastKnownFileType = file; path = itell-sparrow.caf; sourceTree = "<group>"; };
 		AF31D633935E49C98D2D9009 /* itell-tar.caf */ = {isa = PBXFileReference; lastKnownFileType = file; path = itell-tar.caf; sourceTree = "<group>"; };
 		AF31D633935E49C98D2D9010 /* itell-telegraph.caf */ = {isa = PBXFileReference; lastKnownFileType = file; path = itell-telegraph.caf; sourceTree = "<group>"; };
+		AF31D633935E49C98D2D9101 /* ringtone-aurora.caf */ = {isa = PBXFileReference; lastKnownFileType = file; path = ringtone-aurora.caf; sourceTree = "<group>"; };
+		AF31D633935E49C98D2D9102 /* ringtone-marimba.caf */ = {isa = PBXFileReference; lastKnownFileType = file; path = ringtone-marimba.caf; sourceTree = "<group>"; };
+		AF31D633935E49C98D2D9103 /* ringtone-persian-harp.caf */ = {isa = PBXFileReference; lastKnownFileType = file; path = ringtone-persian-harp.caf; sourceTree = "<group>"; };
+		AF31D633935E49C98D2D9104 /* ringtone-horizon.caf */ = {isa = PBXFileReference; lastKnownFileType = file; path = ringtone-horizon.caf; sourceTree = "<group>"; };
+		AF31D633935E49C98D2D9105 /* ringtone-classic-bell.caf */ = {isa = PBXFileReference; lastKnownFileType = file; path = ringtone-classic-bell.caf; sourceTree = "<group>"; };
+		AF31D633935E49C98D2D9106 /* ringtone-crystal.caf */ = {isa = PBXFileReference; lastKnownFileType = file; path = ringtone-crystal.caf; sourceTree = "<group>"; };
+		AF31D633935E49C98D2D9107 /* ringtone-midnight.caf */ = {isa = PBXFileReference; lastKnownFileType = file; path = ringtone-midnight.caf; sourceTree = "<group>"; };
+		AF31D633935E49C98D2D9108 /* ringtone-digital-triad.caf */ = {isa = PBXFileReference; lastKnownFileType = file; path = ringtone-digital-triad.caf; sourceTree = "<group>"; };
 		028D27ECCFDF42A385A7D2BB /* IPhoneSMSNotificationSound.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/IPhoneSMSNotificationSound.swift; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
@@ -466,6 +482,14 @@
 				AF31D633935E49C98D2D9008 /* itell-sparrow.caf */,
 				AF31D633935E49C98D2D9009 /* itell-tar.caf */,
 				AF31D633935E49C98D2D9010 /* itell-telegraph.caf */,
+				AF31D633935E49C98D2D9101 /* ringtone-aurora.caf */,
+				AF31D633935E49C98D2D9102 /* ringtone-marimba.caf */,
+				AF31D633935E49C98D2D9103 /* ringtone-persian-harp.caf */,
+				AF31D633935E49C98D2D9104 /* ringtone-horizon.caf */,
+				AF31D633935E49C98D2D9105 /* ringtone-classic-bell.caf */,
+				AF31D633935E49C98D2D9106 /* ringtone-crystal.caf */,
+				AF31D633935E49C98D2D9107 /* ringtone-midnight.caf */,
+				AF31D633935E49C98D2D9108 /* ringtone-digital-triad.caf */,
 				B1000000000000000000000B /* Info.plist */,
 				B1000000000000000000001C /* iTamas.entitlements */,
 			);
@@ -695,6 +719,14 @@
 				C1D60DB315834729804A9008 /* itell-sparrow.caf in Resources */,
 				C1D60DB315834729804A9009 /* itell-tar.caf in Resources */,
 				C1D60DB315834729804A9010 /* itell-telegraph.caf in Resources */,
+				C1D60DB315834729804A9101 /* ringtone-aurora.caf in Resources */,
+				C1D60DB315834729804A9102 /* ringtone-marimba.caf in Resources */,
+				C1D60DB315834729804A9103 /* ringtone-persian-harp.caf in Resources */,
+				C1D60DB315834729804A9104 /* ringtone-horizon.caf in Resources */,
+				C1D60DB315834729804A9105 /* ringtone-classic-bell.caf in Resources */,
+				C1D60DB315834729804A9106 /* ringtone-crystal.caf in Resources */,
+				C1D60DB315834729804A9107 /* ringtone-midnight.caf in Resources */,
+				C1D60DB315834729804A9108 /* ringtone-digital-triad.caf in Resources */,
 				D0A1F0000000000000000001 /* Vazirmatn-Regular.ttf in Resources */,
 				D0A1F0000000000000000002 /* Vazirmatn-Bold.ttf in Resources */,
  AA3020000000000000000001,
@@ -885,8 +917,8 @@
 /* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
-		F2E2E0000000000000000001 /* Debug */ = {isa = XCBuildConfiguration; buildSettings = {APPLICATION_EXTENSION_API_ONLY = YES; CODE_SIGN_ENTITLEMENTS = iTamasNotificationService/iTamasNotificationService.entitlements; CODE_SIGN_STYLE = Automatic; CURRENT_PROJECT_VERSION = 319; DEVELOPMENT_TEAM = ""; GENERATE_INFOPLIST_FILE = NO; INFOPLIST_FILE = iTamasNotificationService/Info.plist; IPHONEOS_DEPLOYMENT_TARGET = 16.3; LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", "@executable_path/../../Frameworks", ); MARKETING_VERSION = 1.1.4; PRODUCT_BUNDLE_IDENTIFIER = com.itamas.notificationservice; PRODUCT_NAME = iTamasNotificationService; SKIP_INSTALL = YES; SUPPORTED_PLATFORMS = "iphoneos iphonesimulator"; SWIFT_EMIT_LOC_STRINGS = YES; SWIFT_VERSION = 5.0; TARGETED_DEVICE_FAMILY = "1,2"; }; name = Debug; };
-		F2E2E0000000000000000002 /* Release */ = {isa = XCBuildConfiguration; buildSettings = {APPLICATION_EXTENSION_API_ONLY = YES; CODE_SIGN_ENTITLEMENTS = iTamasNotificationService/iTamasNotificationService.entitlements; CODE_SIGN_STYLE = Automatic; CURRENT_PROJECT_VERSION = 319; DEVELOPMENT_TEAM = ""; GENERATE_INFOPLIST_FILE = NO; INFOPLIST_FILE = iTamasNotificationService/Info.plist; IPHONEOS_DEPLOYMENT_TARGET = 16.3; LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", "@executable_path/../../Frameworks", ); MARKETING_VERSION = 1.1.4; PRODUCT_BUNDLE_IDENTIFIER = com.itamas.notificationservice; PRODUCT_NAME = iTamasNotificationService; SKIP_INSTALL = YES; SUPPORTED_PLATFORMS = "iphoneos iphonesimulator"; SWIFT_EMIT_LOC_STRINGS = YES; SWIFT_VERSION = 5.0; TARGETED_DEVICE_FAMILY = "1,2"; }; name = Release; };
+		F2E2E0000000000000000001 /* Debug */ = {isa = XCBuildConfiguration; buildSettings = {APPLICATION_EXTENSION_API_ONLY = YES; CODE_SIGN_ENTITLEMENTS = iTamasNotificationService/iTamasNotificationService.entitlements; CODE_SIGN_STYLE = Automatic; CURRENT_PROJECT_VERSION = 325; DEVELOPMENT_TEAM = ""; GENERATE_INFOPLIST_FILE = NO; INFOPLIST_FILE = iTamasNotificationService/Info.plist; IPHONEOS_DEPLOYMENT_TARGET = 16.3; LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", "@executable_path/../../Frameworks", ); MARKETING_VERSION = 1.1.4; PRODUCT_BUNDLE_IDENTIFIER = com.itamas.notificationservice; PRODUCT_NAME = iTamasNotificationService; SKIP_INSTALL = YES; SUPPORTED_PLATFORMS = "iphoneos iphonesimulator"; SWIFT_EMIT_LOC_STRINGS = YES; SWIFT_VERSION = 5.0; TARGETED_DEVICE_FAMILY = "1,2"; }; name = Debug; };
+		F2E2E0000000000000000002 /* Release */ = {isa = XCBuildConfiguration; buildSettings = {APPLICATION_EXTENSION_API_ONLY = YES; CODE_SIGN_ENTITLEMENTS = iTamasNotificationService/iTamasNotificationService.entitlements; CODE_SIGN_STYLE = Automatic; CURRENT_PROJECT_VERSION = 325; DEVELOPMENT_TEAM = ""; GENERATE_INFOPLIST_FILE = NO; INFOPLIST_FILE = iTamasNotificationService/Info.plist; IPHONEOS_DEPLOYMENT_TARGET = 16.3; LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", "@executable_path/../../Frameworks", ); MARKETING_VERSION = 1.1.4; PRODUCT_BUNDLE_IDENTIFIER = com.itamas.notificationservice; PRODUCT_NAME = iTamasNotificationService; SKIP_INSTALL = YES; SUPPORTED_PLATFORMS = "iphoneos iphonesimulator"; SWIFT_EMIT_LOC_STRINGS = YES; SWIFT_VERSION = 5.0; TARGETED_DEVICE_FAMILY = "1,2"; }; name = Release; };
         FE2000000000000000000002 = {isa = XCBuildConfiguration; name = Debug; buildSettings = {
             GENERATE_INFOPLIST_FILE = YES; PRODUCT_BUNDLE_IDENTIFIER = com.itamas.uitests;
             PRODUCT_NAME = "$(TARGET_NAME)"; SWIFT_VERSION = 5.0; IPHONEOS_DEPLOYMENT_TARGET = 16.3;
@@ -934,7 +966,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = iTamasCharcoalIcon;
 				CODE_SIGN_ENTITLEMENTS = "$(AIRSIM_PUSH_ENTITLEMENTS)";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 319;
+				CURRENT_PROJECT_VERSION = 325;
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				DEVELOPMENT_TEAM = "";
 				AIRSIM_APNS_ENVIRONMENT = sandbox;
@@ -962,7 +994,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = iTamasCharcoalIcon;
 				CODE_SIGN_ENTITLEMENTS = "$(AIRSIM_PUSH_ENTITLEMENTS)";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 319;
+				CURRENT_PROJECT_VERSION = 325;
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				DEVELOPMENT_TEAM = "";
 				AIRSIM_APNS_ENVIRONMENT = production;
@@ -989,7 +1021,7 @@
                 CODE_SIGN_ENTITLEMENTS = iTamasLiveActivityExtension/iTamasWidgets.entitlements;
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 319;
+				CURRENT_PROJECT_VERSION = 325;
 				DEVELOPMENT_TEAM = "";
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = iTamasLiveActivityExtension/Info.plist;
@@ -1016,7 +1048,7 @@
                 CODE_SIGN_ENTITLEMENTS = iTamasLiveActivityExtension/iTamasWidgets.entitlements;
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 319;
+				CURRENT_PROJECT_VERSION = 325;
 				DEVELOPMENT_TEAM = "";
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = iTamasLiveActivityExtension/Info.plist;
@@ -1076,7 +1108,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = "iTamasWatchApp/iTamasWatchApp.entitlements";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 319;
+				CURRENT_PROJECT_VERSION = 325;
 				DEVELOPMENT_TEAM = "";
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -1105,7 +1137,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = "iTamasWatchApp/iTamasWatchApp.entitlements";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 319;
+				CURRENT_PROJECT_VERSION = 325;
 				DEVELOPMENT_TEAM = "";
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = "iTamasWatchApp/Info.plist";

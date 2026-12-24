@@ -144,7 +144,7 @@ final class CallKitController: NSObject {
 
     /// Synthetic report callbacks in unit tests must not race the simulator's
     /// unrelated provider reset. Production always observes the real provider.
-    init(observesSystemCallbacks: Bool) {
+    private static func makeProviderConfiguration(ringtoneFileName: String? = nil) -> CXProviderConfiguration {
         let configuration = CXProviderConfiguration()
         configuration.iconTemplateImageData = UIImage(named: "iTamasCallKitIcon")?.pngData()
         configuration.maximumCallGroups = 1
@@ -152,7 +152,20 @@ final class CallKitController: NSObject {
         configuration.supportedHandleTypes = [.phoneNumber, .generic]
         configuration.supportsVideo = false
         configuration.includesCallsInRecents = true
-        provider = CXProvider(configuration: configuration)
+        configuration.ringtoneSound = ringtoneFileName
+        return configuration
+    }
+
+    func applyRingtoneConfiguration(forSlot slotIndex: Int?) {
+        let fileName = CallRingtonePreference.callKitRingtoneFileName(forSlot: slotIndex)
+        if provider.configuration.ringtoneSound != fileName {
+            provider.configuration = Self.makeProviderConfiguration(ringtoneFileName: fileName)
+        }
+    }
+
+    init(observesSystemCallbacks: Bool) {
+        let initialRingtone = CallRingtonePreference.callKitRingtoneFileName(forSlot: 0)
+        provider = CXProvider(configuration: Self.makeProviderConfiguration(ringtoneFileName: initialRingtone))
         super.init()
         if observesSystemCallbacks { provider.setDelegate(self, queue: .main) }
     }
@@ -263,7 +276,8 @@ final class CallKitController: NSObject {
             }
             incomingReportCompletions.append(completion)
             reportIncomingIfNeeded(number: currentNumber, callerName: call.callerName,
-                                   source: "PushKit is back in action", genericHandle: call.isVirtual)
+                                   source: "PushKit is back in action", genericHandle: call.isVirtual,
+                                   slotIndex: call.slotIndex)
             handler?.callKitDidReceiveIncoming(call)
             return
         }
@@ -279,7 +293,8 @@ final class CallKitController: NSObject {
         endActionFulfilled = false
         incomingReportCompletions.append(completion)
         reportIncomingIfNeeded(number: call.number, callerName: call.callerName,
-                               source: "PushKit", genericHandle: call.isVirtual)
+                               source: "PushKit", genericHandle: call.isVirtual,
+                               slotIndex: call.slotIndex)
         handler?.callKitDidReceiveIncoming(call)
     }
 
@@ -478,7 +493,8 @@ final class CallKitController: NSObject {
         currentNumber = call.number
 
         if ["incoming", "waiting"].contains(call.state) {
-            reportIncomingIfNeeded(number: call.number, callerName: callerName, source: "Module status")
+            reportIncomingIfNeeded(number: call.number, callerName: callerName, source: "Module status",
+                                   slotIndex: call.physicalSIMIndex)
         }
         if systemCallReported, let uuid = currentUUID,
            let resolved = callerName?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -490,10 +506,11 @@ final class CallKitController: NSObject {
     }
 
     private func reportIncomingIfNeeded(number: String?, callerName: String?, source: String,
-                                        genericHandle: Bool = false) {
+                                        genericHandle: Bool = false, slotIndex: Int? = nil) {
         guard !incomingReportRequested, !systemCallReported, let uuid = currentUUID else { return }
         incomingReportRequested = true
-        debugLog("Request system caller interface; source=\(source)")
+        applyRingtoneConfiguration(forSlot: slotIndex)
+        debugLog("Request system caller interface; source=\(source) slot=\(slotIndex.map(String.init) ?? "default")")
         let report: RequiredSystemReporter = incomingSystemReporter ?? { [provider] uuid, update, done in
             provider.reportNewIncomingCall(with: uuid, update: update, completion: done)
         }

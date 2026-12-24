@@ -946,7 +946,10 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                     || "local_mode_set".equals(action) || "history_begin".equals(action)
                     || "history_chunk".equals(action) || "history_end".equals(action)
                     || "ussd".equals(action) || "ussd_reply".equals(action) || "ussd_cancel".equals(action)
-                    || "audio_profile".equals(action);
+                    || "audio_profile".equals(action)
+                    || "keep_screen_off_set".equals(action)
+                    || "find_phone".equals(action)
+                    || "find_phone_stop".equals(action);
             SessionContext previousSession = session;
             if (!nonCallAction || previousSession == null) {
                 session = new SessionContext(deviceId, envelope.sessionId(),
@@ -1061,6 +1064,19 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                 PureLocalModeCoordinator.Status status = "local_mode_status".equals(action)
                         ? runtime.status() : runtime.apply(PureLocalModeWire.command(body), "ble:" + identity);
                 result = VoBLECallController.Result.success(PureLocalModeWire.status(status).toString());
+            } else if ("keep_screen_off_set".equals(action)) {
+                boolean enabled = body.optBoolean("enabled", false);
+                com.itamas.AppConfig.setKeepScreenOffInCalls(this, enabled);
+                triggerUserActionMetricsPush();
+                result = VoBLECallController.Result.success("ok");
+            } else if ("find_phone".equals(action)) {
+                String res = startFindPhoneAlert(this);
+                result = "in_call".equals(res)
+                        ? VoBLECallController.Result.failure("in_call", "A call is currently active")
+                        : VoBLECallController.Result.success(res);
+            } else if ("find_phone_stop".equals(action)) {
+                stopFindPhoneAlert(this);
+                result = VoBLECallController.Result.success("stopped");
             } else if ("record_seen".equals(action)) {
                 try {
                     boolean sms = body.getBoolean("sms");
@@ -1133,6 +1149,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                         .put("mobile_data_enabled", com.itamas.ItamasBridgeManager.isMobileDataEnabled(this))
                         .put("wifi_enabled", com.itamas.ItamasBridgeManager.isWifiEnabled(this))
                         .put("wifi_ssid", com.itamas.ItamasBridgeManager.connectedWifiSsid(this))
+                        .put("keep_screen_off_in_calls", com.itamas.AppConfig.keepScreenOffInCalls(this))
                         .put("agent_id", AndroidAgentIdentity.agentID(this))
                         .put("device_name", AndroidAgentIdentity.deviceName(this))
                         .put("agent_kind", RuntimeMode.isStandalone(this) ? "standalone" : "avf")
@@ -1155,6 +1172,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                         .put("mobile_data_enabled", com.itamas.ItamasBridgeManager.isMobileDataEnabled(this))
                         .put("wifi_enabled", com.itamas.ItamasBridgeManager.isWifiEnabled(this))
                         .put("wifi_ssid", com.itamas.ItamasBridgeManager.connectedWifiSsid(this))
+                        .put("keep_screen_off_in_calls", com.itamas.AppConfig.keepScreenOffInCalls(this))
                         .put("radio_slots", liveRadioSlots()).toString());
             } else if ("start_media".equals(action) || "start_early_media".equals(action)) {
                 callMediaExecutor.execute(() -> {
@@ -1506,6 +1524,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                     .put("mobile_data_enabled", com.itamas.ItamasBridgeManager.isMobileDataEnabled(this))
                     .put("wifi_enabled", com.itamas.ItamasBridgeManager.isWifiEnabled(this))
                     .put("wifi_ssid", com.itamas.ItamasBridgeManager.connectedWifiSsid(this))
+                    .put("keep_screen_off_in_calls", com.itamas.AppConfig.keepScreenOffInCalls(this))
                     .put("radio_slots", liveRadioSlots());
             String coreFingerprint = metricsFingerprint(metrics, battery, false);
             String fullFingerprint = metricsFingerprint(metrics, battery, true);
@@ -1545,6 +1564,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
         sb.append(metrics.opt("hotspot_enabled")).append('|');
         sb.append(metrics.optBoolean("mobile_data_enabled", false)).append('|');
         sb.append(metrics.optBoolean("wifi_enabled", false)).append(':').append(metrics.optString("wifi_ssid", "")).append('|');
+        sb.append(metrics.optBoolean("keep_screen_off_in_calls", false)).append('|');
         if (battery != null) {
             sb.append(battery.optInt("percent", -1)).append(':').append(battery.optBoolean("charging", false));
         }
@@ -2180,6 +2200,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                         .put("mobile_data_enabled", com.itamas.ItamasBridgeManager.isMobileDataEnabled(this))
                         .put("wifi_enabled", com.itamas.ItamasBridgeManager.isWifiEnabled(this))
                         .put("wifi_ssid", com.itamas.ItamasBridgeManager.connectedWifiSsid(this))
+                        .put("keep_screen_off_in_calls", com.itamas.AppConfig.keepScreenOffInCalls(this))
                         .put("agent_id", AndroidAgentIdentity.agentID(this))
                         .put("device_name", AndroidAgentIdentity.deviceName(this))
                         .put("agent_kind", RuntimeMode.isStandalone(this) ? "standalone" : "avf")
@@ -2921,7 +2942,109 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                 .setOngoing(true).build());
     }
 
+    private static final Object FIND_PHONE_LOCK = new Object();
+    private static android.media.MediaPlayer findPhonePlayer;
+    private static android.os.Handler findPhoneHandler;
+    private static Runnable findPhoneAutoStop;
+    private static int findPhoneSavedAlarmVol = -1;
+
+    public static String startFindPhoneAlert(android.content.Context context) {
+        if (context == null) return "no_context";
+        android.content.Context app = context.getApplicationContext();
+        synchronized (FIND_PHONE_LOCK) {
+            try {
+                android.media.AudioManager am = app.getSystemService(android.media.AudioManager.class);
+                if (am != null) {
+                    int mode = am.getMode();
+                    if (mode == android.media.AudioManager.MODE_IN_CALL || mode == 5) {
+                        return "in_call";
+                    }
+                }
+            } catch (Throwable ignored) { }
+            stopFindPhoneAlertLocked(app);
+            try {
+                android.media.AudioManager am = app.getSystemService(android.media.AudioManager.class);
+                if (am != null) {
+                    int maxVol = am.getStreamMaxVolume(android.media.AudioManager.STREAM_ALARM);
+                    int curVol = am.getStreamVolume(android.media.AudioManager.STREAM_ALARM);
+                    int targetVol = Math.max(1, (int) Math.round(maxVol * 0.8));
+                    if (curVol < targetVol) {
+                        findPhoneSavedAlarmVol = curVol;
+                        try { am.setStreamVolume(android.media.AudioManager.STREAM_ALARM, targetVol, 0); }
+                        catch (Throwable ignored) { }
+                    }
+                }
+            } catch (Throwable ignored) { }
+
+            try {
+                android.net.Uri uri = android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_ALARM);
+                if (uri == null) {
+                    uri = android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_RINGTONE);
+                }
+                if (uri == null) {
+                    uri = android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_NOTIFICATION);
+                }
+                if (uri != null) {
+                    android.media.MediaPlayer player = new android.media.MediaPlayer();
+                    player.setAudioAttributes(new android.media.AudioAttributes.Builder()
+                            .setUsage(android.media.AudioAttributes.USAGE_ALARM)
+                            .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                            .build());
+                    player.setDataSource(app, uri);
+                    player.setLooping(true);
+                    player.prepare();
+                    player.start();
+                    findPhonePlayer = player;
+                }
+            } catch (Throwable ignored) {
+                try {
+                    android.media.ToneGenerator tg = new android.media.ToneGenerator(
+                            android.media.AudioManager.STREAM_ALARM, 100);
+                    tg.startTone(android.media.ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD, 4000);
+                } catch (Throwable ignored2) { }
+            }
+
+            if (findPhoneHandler == null) {
+                findPhoneHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+            }
+            findPhoneAutoStop = () -> stopFindPhoneAlert(app);
+            findPhoneHandler.postDelayed(findPhoneAutoStop, 20_000L);
+            BridgeLog.info("find_phone_started");
+            return "ringing";
+        }
+    }
+
+    public static void stopFindPhoneAlert(android.content.Context context) {
+        android.content.Context app = context == null ? null : context.getApplicationContext();
+        synchronized (FIND_PHONE_LOCK) {
+            stopFindPhoneAlertLocked(app);
+        }
+    }
+
+    private static void stopFindPhoneAlertLocked(android.content.Context app) {
+        if (findPhoneHandler != null && findPhoneAutoStop != null) {
+            findPhoneHandler.removeCallbacks(findPhoneAutoStop);
+            findPhoneAutoStop = null;
+        }
+        if (findPhonePlayer != null) {
+            try { findPhonePlayer.stop(); } catch (Throwable ignored) { }
+            try { findPhonePlayer.release(); } catch (Throwable ignored) { }
+            findPhonePlayer = null;
+            BridgeLog.info("find_phone_stopped");
+        }
+        if (findPhoneSavedAlarmVol >= 0 && app != null) {
+            try {
+                android.media.AudioManager am = app.getSystemService(android.media.AudioManager.class);
+                if (am != null) {
+                    am.setStreamVolume(android.media.AudioManager.STREAM_ALARM, findPhoneSavedAlarmVol, 0);
+                }
+            } catch (Throwable ignored) { }
+            findPhoneSavedAlarmVol = -1;
+        }
+    }
+
     @Override public void onDestroy() {
+        stopFindPhoneAlert(this);
         synchronized (mediaLifecycleLock) {
             destroyed = true;
             SessionContext endingSession = session;

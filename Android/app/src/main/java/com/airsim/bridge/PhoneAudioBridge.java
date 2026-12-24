@@ -698,20 +698,36 @@ public final class PhoneAudioBridge {
             emit(started, "audio_profile", profile);
             BridgeProtocol.writeReady(client.getOutputStream());
             emit(started, "client_ready", Map.of("result", "audio_initialized", "route_verified", false));
+            AtomicBoolean running = new AtomicBoolean(true);
             if (!receiveOnly && endpoints.track != null) {
-                Thread micUnmuteCheck = new Thread(() -> {
+                Thread modeGuard = new Thread(() -> {
                     try {
                         android.content.Context shellCtx = PstnAudioEndpoints.shellContextBestEffort();
                         AudioManager shellAm = shellCtx == null ? null : shellCtx.getSystemService(AudioManager.class);
-                        if (shellAm != null && shellAm.isMicrophoneMute()) {
-                            shellAm.setMicrophoneMute(false);
+                        if (shellAm == null) return;
+                        if (shellAm.isMicrophoneMute()) {
+                            try { shellAm.setMicrophoneMute(false); } catch (Throwable ignored) { }
+                        }
+                        // Guard MODE_CALL_REDIRECT (5) for the full call duration: if a VoLTE/IMS
+                        // handover or OEM AudioService reset drops mode back to MODE_IN_CALL (2),
+                        // Android's physical mic immediately reconnects to the caller. Reassert mode 5!
+                        while (running.get()) {
+                            try { Thread.sleep(1_500L); }
+                            catch (InterruptedException ie) { Thread.currentThread().interrupt(); break; }
+                            if (!running.get()) break;
+                            try {
+                                int curMode = shellAm.getMode();
+                                if (curMode == AudioManager.MODE_IN_CALL || curMode == 4 /* MODE_IN_COMMUNICATION */) {
+                                    shellAm.setMode(5 /* MODE_CALL_REDIRECT */);
+                                    emit(started, "pstn_mode_reasserted", Map.of("previous_mode", curMode, "new_mode", shellAm.getMode()));
+                                }
+                            } catch (Throwable ignored) { }
                         }
                     } catch (Throwable ignored) { }
-                }, "itamas-pstn-mic-check");
-                micUnmuteCheck.setDaemon(true);
-                micUnmuteCheck.start();
+                }, "itamas-pstn-mode-guard");
+                modeGuard.setDaemon(true);
+                modeGuard.start();
             }
-            AtomicBoolean running = new AtomicBoolean(true);
             Runnable stop = () -> {
                 if (!running.compareAndSet(true, false)) return;
                 try { client.close(); } catch (IOException ignored) {}

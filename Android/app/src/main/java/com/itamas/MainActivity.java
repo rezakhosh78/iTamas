@@ -4265,6 +4265,38 @@ public final class MainActivity extends Activity {
         incomingScreenCard.addView(incomingScreenChoices, matchWithTop(8));
         root.addView(incomingScreenCard, matchWithTop(8));
 
+        // Card 4b: Keep Screen Off in Calls
+        LinearLayout keepScreenOffCard = card(SURFACE, 22);
+        keepScreenOffCard.setOrientation(LinearLayout.VERTICAL);
+        keepScreenOffCard.setPadding(dp(16), dp(14), dp(16), dp(14));
+        LinearLayout keepScreenOffRow = row();
+        keepScreenOffRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout keepScreenOffCopy = column(0);
+        TextView keepScreenOffTitle = label(fa
+                ? "خاموش نگه داشتن صفحه هنگام تماس"
+                : "Keep Screen Off in Calls", 14, TEXT, Gravity.START);
+        keepScreenOffTitle.setTypeface(uiTypeface(true));
+        keepScreenOffCopy.addView(keepScreenOffTitle);
+        TextView keepScreenOffDesc = description(fa
+                ? "وقتی تماسی صفحه گوشی اندروید را در کیف یا جیب روشن می‌کند، iTamas دوباره صفحه را خاموش می‌کند تا چیزی به‌اشتباه لمس نشود. در حالت خاموش: صفحه روشن می‌ماند."
+                : "When a call wakes the Android phone in your bag or pocket, iTamas turns its screen off again so nothing is tapped by mistake. Off: its screen stays on.");
+        keepScreenOffCopy.addView(keepScreenOffDesc, matchWithTop(4));
+        LinearLayout.LayoutParams ksoCopyLp = weighted();
+        ksoCopyLp.setMarginEnd(dp(10));
+        keepScreenOffRow.addView(keepScreenOffCopy, ksoCopyLp);
+
+        Switch keepScreenOffSwitch = new Switch(this);
+        keepScreenOffSwitch.setChecked(AppConfig.keepScreenOffInCalls(this));
+        keepScreenOffSwitch.setOnCheckedChangeListener((btn, isChecked) -> {
+            AppConfig.setKeepScreenOffInCalls(this, isChecked);
+            toast(fa
+                    ? (isChecked ? "خاموش نگه داشتن صفحه هنگام تماس فعال شد" : "خاموش نگه داشتن صفحه هنگام تماس غیرفعال شد")
+                    : (isChecked ? "Keep Screen Off in Calls enabled" : "Keep Screen Off in Calls disabled"));
+        });
+        keepScreenOffRow.addView(keepScreenOffSwitch);
+        keepScreenOffCard.addView(keepScreenOffRow);
+        root.addView(keepScreenOffCard, matchWithTop(8));
+
         // Card 5: Battery Optimization Warning (when not Unrestricted)
         boolean batteryUnrestricted = true;
         try {

@@ -38,6 +38,7 @@ struct IncomingVoIPCall: Equatable, Sendable {
     /// The public PCM only acts as a fallback when the VoWLAN control link is not available. The full signed address is saved in memory only.
     let authenticatedMediaURL: URL?
     let requestedMediaTransport: CloudMediaTransport
+    let slotIndex: Int?
 
     init(userInfo: [AnyHashable: Any], now: Date = Date()) throws {
         guard userInfo["event"] as? String == "incoming_call" else {
@@ -78,6 +79,13 @@ struct IncomingVoIPCall: Equatable, Sendable {
         requestedMediaTransport = CloudMediaTransport(
             rawValue: Self.nonEmpty(userInfo["media_transport"] as? String) ?? ""
         ) ?? .legacyPCM
+        if let rawSlot = userInfo["slot_index"] as? Int, rawSlot >= 0 {
+            slotIndex = rawSlot
+        } else if let rawSlotNum = userInfo["slot_index"] as? NSNumber, rawSlotNum.intValue >= 0 {
+            slotIndex = rawSlotNum.intValue
+        } else {
+            slotIndex = nil
+        }
     }
 
     init(
@@ -114,6 +122,7 @@ struct IncomingVoIPCall: Equatable, Sendable {
         ttsText = nil
         authenticatedMediaURL = authenticatedURL
         requestedMediaTransport = mediaTransport
+        slotIndex = nil
     }
 
     init(
@@ -122,7 +131,8 @@ struct IncomingVoIPCall: Equatable, Sendable {
         generation: UInt64,
         number: String?,
         callerName: String? = nil,
-        agentID: String? = nil
+        agentID: String? = nil,
+        slotIndex: Int? = nil
     ) {
         callID = bluetoothCallID
         self.agentID = agentID
@@ -136,6 +146,7 @@ struct IncomingVoIPCall: Equatable, Sendable {
         ttsText = nil
         authenticatedMediaURL = nil
         requestedMediaTransport = .legacyPCM
+        self.slotIndex = slotIndex
     }
 
     func matches(backendID: String?, uuid: UUID?) -> Bool {

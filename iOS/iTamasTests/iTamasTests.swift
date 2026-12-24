@@ -3613,6 +3613,15 @@ final class iTamasTests: XCTestCase {
         XCTAssertNil(SMSVerificationCodeExtractor.extract(from: "سفارش شما با کد پیگیری 849201 ثبت شد."))
         XCTAssertNil(SMSVerificationCodeExtractor.extract(from: "با کد تخفیف 1405 از 50 درصد تخفیف بهره‌مند شوید!"))
         XCTAssertNil(SMSVerificationCodeExtractor.extract(from: "Order No. 123456"))
+        XCTAssertEqual(SMSVerificationCodeExtractor.extract(from: "بانک سپه\nرمز دوم کارت: 551029\nمبلغ: 100,000 ریال"), "551029")
+        XCTAssertEqual(SMSVerificationCodeExtractor.extract(from: "بلوبانک\nکد تائید شما برای ورود به اپلیکیشن بلوبانک: 39481"), "39481")
+        XCTAssertEqual(SMSVerificationCodeExtractor.extract(from: "بانک پاسارگاد\nرمز دوم پویا\nمبلغ: 2,500,000 ریال\nکارت: 5022****8811\n482910\nاعتبار: 120 ثانیه"), "482910")
+        XCTAssertEqual(SMSVerificationCodeExtractor.extract(from: "G-482910 is your Google verification code."), "482910")
+        XCTAssertEqual(SMSVerificationCodeExtractor.extract(from: "<#> Your WhatsApp code: 482-910"), "482910")
+        XCTAssertEqual(SMSVerificationCodeExtractor.extract(from: "482 910 is your Instagram code. Don't share it."), "482910")
+        XCTAssertEqual(SMSVerificationCodeExtractor.extract(from: "اسنپ\n@snapp.ir #91827"), "91827")
+        XCTAssertEqual(SMSVerificationCodeExtractor.extract(from: "کد ۶ رقمی تایید شما: ۴۸۲۹۱۰"), "482910")
+        XCTAssertEqual(SMSVerificationCodeExtractor.extract(from: "رمز موقت: A7K9M2"), "A7K9M2")
     }
 
     func testVoWLANModeUsesCallKit() {

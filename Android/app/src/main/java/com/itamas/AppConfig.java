@@ -60,7 +60,17 @@ public final class AppConfig {
         return screenOff || locked;
     }
 
+    public static boolean keepScreenOffInCalls(Context context) {
+        return preferences(context).getBoolean("keep_screen_off_in_calls", false);
+    }
+
+    public static void setKeepScreenOffInCalls(Context context, boolean enabled) {
+        preferences(context).edit().putBoolean("keep_screen_off_in_calls", enabled).apply();
+        BridgeLog.info("keep_screen_off_in_calls_changed enabled=" + enabled);
+    }
+
     public static boolean shouldShowIncomingCallScreen(Context context) {
+        if (keepScreenOffInCalls(context)) return false;
         String mode = incomingCallScreenMode(context);
         if (INCOMING_SCREEN_OFF.equals(mode)) return false;
         if (INCOMING_SCREEN_LOCKSCREEN_ONLY.equals(mode)) {

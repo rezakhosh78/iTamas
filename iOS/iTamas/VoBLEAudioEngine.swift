@@ -37,7 +37,7 @@ final class VoBLEAudioEngine: ObservableObject {
     private var engineStartedAt: TimeInterval = 0
     private var watchdogRestartCount = 0
     private var playbackGeneration = UUID()
-    private var playbackQueue = PlaybackQueueTracker(maximumFrames: 320)
+    private var playbackQueue = PlaybackQueueTracker(maximumFrames: 480)
     private var pendingCapture = Data()
     private var muted = false
     private(set) var receiveOnly = false
@@ -519,7 +519,7 @@ final class VoBLEAudioEngine: ObservableObject {
 
     private func syncRouteCoexistenceProfile(notify: Bool) {
         let isHFP = !receiveOnly && Self.isBluetoothHFPRouteActive()
-        playbackQueue.maximumFrames = isHFP ? 960 : 320
+        playbackQueue.maximumFrames = isHFP ? 960 : 480
         if isHFP != lastObservedHFP {
             lastObservedHFP = isHFP
             if notify {
@@ -591,7 +591,7 @@ final class VoBLEAudioEngine: ObservableObject {
         }
         playbackGeneration = UUID()
         lastObservedHFP = false
-        playbackQueue.maximumFrames = 320
+        playbackQueue.maximumFrames = 480
         playbackQueue.reset()
         pendingCapture.removeAll(keepingCapacity: true)
         if let engine {
