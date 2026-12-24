@@ -158,20 +158,19 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
     private volatile String lastPushedMetrics = "";
     private volatile String lastPushedCoreMetrics = "";
     private volatile long lastPushedMetricsAt = 0L;
-    private volatile long lastSignalDeltaAt = 0L;
     private volatile boolean forceNextMetricsPush = false;
-    private final AtomicBoolean coalescedSignalPending = new AtomicBoolean();
-    private final Runnable coalescedSignalPush = () -> {
-        coalescedSignalPending.set(false);
-        if (destroyed) return;
-        try { controlQueue.execute(this::pushLiveMetricsTick); }
-        catch (java.util.concurrent.RejectedExecutionException ignored) { }
-    };
     private volatile boolean destroyed;
     private final AtomicBoolean instantMetricsPending = new AtomicBoolean();
     private final Runnable debouncedMetricsPush = () -> {
         instantMetricsPending.set(false);
-        if (destroyed) return;
+        if (this.destroyed) return;
+        try { controlQueue.execute(this::pushLiveMetricsTick); }
+        catch (java.util.concurrent.RejectedExecutionException ignored) { }
+    };
+    private final AtomicBoolean coalescedSignalPending = new AtomicBoolean();
+    private final Runnable coalescedSignalPush = () -> {
+        coalescedSignalPending.set(false);
+        if (this.destroyed) return;
         try { controlQueue.execute(this::pushLiveMetricsTick); }
         catch (java.util.concurrent.RejectedExecutionException ignored) { }
     };
