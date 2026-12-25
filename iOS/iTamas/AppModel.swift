@@ -2257,8 +2257,10 @@ final class AppModel: ObservableObject {
             // IMMEDIATELY instead of stalling behind BLE's reconnect grace!
             let bleState = self.voble.state
             let bleReadyEffective = !self.bluetoothBypassedByRemoteOnly && bleState == .ready
+            // Only `.connected` / `.authenticating` counts as active handshaking; `.connecting`
+            // stays armed indefinitely by CoreBluetooth AutoReconnect when Android is out of range!
             let bleActivelyHandshaking = !self.bluetoothBypassedByRemoteOnly
-                && (bleState == .connecting || bleState == .connected || bleState == .authenticating)
+                && (bleState == .connected || bleState == .authenticating)
             let bypassGrace = !remoteReady && !bleReadyEffective && !bleActivelyHandshaking
             self.refreshVoBLELiveActivity(force: remoteReady || bypassGrace, allowGraceBypass: bypassGrace)
         }
@@ -2541,7 +2543,7 @@ final class AppModel: ObservableObject {
             if bluetoothReady || remoteReady || call != nil {
                 self.bleOfflineLiveActivityTask?.cancel()
                 self.bleOfflineLiveActivityTask = nil
-            } else if !allowGraceBypass {
+            } else if !allowGraceBypass && !self.bluetoothBypassedByRemoteOnly {
                 let inColdLaunchGrace = Date() < self.coldLaunchGraceUntil
                     && !PairedAndroidDeviceStore.records().isEmpty
                     && !BridgeUserConnection.paused
@@ -2561,7 +2563,8 @@ final class AppModel: ObservableObject {
                             try? await Task.sleep(for: .seconds(graceSeconds))
                             guard !Task.isCancelled, let self else { return }
                             self.bleOfflineLiveActivityTask = nil
-                            if self.voble.state != .ready && !self.remoteRelay.isReadyForCommands {
+                            let bleStillReady = !self.bluetoothBypassedByRemoteOnly && self.voble.state == .ready
+                            if !bleStillReady && !self.remoteRelay.isReadyForCommands {
                                 self.refreshVoBLELiveActivity(force: true, allowGraceBypass: true)
                             }
                         }
@@ -2578,7 +2581,8 @@ final class AppModel: ObservableObject {
                             try? await Task.sleep(for: .seconds(remaining))
                             guard !Task.isCancelled, let self else { return }
                             self.bleOfflineLiveActivityTask = nil
-                            if self.voble.state != .ready && !self.remoteRelay.isReadyForCommands {
+                            let bleStillReady = !self.bluetoothBypassedByRemoteOnly && self.voble.state == .ready
+                            if !bleStillReady && !self.remoteRelay.isReadyForCommands {
                                 self.refreshVoBLELiveActivity(force: true, allowGraceBypass: true)
                             }
                         }

@@ -1066,15 +1066,34 @@ public final class RemoteRelayClient {
                 notifyStatusChanged();
                 return;
             }
-            if (!e2eeVerified) {
+            boolean partnerRecovered = !partnerOnline;
+            boolean e2eeRecovered = !e2eeVerified;
+            if (partnerRecovered || e2eeRecovered) {
+                partnerOnline = true;
                 e2eeVerified = true;
                 if (lastError != null && (lastError.contains("mismatch") || lastError.contains("E2EE"))) {
                     lastError = "";
                 }
-                if (connected && partnerOnline) {
+                if (connected) {
                     statusText = "Connected · iPhone online";
                 }
                 notifyStatusChanged();
+                if (partnerRecovered) {
+                    BridgeLog.info("remote_relay_partner_online_self_healed");
+                    flushPendingRemoteSmsAsync();
+                    ensureDefaultHandler();
+                    CommandHandler healHandler = commandHandler;
+                    if (healHandler != null) {
+                        commandQueue.execute(() -> {
+                            try {
+                                JSONObject info = healHandler.handleRemoteCommand("device_info", "", 0, new JSONObject());
+                                if (info != null && info.optBoolean("ok", false)) {
+                                    publishEvent("metrics_update", "", 0, new JSONObject(info.optString("detail", "{}")));
+                                }
+                            } catch (Exception ignored) { }
+                        });
+                    }
+                }
             }
             if (!"request".equals(envelope.optString("type", ""))) return;
             String reqId = envelope.optString("request_id", "");

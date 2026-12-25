@@ -446,11 +446,32 @@ final class SystemLiveActivityStore: LiveActivityStore {
                 taskID = .invalid
             }
         }
+        let computedStaleDate = Self.staleDate(for: state)
         await activity.update(ActivityContent(
             state: state,
-            staleDate: Self.staleDate(for: state),
+            staleDate: computedStaleDate,
             relevanceScore: Self.relevanceScore(for: state)
         ))
+        let isBg = UIApplication.shared.applicationState != .active
+        let phaseLabel = state.phase.rawValue
+        let cloudLabel = String(state.cloudOnline == true)
+        let bleLabel = String(state.bluetoothOnline == true)
+        let cellsLabel = (state.cellLevels ?? []).map(String.init).joined(separator: ",")
+        let staleLabel = computedStaleDate == nil ? "none" : "65s"
+        Task {
+            await AgentVerboseTraceRecorder.shared.recordEvent(
+                source: "ios", category: "live_activity", phase: "live_activity_pushed",
+                title: "Dynamic Island updated",
+                fields: [
+                    "phase": phaseLabel,
+                    "cloud": cloudLabel,
+                    "ble": bleLabel,
+                    "cells": cellsLabel.isEmpty ? "none" : cellsLabel,
+                    "bg": String(isBg),
+                    "stale": staleLabel
+                ]
+            )
+        }
     }
 
     func end(_ id: String) async {
@@ -480,6 +501,7 @@ final class LiveActivityController {
     private var revision = 0
     private var needsSync = false
     private var syncing = false
+    private var pendingKeepaliveRefresh = false
     private var lastUpdateAt: Date = .distantPast
     private var deferredSyncTask: Task<Void, Never>?
     private let idleStartedAt = Date()
@@ -541,8 +563,8 @@ final class LiveActivityController {
         )
     }
 
-    /// Slides the 65s `staleDate` forward every ~25s while Remote Server is genuinely online
-    /// so Dynamic Island stays live when connected and automatically turns Offline if iOS suspends us.
+    /// Slides the 65s `staleDate` forward every ~25s while Remote Server is genuinely online,
+    /// serialized through `drain()` so keepalive pushes never race with `.offline` transitions.
     func refreshRemoteKeepaliveIfNeeded() async {
         guard enabled, coalesceUpdates, let request = desired,
               request.state.phase == .cloudStandby,
@@ -550,10 +572,10 @@ final class LiveActivityController {
               request.state.bluetoothOnline != true,
               request.state.vowlanOnline != true else { return }
         guard Date().timeIntervalSince(lastUpdateAt) >= 25 else { return }
-        guard let selected = store.entries().first(where: { $0.id == selectedID && $0.isRunning })
-            ?? store.entries().first(where: \.isRunning) else { return }
-        lastUpdateAt = Date()
-        await store.update(selected.id, state: request.state)
+        pendingKeepaliveRefresh = true
+        revision &+= 1
+        needsSync = true
+        await drain()
     }
 
     /// Refreshes an activity only if SpringBoard marked an older build's activity stale.
@@ -707,8 +729,9 @@ final class LiveActivityController {
                 // bypasses coalescing when the content actually changed or is stale), so iTamas
                 // does not bump its recency above Music / Timer / other Dynamic Island apps.
                 let stateChanged = selected.state != request.state
-                if selected.isStale || stateChanged {
-                    if coalesceUpdates, !selected.isStale {
+                let keepaliveRefresh = pendingKeepaliveRefresh
+                if selected.isStale || stateChanged || keepaliveRefresh {
+                    if coalesceUpdates, !selected.isStale, !keepaliveRefresh {
                         let now = Date()
                         let elapsed = now.timeIntervalSince(lastUpdateAt)
                         let previousAgents = selected.state.agents ?? []
@@ -790,6 +813,7 @@ final class LiveActivityController {
                     }
                     deferredSyncTask?.cancel()
                     deferredSyncTask = nil
+                    pendingKeepaliveRefresh = false
                     lastUpdateAt = Date()
                     await store.update(selected.id, state: request.state)
                 }
