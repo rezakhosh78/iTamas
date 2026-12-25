@@ -100,6 +100,20 @@ enum UnknownSendersPreference {
 
     static func setSpamKeywords(_ keywords: [String], defaults: UserDefaults = .standard) {
         defaults.set(keywords, forKey: spamKeywordsKey)
+        if defaults == .standard {
+            SMSNotificationReadBridge.syncSpamPreferences(
+                enabled: isSpamFilterEnabled(defaults: defaults),
+                keywords: keywords
+            )
+        }
+    }
+
+    static func syncSpamConfigToSharedDefaults(defaults: UserDefaults = .standard) {
+        guard defaults == .standard else { return }
+        SMSNotificationReadBridge.syncSpamPreferences(
+            enabled: isSpamFilterEnabled(defaults: defaults),
+            keywords: spamKeywords(defaults: defaults)
+        )
     }
 
     @discardableResult

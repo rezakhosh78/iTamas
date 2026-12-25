@@ -4973,7 +4973,7 @@ private struct AlertsAndShortcutsView: View {
         )
         content.sound = .default
         if #available(iOS 15.0, *) {
-            content.interruptionLevel = .timeSensitive
+            content.interruptionLevel = .active
         }
         let trigger = UNTimeIntervalNotificationTrigger(timeInterval: 1, repeats: false)
         let request = UNNotificationRequest(identifier: "itamas.alert.test", content: content, trigger: trigger)
@@ -4984,6 +4984,7 @@ private struct AlertsAndShortcutsView: View {
 
 
 private struct UnknownSendersSettingsView: View {
+    @EnvironmentObject private var model: AppModel
     @AppStorage(UnknownSendersPreference.filterKey) private var filterEnabled = false
     @AppStorage(UnknownSendersPreference.silenceNotificationsKey) private var silenceNotifications = false
     @AppStorage(UnknownSendersPreference.spamFilterEnabledKey) private var spamFilterEnabled = false
@@ -4994,6 +4995,7 @@ private struct UnknownSendersSettingsView: View {
         let candidate = (raw ?? newKeywordInput).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !candidate.isEmpty else { return }
         spamKeywords = UnknownSendersPreference.addSpamKeyword(candidate)
+        model.refreshAttentionForSpamFilterChange()
         if raw == nil {
             newKeywordInput = ""
         }
@@ -5103,6 +5105,7 @@ private struct UnknownSendersSettingsView: View {
                                 Spacer()
                                 Button {
                                     spamKeywords = UnknownSendersPreference.removeSpamKeyword(keyword)
+                                    model.refreshAttentionForSpamFilterChange()
                                 } label: {
                                     Image(systemName: "minus.circle.fill")
                                         .foregroundStyle(.red)
@@ -5114,6 +5117,7 @@ private struct UnknownSendersSettingsView: View {
                             for index in offsets.sorted(by: >) where spamKeywords.indices.contains(index) {
                                 spamKeywords = UnknownSendersPreference.removeSpamKeyword(spamKeywords[index])
                             }
+                            model.refreshAttentionForSpamFilterChange()
                         }
                     }
                 }
@@ -5131,6 +5135,9 @@ private struct UnknownSendersSettingsView: View {
         .background(PhoneBackdrop())
         .navigationTitle(dashboardText("Unknown Senders", "فرستندگان ناشناس"))
         .navigationBarTitleDisplayMode(.inline)
+        .onChange(of: spamFilterEnabled) { _ in
+            model.refreshAttentionForSpamFilterChange()
+        }
         .onAppear {
             spamKeywords = UnknownSendersPreference.spamKeywords()
         }

@@ -92,7 +92,7 @@ enum IncomingCallNotification {
             identifier: "itamas.incoming_sms",
             actions: [smsCopyCodeAction, smsReplyAction],
             intentIdentifiers: [],
-            options: []
+            options: [.customDismissAction]
         )
         UNUserNotificationCenter.current().setNotificationCategories([category, mirrorCategory, smsCategory])
     }
@@ -193,6 +193,7 @@ struct RecentCallNotificationDestination: Codable, Hashable {
 enum iTamasBackgroundRuntime {
     static var bootstrapBLE: (() -> Void)?
     static var sendSMSReply: ((String, String) async -> Void)?
+    static var markSMSNotificationRead: ((String?, String?, String?) -> Void)?
 }
 
 @MainActor
@@ -424,6 +425,13 @@ final class iTamasNotificationDelegate: NSObject, UIApplicationDelegate, @precon
                 completionHandler([])
                 return
             }
+            if SMSNotificationReadBridge.isSpamPayload(
+                content: notification.request.content.body,
+                sender: sender ?? notification.request.content.title
+            ) {
+                completionHandler([])
+                return
+            }
         }
         if info["event"] as? String == "incoming_sms_local" {
             completionHandler([.banner, .list, .sound, .badge])
@@ -454,12 +462,20 @@ final class iTamasNotificationDelegate: NSObject, UIApplicationDelegate, @precon
         }
         let info = response.notification.request.content.userInfo
         let event = info["event"] as? String
+        if actionIdentifier == UNNotificationDismissActionIdentifier,
+           event == "incoming_sms" || event == "incoming_sms_local"
+            || response.notification.request.content.categoryIdentifier == "itamas.incoming_sms" {
+            markNotificationSMSRead(info: info, event: event, content: response.notification.request.content)
+            completionHandler()
+            return
+        }
         if actionIdentifier == "itamas.sms.copy_code" {
             let otp = (info["otp_code"] as? String).flatMap({ $0.isEmpty ? nil : $0 })
                 ?? SMSVerificationCodeExtractor.extract(from: response.notification.request.content.body)
             if let otp, !otp.isEmpty {
                 UIPasteboard.general.string = otp
             }
+            markNotificationSMSRead(info: info, event: event, content: response.notification.request.content)
             completionHandler()
             return
         }
@@ -469,6 +485,7 @@ final class iTamasNotificationDelegate: NSObject, UIApplicationDelegate, @precon
             let pushed = event == "incoming_sms" ? (try? IncomingRemoteSMS(userInfo: info)) : nil
             let sender = (pushed?.sender ?? info["sender"] as? String)?
                 .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            markNotificationSMSRead(info: info, event: event, content: response.notification.request.content)
             if !sender.isEmpty && !replyText.isEmpty {
                 iTamasBackgroundRuntime.bootstrapBLE?()
                 Task { @MainActor in
@@ -483,21 +500,7 @@ final class iTamasNotificationDelegate: NSObject, UIApplicationDelegate, @precon
         if actionIdentifier == UNNotificationDefaultActionIdentifier,
            event == "incoming_sms" || event == "incoming_sms_local" {
             let pushed = event == "incoming_sms" ? (try? IncomingRemoteSMS(userInfo: info)) : nil
-            if let pushed {
-                SMSNotificationCoordinator.shared.markPush(agentID: pushed.agentID,
-                                                            deliveryID: pushed.deliveryID)
-                _ = persistRemoteSMS(pushed)
-                historyStore.markMessagesRead([pushed.message])
-            } else if event == "incoming_sms_local",
-                      let deliveryID = info["delivery_id"] as? String,
-                      let message = historyStore.messageSnapshot()?.first(where: {
-                          !$0.isOutgoing && $0.deliveryID == deliveryID
-                              && $0.sourceAgentID == (info["agent_id"] as? String)
-                      }) {
-                historyStore.markMessagesRead([message])
-            }
-            syncApplicationIconBadgeFromHistory()
-            NotificationCenter.default.post(name: .airsimRemoteSMSReceived, object: nil)
+            markNotificationSMSRead(info: info, event: event, content: response.notification.request.content)
             // Encrypted pushes carry no plaintext sender; the decrypted one opens the conversation.
             let sender = (pushed?.sender ?? info["sender"] as? String)?
                 .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -608,8 +611,65 @@ final class iTamasNotificationDelegate: NSObject, UIApplicationDelegate, @precon
         return true
     }
 
+    private func markNotificationSMSRead(
+        info: [AnyHashable: Any],
+        event: String?,
+        content: UNNotificationContent
+    ) {
+        let pushed = event == "incoming_sms" ? (try? IncomingRemoteSMS(userInfo: info)) : nil
+        let sender = (pushed?.sender ?? info["sender"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            ?? (content.threadIdentifier.hasPrefix("airsim-sms-")
+                ? String(content.threadIdentifier.dropFirst("airsim-sms-".count))
+                : nil)
+        let deliveryID = pushed?.deliveryID ?? (info["delivery_id"] as? String)
+        let agentID = pushed?.agentID ?? (info["agent_id"] as? String)
+        if let pushed {
+            SMSNotificationCoordinator.shared.markPush(agentID: pushed.agentID,
+                                                        deliveryID: pushed.deliveryID)
+            _ = persistRemoteSMS(pushed)
+            historyStore.markMessagesRead([pushed.message])
+        }
+        if let allMessages = historyStore.messageSnapshot() {
+            let senderKey = sender.flatMap { $0.isEmpty ? nil : SMSConversationPresentation.conversationKey($0) }
+            let matching = allMessages.filter { msg in
+                guard !msg.isOutgoing else { return false }
+                if let deliveryID, !deliveryID.isEmpty, msg.deliveryID == deliveryID {
+                    return agentID == nil || msg.sourceAgentID == nil || msg.sourceAgentID == agentID
+                }
+                if let senderKey, SMSConversationPresentation.conversationKey(msg.sender) == senderKey {
+                    return true
+                }
+                return false
+            }
+            if !matching.isEmpty {
+                historyStore.markMessagesRead(matching)
+            }
+        }
+        if let hostHook = iTamasBackgroundRuntime.markSMSNotificationRead {
+            hostHook(sender, deliveryID, agentID)
+        } else {
+            syncApplicationIconBadgeFromHistory()
+        }
+        NotificationCenter.default.post(name: .airsimRemoteSMSReceived, object: nil)
+    }
+
     private func syncApplicationIconBadgeFromHistory(precomputedUnread: Int? = nil) {
-        let unreadCount = precomputedUnread ?? historyStore.unreadMessageIDs(in: historyStore.loadMessages()).count
+        let unreadCount: Int
+        if let precomputedUnread {
+            unreadCount = precomputedUnread
+        } else {
+            let all = historyStore.loadMessages()
+            let rawUnread = historyStore.unreadMessageIDs(in: all)
+            if SMSNotificationReadBridge.isSpamFilterEnabledInSharedDefaults() {
+                unreadCount = all.filter { msg in
+                    rawUnread.contains(msg.id)
+                        && !SMSNotificationReadBridge.isSpamPayload(content: msg.content, sender: msg.sender)
+                }.count
+            } else {
+                unreadCount = rawUnread.count
+            }
+        }
         let missedCount = historyStore.unseenMissedCallIDs(in: historyStore.loadCallHistory()).count
         let total = max(0, unreadCount + missedCount)
         if #available(iOS 16.0, *) {
@@ -1428,6 +1488,7 @@ final class IncomingSMSNotifier {
         content.subtitle = ""
         content.body = message.content
         content.categoryIdentifier = "itamas.incoming_sms"
+        content.threadIdentifier = "airsim-sms-\(SMSConversationPresentation.conversationKey(message.sender))"
         if let badgeCount {
             content.badge = NSNumber(value: max(0, badgeCount))
         }
@@ -1441,7 +1502,9 @@ final class IncomingSMSNotifier {
         content.userInfo = info
         let alertMode = IPhoneSMSNotificationSound.selectedMode
         content.sound = IPhoneSMSNotificationSound.selectedSound
-        content.interruptionLevel = alertMode == .silent ? .passive : .timeSensitive
+        // Use `.active` (not `.timeSensitive`) so iOS 26 renders SMS notifications with
+        // the user's configured Liquid Glass translucency level!
+        content.interruptionLevel = alertMode == .silent ? .passive : .active
         if alertMode == .vibrateOnly {
             AudioServicesPlaySystemSound(kSystemSoundID_Vibrate)
         }

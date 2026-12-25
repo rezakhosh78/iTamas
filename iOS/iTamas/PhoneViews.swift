@@ -2699,12 +2699,23 @@ struct SMSConversationListToolbar: ToolbarContent {
                     } label: {
                         Label(L10n.t("Refresh SMS"), systemImage: "arrow.clockwise")
                     }
+                    let hasVisibleUnread = state.activeFilter == .spam
+                        ? !model.allUnreadMessageIDs.isEmpty
+                        : !model.unreadMessageIDs.isEmpty
                     Button {
-                        model.markMessagesRead(model.messages)
+                        if state.activeFilter == .spam {
+                            model.markMessagesRead(model.messages)
+                        } else {
+                            let spamKeys = model.currentSpamConversationKeys(in: model.messages)
+                            let targets = spamKeys.isEmpty
+                                ? model.messages
+                                : model.messages.filter { !spamKeys.contains(SMSConversationPresentation.conversationKey($0.sender)) }
+                            model.markMessagesRead(targets)
+                        }
                     } label: {
                         Label(L10n.t("All read"), systemImage: "checkmark.circle")
                     }
-                    .disabled(model.unreadMessageIDs.isEmpty)
+                    .disabled(!hasVisibleUnread)
                 }
                 Section {
                     if state.editMode.isEditing {
@@ -2750,9 +2761,20 @@ struct SMSConversationListToolbar: ToolbarContent {
         let refresh = UIAction(title: L10n.t("Refresh SMS"), image: UIImage(systemName: "arrow.clockwise")) { _ in
             Task { await model.refreshMessages() }
         }
+        let hasVisibleUnread = state.activeFilter == .spam
+            ? !model.allUnreadMessageIDs.isEmpty
+            : !model.unreadMessageIDs.isEmpty
         let markRead = UIAction(title: L10n.t("All read"), image: UIImage(systemName: "checkmark.circle"),
-                                attributes: model.unreadMessageIDs.isEmpty ? [.disabled] : []) { _ in
-            model.markMessagesRead(model.messages)
+                                attributes: hasVisibleUnread ? [] : [.disabled]) { _ in
+            if state.activeFilter == .spam {
+                model.markMessagesRead(model.messages)
+            } else {
+                let spamKeys = model.currentSpamConversationKeys(in: model.messages)
+                let targets = spamKeys.isEmpty
+                    ? model.messages
+                    : model.messages.filter { !spamKeys.contains(SMSConversationPresentation.conversationKey($0.sender)) }
+                model.markMessagesRead(targets)
+            }
         }
         var management: [UIMenuElement] = []
         if state.editMode.isEditing {
@@ -2874,7 +2896,7 @@ struct MessagesView: View {
     }
 
     private func buildConversations() -> [ConversationSummary] {
-        let unreadIDs = model.unreadMessageIDs
+        let unreadIDs = model.allUnreadMessageIDs
         let query = state.searchText
         let hasQuery = !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let spamMatcher = filterSpamByKeywords
@@ -3012,7 +3034,7 @@ struct MessagesView: View {
                                             style: .messages
                                         )
                                             .overlay(alignment: .topTrailing) {
-                                                if let recent = conversation.messages.last, model.unreadMessageIDs.contains(recent.id) {
+                                                if let recent = conversation.messages.last, model.allUnreadMessageIDs.contains(recent.id) {
                                                     Text(recent.content).font(.caption2).lineLimit(2)
                                                         .padding(5).frame(maxWidth: 80).background(.regularMaterial, in: Capsule())
                                                         .offset(x: 10, y: -8)
@@ -3080,7 +3102,7 @@ struct MessagesView: View {
                         }
                         .tag(conversation.key)
                         .swipeActions(edge: pinSwipeEdge, allowsFullSwipe: true) {
-                            let unread = conversation.messages.contains { model.unreadMessageIDs.contains($0.id) }
+                            let unread = conversation.messages.contains { model.allUnreadMessageIDs.contains($0.id) }
                             Button {
                                 withAnimation(.spring(response: 0.32, dampingFraction: 0.82)) {
                                     if unread { model.markMessagesRead(conversation.messages) }
@@ -3125,15 +3147,20 @@ struct MessagesView: View {
             }
             .onChange(of: model.messages) { _ in refreshConversations() }
             .onChange(of: model.unreadMessageIDs) { _ in refreshConversations() }
+            .onChange(of: model.allUnreadMessageIDs) { _ in refreshConversations() }
             .onChange(of: state.activeFilter) { _ in refreshConversations() }
             .onChange(of: state.pinnedSenders) { _ in refreshConversations() }
             .onChange(of: filterUnknownSenders) { _ in refreshConversations() }
-            .onChange(of: filterSpamByKeywords) { _ in refreshConversations() }
+            .onChange(of: filterSpamByKeywords) { _ in
+                model.refreshAttentionForSpamFilterChange()
+                refreshConversations()
+            }
             .onChange(of: contacts.contacts.count) { _ in refreshConversations() }
             .onChange(of: presentationLocale.identifier) { _ in refreshConversations() }
             .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)) { _ in
                 let latestKeywords = UnknownSendersPreference.spamKeywords()
                 if latestKeywords != lastSpamKeywordsSnapshot {
+                    model.refreshAttentionForSpamFilterChange()
                     refreshConversations()
                 }
             }
@@ -3330,12 +3357,23 @@ struct MessagesView: View {
             ) { _ in
                 Task { await model.refreshMessages() }
             }
+            let hasVisibleUnread = state.activeFilter == .spam
+                ? !model.allUnreadMessageIDs.isEmpty
+                : !model.unreadMessageIDs.isEmpty
             let markRead = UIAction(
                 title: L10n.t("All read"),
                 image: UIImage(systemName: "checkmark.circle"),
-                attributes: model.unreadMessageIDs.isEmpty ? [.disabled] : []
+                attributes: hasVisibleUnread ? [] : [.disabled]
             ) { _ in
-                model.markMessagesRead(model.messages)
+                if state.activeFilter == .spam {
+                    model.markMessagesRead(model.messages)
+                } else {
+                    let spamKeys = model.currentSpamConversationKeys(in: model.messages)
+                    let targets = spamKeys.isEmpty
+                        ? model.messages
+                        : model.messages.filter { !spamKeys.contains(SMSConversationPresentation.conversationKey($0.sender)) }
+                    model.markMessagesRead(targets)
+                }
             }
             sections.append(UIMenu(options: .displayInline, children: [toggle, refresh, markRead]))
 
@@ -3392,7 +3430,7 @@ struct MessagesView: View {
             : allConversations
         let unreadMessages = targetConversations
             .flatMap(\.messages)
-            .filter { model.unreadMessageIDs.contains($0.id) }
+            .filter { model.allUnreadMessageIDs.contains($0.id) }
         let selectedMessageIDs = Set(
             allConversations
                 .filter { selectedKeys.contains($0.key) }
@@ -3533,7 +3571,7 @@ struct MessagesView: View {
     @ViewBuilder
     private func conversationContextMenuItems(for conversation: ConversationSummary) -> some View {
         let isPinned = conversation.isPinned
-        let hasUnread = conversation.messages.contains { model.unreadMessageIDs.contains($0.id) }
+        let hasUnread = conversation.messages.contains { model.allUnreadMessageIDs.contains($0.id) }
         let isMuted = ThreadAlerts.muted(conversation.sender)
 
         Button {
@@ -4303,7 +4341,7 @@ struct MessageThreadView: View {
             }
         }
         .onChange(of: messages) { selection.reconcile(with: $0); acknowledgeVisibleMessages() }
-        .onChange(of: model.unreadMessageIDs) { _ in acknowledgeVisibleMessages() }
+        .onChange(of: model.allUnreadMessageIDs) { _ in acknowledgeVisibleMessages() }
         .onAppear { isVisible = true; acknowledgeVisibleMessages() }
         .onDisappear { isVisible = false; SMSNotificationCoordinator.shared.visibleThreads[threadToken] = nil }
         .onChange(of: sender) { _ in acknowledgeVisibleMessages() }

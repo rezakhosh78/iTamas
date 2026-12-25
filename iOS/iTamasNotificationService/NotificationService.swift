@@ -35,26 +35,43 @@ final class NotificationService: UNNotificationServiceExtension {
             return
         }
         let outcome = E2ESMSPush.open(request.content.userInfo, store: KeychainE2EKeyStore.shared)
-        if request.content.userInfo["event"] as? String == "incoming_sms" {
-            content.categoryIdentifier = "itamas.incoming_sms"
-            let alertMode = IPhoneSMSNotificationSound.selectedMode
-            content.sound = IPhoneSMSNotificationSound.selectedSound
-            content.interruptionLevel = alertMode == .silent ? .passive : .timeSensitive
-            if alertMode == .vibrateOnly {
-                AudioServicesPlaySystemSound(kSystemSoundID_Vibrate)
-            }
-        }
+        var detectedSpam = false
         if let notification = E2ESMSPush.notification(for: outcome) {
             content.title = notification.title
             // Decrypted message content belongs to the sender; localize only app-generated copy.
             if case .decrypted = outcome {
                 content.subtitle = ""
                 content.body = notification.body
+                let senderForSpam = (notification.threadIdentifier?.hasPrefix("airsim-sms-") == true)
+                    ? String(notification.threadIdentifier!.dropFirst("airsim-sms-".count))
+                    : notification.title
+                detectedSpam = SMSNotificationReadBridge.isSpamPayload(
+                    content: notification.body,
+                    sender: senderForSpam
+                )
             } else {
                 if let subtitle = notification.subtitle { content.subtitle = PresentationLocalizer.t(subtitle) }
                 content.body = PresentationLocalizer.t(notification.body)
             }
             if let thread = notification.threadIdentifier { content.threadIdentifier = thread }
+        }
+        if request.content.userInfo["event"] as? String == "incoming_sms" {
+            content.categoryIdentifier = "itamas.incoming_sms"
+            if detectedSpam {
+                // Spam SMS: no alert sound, no vibration, no home-screen badge increment.
+                content.sound = nil
+                content.badge = nil
+                content.interruptionLevel = .passive
+            } else {
+                let alertMode = IPhoneSMSNotificationSound.selectedMode
+                content.sound = IPhoneSMSNotificationSound.selectedSound
+                // Use `.active` (not `.timeSensitive`) so iOS 26 renders SMS notifications
+                // with the user's configured Liquid Glass translucency level!
+                content.interruptionLevel = alertMode == .silent ? .passive : .active
+                if alertMode == .vibrateOnly {
+                    AudioServicesPlaySystemSound(kSystemSoundID_Vibrate)
+                }
+            }
         }
         contentHandler(content)
     }

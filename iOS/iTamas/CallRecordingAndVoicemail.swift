@@ -797,7 +797,7 @@ final class SmartVoicemailController: ObservableObject {
         )
         content.sound = .default
         if #available(iOS 15.0, *) {
-            content.interruptionLevel = .timeSensitive
+            content.interruptionLevel = .active
         }
         let req = UNNotificationRequest(
             identifier: "itamas.voicemail.\(UUID().uuidString)",

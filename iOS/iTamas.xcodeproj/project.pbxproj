@@ -73,6 +73,9 @@
 		A1E2E0000000000000000009 /* E2EKeyStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1E2E0000000000000000003 /* E2EKeyStore.swift */; };
 		A1E2E000000000000000000A /* E2ESMSPush.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1E2E0000000000000000004 /* E2ESMSPush.swift */; };
 		A1E2E000000000000000000B /* iTamasNotificationService.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = B1E2E000000000000000000A /* iTamasNotificationService.appex */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
+		A1NC00000000000000000001 /* NotificationViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1NC00000000000000000001 /* NotificationViewController.swift */; };
+		A1NC00000000000000000002 /* IPhoneSMSNotificationSound.swift in Sources */ = {isa = PBXBuildFile; fileRef = 028D27ECCFDF42A385A7D2BB /* IPhoneSMSNotificationSound.swift */; };
+		A1NC00000000000000000003 /* iTamasNotificationContent.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = B1NC00000000000000000004 /* iTamasNotificationContent.appex */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		A10000000000000000000008 /* RootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000008 /* RootView.swift */; };
 		A10000000000000000000009 /* PhoneViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000009 /* PhoneViews.swift */; };
 		A1000000000000000000000A /* iTamasSetupView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000000A /* iTamasSetupView.swift */; };
@@ -156,6 +159,7 @@
 
 /* Begin PBXContainerItemProxy section */
 		G1E2E0000000000000000001 /* PBXContainerItemProxy */ = {isa = PBXContainerItemProxy; containerPortal = E10000000000000000000002 /* Project object */; proxyType = 1; remoteGlobalIDString = E1E2E0000000000000000001; remoteInfo = iTamasNotificationService; };
+		G1NC00000000000000000001 /* PBXContainerItemProxy */ = {isa = PBXContainerItemProxy; containerPortal = E10000000000000000000002 /* Project object */; proxyType = 1; remoteGlobalIDString = E1NC00000000000000000001; remoteInfo = iTamasNotificationContent; };
         GE2000000000000000000001 = {isa = PBXContainerItemProxy; containerPortal = E10000000000000000000002; proxyType = 1; remoteGlobalIDString = E10000000000000000000001; remoteInfo = iTamas; };
 		G10000000000000000000001 /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
@@ -189,6 +193,7 @@
 			files = (
 				A10000000000000000000016 /* iTamasLiveActivityExtension.appex in Embed App Extensions */,
 				A1E2E000000000000000000B /* iTamasNotificationService.appex in Embed App Extensions */,
+				A1NC00000000000000000003 /* iTamasNotificationContent.appex in Embed App Extensions */,
 			);
 			name = "Embed App Extensions";
 			runOnlyForDeploymentPostprocessing = 0;
@@ -268,6 +273,10 @@
 		B1E2E0000000000000000008 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		B1E2E0000000000000000009 /* iTamasNotificationService.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = iTamasNotificationService.entitlements; sourceTree = "<group>"; };
 		B1E2E000000000000000000A /* iTamasNotificationService.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = iTamasNotificationService.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		B1NC00000000000000000001 /* NotificationViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotificationViewController.swift; sourceTree = "<group>"; };
+		B1NC00000000000000000002 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		B1NC00000000000000000003 /* iTamasNotificationContent.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = iTamasNotificationContent.entitlements; sourceTree = "<group>"; };
+		B1NC00000000000000000004 /* iTamasNotificationContent.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = iTamasNotificationContent.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		B10000000000000000000008 /* RootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RootView.swift; sourceTree = "<group>"; };
 		B10000000000000000000009 /* PhoneViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneViews.swift; sourceTree = "<group>"; };
 		B1000000000000000000000A /* iTamasSetupView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = iTamasSetupView.swift; sourceTree = "<group>"; };
@@ -352,6 +361,7 @@
 
 /* Begin PBXFrameworksBuildPhase section */
 		C1E2E0000000000000000002 /* Frameworks */ = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		C1NC00000000000000000002 /* Frameworks */ = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
 		C10000000000000000000001 /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
@@ -384,6 +394,7 @@
 
 /* Begin PBXGroup section */
 		D1E2E0000000000000000001 /* iTamasNotificationService */ = {isa = PBXGroup; children = (B1E2E0000000000000000007 /* NotificationService.swift */, B1E2E0000000000000000008 /* Info.plist */, B1E2E0000000000000000009 /* iTamasNotificationService.entitlements */, ); path = iTamasNotificationService; sourceTree = "<group>"; };
+		D1NC00000000000000000001 /* iTamasNotificationContent */ = {isa = PBXGroup; children = (B1NC00000000000000000001 /* NotificationViewController.swift */, B1NC00000000000000000002 /* Info.plist */, B1NC00000000000000000003 /* iTamasNotificationContent.entitlements */, ); path = iTamasNotificationContent; sourceTree = "<group>"; };
 		D10000000000000000000001 = {
 			isa = PBXGroup;
 			children = (
@@ -391,6 +402,7 @@
 				D10000000000000000000004 /* Shared */,
 				D10000000000000000000005 /* iTamasLiveActivityExtension */,
 				D1E2E0000000000000000001 /* iTamasNotificationService */,
+				D1NC00000000000000000001 /* iTamasNotificationContent */,
 				D10000000000000000000006 /* iTamasWatchApp */,
 				D30000000000000000000001 /* iTamasTests */,
                 BE2000000000000000000001,
@@ -505,6 +517,7 @@
 				B1000000000000000000000C /* iTamas.app */,
 				B10000000000000000000017 /* iTamasLiveActivityExtension.appex */,
 				B1E2E000000000000000000A /* iTamasNotificationService.appex */,
+				B1NC00000000000000000004 /* iTamasNotificationContent.appex */,
 				B30000000000000000000002 /* iTamasTests.xctest */,
 				B10000000000000000000022 /* iTamasWatchApp.app */,
 			);
@@ -570,6 +583,7 @@
 
 /* Begin PBXNativeTarget section */
 		E1E2E0000000000000000001 /* iTamasNotificationService */ = {isa = PBXNativeTarget; buildConfigurationList = F1E2E0000000000000000001 /* Build configuration list for PBXNativeTarget "iTamasNotificationService" */; buildPhases = (C1E2E0000000000000000001 /* Sources */, C1E2E0000000000000000002 /* Frameworks */, C1E2E0000000000000000003 /* Resources */, ); buildRules = (); dependencies = (); name = iTamasNotificationService; productName = iTamasNotificationService; productReference = B1E2E000000000000000000A /* iTamasNotificationService.appex */; productType = "com.apple.product-type.app-extension"; };
+		E1NC00000000000000000001 /* iTamasNotificationContent */ = {isa = PBXNativeTarget; buildConfigurationList = F1NC00000000000000000001 /* Build configuration list for PBXNativeTarget "iTamasNotificationContent" */; buildPhases = (C1NC00000000000000000001 /* Sources */, C1NC00000000000000000002 /* Frameworks */, C1NC00000000000000000003 /* Resources */, ); buildRules = (); dependencies = (); name = iTamasNotificationContent; productName = iTamasNotificationContent; productReference = B1NC00000000000000000004 /* iTamasNotificationContent.appex */; productType = "com.apple.product-type.app-extension"; };
         EE2000000000000000000001 = {
             isa = PBXNativeTarget;
             buildConfigurationList = FE2000000000000000000001;
@@ -595,6 +609,7 @@
 			dependencies = (
 				H10000000000000000000001 /* PBXTargetDependency */,
 				H1E2E0000000000000000001 /* PBXTargetDependency */,
+				H1NC00000000000000000001 /* PBXTargetDependency */,
 				H10000000000000000000002 /* PBXTargetDependency */,
 			);
 			name = "iTamas";
@@ -665,6 +680,7 @@
 				LastUpgradeCheck = 2600;
 				TargetAttributes = {
 					E1E2E0000000000000000001 = {CreatedOnToolsVersion = 26.0; };
+					E1NC00000000000000000001 = {CreatedOnToolsVersion = 26.0; SystemCapabilities = { com.apple.ApplicationGroups.iOS = { enabled = 1; }; }; };
 					E10000000000000000000001 = {
 						CreatedOnToolsVersion = 26.0;
                         SystemCapabilities = { com.apple.ApplicationGroups.iOS = { enabled = 1; }; };
@@ -696,6 +712,7 @@
 				E10000000000000000000001 /* iTamas */,
 				E10000000000000000000003 /* iTamasLiveActivityExtension */,
 				E1E2E0000000000000000001 /* iTamasNotificationService */,
+				E1NC00000000000000000001 /* iTamasNotificationContent */,
 				E30000000000000000000001 /* iTamasTests */,
 				E10000000000000000000004 /* iTamasWatchApp */,
 			);
@@ -704,6 +721,7 @@
 
 /* Begin PBXResourcesBuildPhase section */
 		C1E2E0000000000000000003 /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (AF0000000000000000000021, ); runOnlyForDeploymentPostprocessing = 0; };
+		C1NC00000000000000000003 /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
 		C10000000000000000000003 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -769,6 +787,7 @@
 
 /* Begin PBXSourcesBuildPhase section */
 		C1E2E0000000000000000001 /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (AF0000000000000000000020, B763B2C5A20C4629B9BFD3C6 /* IPhoneSMSNotificationSound.swift in Sources */, A1E2E0000000000000000007 /* NotificationService.swift in Sources */, A1E2E0000000000000000008 /* E2ESMS.swift in Sources */, A1E2E0000000000000000009 /* E2EKeyStore.swift in Sources */, A1E2E000000000000000000A /* E2ESMSPush.swift in Sources */, ); runOnlyForDeploymentPostprocessing = 0; };
+		C1NC00000000000000000001 /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A1NC00000000000000000001 /* NotificationViewController.swift in Sources */, A1NC00000000000000000002 /* IPhoneSMSNotificationSound.swift in Sources */, ); runOnlyForDeploymentPostprocessing = 0; };
         CE2000000000000000000001 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (AE2000000000000000000001,); runOnlyForDeploymentPostprocessing = 0; };
 		C10000000000000000000002 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
@@ -902,6 +921,7 @@
 
 /* Begin PBXTargetDependency section */
 		H1E2E0000000000000000001 /* PBXTargetDependency */ = {isa = PBXTargetDependency; target = E1E2E0000000000000000001 /* iTamasNotificationService */; targetProxy = G1E2E0000000000000000001 /* PBXContainerItemProxy */; };
+		H1NC00000000000000000001 /* PBXTargetDependency */ = {isa = PBXTargetDependency; target = E1NC00000000000000000001 /* iTamasNotificationContent */; targetProxy = G1NC00000000000000000001 /* PBXContainerItemProxy */; };
         HE2000000000000000000001 = {isa = PBXTargetDependency; target = E10000000000000000000001; targetProxy = GE2000000000000000000001; };
 		H10000000000000000000001 /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
@@ -921,8 +941,10 @@
 /* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
-		F2E2E0000000000000000001 /* Debug */ = {isa = XCBuildConfiguration; buildSettings = {APPLICATION_EXTENSION_API_ONLY = YES; CODE_SIGN_ENTITLEMENTS = iTamasNotificationService/iTamasNotificationService.entitlements; CODE_SIGN_STYLE = Automatic; CURRENT_PROJECT_VERSION = 352; DEVELOPMENT_TEAM = ""; GENERATE_INFOPLIST_FILE = NO; INFOPLIST_FILE = iTamasNotificationService/Info.plist; IPHONEOS_DEPLOYMENT_TARGET = 16.3; LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", "@executable_path/../../Frameworks", ); MARKETING_VERSION = 1.1.4; PRODUCT_BUNDLE_IDENTIFIER = com.itamas.notificationservice; PRODUCT_NAME = iTamasNotificationService; SKIP_INSTALL = YES; SUPPORTED_PLATFORMS = "iphoneos iphonesimulator"; SWIFT_EMIT_LOC_STRINGS = YES; SWIFT_VERSION = 5.0; TARGETED_DEVICE_FAMILY = "1,2"; }; name = Debug; };
-		F2E2E0000000000000000002 /* Release */ = {isa = XCBuildConfiguration; buildSettings = {APPLICATION_EXTENSION_API_ONLY = YES; CODE_SIGN_ENTITLEMENTS = iTamasNotificationService/iTamasNotificationService.entitlements; CODE_SIGN_STYLE = Automatic; CURRENT_PROJECT_VERSION = 352; DEVELOPMENT_TEAM = ""; GENERATE_INFOPLIST_FILE = NO; INFOPLIST_FILE = iTamasNotificationService/Info.plist; IPHONEOS_DEPLOYMENT_TARGET = 16.3; LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", "@executable_path/../../Frameworks", ); MARKETING_VERSION = 1.1.4; PRODUCT_BUNDLE_IDENTIFIER = com.itamas.notificationservice; PRODUCT_NAME = iTamasNotificationService; SKIP_INSTALL = YES; SUPPORTED_PLATFORMS = "iphoneos iphonesimulator"; SWIFT_EMIT_LOC_STRINGS = YES; SWIFT_VERSION = 5.0; TARGETED_DEVICE_FAMILY = "1,2"; }; name = Release; };
+		F2E2E0000000000000000001 /* Debug */ = {isa = XCBuildConfiguration; buildSettings = {APPLICATION_EXTENSION_API_ONLY = YES; CODE_SIGN_ENTITLEMENTS = iTamasNotificationService/iTamasNotificationService.entitlements; CODE_SIGN_STYLE = Automatic; CURRENT_PROJECT_VERSION = 353; DEVELOPMENT_TEAM = ""; GENERATE_INFOPLIST_FILE = NO; INFOPLIST_FILE = iTamasNotificationService/Info.plist; IPHONEOS_DEPLOYMENT_TARGET = 16.3; LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", "@executable_path/../../Frameworks", ); MARKETING_VERSION = 1.1.4; PRODUCT_BUNDLE_IDENTIFIER = com.itamas.notificationservice; PRODUCT_NAME = iTamasNotificationService; SKIP_INSTALL = YES; SUPPORTED_PLATFORMS = "iphoneos iphonesimulator"; SWIFT_EMIT_LOC_STRINGS = YES; SWIFT_VERSION = 5.0; TARGETED_DEVICE_FAMILY = "1,2"; }; name = Debug; };
+		F2E2E0000000000000000002 /* Release */ = {isa = XCBuildConfiguration; buildSettings = {APPLICATION_EXTENSION_API_ONLY = YES; CODE_SIGN_ENTITLEMENTS = iTamasNotificationService/iTamasNotificationService.entitlements; CODE_SIGN_STYLE = Automatic; CURRENT_PROJECT_VERSION = 353; DEVELOPMENT_TEAM = ""; GENERATE_INFOPLIST_FILE = NO; INFOPLIST_FILE = iTamasNotificationService/Info.plist; IPHONEOS_DEPLOYMENT_TARGET = 16.3; LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", "@executable_path/../../Frameworks", ); MARKETING_VERSION = 1.1.4; PRODUCT_BUNDLE_IDENTIFIER = com.itamas.notificationservice; PRODUCT_NAME = iTamasNotificationService; SKIP_INSTALL = YES; SUPPORTED_PLATFORMS = "iphoneos iphonesimulator"; SWIFT_EMIT_LOC_STRINGS = YES; SWIFT_VERSION = 5.0; TARGETED_DEVICE_FAMILY = "1,2"; }; name = Release; };
+		F2NC00000000000000000001 /* Debug */ = {isa = XCBuildConfiguration; buildSettings = {APPLICATION_EXTENSION_API_ONLY = YES; CODE_SIGN_ENTITLEMENTS = iTamasNotificationContent/iTamasNotificationContent.entitlements; CODE_SIGN_STYLE = Automatic; CURRENT_PROJECT_VERSION = 353; DEVELOPMENT_TEAM = ""; GENERATE_INFOPLIST_FILE = NO; INFOPLIST_FILE = iTamasNotificationContent/Info.plist; IPHONEOS_DEPLOYMENT_TARGET = 16.3; LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", "@executable_path/../../Frameworks", ); MARKETING_VERSION = 1.1.4; PRODUCT_BUNDLE_IDENTIFIER = com.itamas.notificationcontent; PRODUCT_NAME = iTamasNotificationContent; SKIP_INSTALL = YES; SUPPORTED_PLATFORMS = "iphoneos iphonesimulator"; SWIFT_EMIT_LOC_STRINGS = YES; SWIFT_VERSION = 5.0; TARGETED_DEVICE_FAMILY = "1,2"; }; name = Debug; };
+		F2NC00000000000000000002 /* Release */ = {isa = XCBuildConfiguration; buildSettings = {APPLICATION_EXTENSION_API_ONLY = YES; CODE_SIGN_ENTITLEMENTS = iTamasNotificationContent/iTamasNotificationContent.entitlements; CODE_SIGN_STYLE = Automatic; CURRENT_PROJECT_VERSION = 353; DEVELOPMENT_TEAM = ""; GENERATE_INFOPLIST_FILE = NO; INFOPLIST_FILE = iTamasNotificationContent/Info.plist; IPHONEOS_DEPLOYMENT_TARGET = 16.3; LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", "@executable_path/../../Frameworks", ); MARKETING_VERSION = 1.1.4; PRODUCT_BUNDLE_IDENTIFIER = com.itamas.notificationcontent; PRODUCT_NAME = iTamasNotificationContent; SKIP_INSTALL = YES; SUPPORTED_PLATFORMS = "iphoneos iphonesimulator"; SWIFT_EMIT_LOC_STRINGS = YES; SWIFT_VERSION = 5.0; TARGETED_DEVICE_FAMILY = "1,2"; }; name = Release; };
         FE2000000000000000000002 = {isa = XCBuildConfiguration; name = Debug; buildSettings = {
             GENERATE_INFOPLIST_FILE = YES; PRODUCT_BUNDLE_IDENTIFIER = com.itamas.uitests;
             PRODUCT_NAME = "$(TARGET_NAME)"; SWIFT_VERSION = 5.0; IPHONEOS_DEPLOYMENT_TARGET = 16.3;
@@ -970,7 +992,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = iTamasCharcoalIcon;
 				CODE_SIGN_ENTITLEMENTS = "$(AIRSIM_PUSH_ENTITLEMENTS)";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 352;
+				CURRENT_PROJECT_VERSION = 353;
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				DEVELOPMENT_TEAM = "";
 				AIRSIM_APNS_ENVIRONMENT = sandbox;
@@ -998,7 +1020,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = iTamasCharcoalIcon;
 				CODE_SIGN_ENTITLEMENTS = "$(AIRSIM_PUSH_ENTITLEMENTS)";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 352;
+				CURRENT_PROJECT_VERSION = 353;
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				DEVELOPMENT_TEAM = "";
 				AIRSIM_APNS_ENVIRONMENT = production;
@@ -1025,7 +1047,7 @@
                 CODE_SIGN_ENTITLEMENTS = iTamasLiveActivityExtension/iTamasWidgets.entitlements;
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 352;
+				CURRENT_PROJECT_VERSION = 353;
 				DEVELOPMENT_TEAM = "";
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = iTamasLiveActivityExtension/Info.plist;
@@ -1052,7 +1074,7 @@
                 CODE_SIGN_ENTITLEMENTS = iTamasLiveActivityExtension/iTamasWidgets.entitlements;
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 352;
+				CURRENT_PROJECT_VERSION = 353;
 				DEVELOPMENT_TEAM = "";
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = iTamasLiveActivityExtension/Info.plist;
@@ -1112,7 +1134,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = "iTamasWatchApp/iTamasWatchApp.entitlements";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 352;
+				CURRENT_PROJECT_VERSION = 353;
 				DEVELOPMENT_TEAM = "";
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -1141,7 +1163,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = "iTamasWatchApp/iTamasWatchApp.entitlements";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 352;
+				CURRENT_PROJECT_VERSION = 353;
 				DEVELOPMENT_TEAM = "";
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = "iTamasWatchApp/Info.plist";
@@ -1167,6 +1189,7 @@
 
 /* Begin XCConfigurationList section */
 		F1E2E0000000000000000001 /* Build configuration list for PBXNativeTarget "iTamasNotificationService" */ = {isa = XCConfigurationList; buildConfigurations = (F2E2E0000000000000000001 /* Debug */, F2E2E0000000000000000002 /* Release */, ); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+		F1NC00000000000000000001 /* Build configuration list for PBXNativeTarget "iTamasNotificationContent" */ = {isa = XCConfigurationList; buildConfigurations = (F2NC00000000000000000001 /* Debug */, F2NC00000000000000000002 /* Release */, ); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
         FE2000000000000000000001 = {isa = XCConfigurationList; buildConfigurations = (FE2000000000000000000002, FE2000000000000000000003,); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
 		F10000000000000000000001 /* Build configuration list for PBXProject "iTamas" */ = {
 			isa = XCConfigurationList;

@@ -227,7 +227,7 @@ struct RootView: View {
                     Label(L10n.t("\(reminder.deviceName) Call · Other Equipment  \(model.otherDeviceCallReminders.count)"), systemImage: "phone.badge.waveform")
                         .font(.subheadline.weight(.semibold)).padding(12)
                         .frame(maxWidth: .infinity)
-                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+                        .phoneGlassSurface(cornerRadius: 16, interactive: true)
                 }
                 .buttonStyle(.plain).padding(.horizontal)
             }
@@ -253,8 +253,8 @@ struct RootView: View {
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 10)
-                .background(.ultraThinMaterial, in: Capsule())
-                .shadow(color: .black.opacity(0.18), radius: 10, y: 4)
+                .phoneGlassSurface(cornerRadius: 22, interactive: false)
+                .shadow(color: .black.opacity(0.14), radius: 10, y: 4)
                 .padding(.top, 12)
                 .transition(.move(edge: .top).combined(with: .opacity))
             }

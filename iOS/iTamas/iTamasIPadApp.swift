@@ -34,6 +34,10 @@ struct iTamasIPadApp: App {
                 let activeModel = Self.productionModel
                 _ = await activeModel.sendSMS(to: sender, content: text)
             }
+            iTamasBackgroundRuntime.markSMSNotificationRead = { sender, deliveryID, agentID in
+                let activeModel = Self.productionModel
+                activeModel.markNotificationSMSRead(sender: sender, deliveryID: deliveryID, agentID: agentID)
+            }
             iTamasWidgetControlBridge.bootstrap = {
                 // A locked cold launch must not overwrite protected history.
                 guard UIApplication.shared.isProtectedDataAvailable else { return }

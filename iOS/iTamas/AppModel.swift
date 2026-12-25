@@ -344,7 +344,10 @@ final class AppModel: ObservableObject {
     private var latestUnreadIslandSMS: SMSMessage?
     private var islandAttentionRefreshTask: Task<Void, Never>?
     private var latestBridgeMissed: Date?
+    /// Unread non-spam message IDs (used for Home Screen badge, Messages tab badge, Dynamic Island, Widget).
     @Published private(set) var unreadMessageIDs: Set<String> = []
+    /// All unread message IDs including Spam (used inside the Spam folder only).
+    @Published private(set) var allUnreadMessageIDs: Set<String> = []
     @Published private(set) var unseenMissedCallIDs: Set<String> = []
     @Published private(set) var historyTransferKind: String?
     @Published private(set) var historyTransferProgress: Double = 0
@@ -2052,6 +2055,12 @@ final class AppModel: ObservableObject {
         if let localDirectory { self.localDevices = localDirectory }
         audio.objectWillChange.sink { [weak self] _ in self?.notifyObjectWillChangeOnMain() }
             .store(in: &cancellables)
+        contacts.$contacts
+            .dropFirst()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.refreshHistoryAttention() }
+            .store(in: &cancellables)
+        UnknownSendersPreference.syncSpamConfigToSharedDefaults()
         let runtimePolicy = ConnectionModeRuntimePolicy(mode: ConnectionModePreference.selected())
         VoIPPushController.shared.callInProgress = { [weak self] in
             self?.callLifecycleSnapshot.state.representsCall == true
@@ -2153,6 +2162,7 @@ final class AppModel: ObservableObject {
             iTamasControlIPC.cmdHotspotToggle,
             iTamasControlIPC.cmdHotspotOn,
             iTamasControlIPC.cmdHotspotOff,
+            SMSNotificationReadBridge.darwinNotificationName,
         ] {
             CFNotificationCenterAddObserver(
                 darwinCenter,
@@ -2743,6 +2753,7 @@ final class AppModel: ObservableObject {
         // Apps may be awakened by PushKit/Backstage tasks before they are unlocked for the first time, when protected files will temporarily read empty.
         // Go back to the front desk and reassemble, can’t let the early empty read override the persistent record in the phone.
         restoreLocalHistory()
+        consumePendingNotificationReads()
         Task { await flushSeen() }
         Task { await contacts.loadIfAuthorized() }
         if IncomingCallPresentationRequest.isPending() { presentCurrentCallInApp() }
@@ -4670,7 +4681,7 @@ final class AppModel: ObservableObject {
         guard let saved else { return }
         if let incoming = saved.newMessages.first {
             if !silenceUnknown {
-                let nextBadge = historyStore.unreadMessageIDs(in: saved.messages).count + unseenMissedCallIDs.count
+                let nextBadge = visibleUnreadMessageIDs(in: saved.messages).count + unseenMissedCallIDs.count
                 incomingSMSNotifier.notify(
                     message: incoming,
                     displayName: contacts.displayName(for: incoming.sender),
@@ -4762,6 +4773,20 @@ final class AppModel: ObservableObject {
             if notifyIfBackground {
                 let totalBadge = unreadMessageIDs.count + unseenMissedCallIDs.count
                 for message in historyStore.visibleMessages(newlyReceived).filter { !$0.isOutgoing && $0.importedFromAndroid != true }.suffix(3) {
+                    let hasOTP = SMSVerificationCodeExtractor.extract(from: message.content) != nil
+                    let known = contacts.contact(for: message.sender) != nil
+                    let isSpam = UnknownSendersPreference.isSpamMessage(
+                        content: message.content,
+                        sender: message.sender,
+                        isKnownContact: known,
+                        hasVerificationCode: hasOTP
+                    )
+                    let silence = isSpam
+                        || (!hasOTP
+                            && UnknownSendersPreference.isFilterEnabled()
+                            && UnknownSendersPreference.isSilenceNotificationsEnabled()
+                            && !known)
+                    guard !silence else { continue }
                     incomingSMSNotifier.notify(
                         message: message,
                         displayName: contacts.displayName(for: message.sender),
@@ -4833,6 +4858,7 @@ final class AppModel: ObservableObject {
             // snapshots here would resurrect the unscoped side of a migration.
             setMessagesIfChanged(storedMessages)
         }
+        consumePendingNotificationReads()
     }
 
     /// The remote list may be shorter due to module restart, automatic cleanup or offline, so only do and set, no phone copy is deleted.
@@ -6850,15 +6876,67 @@ extension AppModel {
         }
     }
 
+    func currentSpamConversationKeys(in records: [SMSMessage]) -> Set<String> {
+        guard UnknownSendersPreference.isSpamFilterEnabled() else { return [] }
+        let matcher = UnknownSendersPreference.compiledSpamMatcher()
+        guard !matcher.isEmpty else { return [] }
+        var latestByKey: [String: SMSMessage] = [:]
+        for msg in records where !msg.isOutgoing {
+            let key = SMSConversationPresentation.conversationKey(msg.sender)
+            if let existing = latestByKey[key] {
+                if msg.timestamp > existing.timestamp || (msg.timestamp == existing.timestamp && msg.id > existing.id) {
+                    latestByKey[key] = msg
+                }
+            } else {
+                latestByKey[key] = msg
+            }
+        }
+        var spamKeys: Set<String> = []
+        for (key, latestIncoming) in latestByKey {
+            guard contacts.contact(for: latestIncoming.sender) == nil else { continue }
+            guard matcher.matches(content: latestIncoming.content, sender: latestIncoming.sender) else { continue }
+            guard SMSVerificationCodeExtractor.extract(from: latestIncoming.content) == nil else { continue }
+            spamKeys.insert(key)
+        }
+        return spamKeys
+    }
+
+    private func visibleUnreadMessageIDs(in records: [SMSMessage]) -> Set<String> {
+        let rawUnread = historyStore.unreadMessageIDs(in: records)
+        guard !rawUnread.isEmpty else { return [] }
+        let spamKeys = currentSpamConversationKeys(in: records)
+        guard !spamKeys.isEmpty else { return rawUnread }
+        return Set(records.lazy.filter { msg in
+            rawUnread.contains(msg.id)
+                && !spamKeys.contains(SMSConversationPresentation.conversationKey(msg.sender))
+        }.map(\.id))
+    }
+
+    func refreshAttentionForSpamFilterChange() {
+        UnknownSendersPreference.syncSpamConfigToSharedDefaults()
+        refreshHistoryAttention()
+        publishWidgetSnapshot()
+        Task { await refreshLiveActivityIdle(force: false) }
+    }
+
     private func refreshHistoryAttention() {
-        let unread = historyStore.unreadMessageIDs(in: messages)
+        UnknownSendersPreference.syncSpamConfigToSharedDefaults()
+        let rawUnread = historyStore.unreadMessageIDs(in: messages)
+        let spamKeys = rawUnread.isEmpty ? Set<String>() : currentSpamConversationKeys(in: messages)
+        let visibleUnread: Set<String> = spamKeys.isEmpty
+            ? rawUnread
+            : Set(messages.lazy.filter { msg in
+                rawUnread.contains(msg.id)
+                    && !spamKeys.contains(SMSConversationPresentation.conversationKey(msg.sender))
+            }.map(\.id))
         let missed = historyStore.unseenMissedCallIDs(in: callHistory)
         let previousSMS = latestUnreadIslandSMS?.id
-        latestUnreadIslandSMS = unread.isEmpty ? nil : messages.lazy
-            .filter { !$0.isOutgoing && unread.contains($0.id) }
+        latestUnreadIslandSMS = visibleUnread.isEmpty ? nil : messages.lazy
+            .filter { !$0.isOutgoing && visibleUnread.contains($0.id) }
             .max { $0.timestamp < $1.timestamp }
         let missedChanged = unseenMissedCallIDs != missed
-        if unreadMessageIDs != unread { unreadMessageIDs = unread }
+        if allUnreadMessageIDs != rawUnread { allUnreadMessageIDs = rawUnread }
+        if unreadMessageIDs != visibleUnread { unreadMessageIDs = visibleUnread }
         if missedChanged { unseenMissedCallIDs = missed }
         if previousSMS != latestUnreadIslandSMS?.id || missedChanged { scheduleIslandAttentionRefresh() }
         updateApplicationIconBadge()
@@ -6888,10 +6966,58 @@ extension AppModel {
 
     func updateApplicationIconBadge() {
         let total = max(0, unreadMessageIDs.count + unseenMissedCallIDs.count)
+        var countsBySender: [String: Int] = [:]
+        if !unreadMessageIDs.isEmpty {
+            for msg in messages where !msg.isOutgoing && unreadMessageIDs.contains(msg.id) {
+                let key = SMSConversationPresentation.conversationKey(msg.sender)
+                countsBySender[key, default: 0] += 1
+            }
+        }
+        SMSNotificationReadBridge.publishBadgeSnapshot(
+            totalBadge: total,
+            unreadCountBySenderKey: countsBySender
+        )
         if #available(iOS 16.0, *) {
             UNUserNotificationCenter.current().setBadgeCount(total) { _ in }
         } else {
             UIApplication.shared.applicationIconBadgeNumber = total
+        }
+    }
+
+    func markNotificationSMSRead(sender: String?, deliveryID: String?, agentID: String?) {
+        let senderKey = sender.flatMap {
+            let clean = $0.trimmingCharacters(in: .whitespacesAndNewlines)
+            return clean.isEmpty ? nil : SMSConversationPresentation.conversationKey(clean)
+        }
+        let cleanDelivery = deliveryID?.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard senderKey != nil || (cleanDelivery?.isEmpty == false) else { return }
+        let pool = messages.isEmpty ? (historyStore.messageSnapshot() ?? []) : messages
+        let matching = pool.filter { msg in
+            guard !msg.isOutgoing else { return false }
+            if let cleanDelivery, !cleanDelivery.isEmpty, msg.deliveryID == cleanDelivery {
+                return agentID == nil || msg.sourceAgentID == nil || msg.sourceAgentID == agentID
+            }
+            if let senderKey, SMSConversationPresentation.conversationKey(msg.sender) == senderKey {
+                return true
+            }
+            return false
+        }
+        if !matching.isEmpty {
+            markMessagesRead(matching)
+        } else {
+            refreshHistoryAttention()
+        }
+    }
+
+    func consumePendingNotificationReads() {
+        let pending = SMSNotificationReadBridge.consumePendingReads()
+        guard !pending.isEmpty else { return }
+        for item in pending {
+            markNotificationSMSRead(
+                sender: item.sender,
+                deliveryID: item.deliveryID,
+                agentID: item.agentID
+            )
         }
     }
 
@@ -7745,7 +7871,11 @@ extension AppModel {
         let incoming = records.filter { !$0.isOutgoing }
         guard !incoming.isEmpty else { return }
         let storeUnread = historyStore.unreadMessageIDs(in: incoming)
-        let changed = incoming.filter { unreadMessageIDs.contains($0.id) || storeUnread.contains($0.id) }
+        let changed = incoming.filter {
+            unreadMessageIDs.contains($0.id)
+                || allUnreadMessageIDs.contains($0.id)
+                || storeUnread.contains($0.id)
+        }
         guard !changed.isEmpty,
               historyStore.markMessagesRead(changed) else { return }
         queueSeen(changed.filter { $0.sourceAgentID != nil }.map { "sms:" + $0.id })
@@ -8052,6 +8182,10 @@ extension AppModel {
     }
 
     private func processControlCenterDarwinNotification(name: String) async {
+        if name == SMSNotificationReadBridge.darwinNotificationName {
+            consumePendingNotificationReads()
+            return
+        }
         let directAction: (String, String)?
         switch name {
         case iTamasControlIPC.cmdAirplaneToggle: directAction = ("airplane", "toggle")
@@ -8676,7 +8810,7 @@ extension AppModel {
         content.body = body
         content.sound = .default
         if #available(iOS 15.0, *) {
-            content.interruptionLevel = .timeSensitive
+            content.interruptionLevel = .active
         }
         let trigger: UNNotificationTrigger? = delaySeconds.map {
             UNTimeIntervalNotificationTrigger(timeInterval: $0, repeats: false)
