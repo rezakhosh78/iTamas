@@ -163,6 +163,16 @@ public final class RemoteRelayClient {
                 }
                 @Override public void onLost(Network network) {
                     if (network != null) trackedNonVpnNetworks.remove(network);
+                    boolean noActiveInternet = trackedNonVpnNetworks.isEmpty();
+                    if (!noActiveInternet) {
+                        try {
+                            noActiveInternet = (cm.getActiveNetwork() == null);
+                        } catch (Throwable ignored) { }
+                    }
+                    if (noActiveInternet && connected) {
+                        BridgeLog.info("remote_relay_network_lost_closing_socket");
+                        sendQueue.execute(RemoteRelayClient.this::closeActiveSocketSync);
+                    }
                 }
             });
         } catch (Throwable ignored) {

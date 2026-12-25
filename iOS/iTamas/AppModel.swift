@@ -1941,6 +1941,10 @@ final class AppModel: ObservableObject {
         remoteRelay.preferRemoteOnly && remoteRelay.isReadyForCommands
     }
 
+    private var bluetoothBypassedByRemoteOnly: Bool {
+        remoteRelay.enabled && remoteRelay.preferRemoteOnly
+    }
+
     var dialPadTransportPresentation: DialPadTransportPresentation? {
         if prefersRemoteRelay {
             return DialPadTransportPresentation(
@@ -2248,12 +2252,14 @@ final class AppModel: ObservableObject {
                 self.notifyObjectWillChangeOnMain()
             }
             self.publishWidgetSnapshot()
-            // When Remote Server disconnects while Bluetooth is NOT ready and NOT actively
-            // handshaking (e.g. BLE is scanning/stopped/unavailable), update Dynamic Island to
-            // `.offline` (0 bars) IMMEDIATELY instead of stalling behind BLE's reconnect grace!
+            // When Remote Server disconnects while Bluetooth is bypassed (Prefer Remote Only)
+            // OR not ready/handshaking, update Dynamic Island & Lock Screen to `.offline` (0 bars)
+            // IMMEDIATELY instead of stalling behind BLE's reconnect grace!
             let bleState = self.voble.state
-            let bleActivelyHandshaking = (bleState == .connecting || bleState == .connected || bleState == .authenticating)
-            let bypassGrace = !remoteReady && bleState != .ready && !bleActivelyHandshaking
+            let bleReadyEffective = !self.bluetoothBypassedByRemoteOnly && bleState == .ready
+            let bleActivelyHandshaking = !self.bluetoothBypassedByRemoteOnly
+                && (bleState == .connecting || bleState == .connected || bleState == .authenticating)
+            let bypassGrace = !remoteReady && !bleReadyEffective && !bleActivelyHandshaking
             self.refreshVoBLELiveActivity(force: remoteReady || bypassGrace, allowGraceBypass: bypassGrace)
         }
         vobleHub.onSessionCreated = { [weak self] bundle in self?.configureVoBLESession(bundle) }
@@ -2530,7 +2536,7 @@ final class AppModel: ObservableObject {
             let call = self.lifecycleRecord(from: self.remoteCall)
                 ?? self.lifecycleRecord(from: self.activeCall)
             let bleState = self.voble.state
-            let bluetoothReady = bleState == .ready
+            let bluetoothReady = !self.bluetoothBypassedByRemoteOnly && bleState == .ready
             let remoteReady = self.remoteRelay.isReadyForCommands
             if bluetoothReady || remoteReady || call != nil {
                 self.bleOfflineLiveActivityTask?.cancel()
@@ -3517,6 +3523,9 @@ final class AppModel: ObservableObject {
         case .cloud: return .cloud
         case nil: break
         }
+        if bluetoothBypassedByRemoteOnly {
+            return remoteRelay.isReadyForCommands ? .cloud : nil
+        }
         switch DialRouteSelector.preferred(
             mode: ConnectionModePreference.selected(),
             vowlanReady: verifiedVoWLANAPI() != nil,
@@ -3531,11 +3540,21 @@ final class AppModel: ObservableObject {
     }
 
     private var liveActivityAgentSnapshot: LiveActivityAgentSnapshot? {
-        let agents = LiveActivityAgentOrder.ordered(pairedAndroidAgents)
-        guard !agents.isEmpty else { return nil }
-        let current = deviceCalls.active.flatMap { owner in
-            agents.first { $0.id == owner.agentID }
-        } ?? agents.first(where: \.isCurrent)
+        let bypassBLE = bluetoothBypassedByRemoteOnly
+        let rawAgents = LiveActivityAgentOrder.ordered(pairedAndroidAgents).map { item in
+            bypassBLE
+                ? AndroidAgentPresentation(
+                    id: item.id,
+                    deviceName: item.deviceName,
+                    phoneNumber: item.phoneNumber,
+                    agentKind: item.agentKind,
+                    cloudOnline: item.cloudOnline,
+                    vowlanOnline: item.vowlanOnline,
+                    bluetoothOnline: false,
+                    isCurrent: item.isCurrent
+                )
+                : item
+        }
         let lastEvent: iTamasCallActivityAttributes.ContentState.BridgeEvent?
         switch (latestUnreadIslandSMS?.timestamp, unseenMissedCallIDs.isEmpty ? nil : latestBridgeMissed) {
         case let (sms?, missed?): lastEvent = sms >= missed ? .sms : .missedCall
@@ -3551,8 +3570,47 @@ final class AppModel: ObservableObject {
             .sorted { $0.startedAt > $1.startedAt }
             .prefix(3)
             .map { contacts.displayName(for: $0.number) }
+
+        let agents: [AndroidAgentPresentation]
+        if !rawAgents.isEmpty {
+            agents = rawAgents
+        } else if let cachedRemote = remoteRelay.deviceInformation {
+            // Preserve Android device name, battery, and dual-SIM structure (with 0 bars)
+            // when Remote Server goes offline instead of returning nil!
+            agents = [
+                AndroidAgentPresentation(
+                    id: cachedRemote.agentID,
+                    deviceName: cachedRemote.deviceName.isEmpty ? "Android Phone" : cachedRemote.deviceName,
+                    phoneNumber: Self.agentPhoneNumber(cachedRemote.phoneNumber, slots: cachedRemote.simSlots),
+                    agentKind: cachedRemote.agentKind,
+                    cloudOnline: false,
+                    vowlanOnline: false,
+                    bluetoothOnline: false,
+                    isCurrent: true
+                )
+            ]
+        } else if let remembered = pairedDeviceRecords.first {
+            agents = [
+                AndroidAgentPresentation(
+                    id: remembered.id,
+                    deviceName: remembered.deviceName.isEmpty ? "Android Phone" : remembered.deviceName,
+                    phoneNumber: nil,
+                    agentKind: remembered.agentKind,
+                    cloudOnline: false,
+                    vowlanOnline: false,
+                    bluetoothOnline: false,
+                    isCurrent: true
+                )
+            ]
+        } else {
+            return nil
+        }
+
+        let current = deviceCalls.active.flatMap { owner in
+            agents.first { $0.id == owner.agentID }
+        } ?? agents.first(where: \.isCurrent) ?? agents.first
         let bluetoothSignalAgentID = current?.id ?? agents.first?.id
-        let bluetoothSession = bluetoothSignalAgentID.flatMap { agentID in
+        let bluetoothSession = bypassBLE ? nil : bluetoothSignalAgentID.flatMap { agentID in
             vobleHub.sessions.values.first {
                 $0.central.authenticatedIdentity == agentID
             }?.central
@@ -4060,7 +4118,7 @@ final class AppModel: ObservableObject {
         await liveActivity.update(
             call: nil,
             callerName: nil,
-            moduleOnline: isOnline || boundBluetoothReady,
+            moduleOnline: isOnline || (!bluetoothBypassedByRemoteOnly && boundBluetoothReady),
             cloudOnline: remoteRelay.isReadyForCommands || (CloudModePreference.isEnabled() && cloudAgentStatus?.cloudOnline == true),
             transport: liveActivityTransport,
             radio: modemStatus,

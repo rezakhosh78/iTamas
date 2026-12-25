@@ -989,16 +989,16 @@ final class RemoteRelayController: ObservableObject {
             pingTask = Task { @MainActor [weak self, weak task] in
                 var firstTick = true
                 while !Task.isCancelled, let self, let task, self.loopGeneration == myGen, self.socketTask === task {
-                    try? await Task.sleep(for: .seconds(firstTick ? 1.5 : 8))
+                    try? await Task.sleep(for: .seconds(firstTick ? 1.5 : 6))
                     firstTick = false
                     guard !Task.isCancelled, self.loopGeneration == myGen,
                           self.socketTask === task, self.isConnected else { continue }
                     let now = Date()
                     // 1. Dead-socket detector: if our previous relay_ping got ZERO relay_pong
-                    //    within 7s (half-open TCP / silent network drop), cancel immediately so
+                    //    within 5.5s (half-open TCP / silent network drop), cancel immediately so
                     //    Dynamic Island & UI flip to Offline instead of staying stuck online!
                     if let unansweredAt = self.pendingRelayPingSentAt,
-                       now.timeIntervalSince(unansweredAt) >= 7.0 {
+                       now.timeIntervalSince(unansweredAt) >= 5.5 {
                         self.lastError = "Remote Server timed out"
                         self.pendingRelayPingSentAt = nil
                         task.cancel(with: .goingAway, reason: nil)
@@ -1016,19 +1016,20 @@ final class RemoteRelayController: ObservableObject {
                             }
                         }
                     }
-                    // 3. Silent Android peer detector (critical for Cloudflare Worker hibernation
-                    //    or silent Android cellular/Wi-Fi loss where relay_pong still succeeds):
-                    //    if Android hasn't sent any E2EE frame for >=14s, send a lightweight E2EE ping.
+                    // 3. Fast silent Android peer detector (8–12s total detection time):
+                    //    if Android hasn't sent any genuine E2EE frame for >=8s, send a lightweight
+                    //    E2EE ping (4s timeout) so silent Android internet loss flips Dynamic Island
+                    //    & Lock Screen to Offline cleanly even when relay_pong still succeeds!
                     if self.androidOnline,
                        !self.androidLivenessProbeInFlight,
-                       now.timeIntervalSince(self.lastAndroidActivityAt) >= 14.0 {
+                       now.timeIntervalSince(self.lastAndroidActivityAt) >= 8.0 {
                         self.androidLivenessProbeInFlight = true
                         Task { @MainActor [weak self, weak task] in
                             guard let self, let task else { return }
                             defer { self.androidLivenessProbeInFlight = false }
                             do {
                                 let started = Date()
-                                let reply = try await self.sendCommand("ping", timeout: 5)
+                                let reply = try await self.sendCommand("ping", timeout: 4)
                                 guard self.loopGeneration == myGen, self.socketTask === task else { return }
                                 if reply.ok {
                                     self.lastAndroidActivityAt = Date()
@@ -1039,11 +1040,21 @@ final class RemoteRelayController: ObservableObject {
                             } catch {
                                 guard self.loopGeneration == myGen, self.socketTask === task else { return }
                                 // Android stopped answering E2EE ping -> mark Android offline immediately
-                                // so Dynamic Island drops its signal bars to 0 instead of staying full!
+                                // so Dynamic Island & Lock Screen drop to 0 bars (Offline)!
                                 if self.androidOnline || self.e2eeVerified {
                                     self.androidOnline = false
                                     self.e2eeVerified = false
+                                    self.pingMs = nil
+                                    self.failAllPending(RemoteRelayError.androidOffline)
                                     self.notifyConnectionStateIfChanged()
+                                    Task {
+                                        await AgentVerboseTraceRecorder.shared.recordEvent(
+                                            source: "ios", category: "remote_relay",
+                                            phase: "android_liveness_timeout",
+                                            title: "Android peer timed out on Remote Server",
+                                            fields: ["host": hostLabel], isFailure: true
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -1152,9 +1163,8 @@ final class RemoteRelayController: ObservableObject {
                     pingMs = ms
                 }
             }
-            if isReadyForCommands {
-                onPingHeartbeat?()
-            }
+            // Intentionally do NOT call `onPingHeartbeat?()` on server-generated `relay_pong`:
+            // only genuine decrypted E2EE frames/pings from Android may slide Dynamic Island's staleDate!
             return
         }
         guard wrapper["v"] as? String == "e2ee",
@@ -1190,6 +1200,10 @@ final class RemoteRelayController: ObservableObject {
                 lastError = nil
             }
             notifyConnectionStateIfChanged()
+        }
+        // Genuine E2EE traffic arrived from Android -> slide Dynamic Island's 65s keepalive forward.
+        if isReadyForCommands {
+            onPingHeartbeat?()
         }
 
         let kind = envelope["type"] as? String ?? ""
