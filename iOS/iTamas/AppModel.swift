@@ -2061,6 +2061,7 @@ final class AppModel: ObservableObject {
             .sink { [weak self] _ in self?.refreshHistoryAttention() }
             .store(in: &cancellables)
         UnknownSendersPreference.syncSpamConfigToSharedDefaults()
+        SMSNotificationReadBridge.pinHostRegisters()
         let runtimePolicy = ConnectionModeRuntimePolicy(mode: ConnectionModePreference.selected())
         VoIPPushController.shared.callInProgress = { [weak self] in
             self?.callLifecycleSnapshot.state.representsCall == true
@@ -7011,13 +7012,45 @@ extension AppModel {
 
     func consumePendingNotificationReads() {
         let pending = SMSNotificationReadBridge.consumePendingReads()
-        guard !pending.isEmpty else { return }
+        var handledCount = 0
         for item in pending {
             markNotificationSMSRead(
                 sender: item.sender,
                 deliveryID: item.deliveryID,
                 agentID: item.agentID
             )
+            handledCount += 1
+        }
+        if let darwinHash = SMSNotificationReadBridge.consumeDarwinExpandedReadHash() {
+            let pool = messages.isEmpty ? (historyStore.messageSnapshot() ?? []) : messages
+            let matching: [SMSMessage]
+            if darwinHash != 0 {
+                matching = pool.filter { msg in
+                    !msg.isOutgoing
+                        && SMSNotificationReadBridge.senderHash56(msg.sender) == darwinHash
+                }
+            } else {
+                let latestUnread = pool
+                    .filter { !$0.isOutgoing && unreadMessageIDs.contains($0.id) }
+                    .max { $0.timestamp < $1.timestamp }
+                matching = latestUnread.map { [$0] } ?? []
+            }
+            if !matching.isEmpty {
+                markMessagesRead(matching)
+            } else {
+                refreshHistoryAttention()
+            }
+            handledCount += 1
+        }
+        if handledCount > 0 {
+            let remainingUnread = unreadMessageIDs.count
+            Task {
+                await AgentVerboseTraceRecorder.shared.recordEvent(
+                    source: "ios", category: "sms", phase: "sms_notif_expanded_read",
+                    title: "SMS marked read from expanded notification",
+                    fields: ["handled": String(handledCount), "remaining_unread": String(remainingUnread)]
+                )
+            }
         }
     }
 

@@ -511,7 +511,9 @@ enum iTamasSharedGroupContainer {
         if let bundleID = Bundle.main.bundleIdentifier, !bundleID.isEmpty {
             let hostID: String
             if let dot = bundleID.lastIndex(of: "."),
-               bundleID.hasSuffix(".liveactivity") || bundleID.hasSuffix(".notificationservice") {
+               bundleID.hasSuffix(".liveactivity")
+                || bundleID.hasSuffix(".notificationservice")
+                || bundleID.hasSuffix(".notificationcontent") {
                 hostID = String(bundleID[..<dot])
             } else {
                 hostID = bundleID

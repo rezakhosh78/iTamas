@@ -12,11 +12,12 @@ final class NotificationViewController: UIViewController, UNNotificationContentE
         super.viewDidLoad()
         view.isOpaque = false
         view.backgroundColor = .clear
+        view.clipsToBounds = true
         preferredContentSize = CGSize(width: 0, height: 0.01)
     }
 
     func didReceive(_ notification: UNNotification) {
-        preferredContentSize = CGSize(width: max(1, view.bounds.width), height: 0.01)
+        preferredContentSize = CGSize(width: 0, height: 0.01)
         let content = notification.request.content
         let info = content.userInfo
         let rawSender: String = {

@@ -83,6 +83,11 @@ enum IncomingCallNotification {
             textInputButtonTitle: L10n.t("Send"),
             textInputPlaceholder: L10n.t("Message")
         )
+        let smsMarkReadAction = UNNotificationAction(
+            identifier: "itamas.sms.mark_read",
+            title: L10n.effectiveLanguage == .fa ? "خوانده شد" : "Mark as Read",
+            options: []
+        )
         let smsCopyCodeAction = UNNotificationAction(
             identifier: "itamas.sms.copy_code",
             title: L10n.effectiveLanguage == .fa ? "کپی کد تأیید" : "Copy Code",
@@ -90,7 +95,7 @@ enum IncomingCallNotification {
         )
         let smsCategory = UNNotificationCategory(
             identifier: "itamas.incoming_sms",
-            actions: [smsCopyCodeAction, smsReplyAction],
+            actions: [smsReplyAction, smsMarkReadAction, smsCopyCodeAction],
             intentIdentifiers: [],
             options: [.customDismissAction]
         )
@@ -466,6 +471,12 @@ final class iTamasNotificationDelegate: NSObject, UIApplicationDelegate, @precon
            event == "incoming_sms" || event == "incoming_sms_local"
             || response.notification.request.content.categoryIdentifier == "itamas.incoming_sms" {
             markNotificationSMSRead(info: info, event: event, content: response.notification.request.content)
+            completionHandler()
+            return
+        }
+        if actionIdentifier == "itamas.sms.mark_read" {
+            markNotificationSMSRead(info: info, event: event, content: response.notification.request.content)
+            center.removeDeliveredNotifications(withIdentifiers: [response.notification.request.identifier])
             completionHandler()
             return
         }

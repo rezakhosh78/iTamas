@@ -23,9 +23,14 @@ struct iTamasLiveActivityWidget: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: iTamasCallActivityAttributes.self) { context in
             let state = context.state.liveActivityDisplayState(isStale: context.isStale)
-            lockScreenView(state)
-                .foregroundStyle(.primary)
-                .activityBackgroundTint(.clear)
+            if #available(iOSApplicationExtension 26.0, *) {
+                lockScreenView(state)
+                    .foregroundStyle(.primary)
+            } else {
+                lockScreenView(state)
+                    .foregroundStyle(.primary)
+                    .activityBackgroundTint(.clear)
+            }
         } dynamicIsland: { context in
             let state = context.state.liveActivityDisplayState(isStale: context.isStale)
             return DynamicIsland {
@@ -1211,10 +1216,9 @@ private struct LockScreenLiveActivityGlass: ViewModifier {
     @ViewBuilder
     func body(content: Content) -> some View {
         if #available(iOSApplicationExtension 26.0, *) {
-            content.background {
-                Color.clear.glassEffect(.regular,
-                    in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-            }
+            // On iOS 26+, SpringBoard renders the native Liquid Glass platter for Lock Screen
+            // Live Activities, automatically matching the user's Clear vs Tinted Liquid Glass setting.
+            content
         } else {
             content.background(.ultraThinMaterial,
                 in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
