@@ -283,6 +283,7 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
     var onEvent: ((VoBLEAndroidEvent) -> Void)?
     var onSMS: ((VoBLEAndroidSMS) -> Void)?
     var onKeepalive: (() -> Void)?
+    var onFreshRadioSnapshot: (() -> Void)?
     var onPeerDisconnecting: (() -> Void)?
     var onAudioDownlinkFragment: ((Data) -> Void)?
     var onReadyToSendAudio: (() -> Void)?
@@ -396,6 +397,7 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
     private var rssiSamplingTask: Task<Void, Never>?
     private var applicationIsBackground = UIApplication.shared.applicationState == .background
     private var systemReconnecting = false
+    private var peerRadioStopping = false
     /// Set only when this side asks CoreBluetooth to cancel. It is diagnostic,
     /// never used to infer the remote disconnect reason.
     private var localCancelRequested = false
@@ -417,6 +419,31 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
                       let value = self.radio.peripheral(peer.id) else { return }
                 self.connect(value, restored: false)
             }
+        }
+    }
+
+    // Restoration already supplies the peripheral. Do not start a competing
+    // retrieve/connect operation before CoreBluetooth hands it to our delegate.
+    func prepareForRadioRestore() {
+        guard !BridgeUserConnection.paused else { return }
+        enabled = true
+    }
+
+    func armPairedConnection(_ value: CBPeripheral) {
+        guard !BridgeUserConnection.paused, targetPeripheralID == value.identifier,
+              PairedAndroidDeviceStore.permitsPeripheral(value.identifier.uuidString),
+              radio.poweredOn, reconnectBarrier.permitsConnection, pendingSAS == nil,
+              state != .ready, state != .connected, state != .authenticating,
+              peripheral == nil, value.state != .disconnecting else { return }
+        enabled = true
+        // Bind before issuing the OS request. didConnect rejects unowned handles.
+        peripheral = value
+        value.delegate = self
+        radio.attach(self, peripheralID: value.identifier)
+        apply(.restored(value.identifier))
+        lastConnectAttemptAt = Date()
+        if value.state != .connecting {
+            radio.connect(peripheralID: value.identifier, enableAutoReconnect: true)
         }
     }
 
@@ -567,10 +594,12 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
         if lightweight, (deviceInformation == nil || CallKitController.shared.managesCurrentCall) { return }
         guard !deviceInformationRequestInFlight else { return }
         deviceInformationRequestInFlight = true
-        defer { deviceInformationRequestInFlight = false }
         let session = sessionID
         deviceInformationRevision &+= 1
         let revision = deviceInformationRevision
+        defer {
+            if deviceInformationRevision == revision { deviceInformationRequestInFlight = false }
+        }
         if !preserveCachedUntilResponse { deviceInformation = nil }
         do {
             let response = try await send(command: lightweight ? "device_metrics" : "device_info", callID: "", generation: 0,
@@ -597,8 +626,9 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
                     Self.saveCachedDeviceInformation(decoded)
                 }
             }
+            let firstReading = !hasCurrentRadioMetrics
             lastMetricsUpdateAt = Date()
-            onKeepalive?()
+            if firstReading { onFreshRadioSnapshot?() } else { onKeepalive?() }
             await AgentVerboseTraceRecorder.shared.recordEvent(source: "APP", category: "voble", phase: "battery_metadata",
                 title: "Bluetooth Power Metadata", fields: [
                     "percent": String(deviceInformation?.battery?.percent ?? -1),
@@ -1184,6 +1214,9 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
     }
 
     private func resetConnection(keepingPeripheral: Bool = false) {
+        peerRadioStopping = false
+        deviceInformationRevision &+= 1
+        deviceInformationRequestInFlight = false
         consecutiveMetadataFailures = 0
         consecutiveCommandTimeouts = 0
         bondSubscribeRetries = 0
@@ -1696,18 +1729,10 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
             } else if envelope.command == "peer_disconnecting" {
                 radio.extendBackgroundWake(seconds: 3.5)
                 traceConnectionEvent(phase: "peer_disconnecting", title: "Android Bluetooth turning off")
-                onPeerDisconnecting?()
-                connectCooldownUntil = Date().addingTimeInterval(0.45)
-                consecutiveMetadataFailures = 0
-                failPending(with: VoBLECentralError.disconnected)
-                cancelCurrentConnection()
-                resetConnection()
-                // Clear AFTER resetConnection() so pre-toggle handles are NEVER queued into RECONNECT_CCCD_RESET!
-                staleNotifiableCharacteristics.removeAll()
-                onDisconnected?()
-                apply(.disconnected("Android Bluetooth turned off. Waiting to reconnect…"))
-                radio.rearmScan()
-                if enabled, reconnectBarrier.permitsConnection { restoreOrScan() }
+                // Let the remote radio drop the link. Locally cancelling it
+                // would also cancel bluetoothd's auto-reconnect registration.
+                peerRadioStopping = true
+                if enabled && !BridgeUserConnection.paused { radio.rearmScan() }
             } else if envelope.command == "metrics_update" {
                 // Piggyback proximity sampling on Android pushes, never a separate
                 // repeating wake. The cellular SIM levels are in the push itself.
@@ -1745,7 +1770,8 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
                     // Identical heartbeats do not prolong background execution.
                     radio.extendBackgroundWake(seconds: 1.8)
                 }
-                if !updated && hasCurrentRadioMetrics { onKeepalive?() }
+                if firstReading && hasCurrentRadioMetrics { onFreshRadioSnapshot?() }
+                else if !updated && hasCurrentRadioMetrics { onKeepalive?() }
             } else if envelope.command == "sms_event" {
                 radio.extendBackgroundWake(seconds: 6.0)
                 let sentAt = Date(timeIntervalSince1970: Double(timestamp) / 1_000)
@@ -1832,6 +1858,7 @@ extension VoBLECentralController: @preconcurrency CBCentralManagerDelegate {
             // It remains unavailable for dialing until fresh GATT authentication.
             resetConnection()
             peripheral = value; value.delegate = self
+            lastConnectAttemptAt = Date()
             apply(.restored(value.identifier))
         } else if let disconnected = restored.first {
             // Restored peripheral dropped before wake; re-arm OS auto-reconnect immediately.
@@ -1867,6 +1894,17 @@ extension VoBLECentralController: @preconcurrency CBCentralManagerDelegate {
         }
     }
     func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
+        // The hub may have been recreated before the pending connection callback.
+        if enabled, !BridgeUserConnection.paused, reconnectBarrier.permitsConnection,
+           self.peripheral == nil, targetPeripheralID == peripheral.identifier,
+           PairedAndroidDeviceStore.permitsPeripheral(peripheral.identifier.uuidString) {
+            self.peripheral = peripheral
+            peripheral.delegate = self
+            apply(.restored(peripheral.identifier))
+        }
+        if enabled, self.peripheral === peripheral, state == .connected || state == .authenticating || state == .ready {
+            return // Already adopted by willRestoreState.
+        }
         guard enabled, reconnectBarrier.permitsConnection, self.peripheral === peripheral else {
             localCancelRequested = true
             central.cancelPeripheralConnection(peripheral)
@@ -1993,14 +2031,38 @@ extension VoBLECentralController: @preconcurrency CBCentralManagerDelegate {
         failPending(with: VoBLECentralError.disconnected)
         // Native automatic reconnect still targets this same peripheral. Keep
         // its reference so didConnect can rediscover and authenticate it.
+        let discardOldHandles = peerRadioStopping
         resetConnection(keepingPeripheral: isReconnecting)
+        if discardOldHandles { staleNotifiableCharacteristics.removeAll() }
         onDisconnected?()
         if isReconnecting {
             systemReconnecting = true
+            lastConnectAttemptAt = Date()
             apply(.restored(peripheral.identifier))
             // Keep shared scanning active even during OS auto-reconnect so rotated BLE
             // addresses (e.g. after Android Bluetooth toggle) are immediately discovered.
-            if enabled { radio.scanIfNeeded() }
+            if enabled && !BridgeUserConnection.paused {
+                if !discardOldHandles { radio.rearmScan() }
+                // A stale OS reconnect can survive an Android radio reset without
+                // another discovery callback. Repair once, then leave BLE armed.
+                let revision = connectionRevision
+                connectionTimeoutTask = Task { @MainActor [weak self, weak peripheral] in
+                    do { try await Task.sleep(for: .seconds(7)) } catch { return }
+                    guard let self, let peripheral, !Task.isCancelled, self.enabled,
+                          self.connectionRevision == revision, self.systemReconnecting,
+                          self.peripheral === peripheral, self.state == .connecting,
+                          self.radio.poweredOn, !BridgeUserConnection.paused,
+                          self.pendingSAS == nil, self.addressRecoveryIdentity == nil,
+                          PairedAndroidDeviceStore.permitsPeripheral(peripheral.identifier.uuidString)
+                    else { return }
+                    self.radio.rearmScan()
+                    if peripheral.state == .connected {
+                        self.restoreOrScan()
+                    } else if peripheral.state == .disconnected {
+                        self.connect(peripheral, restored: false, forceReconnect: true)
+                    }
+                }
+            }
         }
         else {
             apply(.disconnected(error?.localizedDescription))

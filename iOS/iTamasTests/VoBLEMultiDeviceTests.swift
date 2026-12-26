@@ -6,6 +6,22 @@ import CryptoKit
 
 @MainActor
 final class VoBLEMultiDeviceTests: XCTestCase {
+    func testRadioUsesSystemConnectionListAndAutoReconnectOption() {
+        let adapter = RadioIOProbe()
+        let radio = VoBLERadioController(io: adapter)
+        radio.start()
+        let id = UUID()
+        _ = radio.connectedPeripherals()
+        XCTAssertGreaterThan(adapter.connectedLookups, 0)
+        radio.connect(peripheralID: id, enableAutoReconnect: true)
+        radio.connect(peripheralID: id, enableAutoReconnect: false)
+        XCTAssertEqual(adapter.reconnectFlags, [true, false])
+        XCTAssertEqual(adapter.connected, [id, id])
+        adapter.poweredOn = false
+        radio.connect(peripheralID: id)
+        XCTAssertEqual(adapter.connected.count, 2)
+    }
+
     func testNativeStandbyIgnoresOldManualAndRelayKeepaliveSettings() {
         for mode in iTamasConnectionMode.allCases {
             for remoteOnly in [true, false] {
@@ -690,6 +706,13 @@ private final class RadioIOProbe: VoBLERadioIO {
     func start(delegate: any CBCentralManagerDelegate) {}
     func scan() { scans += 1 }
     func stopScan() { stops += 1 }
+    var connectedLookups = 0
+    var reconnectFlags: [Bool] = []
+    func connectedPeripherals() -> [CBPeripheral] { connectedLookups += 1; return [] }
+    func connect(_ id: UUID, enableAutoReconnect: Bool) {
+        reconnectFlags.append(enableAutoReconnect)
+        connect(id)
+    }
     func connect(_ id: UUID) { connected.append(id) }
     func cancel(_ id: UUID) { cancelled.append(id) }
     func peripheral(_ id: UUID) -> CBPeripheral? { retrieved.append(id); return nil }

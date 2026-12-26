@@ -116,6 +116,7 @@ struct iTamasLiveActivityWidget: Widget {
             } minimal: {
                 minimalSignalView(state)
             }
+            .contentMargins(.horizontal, 0, for: .minimal)
             .widgetURL(iTamasWidgetDestination.status.url())
             .keylineTint(LiveActivityConnectionMark.resolve(state).color)
         }
@@ -907,12 +908,16 @@ struct iTamasLiveActivityWidget: Widget {
     @ViewBuilder
     private func minimalSignalView(_ state: iTamasCallActivityAttributes.ContentState) -> some View {
         let assetName = resolvedSignalAssetName(state)
-        Image(assetName)
-            .interpolation(.high)
-            .resizable()
-            .scaledToFit()
-            .frame(width: 20, height: 16.5)
-            .fixedSize()
+        // A fixed layout root keeps the asset's intrinsic size out of the island width.
+        Color.clear
+            .frame(width: 20, height: 20)
+            .overlay(alignment: .center) {
+                Image(assetName)
+                    .interpolation(.high)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 19, height: 16)
+            }
             .opacity(state.phase == .offline ? 0.55 : 1.0)
             .environment(\.layoutDirection, .leftToRight)
             .accessibilityLabel(PresentationLocalizer.t(state.phase == .offline ? "Offline" : "Cellular signal"))

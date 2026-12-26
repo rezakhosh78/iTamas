@@ -241,6 +241,12 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
     private volatile SessionContext session;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private Runnable pendingBluetoothRestart;
+    private final Runnable verifyBluetoothRestart = () -> {
+        if (this.destroyed || this.gatt == null || !isBluetoothAdapterEnabled()
+                || !com.itamas.BridgeConnectionState.allowed(VoBLEGatewayService.this, false)
+                || this.gatt.hasReadyPeer()) return;
+        if (!this.gatt.ensureAdvertisingAlive(true)) startAdvertisingWithRetry();
+    };
     private Runnable pendingBluetoothClose;
     private volatile long lastAdvertisingWatchdogAt = 0L;
     private final AtomicLong advertisingRetries = new AtomicLong();
@@ -338,7 +344,11 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                 // Match iTell (Ld4.onReceive): open GATT server immediately (0ms) on STATE_ON
                 // so iOS CBConnectPeripheralOptionEnableAutoReconnect never connects before SERVICE_UUID is up!
                 mainHandler.post(pendingBluetoothRestart);
+                mainHandler.removeCallbacks(verifyBluetoothRestart);
+                mainHandler.postDelayed(verifyBluetoothRestart, 2_000L);
+                mainHandler.postDelayed(verifyBluetoothRestart, 12_000L);
             } else if (state == BluetoothAdapter.STATE_TURNING_OFF || state == BluetoothAdapter.STATE_OFF) {
+                mainHandler.removeCallbacks(verifyBluetoothRestart);
                 if (state == BluetoothAdapter.STATE_TURNING_OFF) {
                     notifyPeerDisconnectingBeforeClose();
                 } else {
@@ -3242,6 +3252,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
     }
 
     @Override public void onDestroy() {
+        mainHandler.removeCallbacks(verifyBluetoothRestart);
         stopFindPhoneAlert(this);
         synchronized (mediaLifecycleLock) {
             destroyed = true;

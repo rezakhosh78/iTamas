@@ -2299,6 +2299,11 @@ final class AppModel: ObservableObject {
             guard let self, let central else { return }
             self.receiveVoBLESMS(sms, agentID: central.authenticatedIdentity)
         }
+        central.onFreshRadioSnapshot = { [weak self, weak central] in
+            guard let self, let central, central.hasCurrentRadioMetrics else { return }
+            // Only the first live reading after a gap bypasses signal coalescing.
+            self.refreshVoBLELiveActivity(force: true)
+        }
         central.onKeepalive = { [weak self, weak central] in
             guard let self, central?.liveActivityLinkReady == true else { return }
             self.refreshVoBLELiveActivity()

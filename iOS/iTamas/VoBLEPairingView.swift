@@ -10,6 +10,7 @@ struct VoBLEPairingView: View {
     @State private var enteredCode = ""
     @State private var codeMismatch = false
     @State private var showingCodeSheet = false
+    @State private var codeCancelled = false
     @State private var accessoryPickerActive = false
     @FocusState private var codeFieldFocused: Bool
     let scannedQR: iTamasPairingQR?
@@ -125,6 +126,7 @@ struct VoBLEPairingView: View {
             if model.voble.pendingSAS != nil {
                 Section(dashboardText("Security Code Required", "نیاز به کد امنیتی")) {
                     Button {
+                        codeCancelled = false
                         showingCodeSheet = true
                     } label: {
                         HStack(spacing: 10) {
@@ -149,6 +151,7 @@ struct VoBLEPairingView: View {
                             if let scannedQR, scannedQR.expires <= Date().timeIntervalSince1970 {
                                 qrMessage = QRScanError.invalid.localizedDescription
                             } else {
+                                codeCancelled = false
                                 model.vobleHub.connect(peer, qr: scannedQR)
                             }
                         } label: {
@@ -270,11 +273,6 @@ struct VoBLEPairingView: View {
             } else if !BridgeUserConnection.paused {
                 model.vobleHub.start()
             }
-            if model.voble.pendingSAS != nil, !accessoryPickerActive {
-                enteredCode = ""
-                codeMismatch = false
-                showingCodeSheet = true
-            }
         }
         .onChange(of: model.vobleHub.pairingState) { state in
             if state == .ready {
@@ -282,32 +280,23 @@ struct VoBLEPairingView: View {
                 showingCodeSheet = false
             }
         }
-        .onChange(of: model.voble.pendingSAS) { sas in
-            if sas != nil {
-                enteredCode = ""
-                codeMismatch = false
-                // Defer presentation until AccessorySetupKit's system sheet finishes dismissing;
-                // otherwise SwiftUI drops `.sheet(isPresented:)` while another modal is active.
-                if !accessoryPickerActive {
-                    showingCodeSheet = true
-                }
-            } else {
+        .task(id: codeRequest) {
+            guard let request = codeRequest else {
                 showingCodeSheet = false
+                return
             }
+            // Let the system accessory picker finish dismissing. SwiftUI cancels
+            // this task when the peer, challenge or presentation state changes.
+            do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+            guard !Task.isCancelled, request == codeRequest, !showingCodeSheet else { return }
+            enteredCode = ""
+            codeMismatch = false
+            showingCodeSheet = true
         }
-        .onChange(of: accessoryPickerActive) { active in
-            if !active, model.voble.pendingSAS != nil, !showingCodeSheet {
-                Task { @MainActor in
-                    try? await Task.sleep(for: .milliseconds(350))
-                    if !accessoryPickerActive, model.voble.pendingSAS != nil, !showingCodeSheet {
-                        enteredCode = ""
-                        codeMismatch = false
-                        showingCodeSheet = true
-                    }
-                }
-            }
-        }
-        .sheet(isPresented: $showingCodeSheet, onDismiss: {
+        .sheet(isPresented: Binding(get: { showingCodeSheet }, set: { presented in
+            if !presented && showingCodeSheet { cancelCodeEntry() }
+            else { showingCodeSheet = presented }
+        }), onDismiss: {
             codeFieldFocused = false
         }) {
             NavigationStack {
@@ -391,10 +380,7 @@ struct VoBLEPairingView: View {
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
                         Button(dashboardText("Cancel", "لغو")) {
-                            enteredCode = ""
-                            codeMismatch = false
-                            showingCodeSheet = false
-                            model.voble.cancelPairing()
+                            cancelCodeEntry()
                         }
                     }
                 }
@@ -419,7 +405,21 @@ struct VoBLEPairingView: View {
             || model.vobleHub.pairingState != .stopped
     }
 
+    private var codeRequest: String? {
+        guard !codeCancelled, !accessoryPickerActive, let sas = model.voble.pendingSAS else { return nil }
+        return (model.vobleHub.selectedPeripheralID?.uuidString ?? "") + ":" + sas
+    }
+
+    private func cancelCodeEntry() {
+        codeCancelled = true
+        showingCodeSheet = false
+        enteredCode = ""
+        codeMismatch = false
+        model.vobleHub.cancelInteractiveCode()
+    }
+
     private func startDevicePairing(preferSystemPicker: Bool) {
+        codeCancelled = false
         qrMessage = ""
         enteredCode = ""
         codeMismatch = false
@@ -514,40 +514,11 @@ struct VoBLEPairingView: View {
 
     private func runPostAccessoryPickerContinuation() {
         accessoryPickerActive = false
-        Task { @MainActor in
-            // Wait for AccessorySetupKit's modal dismissal animation to complete before presenting our code sheet.
-            try? await Task.sleep(for: .milliseconds(420))
-            if model.voble.pendingSAS != nil {
-                enteredCode = ""
-                codeMismatch = false
-                showingCodeSheet = true
-                return
-            }
-            guard model.vobleHub.pairingState != .ready else { return }
-            if !pairingInProgress && !model.vobleHub.hasPendingAuthorizedConnect {
-                if let peer = visiblePeers.first {
-                    model.vobleHub.connect(peer, qr: scannedQR)
-                } else {
-                    // Never auto-connect to a stale/cached authorizedAccessoryID whose
-                    // Bluetooth may currently be OFF; rescan for a live advertising peer.
-                    model.vobleHub.radio.rescan()
-                }
-            }
-            // Follow-up checks for slower Android 11/12 OS bonding + SAS delivery after picker dismissal.
-            for waitMs in [750, 1_100] {
-                try? await Task.sleep(for: .milliseconds(waitMs))
-                guard model.vobleHub.pairingState != .ready else { return }
-                if model.voble.pendingSAS != nil, !showingCodeSheet, !accessoryPickerActive {
-                    enteredCode = ""
-                    codeMismatch = false
-                    showingCodeSheet = true
-                    return
-                }
-                if !pairingInProgress && !model.vobleHub.hasPendingAuthorizedConnect,
-                   let peer = visiblePeers.first {
-                    model.vobleHub.connect(peer, qr: scannedQR)
-                }
-            }
+        // The hub owns the exact ASK identifier, even if discovery is late.
+        // Never start a second handshake with an arbitrary nearby phone.
+        if !codeCancelled && model.voble.pendingSAS == nil && !pairingInProgress
+            && model.vobleHub.pairingState != .ready {
+            model.vobleHub.radio.rearmScan()
         }
     }
 

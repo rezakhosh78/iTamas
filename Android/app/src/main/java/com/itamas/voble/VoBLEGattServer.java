@@ -120,6 +120,7 @@ public final class VoBLEGattServer implements AutoCloseable {
     private boolean adapterNameChanged;
     private boolean includeAdvertisedName = true;
     private long generation;
+    private long registeredGeneration = -1L;
     // Empty placeholder service toggled by Services Nudge (exact iTell BridgeService.z4 pattern).
     private static final UUID NUDGE_PLACEHOLDER_UUID =
             UUID.fromString("7e57a000-7a17-4d9f-9a3c-41a17b1e00f0");
@@ -239,6 +240,15 @@ public final class VoBLEGattServer implements AutoCloseable {
             BluetoothGattService service = createService();
             activeService = service;
             if (!server.addService(service)) { activeService = null; failStart(-2); return false; }
+            // addService only queues registration. Some stacks lose the callback
+            // during a rapid radio cycle. Never close a newer or ready session.
+            new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
+                synchronized (VoBLEGattServer.this) {
+                    if (!isCurrent(token) || registeredGeneration == token || hasReadyPeer()) return;
+                    com.itamas.BridgeLog.info("voble_gatt_registration_timeout");
+                    failStart(-6);
+                }
+            }, 8_000L);
             return true;
         } catch (RuntimeException error) {
             com.itamas.BridgeLog.info("voble_gatt_start_exception type=" + error.getClass().getSimpleName());
@@ -684,6 +694,7 @@ public final class VoBLEGattServer implements AutoCloseable {
                     failStart(status);
                     return;
                 }
+                registeredGeneration = token;
                 int newHandle = -1;
                 int prevSecureHandle = -1;
                 try {
@@ -1268,6 +1279,8 @@ public final class VoBLEGattServer implements AutoCloseable {
         if (server == null) {
             return start();
         }
+        // The registration callback starts advertising, or its timeout retries.
+        if (registeredGeneration != generation) return true;
         List<String> pruned = pruneZombiePeersLocked(manager);
         for (String prunedId : pruned) {
             listener.onDisconnected(prunedId);

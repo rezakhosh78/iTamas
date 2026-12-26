@@ -128,7 +128,8 @@ final class VoBLEDeviceHub: ObservableObject, VoBLECentralControlling {
                 return
             }
             if self.selectedPeripheralID == nil { self.selectedPeripheralID = id }
-            self.attemptReconnect(id, force: true)
+            // Preserve a restored in-flight connection on the first poweredOn callback.
+            self.attemptReconnect(id, force: self.sessions[id]?.central.state != .connecting)
             // Keep a follow-up check in case the peripheral advertisement arrives right after iPhone BT power-on.
             self.scheduleReconnect(id)
         }
@@ -154,14 +155,14 @@ final class VoBLEDeviceHub: ObservableObject, VoBLECentralControlling {
             self.connectAuthorizedAccessory(id)
         }
         self.radio.onRestored = { [weak self] id in
-            guard let self else { return }
+            guard let self, !BridgeUserConnection.paused else { return }
             self.enabled = true
             if self.selectedPeripheralID == nil { self.selectedPeripheralID = id }
             // Prepare and start the session so VoBLERadioController.adoptRestored()
             // can hand the live OS-restored CBPeripheral straight to willRestoreState
             // without a competing connect() cancelling the restored link.
             let session = self.prepare(peripheralID: id)
-            session.central.start()
+            session.central.prepareForRadioRestore()
         }
     }
     var selected: VoBLEDeviceSession { selectedPeripheralID.flatMap { sessions[$0] } ?? placeholder }
@@ -194,7 +195,6 @@ final class VoBLEDeviceHub: ObservableObject, VoBLECentralControlling {
         if let selectedPeripheralID {
             let central = sessions[selectedPeripheralID]?.central
             let stalledConnecting = (central?.staleConnectingDuration ?? 0) >= 6
-                || (central?.state == .connecting && central?.isSystemReconnecting == true)
             if stalledConnecting {
                 central?.clearConnectCooldown()
                 radio.rearmScan()
@@ -259,10 +259,10 @@ final class VoBLEDeviceHub: ObservableObject, VoBLECentralControlling {
             ?? PairedAndroidDeviceStore.records().first.flatMap { PairedAndroidDeviceStore.peripheralID(for: $0.id) }
         guard let targetID = selectedPeripheralID ?? storedID ?? radio.authorizedAccessoryIDs.first,
               isKnown(targetID) || radio.hasAuthorizedAccessory(targetID) else { return }
-        if let existing = sessions[targetID]?.central, existing.state == .ready { return }
         radio.scanIfNeeded()
-        if let p = radio.peripheral(targetID), p.state == .disconnected {
-            radio.connect(peripheralID: targetID, enableAutoReconnect: true)
+        if let existing = sessions[targetID]?.central, existing.state == .ready { return }
+        if let p = radio.peripheral(targetID), p.state == .disconnected || p.state == .connecting {
+            prepare(peripheralID: targetID).central.armPairedConnection(p)
         }
     }
 
@@ -316,11 +316,8 @@ final class VoBLEDeviceHub: ObservableObject, VoBLECentralControlling {
         var adoptedAny = false
         for p in connected {
             let id = p.identifier
-            let allowed = isKnown(id)
-                || authorizedAccessoryIDs.contains(id)
-                || radio.hasAuthorizedAccessory(id)
-                || selectedPeripheralID == id
-                || PairedAndroidDeviceStore.permitsPeripheral(id.uuidString)
+            let allowed = PairedAndroidDeviceStore.permitsPeripheral(id.uuidString)
+                && (selectedPeripheralID == nil || selectedPeripheralID == id || sessions[id] != nil)
             guard allowed else { continue }
             if selectedPeripheralID == nil { selectedPeripheralID = id }
             let session = prepare(peripheralID: id)
@@ -331,9 +328,7 @@ final class VoBLEDeviceHub: ObservableObject, VoBLECentralControlling {
             default:
                 break
             }
-            session.central.start()
-            let peer = VoBLEDiscoveredPeer(id: id, name: p.name ?? "iTamas Android", signal: 0)
-            session.central.connect(peer, forceReconnect: false)
+            session.central.armPairedConnection(p)
             adoptedAny = true
         }
         return adoptedAny
@@ -342,15 +337,7 @@ final class VoBLEDeviceHub: ObservableObject, VoBLECentralControlling {
     /// Ensures the OS-level auto-reconnect registration stays armed for the paired
     /// Finding Accessory / Android peripheral right before app termination.
     func armAutoReconnectForTermination() {
-        guard !BridgeUserConnection.paused, radio.poweredOn else { return }
-        let storedID = recoveryAgentID.flatMap { PairedAndroidDeviceStore.peripheralID(for: $0) }
-            ?? PairedAndroidDeviceStore.records().first.flatMap { PairedAndroidDeviceStore.peripheralID(for: $0.id) }
-        guard let targetID = selectedPeripheralID ?? storedID ?? radio.authorizedAccessoryIDs.first,
-              PairedAndroidDeviceStore.permitsPeripheral(targetID.uuidString)
-                  || radio.hasAuthorizedAccessory(targetID) else { return }
-        if let p = radio.peripheral(targetID), p.state == .disconnected {
-            radio.connect(peripheralID: targetID, enableAutoReconnect: true)
-        }
+        armTimelessBackgroundAutoReconnect()
     }
     func stop() { stop(except: nil) }
     func stop(except agentID: String?) {
@@ -494,6 +481,17 @@ final class VoBLEDeviceHub: ObservableObject, VoBLECentralControlling {
         return true
     }
 
+    func cancelInteractiveCode() {
+        disarmInteractivePairing()
+        if let id = selectedPeripheralID {
+            authorizedAccessoryIDs.remove(id)
+            pendingAuthorizedConnectIDs.remove(id)
+            pending.removeAll { $0.id == id }
+            if handshake == id { handshake = nil }
+        }
+        if selected.central.pendingSAS != nil { selected.central.cancelPairing() }
+    }
+
     private func connectAuthorizedAccessory(_ id: UUID) {
         guard !BridgeUserConnection.paused else { return }
         guard !pendingAuthorizedConnectIDs.contains(id) else { return }
@@ -549,7 +547,8 @@ final class VoBLEDeviceHub: ObservableObject, VoBLECentralControlling {
             } else {
                 // First-time Accessory pairing: never connect to a cached offline peripheral
                 // whose Bluetooth may be OFF; wait for an actual live scan hit.
-                self.radio.rescan()
+                self.authorizedAccessoryIDs.insert(id)
+                self.radio.rearmScan()
             }
         }
 
@@ -559,7 +558,8 @@ final class VoBLEDeviceHub: ObservableObject, VoBLECentralControlling {
             pendingAuthorizedConnectIDs.insert(id)
             Task { @MainActor [weak self] in
                 try? await Task.sleep(for: .milliseconds(350))
-                self?.pendingAuthorizedConnectIDs.remove(id)
+                guard let self, self.pendingAuthorizedConnectIDs.remove(id) != nil,
+                      self.enabled, self.selectedPeripheralID == id else { return }
                 startConnect()
             }
         } else {
@@ -804,9 +804,9 @@ final class VoBLEDeviceHub: ObservableObject, VoBLECentralControlling {
             case .connecting:
                 // When returning from out-of-range, OS auto-reconnect (`systemReconnecting`) can stay
                 // wedged in `.connecting` even while Android is actively advertising right next to us!
-                // Break out immediately and reconnect cleanly to this live advertisement.
+                // Allow a fresh system request to complete before replacing it.
                 if (known || selected),
-                   (existingCentral.isSystemReconnecting || (existingCentral.staleConnectingDuration ?? 0) >= 3.0) {
+                   (existingCentral.staleConnectingDuration ?? 0) >= 3.0 {
                     if handshake == peer.id { handshake = nil }
                     existingCentral.clearConnectCooldown()
                     existingCentral.connect(peer, forceReconnect: true)

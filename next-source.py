@@ -8,9 +8,8 @@ gradle = root / 'Android/app/build.gradle'
 project = root / 'iOS/iTamas.xcodeproj/project.pbxproj'
 code = re.search(r'versionCode (\d+)', gradle.read_text())[1]
 version = re.search(r"versionName '([0-9.]+)'", gradle.read_text())[1]
-prefix, patch = version.rsplit('.', 1)
 new = str(int(code) + 1)
-release = prefix + '.' + str(int(patch) + 1)
+release = version  # Keep the marketing version stable across builds.
 archive = root.parent / f'iTamas-v{new}-{release}-Source.zip'
 if archive.exists():
     raise FileExistsError(archive)

@@ -16,6 +16,9 @@ protocol VoBLERadioIO: AnyObject {
     func scan()
     func stopScan()
     func connect(_ id: UUID)
+    // Requirements dispatch to the real adapter even through "any VoBLERadioIO".
+    func connect(_ id: UUID, enableAutoReconnect: Bool)
+    func connectedPeripherals() -> [CBPeripheral]
     func cancel(_ id: UUID)
     func peripheral(_ id: UUID) -> CBPeripheral?
     func observe(_ peripheral: CBPeripheral)
@@ -314,7 +317,7 @@ extension VoBLERadioController: @preconcurrency CBCentralManagerDelegate {
         }
         trace("radio_state", fields: ["state": String(central.state.rawValue),
                                       "authorization": String(CBManager.authorization.rawValue)])
-        for slot in sessions.values { slot.value?.centralManagerDidUpdateState(central) }
+        for slot in Array(sessions.values) { slot.value?.centralManagerDidUpdateState(central) }
         if central.state == .poweredOn {
             _ = io.connectedPeripherals()
         }
@@ -370,6 +373,14 @@ extension VoBLERadioController: @preconcurrency CBCentralManagerDelegate {
                 title: "BLE didConnect",
                 fields: ["peripheral": pid]
             )
+        }
+        io.observe(peripheral)
+        if sessions[peripheral.identifier]?.value == nil, enabled, !BridgeUserConnection.paused,
+           PairedAndroidDeviceStore.permitsPeripheral(peripheral.identifier.uuidString) {
+            // A pending connection can complete before the UI creates any sessions.
+            onRestored?(peripheral.identifier)
+            adoptRestored(peripheral, central: central)
+            return
         }
         sessions[peripheral.identifier]?.value?.centralManager(central, didConnect: peripheral)
     }
