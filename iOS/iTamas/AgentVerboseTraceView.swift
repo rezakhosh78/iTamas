@@ -291,7 +291,32 @@ final class AgentVerboseTraceViewModel: ObservableObject {
 struct AgentVerboseTraceView: View {
     @Environment(\.locale) private var presentationLocale
     @EnvironmentObject private var appModel: AppModel
-    @State private var notificationStatus = "Checking"
+    @State private var authorizationStatus: UNAuthorizationStatus?
+    @State private var crashLog = ""
+
+    private var notificationStatus: String {
+        guard let status = authorizationStatus else { return dashboardText("Checking…", "در حال بررسی…") }
+        switch status {
+        case .authorized: return dashboardText("Allowed", "مجاز")
+        case .denied: return dashboardText("Denied", "غیرفعال")
+        case .notDetermined: return dashboardText("Not requested", "هنوز درخواست نشده")
+        case .provisional: return dashboardText("Quiet delivery", "تحویل بی‌صدا")
+        case .ephemeral: return dashboardText("Temporary", "موقت")
+        @unknown default: return dashboardText("Unknown", "نامشخص")
+        }
+    }
+
+    private var diagnosticsSummary: String {
+        var lines = [
+            "Bluetooth: \(appModel.voble.state)",
+            "Pairing: \(appModel.vobleHub.pairingState)",
+            "Notifications: \(notificationStatus)"
+        ]
+        if let error = appModel.voble.errorMessage, !error.isEmpty {
+            lines.append("Bluetooth error: \(error)")
+        }
+        return lines.joined(separator: "\n")
+    }
 
     @StateObject private var model: AgentVerboseTraceViewModel
     @State private var filter: AgentVerboseTraceFilter = .all
@@ -335,13 +360,26 @@ struct AgentVerboseTraceView: View {
                     if let error = appModel.voble.errorMessage, !error.isEmpty {
                         Text(error).foregroundStyle(.red).textSelection(.enabled)
                     }
-                    let crashLog = CrashDiagnosticsStore.shared.recent()
-                    if !crashLog.isEmpty {
-                        Text(crashLog).font(.caption.monospaced())
-                            .textSelection(.enabled)
-                    }
                     Button(L10n.t("Copy diagnostics"), systemImage: "doc.on.doc") {
-                        UIPasteboard.general.string = "Bluetooth: \(appModel.voble.state)\nPairing: \(appModel.vobleHub.pairingState)\nNotifications: \(notificationStatus)\nError: \(appModel.voble.errorMessage ?? "")\n\(crashLog)"
+                        UIPasteboard.general.string = diagnosticsSummary
+                    }
+                }
+                if !crashLog.isEmpty {
+                    Section {
+                        DisclosureGroup(dashboardText("Previous crash reports", "گزارش‌های کرش قبلی")) {
+                            Button(dashboardText("Copy crash reports", "کپی گزارش‌های کرش"),
+                                   systemImage: "doc.on.doc") {
+                                UIPasteboard.general.string = crashLog
+                            }
+                            ScrollView {
+                                Text(verbatim: crashLog)
+                                    .font(.caption.monospaced())
+                                    .textSelection(.enabled)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                            .frame(height: 240)
+                            .environment(\.layoutDirection, .leftToRight)
+                        }
                     }
                 }
                 Section {
@@ -414,7 +452,10 @@ struct AgentVerboseTraceView: View {
         }
         .task {
             let settings = await UNUserNotificationCenter.current().notificationSettings()
-            notificationStatus = String(describing: settings.authorizationStatus)
+            authorizationStatus = settings.authorizationStatus
+            crashLog = await Task.detached(priority: .utility) {
+                CrashDiagnosticsStore.shared.recent()
+            }.value
         }
         .navigationTitle(L10n.t("Verbose Log Debugging"))
         .navigationBarTitleDisplayMode(.inline)

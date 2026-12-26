@@ -869,6 +869,12 @@ enum SMSCodeHighlight {
         return style
     }
 
+    private static let lightCodeBackground = UIColor(red: 1, green: 0.90, blue: 0.58, alpha: 1)
+    private static let darkCodeBackground = UIColor(red: 0.37, green: 0.25, blue: 0.08, alpha: 1)
+    private static let incomingCodeBackground = UIColor { traits in
+        traits.userInterfaceStyle == .dark ? SMSCodeHighlight.darkCodeBackground : SMSCodeHighlight.lightCodeBackground
+    }
+
     static func renderedBody(in text: String, outgoing: Bool) -> (text: NSAttributedString, code: String)? {
         guard let match = match(in: text) else { return nil }
         let attributed = NSMutableAttributedString(string: text, attributes: [
@@ -877,7 +883,7 @@ enum SMSCodeHighlight {
             .paragraphStyle: paragraphStyle(for: text)
         ])
         attributed.addAttributes([.font: UIFont.preferredFont(forTextStyle: .headline),
-            .backgroundColor: UIColor.systemYellow.withAlphaComponent(0.22),
+            .backgroundColor: outgoing ? darkCodeBackground : incomingCodeBackground,
             .link: URL(string: "airsim-code://copy/" + match.code)!], range: match.range)
         return (attributed, match.code)
     }
@@ -1029,7 +1035,9 @@ private final class SMSConversationCell: UICollectionViewCell, UIEditMenuInterac
                 .paragraphStyle: SMSCodeHighlight.paragraphStyle(for: item.message.content)
             ])
         }
-        body.linkTextAttributes = [.foregroundColor: outgoing ? UIColor.white : UIColor.link,
+        // UITextView applies link styling to the tap-to-copy code.
+        let linkColor: UIColor = outgoing ? .white : (highlightedCode == nil ? .link : .label)
+        body.linkTextAttributes = [.foregroundColor: linkColor,
                                    .underlineStyle: NSUnderlineStyle.single.rawValue]
         bubble.isEmojiOnly = emojiOnly
         bubble.outgoing = outgoing
@@ -1221,14 +1229,15 @@ private final class SMSConversationCell: UICollectionViewCell, UIEditMenuInterac
         return true
     }
 
-    private static func bubbleWidth(for text: String, width: CGFloat, selecting: Bool) -> CGFloat {
+    private static func bubbleWidth(for text: String, width: CGFloat, selecting: Bool, highlightedBody: NSAttributedString?) -> CGFloat {
         let emojiOnly = SMSEmojiClassifier.isEmojiOnly(text)
         let maximum = max(40, min(width * 0.78, width - (selecting ? 72 : 36)))
         let font = emojiOnly ? UIFont.systemFont(ofSize: 44) : UIFont.preferredFont(forTextStyle: .body)
         let horizontalPad: CGFloat = emojiOnly ? 12 : 34
-        let rect = (text as NSString).boundingRect(with: CGSize(width: maximum - horizontalPad, height: .greatestFiniteMagnitude),
-                                                  options: [.usesLineFragmentOrigin, .usesFontLeading],
-                                                  attributes: [.font: font], context: nil)
+        let size = CGSize(width: maximum - horizontalPad, height: .greatestFiniteMagnitude)
+        let options: NSStringDrawingOptions = [.usesLineFragmentOrigin, .usesFontLeading]
+        let rect = highlightedBody?.boundingRect(with: size, options: options, context: nil)
+            ?? (text as NSString).boundingRect(with: size, options: options, attributes: [.font: font], context: nil)
         return min(maximum, max(emojiOnly ? 48 : 46, ceil(rect.width) + horizontalPad))
     }
 
@@ -1272,13 +1281,18 @@ private final class SMSConversationCell: UICollectionViewCell, UIEditMenuInterac
     static func height(for item: SMSTimelineItem, header: SMSTimelineHeader?, hasStatus: Bool, width: CGFloat,
                        selecting: Bool, hasTapback: Bool = false) -> CGFloat {
         let emojiOnly = SMSEmojiClassifier.isEmojiOnly(item.message.content)
-        let bubbleWidth = Self.bubbleWidth(for: item.message.content, width: width, selecting: selecting)
+        let highlightedBody = emojiOnly ? nil : SMSCodeHighlight.renderedBody(
+            in: item.message.content, outgoing: item.message.isOutgoing
+        )?.text
+        let bubbleWidth = Self.bubbleWidth(for: item.message.content, width: width, selecting: selecting,
+                                           highlightedBody: highlightedBody)
         let font = emojiOnly ? UIFont.systemFont(ofSize: 44) : UIFont.preferredFont(forTextStyle: .body)
         let horizontalPad: CGFloat = emojiOnly ? 12 : 34
         let verticalPad: CGFloat = emojiOnly ? 6 : 18
-        let rect = (item.message.content as NSString).boundingRect(with: CGSize(width: max(1, bubbleWidth - horizontalPad), height: .greatestFiniteMagnitude),
-                                                                  options: [.usesLineFragmentOrigin, .usesFontLeading],
-                                                                  attributes: [.font: font], context: nil)
+        let size = CGSize(width: max(1, bubbleWidth - horizontalPad), height: .greatestFiniteMagnitude)
+        let options: NSStringDrawingOptions = [.usesLineFragmentOrigin, .usesFontLeading]
+        let rect = highlightedBody?.boundingRect(with: size, options: options, context: nil)
+            ?? (item.message.content as NSString).boundingRect(with: size, options: options, attributes: [.font: font], context: nil)
         let dateHeight = Self.dateHeight(for: header, width: width)
         let tapbackTopSpace: CGFloat = hasTapback ? 16 : 0
         let simHeight: CGFloat = hasStatus ? 19 : 0
@@ -1296,7 +1310,8 @@ private final class SMSConversationCell: UICollectionViewCell, UIEditMenuInterac
             measuredSelecting = selecting
             measuredHasTapback = hasTapback
             measuredHeader = currentHeader
-            measuredBubbleWidth = Self.bubbleWidth(for: item.message.content, width: width, selecting: selecting)
+            measuredBubbleWidth = Self.bubbleWidth(for: item.message.content, width: width, selecting: selecting,
+                                                   highlightedBody: highlightedCode == nil ? nil : body.attributedText)
             measuredDateHeight = Self.dateHeight(for: currentHeader, width: width)
         }
         let dateHeight = measuredDateHeight
