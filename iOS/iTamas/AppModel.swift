@@ -2245,7 +2245,8 @@ final class AppModel: ObservableObject {
         }
         remoteRelay.onPingHeartbeat = { [weak self] in
             guard let self, self.remoteRelay.isReadyForCommands else { return }
-            Task { await self.liveActivity.refreshRemoteKeepaliveIfNeeded() }
+            guard self.remoteRelay.liveActivityPeerID != nil else { return }
+            self.refreshVoBLELiveActivity(allowGraceBypass: true)
         }
         remoteRelay.onConnectionChanged = { [weak self] in
             guard let self else { return }
@@ -2264,17 +2265,7 @@ final class AppModel: ObservableObject {
                 self.notifyObjectWillChangeOnMain()
             }
             self.publishWidgetSnapshot()
-            // When Remote Server disconnects while Bluetooth is bypassed (Prefer Remote Only)
-            // OR not ready/handshaking, update Dynamic Island & Lock Screen to `.offline` (0 bars)
-            // IMMEDIATELY instead of stalling behind BLE's reconnect grace!
-            let bleState = self.voble.state
-            let bleReadyEffective = !self.bluetoothBypassedByRemoteOnly && bleState == .ready
-            // Only `.connected` / `.authenticating` counts as active handshaking; `.connecting`
-            // stays armed indefinitely by CoreBluetooth AutoReconnect when Android is out of range!
-            let bleActivelyHandshaking = !self.bluetoothBypassedByRemoteOnly
-                && (bleState == .connected || bleState == .authenticating)
-            let bypassGrace = !remoteReady && !bleReadyEffective && !bleActivelyHandshaking
-            self.refreshVoBLELiveActivity(force: remoteReady || bypassGrace, allowGraceBypass: bypassGrace)
+            self.refreshVoBLELiveActivity(force: true, allowGraceBypass: true)
         }
         vobleHub.onSessionCreated = { [weak self] bundle in self?.configureVoBLESession(bundle) }
         configureVoBLESession(vobleHub.placeholder)
@@ -2308,9 +2299,9 @@ final class AppModel: ObservableObject {
             guard let self, let central else { return }
             self.receiveVoBLESMS(sms, agentID: central.authenticatedIdentity)
         }
-        central.onKeepalive = { [weak self] in
-            guard let self else { return }
-            Task { await self.liveActivity.renewKeepaliveIfNeeded() }
+        central.onKeepalive = { [weak self, weak central] in
+            guard let self, central?.liveActivityLinkReady == true else { return }
+            self.refreshVoBLELiveActivity()
         }
         central.onPeerDisconnecting = { [weak self] in
             guard let self else { return }
@@ -2622,15 +2613,15 @@ final class AppModel: ObservableObject {
             let localRouteReady: Bool
             switch transport {
             case .bluetooth:
-                // Keep the ongoing three-second VoBLE reconnect window; after timeout the coordinator ends the call.
-                localRouteReady = bluetoothReady || call != nil
+                localRouteReady = bluetoothReady
             case .vowlan:
                 localRouteReady = self.vowlan.availability.isOnlineForDisplay
             case .cloud, nil:
                 localRouteReady = false
             }
-            let cloudReady = remoteReady || (transport == .cloud && CloudModePreference.isEnabled()
-                && (self.cloudAgentStatus?.cloudOnline == true || call != nil))
+            let cloudReady = self.remoteRelay.enabled ? self.remoteRelay.liveActivityPeerID != nil
+                : (transport == .cloud && CloudModePreference.isEnabled()
+                    && (self.cloudAgentStatus?.cloudOnline == true || call != nil))
             await self.liveActivity.update(
                 call: call,
                 callerName: call?.number.map { self.contacts.displayName(for: $0) },
@@ -3572,19 +3563,31 @@ final class AppModel: ObservableObject {
 
     private var liveActivityAgentSnapshot: LiveActivityAgentSnapshot? {
         let bypassBLE = bluetoothBypassedByRemoteOnly
-        let rawAgents = LiveActivityAgentOrder.ordered(pairedAndroidAgents).map { item in
-            bypassBLE
-                ? AndroidAgentPresentation(
-                    id: item.id,
-                    deviceName: item.deviceName,
-                    phoneNumber: item.phoneNumber,
-                    agentKind: item.agentKind,
-                    cloudOnline: item.cloudOnline,
-                    vowlanOnline: item.vowlanOnline,
-                    bluetoothOnline: false,
-                    isCurrent: item.isCurrent
-                )
-                : item
+        let bluetoothOnly = !bypassBLE && ConnectionModePreference.selected() == .bluetooth
+        let relayID = remoteRelay.liveActivityPeerID
+        let cachedID = remoteRelay.deviceInformation?.agentID
+        var rawAgents = LiveActivityAgentOrder.ordered(pairedAndroidAgents).map { item in
+            let ready = !bypassBLE && vobleHub.session(for: item.id)?.liveActivityLinkReady == true
+            let usesRelay = bypassBLE || (remoteRelay.enabled && (cachedID == nil || item.id == cachedID))
+            let cloudReady = usesRelay ? item.id == relayID : (!bluetoothOnly && item.cloudOnline)
+            return AndroidAgentPresentation(
+                id: item.id, deviceName: item.deviceName, phoneNumber: item.phoneNumber,
+                agentKind: item.agentKind,
+                cloudOnline: cloudReady,
+                vowlanOnline: !bypassBLE && !bluetoothOnly && item.vowlanOnline,
+                bluetoothOnline: ready, isCurrent: item.isCurrent
+            )
+        }
+        if bypassBLE, let cachedID {
+            rawAgents.removeAll { $0.id != cachedID }
+        }
+        let boundID = AndroidAgentBindingPreference.selected()
+        if bluetoothOnly, let boundID, !rawAgents.contains(where: { $0.id == boundID }),
+           let device = pairedDeviceRecords.first(where: { $0.id == boundID }) {
+            rawAgents.append(AndroidAgentPresentation(
+                id: boundID, deviceName: device.deviceName, phoneNumber: nil, agentKind: device.agentKind,
+                cloudOnline: false, vowlanOnline: false, bluetoothOnline: false, isCurrent: true
+            ))
         }
         let lastEvent: iTamasCallActivityAttributes.ContentState.BridgeEvent?
         switch (latestUnreadIslandSMS?.timestamp, unseenMissedCallIDs.isEmpty ? nil : latestBridgeMissed) {
@@ -3633,6 +3636,8 @@ final class AppModel: ObservableObject {
                     isCurrent: true
                 )
             ]
+        } else if bypassBLE {
+            return LiveActivityAgentSnapshot(agent: nil, pairedAgentCount: 0)
         } else {
             return nil
         }
@@ -3640,14 +3645,31 @@ final class AppModel: ObservableObject {
         let current = deviceCalls.active.flatMap { owner in
             agents.first { $0.id == owner.agentID }
         } ?? agents.first(where: \.isCurrent) ?? agents.first
-        let bluetoothSignalAgentID = current?.id ?? agents.first?.id
-        let bluetoothSession = bypassBLE ? nil : bluetoothSignalAgentID.flatMap { agentID in
-            vobleHub.sessions.values.first {
-                $0.central.authenticatedIdentity == agentID
-            }?.central
+        let bluetoothSession = current.flatMap { agent in
+            agent.bluetoothOnline ? vobleHub.session(for: agent.id) : nil
         }
         let bluetoothSignalLevel = bluetoothSession?.bluetoothSignalLevel
         let bluetoothRSSI = bluetoothSession?.bluetoothRSSI
+        // Cached slots preserve SIM names and order while waiting for the new session.
+        typealias ActivitySIM = iTamasCallActivityAttributes.ContentState.CellularSIM
+        let sims = current.map { agent -> [ActivitySIM] in
+            let remote = agent.id == relayID ? remoteRelay.liveActivityRadio : nil
+            let local = bluetoothSession?.hasCurrentRadioMetrics == true ? bluetoothSession?.deviceInformation : nil
+            let info = prefersRemoteRelay ? (remote ?? local) : (local ?? remote)
+            let wifiSlots = agent.vowlanOnline ? localDevices.metadata(for: agent.id)?.simSlots : nil
+            let liveSlots = info?.radioSlots ?? info?.simSlots ?? wifiSlots
+            let slots = liveSlots ?? radioSlots(for: agent.id)
+            return slots.sorted { ($0.slotIndex ?? 99) < ($1.slotIndex ?? 99) }.prefix(2).map { slot in
+                let custom = SIMCustomNameStore.customName(for: slot)
+                let name = !custom.isEmpty ? custom : (slot.carrierName?.isEmpty == false ? slot.carrierName! : slot.label)
+                guard liveSlots != nil else { return .init(name: name, mode: "", dbm: nil, level: 0) }
+                let airplane = info?.airplaneMode
+                let mode = slot.isNoService(airplaneMode: airplane)
+                    ? L10n.t("No Service") : SIMPreferredNetworkStore.resolvedNetworkMode(for: slot)
+                return .init(name: name, mode: mode, dbm: slot.effectiveSignalDBM(airplaneMode: airplane),
+                             level: slot.effectiveSignalLevel(airplaneMode: airplane))
+            }
+        } ?? []
         return LiveActivityAgentSnapshot(
             agent: current,
             pairedAgentCount: agents.count,
@@ -3655,24 +3677,8 @@ final class AppModel: ObservableObject {
             currentID: current?.id,
             bluetoothSignalLevel: bluetoothSignalLevel,
             bluetoothRSSI: bluetoothRSSI,
-            cellLevels: (current ?? agents.first).map { agent in
-                let airplane = preferredAndroidDeviceInfo(for: agent.id)?.airplaneMode
-                return radioSlots(for: agent.id).sorted { ($0.slotIndex ?? 99) < ($1.slotIndex ?? 99) }
-                    .prefix(2).map { $0.effectiveSignalLevel(airplaneMode: airplane) }
-            } ?? [],
-            cellularSIMs: (current ?? agents.first).map { agent in
-                let airplane = preferredAndroidDeviceInfo(for: agent.id)?.airplaneMode
-                return radioSlots(for: agent.id).sorted { ($0.slotIndex ?? 99) < ($1.slotIndex ?? 99) }
-                    .prefix(2).map { slot in
-                        let custom = SIMCustomNameStore.customName(for: slot)
-                        let shownName = !custom.isEmpty ? custom : (slot.carrierName?.isEmpty == false ? slot.carrierName! : slot.label)
-                        let noService = slot.isNoService(airplaneMode: airplane)
-                        return .init(name: shownName,
-                                     mode: noService ? L10n.t("No Service") : SIMPreferredNetworkStore.resolvedNetworkMode(for: slot),
-                                     dbm: slot.effectiveSignalDBM(airplaneMode: airplane),
-                                     level: slot.effectiveSignalLevel(airplaneMode: airplane))
-                    }
-            } ?? [],
+            cellLevels: sims.map { $0.level ?? 0 },
+            cellularSIMs: sims,
             batteryPercentByAgentID: agents.reduce(into: [String: Int]()) { result, value in
                 if let reading = androidBattery(for: value.id) { result[value.id] = reading.percent }
             },
@@ -4150,7 +4156,7 @@ final class AppModel: ObservableObject {
             call: nil,
             callerName: nil,
             moduleOnline: isOnline || (!bluetoothBypassedByRemoteOnly && boundBluetoothReady),
-            cloudOnline: remoteRelay.isReadyForCommands || (CloudModePreference.isEnabled() && cloudAgentStatus?.cloudOnline == true),
+            cloudOnline: remoteRelay.enabled ? remoteRelay.liveActivityPeerID != nil : (CloudModePreference.isEnabled() && cloudAgentStatus?.cloudOnline == true),
             transport: liveActivityTransport,
             radio: modemStatus,
             agent: liveActivityAgentSnapshot,

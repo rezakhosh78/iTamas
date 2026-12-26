@@ -5605,6 +5605,46 @@ final class LiveActivityConnectionMarkTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testRemoteStandbyExpiresAndRecoversWithFreshContent() {
+        let now = Date()
+        let state = State(callID: "", number: "", displayName: "", phase: .cloudStandby,
+            startedAt: now, transport: .cloud, bluetoothOnline: false, cloudOnline: true,
+            cellLevels: [4, 2], cellularSIMs: [
+                .init(name: "SIM 1", mode: "LTE", dbm: -70, level: 4),
+                .init(name: "SIM 2", mode: "5G", dbm: -95, level: 2)
+            ])
+        XCTAssertEqual(SystemLiveActivityStore.staleDate(for: state, from: now), now.addingTimeInterval(65))
+        let expired = state.liveActivityDisplayState(isStale: true)
+        XCTAssertEqual(LiveActivityConnectionMark.resolve(expired), .offline)
+        XCTAssertEqual(expired.cloudOnline, false)
+        XCTAssertEqual(expired.cellLevels, [0, 0])
+        XCTAssertTrue(expired.cellularSIMs?.allSatisfy { $0.level == 0 && $0.dbm == nil } == true)
+        XCTAssertEqual(state.liveActivityDisplayState(isStale: false), state)
+    }
+
+    @MainActor
+    func testBluetoothStandbyExpiresAndClearsBothSIMs() {
+        let now = Date()
+        let state = State(callID: "", number: "", displayName: "", phase: .standby,
+            startedAt: now, transport: .bluetooth, bluetoothSignalLevel: 4, bluetoothRSSI: -52,
+            bluetoothOnline: true, cellLevels: [4, 3], cellularSIMs: [
+                .init(name: "SIM 1", mode: "LTE", dbm: -75, level: 4),
+                .init(name: "SIM 2", mode: "5G", dbm: -89, level: 3)
+            ])
+        XCTAssertEqual(SystemLiveActivityStore.staleDate(for: state, from: now), now.addingTimeInterval(120))
+        XCTAssertEqual(state.liveActivityDisplayState(isStale: false), state)
+        let expired = state.liveActivityDisplayState(isStale: true)
+        XCTAssertEqual(expired.phase, .offline)
+        XCTAssertEqual(expired.bluetoothOnline, false)
+        XCTAssertNil(expired.bluetoothRSSI)
+        XCTAssertNil(expired.bluetoothSignalLevel)
+        XCTAssertEqual(expired.cellLevels, [0, 0])
+        XCTAssertEqual(expired.cellularSIMs?.compactMap { $0.level }, [0, 0])
+        XCTAssertTrue(expired.cellularSIMs?.allSatisfy { $0.dbm == nil && $0.mode.isEmpty } == true)
+        XCTAssertNil(SystemLiveActivityStore.staleDate(for: expired, from: now))
+    }
+
     func testDualMarkRequiresBothLocalLinksAndStalenessDoesNotMeanOffline() {
         let dual = State(callID: "", number: "", displayName: "", phase: .standby,
             startedAt: .distantPast, transport: .vowlan, vowlanOnline: true, bluetoothOnline: true)

@@ -198,17 +198,10 @@ struct iTamasCallActivityAttributes: ActivityAttributes {
 }
 
 extension iTamasCallActivityAttributes.ContentState {
-    /// Staleness alone must never render a connected Bluetooth bridge as offline, because
-    /// Android Doze pauses periodic metrics heartbeats for 5–15 minutes while the BLE link
-    /// remains alive. Real disconnects explicitly publish `phase == .offline`.
     func liveActivityDisplayState(isStale: Bool) -> Self {
-        // If a Remote-Server-only activity goes stale (no WebSocket heartbeat for 65s because
-        // iOS suspended/killed the app or connection died silently), render `.offline` with
-        // zeroed signal bars instead of displaying stale full bars!
-        if isStale,
-           phase == .cloudStandby,
-           bluetoothOnline != true,
-           vowlanOnline != true {
+        let expiredBLE = phase == .standby && bluetoothOnline == true
+        let expiredRelay = phase == .cloudStandby && bluetoothOnline != true
+        if isStale, vowlanOnline != true, expiredBLE || expiredRelay {
             let zeroedCellLevels = cellLevels?.map { _ in 0 }
             let zeroedSIMs = cellularSIMs?.map { sim in
                 CellularSIM(name: sim.name, mode: "", dbm: nil, level: 0)
@@ -231,7 +224,13 @@ extension iTamasCallActivityAttributes.ContentState {
                 vowlanOnline: false,
                 bluetoothOnline: false,
                 cloudOnline: false,
-                agents: agents,
+                agents: agents?.map { agent in
+                    guard agent.isCurrent else { return agent }
+                    return AgentSummary(id: agent.id, name: agent.name, phoneNumber: agent.phoneNumber,
+                        batteryPercent: agent.batteryPercent, batteryCharging: agent.batteryCharging,
+                        agentKind: agent.agentKind, vowlanOnline: false, bluetoothOnline: false,
+                        cloudOnline: false, isCurrent: true)
+                },
                 agentPage: agentPage,
                 cellLevels: zeroedCellLevels,
                 cellularSIMs: zeroedSIMs,

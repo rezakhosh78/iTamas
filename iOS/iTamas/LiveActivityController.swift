@@ -389,12 +389,9 @@ final class SystemLiveActivityStore: LiveActivityStore {
     }
 
     static func staleDate(for state: iTamasCallActivityAttributes.ContentState, from now: Date = Date()) -> Date? {
-        // Never set a short staleDate on Bluetooth standby: Android Doze pauses keepalives
-        // for 5–15 minutes while BLE stays connected. CoreBluetooth state restoration wakes
-        // iOS directly on real disconnects to publish `.offline`.
-        // For Remote Server ONLY (`cloudStandby` with BLE & VoWLAN offline), set a 65s
-        // staleDate refreshed by live WebSocket heartbeats so even if iOS suspends or kills
-        // the process, SpringBoard automatically flips Dynamic Island to 0 bars (Offline)!
+        if state.phase == .standby, state.bluetoothOnline == true, state.vowlanOnline != true {
+            return now.addingTimeInterval(120)
+        }
         if state.phase == .cloudStandby,
            state.cloudOnline == true,
            state.bluetoothOnline != true,
@@ -457,7 +454,7 @@ final class SystemLiveActivityStore: LiveActivityStore {
         let cloudLabel = String(state.cloudOnline == true)
         let bleLabel = String(state.bluetoothOnline == true)
         let cellsLabel = (state.cellLevels ?? []).map(String.init).joined(separator: ",")
-        let staleLabel = computedStaleDate == nil ? "none" : "65s"
+        let staleLabel = computedStaleDate.map { "\(Int($0.timeIntervalSinceNow.rounded()))s" } ?? "none"
         Task {
             await AgentVerboseTraceRecorder.shared.recordEvent(
                 source: "ios", category: "live_activity", phase: "live_activity_pushed",
@@ -501,7 +498,6 @@ final class LiveActivityController {
     private var revision = 0
     private var needsSync = false
     private var syncing = false
-    private var pendingKeepaliveRefresh = false
     private var lastUpdateAt: Date = .distantPast
     private var deferredSyncTask: Task<Void, Never>?
     private let idleStartedAt = Date()
@@ -563,34 +559,6 @@ final class LiveActivityController {
         )
     }
 
-    /// Slides the 65s `staleDate` forward every ~25s while Remote Server is genuinely online,
-    /// serialized through `drain()` so keepalive pushes never race with `.offline` transitions.
-    func refreshRemoteKeepaliveIfNeeded() async {
-        guard enabled, coalesceUpdates, let request = desired,
-              request.state.phase == .cloudStandby,
-              request.state.cloudOnline == true,
-              request.state.bluetoothOnline != true,
-              request.state.vowlanOnline != true else { return }
-        guard Date().timeIntervalSince(lastUpdateAt) >= 25 else { return }
-        pendingKeepaliveRefresh = true
-        revision &+= 1
-        needsSync = true
-        await drain()
-    }
-
-    /// Refreshes an activity only if SpringBoard marked an older build's activity stale.
-    func renewKeepaliveIfNeeded() async {
-        guard enabled, coalesceUpdates, let request = desired,
-              (request.state.phase == .standby || request.state.phase == .cloudStandby),
-              (request.state.bluetoothOnline == true || request.state.cloudOnline == true) else { return }
-        let hasStale = store.entries().contains { $0.isRunning && $0.isStale }
-        guard hasStale else { return }
-        desired = Request(state: request.state, appIsActive: request.appIsActive, force: true)
-        revision &+= 1
-        needsSync = true
-        await drain()
-    }
-
     /// Best-effort synchronous-bounded update when the process is about to terminate.
     /// With AccessorySetupKit + CoreBluetooth state restoration, iOS keeps the BLE link
     /// alive and relaunches the app in the background even after swiping away from Recent Apps.
@@ -614,7 +582,7 @@ final class LiveActivityController {
                     if current.phase == .standby {
                         await activity.update(ActivityContent(
                             state: current,
-                            staleDate: nil,
+                            staleDate: Date().addingTimeInterval(120),
                             relevanceScore: -100.0
                         ))
                     }
@@ -729,7 +697,13 @@ final class LiveActivityController {
                 // bypasses coalescing when the content actually changed or is stale), so iTamas
                 // does not bump its recency above Music / Timer / other Dynamic Island apps.
                 let stateChanged = selected.state != request.state
-                let keepaliveRefresh = pendingKeepaliveRefresh
+                // Renew from the latest snapshot, never replay a previous connected request.
+                let renewBLE = coalesceUpdates && request.state.phase == .standby
+                    && request.state.bluetoothOnline == true && request.state.vowlanOnline != true
+                    && Date().timeIntervalSince(lastUpdateAt) >= 50
+                let renewRemote = coalesceUpdates && request.state.phase == .cloudStandby
+                    && request.state.cloudOnline == true && Date().timeIntervalSince(lastUpdateAt) >= 25
+                let keepaliveRefresh = renewRemote || renewBLE
                 if selected.isStale || stateChanged || keepaliveRefresh {
                     if coalesceUpdates, !selected.isStale, !keepaliveRefresh {
                         let now = Date()
@@ -813,7 +787,6 @@ final class LiveActivityController {
                     }
                     deferredSyncTask?.cancel()
                     deferredSyncTask = nil
-                    pendingKeepaliveRefresh = false
                     lastUpdateAt = Date()
                     await store.update(selected.id, state: request.state)
                 }

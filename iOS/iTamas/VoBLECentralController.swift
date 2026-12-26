@@ -386,6 +386,13 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
     private var deferredConnectTask: Task<Void, Never>?
     private var deviceInformationRefreshTask: Task<Void, Never>?
     private var lastMetricsUpdateAt: Date = .distantPast
+    var liveActivityLinkReady: Bool {
+        isControlChannelReady && peripheral?.state == .connected
+    }
+
+    var hasCurrentRadioMetrics: Bool {
+        liveActivityLinkReady && Date().timeIntervalSince(lastMetricsUpdateAt) < 120
+    }
     private var rssiSamplingTask: Task<Void, Never>?
     private var applicationIsBackground = UIApplication.shared.applicationState == .background
     private var systemReconnecting = false
@@ -571,7 +578,6 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
             guard response.success, state == .ready, authenticatedIdentity == identity, sessionID == session,
                   deviceInformationRevision == revision else { return }
             consecutiveMetadataFailures = 0
-            lastMetricsUpdateAt = Date()
             let payload = Data(response.detail.utf8)
             if lightweight, let current = deviceInformation {
                 let merged = try AndroidAgentMetadata.mergingMetrics(payload, expectedID: identity, into: current)
@@ -591,6 +597,8 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
                     Self.saveCachedDeviceInformation(decoded)
                 }
             }
+            lastMetricsUpdateAt = Date()
+            onKeepalive?()
             await AgentVerboseTraceRecorder.shared.recordEvent(source: "APP", category: "voble", phase: "battery_metadata",
                 title: "Bluetooth Power Metadata", fields: [
                     "percent": String(deviceInformation?.battery?.percent ?? -1),
@@ -1701,7 +1709,6 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
                 radio.rearmScan()
                 if enabled, reconnectBarrier.permitsConnection { restoreOrScan() }
             } else if envelope.command == "metrics_update" {
-                lastMetricsUpdateAt = Date()
                 // Piggyback proximity sampling on Android pushes, never a separate
                 // repeating wake. The cellular SIM levels are in the push itself.
                 if applicationIsBackground && eventDrivenStandby,
@@ -1712,18 +1719,21 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
                 }
                 consecutiveMetadataFailures = 0
                 var updated = false
+                let firstReading = !hasCurrentRadioMetrics
                 if let identity = authenticatedIdentity,
                    let data = try? JSONSerialization.data(withJSONObject: body) {
                     if let current = deviceInformation,
                        let merged = try? AndroidAgentMetadata.mergingMetrics(data, expectedID: identity, into: current) {
-                        if !merged.isVisuallyEquivalent(to: current)
+                        lastMetricsUpdateAt = Date()
+                        if firstReading || !merged.isVisuallyEquivalent(to: current)
                             || Self.needsBatteryTimestampRefresh(from: current, to: merged) {
                             deviceInformation = merged
                             Self.saveCachedDeviceInformation(merged)
                             updated = true
                         }
                     } else if let decoded = try? AndroidAgentMetadata.decode(data, expectedID: identity) {
-                        if decoded != deviceInformation {
+                        lastMetricsUpdateAt = Date()
+                        if firstReading || decoded != deviceInformation {
                             deviceInformation = decoded
                             Self.saveCachedDeviceInformation(decoded)
                             updated = true
@@ -1735,7 +1745,7 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
                     // Identical heartbeats do not prolong background execution.
                     radio.extendBackgroundWake(seconds: 1.8)
                 }
-                if !updated { onKeepalive?() }
+                if !updated && hasCurrentRadioMetrics { onKeepalive?() }
             } else if envelope.command == "sms_event" {
                 radio.extendBackgroundWake(seconds: 6.0)
                 let sentAt = Date(timeIntervalSince1970: Double(timestamp) / 1_000)

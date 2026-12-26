@@ -444,10 +444,31 @@ final class RemoteRelayController: ObservableObject {
     private var loopTask: Task<Void, Never>?
     private var loopGeneration: UInt64 = 0
     private var lastReportedConnectionKey = ""
+    private var peerRevision: UInt64 = 0
+    private var currentPeerID: String?
+    private var radioReceivedAt: Date?
+
+    // Retain names for the offline card, but never reuse a previous session's bars.
+    var liveActivityPeerID: String? {
+        guard isReadyForCommands, e2eeVerified,
+              Date().timeIntervalSince(lastAndroidActivityAt) < 65 else { return nil }
+        return currentPeerID
+    }
+
+    var liveActivityRadio: AndroidAgentMetadata? {
+        guard liveActivityPeerID != nil, let radioReceivedAt,
+              Date().timeIntervalSince(radioReceivedAt) < 65 else { return nil }
+        return deviceInformation
+    }
 
     private func notifyConnectionStateIfChanged(force: Bool = false) {
         let key = "\(enabled)|\(isConnected)|\(androidOnline)|\(e2eeVerified)|\(preferRemoteOnly)"
         guard force || key != lastReportedConnectionKey else { return }
+        if !isReadyForCommands || !e2eeVerified {
+            peerRevision &+= 1
+            currentPeerID = nil
+            radioReceivedAt = nil
+        }
         lastReportedConnectionKey = key
         onConnectionChanged?()
     }
@@ -876,11 +897,12 @@ final class RemoteRelayController: ObservableObject {
     }
 
     func refreshDeviceInformation() async {
-        guard isReadyForCommands else { return }
+        guard isReadyForCommands, e2eeVerified else { return }
+        let revision = peerRevision
         do {
             let startedAt = Date()
             let reply = try await sendCommand("device_info", timeout: 10)
-            guard reply.ok, let data = reply.detail.data(using: .utf8) else { return }
+            guard revision == peerRevision, isReadyForCommands, e2eeVerified, reply.ok, let data = reply.detail.data(using: .utf8) else { return }
             if pingMs == nil {
                 pingMs = max(1, Int((Date().timeIntervalSince(startedAt) * 1000).rounded()))
             }
@@ -905,6 +927,7 @@ final class RemoteRelayController: ObservableObject {
     private func handleIncomingBinary(_ data: Data) {
         guard data.count >= 34, data[data.startIndex] == Self.audioMagic else { return }
         guard let mulaw = try? decryptBinaryAudio(data) else { return }
+        lastAndroidActivityAt = Date()
         if !e2eeVerified {
             e2eeVerified = true
             if lastError?.contains("mismatch") == true || lastError?.contains("E2EE") == true {
@@ -1108,7 +1131,6 @@ final class RemoteRelayController: ObservableObject {
                         handleIncomingText(text)
                     case .data(let data):
                         if data.first == Self.audioMagic {
-                            lastAndroidActivityAt = Date()
                             handleIncomingBinary(data)
                         } else if let text = String(data: data, encoding: .utf8) {
                             handleIncomingText(text)
@@ -1167,9 +1189,7 @@ final class RemoteRelayController: ObservableObject {
                 let online = wrapper["android_online"] as? Bool ?? false
                 let changed = androidOnline != online
                 androidOnline = online
-                if online {
-                    lastAndroidActivityAt = Date()
-                } else {
+                if !online {
                     e2eeVerified = false
                 }
                 if changed { notifyConnectionStateIfChanged() }
@@ -1287,9 +1307,11 @@ final class RemoteRelayController: ObservableObject {
     private func applyDecodedMetadata(from data: Data) {
         if let rawObj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
            let agentID = rawObj["agent_id"] as? String, !agentID.isEmpty {
-            if let current = deviceInformation,
+            let hasRadio = rawObj["radio_slots"] is [Any] || rawObj["sim_slots"] is [Any]
+            if currentPeerID == agentID, rawObj["sim_slots"] == nil, let current = deviceInformation,
                let merged = try? AndroidAgentMetadata.mergingMetrics(data, expectedID: agentID, into: current) {
-                let changed = !merged.isVisuallyEquivalent(to: current)
+                let changed = liveActivityRadio == nil || !merged.isVisuallyEquivalent(to: current)
+                if hasRadio { radioReceivedAt = Date() }
                 deviceInformation = merged
                 if changed {
                     onMetricsUpdated?()
@@ -1297,6 +1319,8 @@ final class RemoteRelayController: ObservableObject {
                 return
             }
             if let decoded = try? AndroidAgentMetadata.decode(data, expectedID: agentID) {
+                currentPeerID = agentID
+                radioReceivedAt = hasRadio ? Date() : nil
                 deviceInformation = decoded
                 PairedAndroidDeviceStore.remember(PairedAndroidDeviceRecord(
                     id: decoded.agentID,
