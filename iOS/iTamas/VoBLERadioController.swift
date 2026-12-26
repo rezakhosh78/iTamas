@@ -109,6 +109,7 @@ final class VoBLERadioController: NSObject, ObservableObject {
     @Published private(set) var discoveredPeers: [VoBLEDiscoveredPeer] = []
     var onDiscovered: ((VoBLEDiscoveredPeer) -> Void)?
     var onRestored: ((UUID) -> Void)?
+    var onLinkLost: ((UUID) -> Void)?
     var onPoweredOn: (() -> Void)?
     var onAccessoryAuthorized: ((UUID, Bool) -> Void)?
     private let io: any VoBLERadioIO
@@ -339,7 +340,11 @@ extension VoBLERadioController: @preconcurrency CBCentralManagerDelegate {
         for peripheral in peripherals {
             io.observe(peripheral)
         }
+        // Snapshot the state before restoration can start a new connect request.
+        // A restored pending connection has no live link to display.
+        let unavailable = peripherals.filter { $0.state != .connected }.map(\.identifier)
         restore(peripheralIDs: peripherals.map(\.identifier))
+        for id in unavailable { onLinkLost?(id) }
         for peripheral in peripherals {
             adoptRestored(peripheral, central: central)
         }
@@ -394,6 +399,7 @@ extension VoBLERadioController: @preconcurrency CBCentralManagerDelegate {
                 fields: ["peripheral": pid, "error": err]
             )
         }
+        onLinkLost?(peripheral.identifier)
         sessions[peripheral.identifier]?.value?.centralManager(central, didFailToConnect: peripheral, error: error)
     }
     func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
@@ -406,6 +412,10 @@ extension VoBLERadioController: @preconcurrency CBCentralManagerDelegate {
                 title: "BLE didDisconnect",
                 fields: ["peripheral": pid, "error": err]
             )
+        }
+        // A ready session reports loss itself. Cold launches may have no session yet.
+        if sessions[peripheral.identifier]?.value?.state != .ready {
+            onLinkLost?(peripheral.identifier)
         }
         sessions[peripheral.identifier]?.value?.centralManager(central, didDisconnectPeripheral: peripheral, error: error)
     }
@@ -420,6 +430,10 @@ extension VoBLERadioController: @preconcurrency CBCentralManagerDelegate {
                 title: "BLE didDisconnect",
                 fields: ["peripheral": pid, "is_reconnecting": isReconnecting ? "true" : "false", "error": err]
             )
+        }
+        // A ready session reports loss itself. Cold launches may have no session yet.
+        if sessions[peripheral.identifier]?.value?.state != .ready {
+            onLinkLost?(peripheral.identifier)
         }
         sessions[peripheral.identifier]?.value?.centralManager(central, didDisconnectPeripheral: peripheral,
             timestamp: timestamp, isReconnecting: isReconnecting, error: error)

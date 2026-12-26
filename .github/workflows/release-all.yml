@@ -16,12 +16,12 @@ on:
       apk_name:
         description: 'نام فایل خروجی APK (مثلاً iTamas-Android-v1.1.4.apk)'
         required: true
-        default: 'iTamas-Android-1.1.4-build422-Free.apk'
+        default: 'iTamas-Android-1.1.4-build425-Free.apk'
         type: string
       ipa_name:
         description: 'نام فایل خروجی IPA (مثلاً iTamas-iOS-v1.1.4.ipa)'
         required: true
-        default: 'iTamas-iOS-1.1.4-build422-unsigned.ipa'
+        default: 'iTamas-iOS-1.1.4-build425-unsigned.ipa'
         type: string
       publish_release:
         description: 'ساخت یا بروزرسانی خودکار GitHub Release با هر دو فایل APK و IPA؟'
@@ -65,18 +65,18 @@ jobs:
           fi
           RNAME="${IN_RELEASE:-iTamas $TAG}"
 
-          CLEAN_APK="$(basename "${IN_APK:-iTamas-Android-1.1.4-build422-Free.apk}" | tr ' ' '-' | tr -cd 'A-Za-z0-9._-')"
+          CLEAN_APK="$(basename "${IN_APK:-iTamas-Android-1.1.4-build425-Free.apk}" | tr ' ' '-' | tr -cd 'A-Za-z0-9._-')"
           if [ -z "$CLEAN_APK" ]; then
-            CLEAN_APK="iTamas-Android-1.1.4-build422-Free.apk"
+            CLEAN_APK="iTamas-Android-1.1.4-build425-Free.apk"
           fi
           case "$CLEAN_APK" in
             *.apk) ;;
             *) CLEAN_APK="${CLEAN_APK}.apk" ;;
           esac
 
-          CLEAN_IPA="$(basename "${IN_IPA:-iTamas-iOS-1.1.4-build422-unsigned.ipa}" | tr ' ' '-' | tr -cd 'A-Za-z0-9._-')"
+          CLEAN_IPA="$(basename "${IN_IPA:-iTamas-iOS-1.1.4-build425-unsigned.ipa}" | tr ' ' '-' | tr -cd 'A-Za-z0-9._-')"
           if [ -z "$CLEAN_IPA" ]; then
-            CLEAN_IPA="iTamas-iOS-1.1.4-build422-unsigned.ipa"
+            CLEAN_IPA="iTamas-iOS-1.1.4-build425-unsigned.ipa"
           fi
           case "$CLEAN_IPA" in
             *.ipa) ;;

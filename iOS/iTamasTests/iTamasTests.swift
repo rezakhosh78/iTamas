@@ -5632,7 +5632,7 @@ final class LiveActivityConnectionMarkTests: XCTestCase {
                 .init(name: "SIM 1", mode: "LTE", dbm: -75, level: 4),
                 .init(name: "SIM 2", mode: "5G", dbm: -89, level: 3)
             ])
-        XCTAssertEqual(SystemLiveActivityStore.staleDate(for: state, from: now), now.addingTimeInterval(120))
+        XCTAssertEqual(SystemLiveActivityStore.staleDate(for: state, from: now), now.addingTimeInterval(40))
         XCTAssertEqual(state.liveActivityDisplayState(isStale: false), state)
         let expired = state.liveActivityDisplayState(isStale: true)
         XCTAssertEqual(expired.phase, .offline)

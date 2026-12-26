@@ -270,8 +270,7 @@ final class iTamasNotificationDelegate: NSObject, UIApplicationDelegate, @precon
 
     func applicationWillTerminate(_ application: UIApplication) {
         let model = iTamasIPadApp.productionModel
-        let bluetoothReady = model.voble.state == .ready
-            || model.vobleHub.sessions.values.contains { $0.central.state == .ready }
+        let bluetoothReady = model.voble.liveActivityLinkReady
         let blePaired = !PairedAndroidDeviceStore.records().isEmpty && !BridgeUserConnection.paused
         let remoteReady = model.remoteRelay.isReadyForCommands
         let remoteEnabled = model.remoteRelay.enabled && !model.remoteRelay.serverURL.isEmpty

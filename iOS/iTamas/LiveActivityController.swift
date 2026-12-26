@@ -390,7 +390,7 @@ final class SystemLiveActivityStore: LiveActivityStore {
 
     static func staleDate(for state: iTamasCallActivityAttributes.ContentState, from now: Date = Date()) -> Date? {
         if state.phase == .standby, state.bluetoothOnline == true, state.vowlanOnline != true {
-            return now.addingTimeInterval(120)
+            return now.addingTimeInterval(40)
         }
         if state.phase == .cloudStandby,
            state.cloudOnline == true,
@@ -582,7 +582,8 @@ final class LiveActivityController {
                     if current.phase == .standby {
                         await activity.update(ActivityContent(
                             state: current,
-                            staleDate: Date().addingTimeInterval(120),
+                            staleDate: min(activity.content.staleDate ?? .distantFuture,
+                                           Date().addingTimeInterval(40)),
                             relevanceScore: -100.0
                         ))
                     }
@@ -700,7 +701,7 @@ final class LiveActivityController {
                 // Renew from the latest snapshot, never replay a previous connected request.
                 let renewBLE = coalesceUpdates && request.state.phase == .standby
                     && request.state.bluetoothOnline == true && request.state.vowlanOnline != true
-                    && Date().timeIntervalSince(lastUpdateAt) >= 50
+                    && Date().timeIntervalSince(lastUpdateAt) >= 10
                 let renewRemote = coalesceUpdates && request.state.phase == .cloudStandby
                     && request.state.cloudOnline == true && Date().timeIntervalSince(lastUpdateAt) >= 25
                 let keepaliveRefresh = renewRemote || renewBLE
@@ -732,7 +733,13 @@ final class LiveActivityController {
                         let serviceAvailabilityChanged = oldServiceMask != newServiceMask
                             || oldCellMask != newCellMask
                             || selected.state.networkMode != request.state.networkMode
+                        // Android already coalesces signal changes. Deliver the latest
+                        // bar count in this BLE wake, before iOS suspends the app.
+                        let barsChanged = request.state.bluetoothOnline == true
+                            && (selected.state.cellLevels != request.state.cellLevels
+                                || selected.state.cellularSIMs?.map(\.level) != request.state.cellularSIMs?.map(\.level))
                         let criticalChange = request.force
+                            || barsChanged
                             || phaseChanged
                             || hydratingMissingMetrics
                             || serviceAvailabilityChanged

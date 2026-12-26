@@ -415,7 +415,7 @@ public final class VoBLEGattServer implements AutoCloseable {
 
     @SuppressLint("MissingPermission")
     public boolean indicatePairing(String deviceId, byte[] value) {
-        return enqueueMessage(deviceId, pairing, value, VoBLEProtocol.MESSAGE_PAIRING, true);
+        return enqueueMessage(deviceId, pairing, value, VoBLEProtocol.MESSAGE_PAIRING, true, false);
     }
 
     @SuppressLint("MissingPermission")
@@ -428,6 +428,10 @@ public final class VoBLEGattServer implements AutoCloseable {
 
     @SuppressLint("MissingPermission")
     public boolean indicateControl(String deviceId, byte[] value) {
+        return indicateControl(deviceId, value, false);
+    }
+
+    boolean indicateControl(String deviceId, byte[] value, boolean shuttingDown) {
         // On iOS CoreBluetooth background restore/reconnect, controlTX.isNotifying can already be
         // cached true so iOS skips re-writing the CCCD over the air. Once the peer passed full
         // ECDH+HMAC authentication (channel.owns(deviceId)), auto-heal control subscription so
@@ -437,7 +441,7 @@ public final class VoBLEGattServer implements AutoCloseable {
             channel.subscribeControl(deviceId);
             com.itamas.BridgeLog.info("voble_control_subscription_auto_healed_outbound");
         }
-        return enqueueMessage(deviceId, controlTx, value, VoBLEProtocol.MESSAGE_CONTROL, true);
+        return enqueueMessage(deviceId, controlTx, value, VoBLEProtocol.MESSAGE_CONTROL, true, shuttingDown);
     }
 
     @SuppressLint("MissingPermission")
@@ -512,7 +516,7 @@ public final class VoBLEGattServer implements AutoCloseable {
     }
 
     private boolean enqueueMessage(String deviceId, BluetoothGattCharacteristic characteristic,
-                                   byte[] value, int type, boolean confirm) {
+                                   byte[] value, int type, boolean confirm, boolean shuttingDown) {
         // Android's notification attribute is capped at 512 bytes even when the
         // negotiated MTU is larger. 514 failed with "notification should not be
         // longer..."; 512 fits and keeps a 4 KB response to a few fragments instead
@@ -521,17 +525,39 @@ public final class VoBLEGattServer implements AutoCloseable {
                 Math.max(20, negotiatedMtus.getOrDefault(deviceId, 23) - 3));
         int id = messageIds.updateAndGet(previous -> (previous + 1) & 0xffff);
         List<byte[]> fragments = VoBLEProtocol.encodeMessageFragments(value, packetLength, type, id);
-        return enqueue(deviceId, characteristic, fragments, confirm);
+        return enqueue(deviceId, characteristic, fragments, confirm, shuttingDown);
+    }
+
+    private boolean enqueue(String deviceId, BluetoothGattCharacteristic characteristic,
+                            List<byte[]> values, boolean confirm) {
+        return enqueue(deviceId, characteristic, values, confirm, false);
     }
 
     private synchronized boolean enqueue(String deviceId, BluetoothGattCharacteristic characteristic,
-                                         List<byte[]> values, boolean confirm) {
+                                         List<byte[]> values, boolean confirm, boolean shuttingDown) {
+        // Preserve the in-flight batch and finish any partially delivered envelope.
+        // Queue the shutdown notice ahead of the remaining complete messages.
+
         if (!devices.containsKey(deviceId) || characteristic == null) return false;
         ArrayDeque<Outbound> queue = outbound.computeIfAbsent(deviceId, ignored -> new ArrayDeque<>());
+        ArrayDeque<Outbound> deferred = null;
+        if (shuttingDown && !queue.isEmpty()) {
+            int inFlight = sentFragmentCounts.getOrDefault(deviceId, 1);
+            ArrayDeque<Outbound> head = new ArrayDeque<>();
+            while (!queue.isEmpty()) {
+                Outbound part = queue.removeFirst();
+                head.addLast(part);
+                if (head.size() >= inFlight && part.packetEnd()) break;
+            }
+            deferred = queue;
+            queue = head;
+            outbound.put(deviceId, queue);
+        }
         for (int index = 0; index < values.size(); index++) {
             queue.add(new Outbound(characteristic, values.get(index).clone(), confirm,
                     index == values.size() - 1));
         }
+        if (deferred != null) queue.addAll(deferred);
         recoverStalledInFlightLocked(deviceId);
         if (!sending.add(deviceId)) return true;
         return sendNext(deviceId);

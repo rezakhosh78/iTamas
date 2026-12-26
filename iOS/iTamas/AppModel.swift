@@ -424,6 +424,7 @@ final class AppModel: ObservableObject {
     let liveActivity = LiveActivityController()
     private var liveActivityAgentPage = 0
     private var bleOfflineLiveActivityTask: Task<Void, Never>?
+    private var confirmedBLELoss: UUID?
 
     private let historyStore: LocalHistoryStore
     private let pairedDeviceDefaults: UserDefaults
@@ -2267,6 +2268,18 @@ final class AppModel: ObservableObject {
             self.publishWidgetSnapshot()
             self.refreshVoBLELiveActivity(force: true, allowGraceBypass: true)
         }
+        vobleHub.radio.onLinkLost = { [weak self] id in
+            guard let self, !self.bluetoothBypassedByRemoteOnly else { return }
+            if let selected = self.vobleHub.selectedPeripheralID {
+                guard selected == id else { return }
+            } else {
+                let records = PairedAndroidDeviceStore.records()
+                let bound = AndroidAgentBindingPreference.selected() ?? (records.count == 1 ? records.first?.id : nil)
+                guard let bound, PairedAndroidDeviceStore.peripheralID(for: bound) == id else { return }
+            }
+            guard self.vobleHub.sessions[id]?.central.liveActivityLinkReady != true else { return }
+            self.publishBLELoss(id)
+        }
         vobleHub.onSessionCreated = { [weak self] bundle in self?.configureVoBLESession(bundle) }
         configureVoBLESession(vobleHub.placeholder)
         // PushKit may have reported the call to the cold-launch handler before
@@ -2293,6 +2306,14 @@ final class AppModel: ObservableObject {
         }
     }
 
+    private func publishBLELoss(_ id: UUID?) {
+        bleOfflineLiveActivityTask?.cancel()
+        bleOfflineLiveActivityTask = nil
+        if let id, confirmedBLELoss == id { return }
+        confirmedBLELoss = id
+        refreshVoBLELiveActivity(force: true, allowGraceBypass: true)
+    }
+
     private func configureVoBLESession(_ bundle: VoBLEDeviceSession) {
         let central = bundle.central
         central.onSMS = { [weak self, weak central] sms in
@@ -2308,11 +2329,13 @@ final class AppModel: ObservableObject {
             guard let self, central?.liveActivityLinkReady == true else { return }
             self.refreshVoBLELiveActivity()
         }
-        central.onPeerDisconnecting = { [weak self] in
-            guard let self else { return }
-            self.bleOfflineLiveActivityTask?.cancel()
-            self.bleOfflineLiveActivityTask = nil
-            self.refreshVoBLELiveActivity(force: true, allowGraceBypass: true)
+        central.onPeerDisconnecting = { [weak self, weak central] in
+            guard let self, let central else { return }
+            if self.voble === central {
+                self.publishBLELoss(self.vobleHub.selectedPeripheralID)
+            } else {
+                self.refreshVoBLELiveActivity(force: true)
+            }
         }
         central.$state
             .dropFirst()
@@ -2546,9 +2569,12 @@ final class AppModel: ObservableObject {
             let call = self.lifecycleRecord(from: self.remoteCall)
                 ?? self.lifecycleRecord(from: self.activeCall)
             let bleState = self.voble.state
-            let bluetoothReady = !self.bluetoothBypassedByRemoteOnly && bleState == .ready
+            let bluetoothReady = !self.bluetoothBypassedByRemoteOnly && self.voble.liveActivityLinkReady
             let remoteReady = self.remoteRelay.isReadyForCommands
-            if bluetoothReady || remoteReady || call != nil {
+            if bluetoothReady { self.confirmedBLELoss = nil }
+            let lossKnown = self.confirmedBLELoss != nil
+                && (self.vobleHub.selectedPeripheralID == nil || self.confirmedBLELoss == self.vobleHub.selectedPeripheralID)
+            if bluetoothReady || remoteReady || call != nil || lossKnown {
                 self.bleOfflineLiveActivityTask?.cancel()
                 self.bleOfflineLiveActivityTask = nil
             } else if !allowGraceBypass && !self.bluetoothBypassedByRemoteOnly {
@@ -2571,7 +2597,7 @@ final class AppModel: ObservableObject {
                             try? await Task.sleep(for: .seconds(graceSeconds))
                             guard !Task.isCancelled, let self else { return }
                             self.bleOfflineLiveActivityTask = nil
-                            let bleStillReady = !self.bluetoothBypassedByRemoteOnly && self.voble.state == .ready
+                            let bleStillReady = !self.bluetoothBypassedByRemoteOnly && self.voble.liveActivityLinkReady
                             if !bleStillReady && !self.remoteRelay.isReadyForCommands {
                                 self.refreshVoBLELiveActivity(force: true, allowGraceBypass: true)
                             }
@@ -2589,7 +2615,7 @@ final class AppModel: ObservableObject {
                             try? await Task.sleep(for: .seconds(remaining))
                             guard !Task.isCancelled, let self else { return }
                             self.bleOfflineLiveActivityTask = nil
-                            let bleStillReady = !self.bluetoothBypassedByRemoteOnly && self.voble.state == .ready
+                            let bleStillReady = !self.bluetoothBypassedByRemoteOnly && self.voble.liveActivityLinkReady
                             if !bleStillReady && !self.remoteRelay.isReadyForCommands {
                                 self.refreshVoBLELiveActivity(force: true, allowGraceBypass: true)
                             }

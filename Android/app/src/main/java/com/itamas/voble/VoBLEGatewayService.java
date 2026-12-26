@@ -371,7 +371,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                         pendingBluetoothClose = null;
                         if (!destroyed && gatt != null) gatt.close();
                     };
-                    mainHandler.postDelayed(pendingBluetoothClose, 90L);
+                    mainHandler.postDelayed(pendingBluetoothClose, 600L);
                 } else if (gatt != null) {
                     gatt.close();
                 }
@@ -1670,12 +1670,14 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
 
     private void notifyPeerDisconnectingBeforeClose() {
         SessionContext target = session;
-        if (target == null || !channel.isReady(target.deviceId)) return;
+        if (target == null || !channel.owns(target.deviceId)) return;
         try {
-            sendControl(target.deviceId, target.sessionId, "", 0,
-                    "peer_disconnecting", new JSONObject().put("reason", "bluetooth_off"));
-            BridgeLog.info("voble_peer_disconnecting_sent");
-        } catch (Exception ignored) { }
+            boolean queued = sendControl(target.deviceId, target.sessionId, "", 0,
+                    "peer_disconnecting", new JSONObject());
+            BridgeLog.info("voble_peer_disconnecting_queued=" + queued);
+        } catch (Exception error) {
+            BridgeLog.info("voble_peer_disconnecting_failed");
+        }
     }
 
     private void triggerUserActionMetricsPush() {
@@ -2949,7 +2951,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                 sessionId, nonce, encrypted.ciphertext(), encrypted.tag());
         byte[] signedBytes = VoBLEProtocol.encodeControl(signed);
         BridgeLog.info("voble_control_response_bytes bytes=" + signedBytes.length);
-        boolean sent = gatt.indicateControl(deviceId, signedBytes);
+        boolean sent = gatt.indicateControl(deviceId, signedBytes, "peer_disconnecting".equals(command));
         BridgeLog.info("voble_control_response_enqueued sent=" + sent);
         return sent;
     }

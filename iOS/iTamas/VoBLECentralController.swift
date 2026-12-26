@@ -388,7 +388,7 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
     private var deviceInformationRefreshTask: Task<Void, Never>?
     private var lastMetricsUpdateAt: Date = .distantPast
     var liveActivityLinkReady: Bool {
-        isControlChannelReady && peripheral?.state == .connected
+        !peerRadioStopping && isControlChannelReady && peripheral?.state == .connected
     }
 
     var hasCurrentRadioMetrics: Bool {
@@ -1731,7 +1731,9 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
                 traceConnectionEvent(phase: "peer_disconnecting", title: "Android Bluetooth turning off")
                 // Let the remote radio drop the link. Locally cancelling it
                 // would also cancel bluetoothd's auto-reconnect registration.
+                // Invalidate presentation now, without cancelling the OS reconnect.
                 peerRadioStopping = true
+                onPeerDisconnecting?()
                 if enabled && !BridgeUserConnection.paused { radio.rearmScan() }
             } else if envelope.command == "metrics_update" {
                 // Piggyback proximity sampling on Android pushes, never a separate
