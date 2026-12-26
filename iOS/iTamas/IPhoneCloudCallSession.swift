@@ -1667,8 +1667,11 @@ private final class IPhoneCloudCallMediaBridge: @unchecked Sendable {
     func prepareForCallKit() throws {
         let session = AVAudioSession.sharedInstance()
         try session.setCategory(.playAndRecord, mode: .voiceChat, options: [.allowBluetoothHFP])
-        try session.setPreferredSampleRate(48_000)
-        try session.setPreferredIOBufferDuration(0.02)
+        // HFP negotiates its own clock. Avoid forcing a route reconfiguration.
+        if !session.currentRoute.outputs.contains(where: { $0.portType == .bluetoothHFP }) {
+            try? session.setPreferredSampleRate(48_000)
+        }
+        try? session.setPreferredIOBufferDuration(0.02)
         // The shared controller resets routing once per new CallKit call.
         // Reconnection/preparation must not erase a later speaker selection.
     }

@@ -83,11 +83,6 @@ enum IncomingCallNotification {
             textInputButtonTitle: L10n.t("Send"),
             textInputPlaceholder: L10n.t("Message")
         )
-        let smsMarkReadAction = UNNotificationAction(
-            identifier: "itamas.sms.mark_read",
-            title: L10n.effectiveLanguage == .fa ? "خوانده شد" : "Mark as Read",
-            options: []
-        )
         let smsCopyCodeAction = UNNotificationAction(
             identifier: "itamas.sms.copy_code",
             title: L10n.effectiveLanguage == .fa ? "کپی کد تأیید" : "Copy Code",
@@ -95,7 +90,7 @@ enum IncomingCallNotification {
         )
         let smsCategory = UNNotificationCategory(
             identifier: "itamas.incoming_sms",
-            actions: [smsReplyAction, smsMarkReadAction, smsCopyCodeAction],
+            actions: [smsCopyCodeAction, smsReplyAction],
             intentIdentifiers: [],
             options: [.customDismissAction]
         )
@@ -474,12 +469,6 @@ final class iTamasNotificationDelegate: NSObject, UIApplicationDelegate, @precon
             completionHandler()
             return
         }
-        if actionIdentifier == "itamas.sms.mark_read" {
-            markNotificationSMSRead(info: info, event: event, content: response.notification.request.content)
-            center.removeDeliveredNotifications(withIdentifiers: [response.notification.request.identifier])
-            completionHandler()
-            return
-        }
         if actionIdentifier == "itamas.sms.copy_code" {
             let otp = (info["otp_code"] as? String).flatMap({ $0.isEmpty ? nil : $0 })
                 ?? SMSVerificationCodeExtractor.extract(from: response.notification.request.content.body)
@@ -596,6 +585,7 @@ final class iTamasNotificationDelegate: NSObject, UIApplicationDelegate, @precon
             historyStore.ingestMessages([pushed.message], legacySourceAgentID: current.uniqueAgentID)
         }
         guard let saved, saved.changed else { return false }
+        OTPBridge.publishMessages(saved.newMessages)
         // A background notification need not create a SwiftUI scene/AppModel.
         // Refresh counts from durable state without starting any connection.
         let store = iTamasWidgetStore()
@@ -645,6 +635,7 @@ final class iTamasNotificationDelegate: NSObject, UIApplicationDelegate, @precon
             let senderKey = sender.flatMap { $0.isEmpty ? nil : SMSConversationPresentation.conversationKey($0) }
             let matching = allMessages.filter { msg in
                 guard !msg.isOutgoing else { return false }
+                if let agentID, !agentID.isEmpty, let source = msg.sourceAgentID, source != agentID { return false }
                 if let deliveryID, !deliveryID.isEmpty, msg.deliveryID == deliveryID {
                     return agentID == nil || msg.sourceAgentID == nil || msg.sourceAgentID == agentID
                 }
@@ -844,6 +835,16 @@ private final class ColdLaunchCallKitHandler: CallKitActionHandling {
     func callKitDidFail(_ message: String) {}
 }
 
+enum VoBLEStandbyPolicy {
+    static func usesBluetooth(mode: iTamasConnectionMode, remoteOnly: Bool) -> Bool {
+        (mode == .bluetooth || mode == .localDual) && !remoteOnly
+    }
+
+    static func needsPlayback(native: Bool, manual: Bool, relay: Bool) -> Bool {
+        !native && (manual || relay)
+    }
+}
+
 enum BackgroundStandbyPreference {
     static let key = "airsim.background-standby-enabled"
 
@@ -860,13 +861,12 @@ final class BackgroundStandbyController {
     var audioGraphPrepared: Bool { audioPlayer != nil }
     private let keepAliveWavData: Data
     private var enabled = false
-    private var remoteRelayRequired = false
     private var appIsBackground = false
     private var suspendedForCall = false
     private var disconnectCuePending = false
 
     private var isStandbyActive: Bool {
-        (enabled && BackgroundStandbyPreference.isEnabled()) || remoteRelayRequired
+        enabled
     }
 
     func setDisconnectCuePending(_ pending: Bool) {
@@ -968,21 +968,11 @@ final class BackgroundStandbyController {
     }
 
     func setEnabled(_ enabled: Bool) {
-        self.enabled = enabled
-        refreshActiveState()
-    }
-
-    /// Automatically keeps the iOS process awake in the background whenever Remote Server is
-    /// enabled (plain WebSockets have no native iOS background wake mode like CoreBluetooth).
-    func setRemoteRelayRequired(_ required: Bool) {
-        guard remoteRelayRequired != required else {
-            if required && !suspendedForCall && !disconnectCuePending && audioPlayer?.isPlaying != true {
-                ensureRunning()
-                startWatchdogIfNeeded()
-            }
+        guard self.enabled != enabled else {
+            if enabled && audioPlayer?.isPlaying != true { ensureRunning() }
             return
         }
-        remoteRelayRequired = required
+        self.enabled = enabled
         refreshActiveState()
     }
 
@@ -997,7 +987,7 @@ final class BackgroundStandbyController {
         }
     }
 
-    /// Keep the silent audio player armed while Silent Audio Maintenance or Remote Server is enabled
+    /// Apply the current standby policy before a lifecycle transition
     /// so iOS never freezes Remote Server WebSockets during foreground -> background transitions.
     func setApplicationIsBackground(_ isBackground: Bool) {
         appIsBackground = isBackground
@@ -1014,7 +1004,7 @@ final class BackgroundStandbyController {
         startWatchdogIfNeeded()
     }
 
-    /// Ensure silent playback is active whenever Silent Audio Maintenance or Remote Server needs it.
+    /// Native Bluetooth standby never owns the audio session.
     func ensureRunning() {
         guard isStandbyActive,
               !suspendedForCall, !disconnectCuePending,
@@ -1024,6 +1014,11 @@ final class BackgroundStandbyController {
         retryTask = nil
         do {
             let session = AVAudioSession.sharedInstance()
+            if audioPlayer?.isPlaying == true, session.category == .playback,
+               session.mode == .default, session.categoryOptions.contains(.mixWithOthers) {
+                startWatchdogIfNeeded()
+                return
+            }
             try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
             try session.setActive(true)
             let wasPlaying = (audioPlayer?.isPlaying == true)
@@ -1069,7 +1064,7 @@ final class BackgroundStandbyController {
         guard isStandbyActive, watchdogTask == nil else { return }
         watchdogTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(15))
+                try? await Task.sleep(for: .seconds(15), tolerance: .seconds(1))
                 guard !Task.isCancelled, let self else { return }
                 guard self.isStandbyActive else {
                     self.watchdogTask = nil
@@ -1112,9 +1107,10 @@ final class BackgroundStandbyController {
     private func stop(deactivateSession: Bool) {
         retryTask?.cancel()
         retryTask = nil
+        let ownedPlayback = audioPlayer != nil
         audioPlayer?.stop()
         audioPlayer = nil
-        if deactivateSession,
+        if ownedPlayback, deactivateSession,
            BackgroundStandbySuspensionPolicy.shouldDeactivateSession(
                callKitAudioActive: CallKitController.shared.audioSessionIsActive) {
             try? AVAudioSession.sharedInstance().setActive(
@@ -1506,15 +1502,12 @@ final class IncomingSMSNotifier {
         var info = ["event": "incoming_sms_local", "sender": message.sender]
         info["delivery_id"] = message.deliveryID
         info["agent_id"] = message.sourceAgentID
-        if let otp = message.code.flatMap({ $0.isEmpty ? nil : $0 })
-            ?? SMSVerificationCodeExtractor.extract(from: message.content) {
+        if let otp = SMSVerificationCodeExtractor.preferred(body: message.content, hint: message.code) {
             info["otp_code"] = otp
         }
         content.userInfo = info
         let alertMode = IPhoneSMSNotificationSound.selectedMode
         content.sound = IPhoneSMSNotificationSound.selectedSound
-        // Use `.active` (not `.timeSensitive`) so iOS 26 renders SMS notifications with
-        // the user's configured Liquid Glass translucency level!
         content.interruptionLevel = alertMode == .silent ? .passive : .active
         if alertMode == .vibrateOnly {
             AudioServicesPlaySystemSound(kSystemSoundID_Vibrate)

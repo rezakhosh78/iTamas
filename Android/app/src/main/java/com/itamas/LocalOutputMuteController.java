@@ -89,6 +89,7 @@ final class LocalOutputMuteController {
             return "local_output_preserve_volume local_output_suppressed=false independent_output_control=false";
         }
         if (!muted) return restore();
+        boolean alreadySuppressed = started && verifiedMuted;
         if (!started) {
             // Finish all reads before marking the snapshot usable or changing system audio.
             boolean originalMuted = backend.isMuted();
@@ -145,7 +146,10 @@ final class LocalOutputMuteController {
                     try { minVol = Math.max(1, backend.minimumVolume()); } catch (Exception ignored) { }
                     try { maxVol = Math.max(minVol, backend.maxVolume()); } catch (Exception ignored) { }
                     int captureVol = Math.min(maxVol, Math.max(2, minVol));
-                    if (backend.volume() != captureVol) backend.setVolume(captureVol);
+                    // Do not reopen an already zeroed built-in sink on a route recheck.
+                    if (!alreadySuppressed || virtualOk || !backend.isOutputPolicyApplied()) {
+                        if (backend.volume() != captureVol) backend.setVolume(captureVol);
+                    }
                     if (backend.isMuted()) backend.setMuted(false);
                 } catch (Exception ignored) { }
                 try { backend.applyOutputMute(); } catch (Exception ignored) { }

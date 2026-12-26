@@ -829,7 +829,6 @@ public final class PhoneAudioBridge {
         long nextRouteProbe = incomingCall && pstnEndpoints != null && !strictTelephony
                 && !awaitAudibleFrame ? SystemClock.elapsedRealtime() + 400L : 0L;
         boolean everHeardDownlink = false;
-        boolean volumeHealAttempted = false;
         int inPlaceReopenAttempts = 0;
         int silentFramesAtStart = 0;
         int clientSilencedProbes = 0;
@@ -890,12 +889,9 @@ public final class PhoneAudioBridge {
                         silentFramesAtStart = 0;
                     } else {
                         silentFramesAtStart++;
-                        // Stage 1 (~300ms of pure digital zeros on a live call): unmute & bump
-                        // capture-safe STREAM_VOICE_CALL while keeping earpiece/speaker zeroed.
-                        if (!volumeHealAttempted && silentFramesAtStart == 15) {
-                            volumeHealAttempted = true;
-                            healSilentDownlinkGain();
-                        } else if (pstnEndpoints != null
+                        // Silence is also normal during connection. Never override the
+                        // local mute/volume policy to recover a capture endpoint.
+                        if (pstnEndpoints != null
                                 && ((inPlaceReopenAttempts == 0 && silentFramesAtStart == 60)
                                     || (inPlaceReopenAttempts == 1 && silentFramesAtStart == 110)
                                     || (inPlaceReopenAttempts == 2 && silentFramesAtStart == 160))) {
@@ -943,50 +939,6 @@ public final class PhoneAudioBridge {
             Arrays.fill(frame, (byte) 0);
             stop.run();
         }
-    }
-
-    private static void healSilentDownlinkGain() {
-        try {
-            android.content.Context ctx = PstnAudioEndpoints.shellContextBestEffort();
-            if (ctx == null) return;
-            AudioManager am = ctx.getSystemService(AudioManager.class);
-            if (am == null) return;
-            boolean wasMuted = false;
-            int beforeVol = -1;
-            try { wasMuted = am.isStreamMute(AudioManager.STREAM_VOICE_CALL); } catch (Throwable ignored) { }
-            try { beforeVol = am.getStreamVolume(AudioManager.STREAM_VOICE_CALL); } catch (Throwable ignored) { }
-            if (wasMuted) {
-                try { am.adjustStreamVolume(AudioManager.STREAM_VOICE_CALL, AudioManager.ADJUST_UNMUTE, 0); }
-                catch (Throwable ignored) { }
-            }
-            int minVol = 1, maxVol = 7;
-            try { minVol = Math.max(1, am.getStreamMinVolume(AudioManager.STREAM_VOICE_CALL)); } catch (Throwable ignored) { }
-            try { maxVol = Math.max(minVol, am.getStreamMaxVolume(AudioManager.STREAM_VOICE_CALL)); } catch (Throwable ignored) { }
-            int targetVol = Math.min(maxVol, Math.max(2, minVol));
-            if (beforeVol < targetVol) {
-                try { am.setStreamVolume(AudioManager.STREAM_VOICE_CALL, targetVol, 0); } catch (Throwable ignored) { }
-            }
-            try { if (am.isSpeakerphoneOn()) am.setSpeakerphoneOn(false); } catch (Throwable ignored) { }
-            try {
-                Class<?> audioSystem = Class.forName("android.media.AudioSystem");
-                int[] devs = {1, 2, 0x400000};
-                for (int dev : devs) {
-                    try {
-                        audioSystem.getMethod("setStreamVolumeIndexAS", int.class, int.class, boolean.class, int.class)
-                                .invoke(null, AudioManager.STREAM_VOICE_CALL, 0, true, dev);
-                    } catch (Throwable ignored) {
-                        try {
-                            audioSystem.getMethod("setStreamVolumeIndexAS", int.class, int.class, int.class)
-                                    .invoke(null, AudioManager.STREAM_VOICE_CALL, 0, dev);
-                        } catch (Throwable ignored2) { }
-                    }
-                }
-            } catch (Throwable ignored) { }
-            emit(0, "downlink_silence_auto_healed", Map.of(
-                    "was_muted", wasMuted,
-                    "before_vol", beforeVol,
-                    "target_vol", targetVol));
-        } catch (Throwable ignored) { }
     }
 
     static boolean hasSignal(byte[] frame, int count) {

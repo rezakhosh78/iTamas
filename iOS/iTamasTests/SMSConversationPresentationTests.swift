@@ -2,6 +2,18 @@ import XCTest
 @testable import iTamas
 
 final class SMSConversationPresentationTests: XCTestCase {
+    func testRestoredSenderSurvivesFormattingAndKeywordChanges() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(["09123456789"], forKey: "itamas.sms.notSpam.v1")
+        for keyword in ["sale", "offer"] {
+            let matcher = UnknownSendersPreference.CompiledSpamMatcher(keywords: [keyword], defaults: defaults)
+            XCTAssertFalse(matcher.matches(content: keyword, sender: "+98 912 345 6789"))
+            XCTAssertTrue(matcher.matches(content: keyword, sender: "09123456788"))
+        }
+    }
+
     private let english = Locale(identifier: "en_US")
 
     private func calendar(_ zone: String = "UTC") -> Calendar {

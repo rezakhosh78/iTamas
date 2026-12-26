@@ -1243,6 +1243,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                         && activeId.callId().equals(envelope.callId())
                         && activeId.generation() == envelope.generation()) {
                     active.setHfpCoexistenceMode(hfp);
+                    com.itamas.iTamasInCallService.relockIncomingOutput(envelope.callId());
                     BridgeLog.info("voble_audio_profile_updated hfp=" + hfp
                             + " generation=" + envelope.generation());
                     result = VoBLECallController.Result.success(hfp ? "hfp_adpcm_40ms" : "g711_20ms");
@@ -1536,6 +1537,8 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
             earlyMediaFailCallId = "";
             if (CallRepository.callIDs().isEmpty()) releaseCallWakeLock();
             com.itamas.RemoteRelayBridge.onCallEnded(this, callId);
+            // Audio has priority during calls. Immediately refresh SIM bars after teardown.
+            triggerUserActionMetricsPush();
         }
     }
 
@@ -1591,12 +1594,21 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
             if (coalescedSignalPending.getAndSet(false)) {
                 mainHandler.removeCallbacks(coalescedSignalPush);
             }
+            // Do not suppress a failed enqueue as an unchanged heartbeat for 25s.
+            // Retain the last confirmed enqueue and retry on the existing scheduler.
             forceNextMetricsPush = false;
-            lastPushedCoreMetrics = coreFingerprint;
-            lastPushedMetrics = fullFingerprint;
-            lastPushedMetricsAt = now;
+            boolean queued = !bleReady;
             if (bleReady) {
-                sendControl(target.deviceId, target.sessionId, "", 0, "metrics_update", metrics);
+                try {
+                    queued = sendControl(target.deviceId, target.sessionId, "", 0, "metrics_update", metrics);
+                } catch (Exception ignored) { queued = false; }
+            }
+            if (queued) {
+                lastPushedCoreMetrics = coreFingerprint;
+                lastPushedMetrics = fullFingerprint;
+                lastPushedMetricsAt = now;
+            } else {
+                forceNextMetricsPush = true;
             }
             if (relayReady) {
                 RemoteRelayClient.get(this).publishEvent("metrics_update", "", 0, metrics);
@@ -2910,7 +2922,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                 .toString().getBytes(StandardCharsets.UTF_8));
     }
 
-    private void sendControl(
+    private boolean sendControl(
             String deviceId, byte[] sessionId, String callId, long generation,
             String command, JSONObject body) throws Exception {
         long timestamp = System.currentTimeMillis();
@@ -2929,6 +2941,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
         BridgeLog.info("voble_control_response_bytes bytes=" + signedBytes.length);
         boolean sent = gatt.indicateControl(deviceId, signedBytes);
         BridgeLog.info("voble_control_response_enqueued sent=" + sent);
+        return sent;
     }
 
     private void sendPairingError(String deviceId, String detail) {

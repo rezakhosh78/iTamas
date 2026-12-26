@@ -92,8 +92,11 @@ final class VoBLEAudioEngine: ObservableObject {
         if !managedByCallKit {
             let session = AVAudioSession.sharedInstance()
             try session.setCategory(receiveOnly ? .playback : .playAndRecord, mode: receiveOnly ? .default : .voiceChat, options: receiveOnly ? [] : [.allowBluetoothHFP])
-            try session.setPreferredSampleRate(48_000)
-            try session.setPreferredIOBufferDuration(0.02)
+            // HFP negotiates its own clock. Avoid forcing a route reconfiguration.
+            if !session.currentRoute.outputs.contains(where: { $0.portType == .bluetoothHFP }) {
+                try? session.setPreferredSampleRate(48_000)
+            }
+            try? session.setPreferredIOBufferDuration(0.02)
             try session.setActive(true)
             try session.overrideOutputAudioPort(.none)
             gate.appAudioSessionActive = true
@@ -352,7 +355,7 @@ final class VoBLEAudioEngine: ObservableObject {
             playbackQueue.reset()
             lastRealDownlinkPCM = nil
             hardwarePLCStreak = 0
-            syncRouteCoexistenceProfile(notify: false)
+            syncRouteCoexistenceProfile(notify: true)
             let nowUptime = ProcessInfo.processInfo.systemUptime
             engineStartedAt = nowUptime
             lastPlaybackCompletionAt = nowUptime

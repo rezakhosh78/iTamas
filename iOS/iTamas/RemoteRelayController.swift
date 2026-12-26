@@ -54,6 +54,7 @@ final class RemoteRelayAudioEngine {
     private var desiredActive = false
     private var callKitAudioActive = false
     private var appOwnedAudioSession = false
+    private var routeRecovery: Task<Void, Never>?
     private var configChangeObserver: NSObjectProtocol?
     private var interruptionObserver: NSObjectProtocol?
 
@@ -95,7 +96,10 @@ final class RemoteRelayAudioEngine {
         if !managedByCallKit || !callKitAudioActive {
             let session = AVAudioSession.sharedInstance()
             try? session.setCategory(.playAndRecord, mode: .voiceChat, options: [.allowBluetoothHFP])
-            try? session.setPreferredSampleRate(48_000)
+            // HFP negotiates its own clock. Avoid forcing a route reconfiguration.
+            if !session.currentRoute.outputs.contains(where: { $0.portType == .bluetoothHFP }) {
+                try? session.setPreferredSampleRate(48_000)
+            }
             try? session.setPreferredIOBufferDuration(0.02)
             try? session.setActive(true)
             appOwnedAudioSession = true
@@ -157,8 +161,19 @@ final class RemoteRelayAudioEngine {
 
     private func restartEngineIfReady() {
         teardownEngine()
+        downlinkQueue.removeAll(keepingCapacity: true)
         if desiredActive && (callKitAudioActive || appOwnedAudioSession) {
             startEngineIfNeeded()
+            if !running {
+                routeRecovery = Task { @MainActor [weak self] in
+                    for delay in [180, 400, 800] {
+                        do { try await Task.sleep(for: .milliseconds(delay)) } catch { return }
+                        guard let self, self.desiredActive, !self.running,
+                              self.callKitAudioActive || self.appOwnedAudioSession else { return }
+                        self.startEngineIfNeeded()
+                    }
+                }
+            }
         }
     }
 
@@ -185,7 +200,9 @@ final class RemoteRelayAudioEngine {
 
             let input = engine.inputNode
             let inputFormat = input.outputFormat(forBus: 0)
-            guard inputFormat.channelCount > 0, inputFormat.sampleRate > 0 else { return }
+            guard inputFormat.channelCount > 0, inputFormat.sampleRate > 0 else {
+                throw NSError(domain: "iTamas.AudioRoute", code: 1)
+            }
 
             if inputFormat.commonFormat == .pcmFormatFloat32 {
                 let rate = inputFormat.sampleRate
@@ -210,7 +227,10 @@ final class RemoteRelayAudioEngine {
                     }
                     let encoded = encoder.encodeSamples(copied, sampleRate: rate)
                     if !encoded.isEmpty {
-                        Task { @MainActor [weak self] in self?.acceptCaptured(encoded) }
+                        Task { @MainActor [weak self, weak encoder] in
+                            guard let self, let encoder, self.encoder === encoder else { return }
+                            self.acceptCaptured(encoded)
+                        }
                     }
                     return noErr
                 }
@@ -222,7 +242,10 @@ final class RemoteRelayAudioEngine {
             } else {
                 try CallAudioGraph.installCapture(input, format: nil) { [weak self, weak encoder] buffer, _ in
                     guard let encoded = encoder?.encode(buffer), !encoded.isEmpty else { return }
-                    Task { @MainActor [weak self] in self?.acceptCaptured(encoded) }
+                    Task { @MainActor [weak self, weak encoder] in
+                            guard let self, let encoder, self.encoder === encoder else { return }
+                            self.acceptCaptured(encoded)
+                        }
                 }
             }
 
@@ -254,7 +277,12 @@ final class RemoteRelayAudioEngine {
             ) { [weak self, weak engine] _ in
                 Task { @MainActor [weak self, weak engine] in
                     guard let self, let engine, self.engine === engine, self.desiredActive else { return }
-                    self.restartEngineIfReady()
+                    self.routeRecovery?.cancel()
+                    self.routeRecovery = Task { @MainActor [weak self, weak engine] in
+                        do { try await Task.sleep(for: .milliseconds(90)) } catch { return }
+                        guard let self, let engine, self.engine === engine, self.desiredActive else { return }
+                        self.restartEngineIfReady()
+                    }
                 }
             }
             drainPlaybackQueue()
@@ -267,15 +295,17 @@ final class RemoteRelayAudioEngine {
                     detail: errText, isFailure: true
                 )
             }
-            teardownEngine()
+            teardownEngine(cancelRecovery: false)
         }
     }
 
-    private func teardownEngine() {
+    private func teardownEngine(cancelRecovery: Bool = true) {
+        if cancelRecovery { routeRecovery?.cancel(); routeRecovery = nil }
         if let obs = configChangeObserver {
             NotificationCenter.default.removeObserver(obs)
             configChangeObserver = nil
         }
+        pendingCapture.removeAll(keepingCapacity: true)
         player?.stop()
         engine?.stop()
         engine = nil
@@ -314,9 +344,9 @@ final class RemoteRelayAudioEngine {
                 }
             }
             scheduledBuffers += 1
-            player.scheduleBuffer(buffer, completionCallbackType: .dataConsumed) { [weak self] _ in
-                Task { @MainActor [weak self] in
-                    guard let self else { return }
+            player.scheduleBuffer(buffer, completionCallbackType: .dataConsumed) { [weak self, weak player] _ in
+                Task { @MainActor [weak self, weak player] in
+                    guard let self, let player, self.player === player else { return }
                     self.scheduledBuffers = max(0, self.scheduledBuffers - 1)
                     self.drainPlaybackQueue()
                 }
@@ -939,7 +969,7 @@ final class RemoteRelayController: ObservableObject {
 
             var request = URLRequest(url: wsURL)
             request.timeoutInterval = 15
-            request.setValue("iTamas-iOS/1.1.4", forHTTPHeaderField: "User-Agent")
+            request.setValue("iTamas-iOS/1.1.5", forHTTPHeaderField: "User-Agent")
 
             let task = session.webSocketTask(with: request)
             socketTask = task

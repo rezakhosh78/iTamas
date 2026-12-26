@@ -2,23 +2,20 @@ import UIKit
 import UserNotifications
 import UserNotificationsUI
 
-/// Lightweight zero-chrome UNNotificationContentExtension for `itamas.incoming_sms`.
-/// Leaves `UNNotificationExtensionDefaultContentHidden = false` and uses a transparent
-/// minimal surface so iOS 26 renders the native Liquid Glass expanded notification and
-/// Reply action natively, while immediately marking the SMS read and updating the Home
-/// Screen badge the exact moment the user pulls down or long-presses the notification.
+/// Keep the system notification body and Reply action. The extension adds
+/// no material or custom tint and records expansion through the shared group.
 final class NotificationViewController: UIViewController, UNNotificationContentExtension {
     override func viewDidLoad() {
         super.viewDidLoad()
         view.isOpaque = false
         view.backgroundColor = .clear
-        view.clipsToBounds = true
-        preferredContentSize = CGSize(width: 0, height: 0.01)
+        preferredContentSize = CGSize(width: max(1, view.bounds.width), height: 1)
     }
 
     func didReceive(_ notification: UNNotification) {
-        preferredContentSize = CGSize(width: 0, height: 0.01)
+        preferredContentSize = CGSize(width: max(1, view.bounds.width), height: 1)
         let content = notification.request.content
+        guard content.categoryIdentifier == "itamas.incoming_sms" else { return }
         let info = content.userInfo
         let rawSender: String = {
             if let s = info["sender"] as? String, !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -51,7 +48,9 @@ final class NotificationViewController: UIViewController, UNNotificationContentE
         guard !targetKey.isEmpty else { return }
         UNUserNotificationCenter.current().getDeliveredNotifications { delivered in
             let others = delivered.compactMap { item -> String? in
-                guard item.request.identifier != notifID else { return nil }
+                guard item.date <= notification.date,
+                      (item.request.content.userInfo["agent_id"] as? String) == agentID,
+                      item.request.identifier != notifID else { return nil }
                 let itemContent = item.request.content
                 guard itemContent.categoryIdentifier == "itamas.incoming_sms" else { return nil }
                 let itemSender: String = {

@@ -172,7 +172,10 @@ enum UnknownSendersPreference {
         let pairs: [(norm: String, compact: String)]
         var isEmpty: Bool { pairs.isEmpty }
 
-        init(keywords: [String]) {
+        private let exceptions: Set<String>
+
+        init(keywords: [String], defaults: UserDefaults = .standard) {
+            exceptions = SMSNotificationReadBridge.exceptions(in: defaults)
             self.pairs = keywords.compactMap { raw in
                 let norm = UnknownSendersPreference.normalizeForSpamMatch(raw)
                 guard !norm.isEmpty else { return nil }
@@ -181,7 +184,7 @@ enum UnknownSendersPreference {
         }
 
         func matches(content: String, sender: String) -> Bool {
-            guard !pairs.isEmpty else { return false }
+            guard !pairs.isEmpty, !exceptions.contains(SMSNotificationReadBridge.conversationKey(sender)) else { return false }
             let haystack = UnknownSendersPreference.normalizeForSpamMatch(content + " " + sender)
             guard !haystack.isEmpty else { return false }
             let compactHaystack = haystack.replacingOccurrences(of: " ", with: "")
@@ -195,7 +198,7 @@ enum UnknownSendersPreference {
 
     static func compiledSpamMatcher(defaults: UserDefaults = .standard) -> CompiledSpamMatcher {
         guard isSpamFilterEnabled(defaults: defaults) else { return CompiledSpamMatcher(keywords: []) }
-        return CompiledSpamMatcher(keywords: spamKeywords(defaults: defaults))
+        return CompiledSpamMatcher(keywords: spamKeywords(defaults: defaults), defaults: defaults)
     }
 
     static func matchesSpamKeyword(content: String, sender: String, defaults: UserDefaults = .standard) -> Bool {

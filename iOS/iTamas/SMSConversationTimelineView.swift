@@ -572,7 +572,7 @@ final class SMSConversationTimelineController: UIViewController, UICollectionVie
             }
             var menuItems: [UIMenuElement] = [reactionMenu]
             if let msg = self.items.first(where: { $0.id == id })?.message,
-               let otp = msg.code.flatMap({ $0.isEmpty ? nil : $0 }) ?? SMSVerificationCodeExtractor.extract(from: msg.content) {
+               let otp = SMSVerificationCodeExtractor.preferred(body: msg.content, hint: msg.code) {
                 menuItems.append(UIAction(
                     title: dashboardText("Copy Code · \(otp)", "کپی کد · \(otp)"),
                     image: UIImage(systemName: "number.circle")
@@ -669,7 +669,7 @@ final class SMSConversationTimelineController: UIViewController, UICollectionVie
         let current = SMSTapbackStore.shared.value(for: messageID)
         let otpCode: String? = item.flatMap {
             let msg = $0.message
-            return msg.code.flatMap { $0.isEmpty ? nil : $0 } ?? SMSVerificationCodeExtractor.extract(from: msg.content)
+            return SMSVerificationCodeExtractor.preferred(body: msg.content, hint: msg.code)
         }
 
         var actions: [SMSLongPressMenuAction] = []

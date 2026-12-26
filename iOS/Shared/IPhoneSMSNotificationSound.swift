@@ -73,44 +73,10 @@ enum IPhoneSMSNotificationSound {
         Option(id: "off", englishTitle: "Off", persianTitle: "خاموش", fileName: nil),
     ]
 
-    static var resolvedAppGroupIdentifier: String? {
-        var candidates: [String] = []
-        if let infoGroup = Bundle.main.object(forInfoDictionaryKey: "iTamasWidgetAppGroup") as? String,
-           infoGroup.hasPrefix("group."), !infoGroup.contains("$(") {
-            candidates.append(infoGroup)
-        }
-        if let bundleID = Bundle.main.bundleIdentifier, !bundleID.isEmpty {
-            let hostID: String
-            if let dot = bundleID.lastIndex(of: "."),
-               bundleID.hasSuffix(".liveactivity")
-                || bundleID.hasSuffix(".notificationservice")
-                || bundleID.hasSuffix(".notificationcontent") {
-                hostID = String(bundleID[..<dot])
-            } else {
-                hostID = bundleID
-            }
-            candidates.append("group.\(hostID).widgets")
-            candidates.append("group.\(hostID)")
-        }
-        candidates.append("group.com.example.airsim.widgets")
-        var seen = Set<String>()
-        for group in candidates where seen.insert(group).inserted {
-            if FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group) != nil {
-                return group
-            }
-        }
-        return nil
-    }
-
     static var sharedDefaults: UserDefaults? {
-        if let group = resolvedAppGroupIdentifier {
-            return UserDefaults(suiteName: group)
-        }
-        if let infoGroup = Bundle.main.object(forInfoDictionaryKey: "iTamasWidgetAppGroup") as? String,
-           !infoGroup.isEmpty, !infoGroup.contains("$(") {
-            return UserDefaults(suiteName: infoGroup)
-        }
-        return nil
+        guard let group = Bundle.main.object(forInfoDictionaryKey: "iTamasWidgetAppGroup") as? String,
+              !group.isEmpty else { return nil }
+        return UserDefaults(suiteName: group)
     }
 
     static var selectedValue: String {
@@ -159,104 +125,16 @@ enum IPhoneSMSNotificationSound {
 }
 
 
-@_silgen_name("notify_register_check")
-private func sms_notify_register_check(_ name: UnsafePointer<CChar>, _ outToken: UnsafeMutablePointer<Int32>) -> UInt32
-@_silgen_name("notify_set_state")
-private func sms_notify_set_state(_ token: Int32, _ state64: UInt64) -> UInt32
-@_silgen_name("notify_get_state")
-private func sms_notify_get_state(_ token: Int32, _ state64: UnsafeMutablePointer<UInt64>) -> UInt32
-@_silgen_name("notify_cancel")
-private func sms_notify_cancel(_ token: Int32) -> UInt32
-@_silgen_name("notify_post")
-private func sms_notify_post(_ name: UnsafePointer<CChar>) -> UInt32
-
 /// Cross-process IPC bridge shared by the main iTamas app, iTamasNotificationService,
-/// and iTamasNotificationContent (UNNotificationContentExtension) via BOTH App Group
-/// defaults AND App-Group-free Darwin notifyd 64-bit state registers (so it works
-/// reliably even on sideloaded IPAs with stripped or rewritten App Groups!).
+/// and iTamasNotificationContent (UNNotificationContentExtension) via App Group defaults
+/// and Darwin notifications.
 enum SMSNotificationReadBridge {
     static let darwinNotificationName = "com.itamas.sms.notification_expanded"
-    private static let expandedReadStateChannel = "com.itamas.sms.expanded_read.v1"
-    private static let badgeStateChannel = "com.itamas.sms.badge_state.v1"
     private static let pendingReadsKey = "itamas.sms.pending_notif_reads.v1"
     private static let badgeTotalKey = "itamas.sms.badge_total.v1"
     private static let unreadBySenderKey = "itamas.sms.unread_by_sender.v1"
     private static let sharedSpamEnabledKey = "itamas.shared.sms_spam_filter_enabled.v1"
     private static let sharedSpamKeywordsKey = "itamas.shared.sms_spam_keywords.v1"
-
-    private static let stateLock = NSLock()
-    private static var pinnedExpandedToken: Int32 = -1
-    private static var pinnedBadgeToken: Int32 = -1
-    private static var lastConsumedDarwinSeq: UInt8 = 0
-
-    /// Deterministic 56-bit FNV-1a hash of a normalized sender conversation key (never 0).
-    static func senderHash56(_ rawSender: String) -> UInt64 {
-        let key = conversationKey(rawSender)
-        guard !key.isEmpty else { return 0 }
-        var hash: UInt64 = 0xcbf29ce484222325
-        for byte in key.utf8 {
-            hash ^= UInt64(byte)
-            hash = hash &* 0x100000001b3
-        }
-        let masked = hash & 0x00FF_FFFF_FFFF_FFFF
-        return masked == 0 ? 1 : masked
-    }
-
-    private static func ensurePinnedTokenLocked(channel: String, storage: inout Int32) -> Int32? {
-        if storage >= 0 { return storage }
-        var token: Int32 = 0
-        guard channel.withCString({ sms_notify_register_check($0, &token) }) == 0 else { return nil }
-        storage = token
-        return token
-    }
-
-    /// Pin both notifyd tokens in the host app so notifyd never destroys the 64-bit state registers.
-    static func pinHostRegisters() {
-        stateLock.lock()
-        _ = ensurePinnedTokenLocked(channel: expandedReadStateChannel, storage: &pinnedExpandedToken)
-        _ = ensurePinnedTokenLocked(channel: badgeStateChannel, storage: &pinnedBadgeToken)
-        stateLock.unlock()
-    }
-
-    private static func readRegister(channel: String, storage: inout Int32) -> UInt64 {
-        stateLock.lock()
-        defer { stateLock.unlock() }
-        guard let token = ensurePinnedTokenLocked(channel: channel, storage: &storage) else { return 0 }
-        var value: UInt64 = 0
-        if sms_notify_get_state(token, &value) != 0 {
-            storage = -1
-            guard let retry = ensurePinnedTokenLocked(channel: channel, storage: &storage),
-                  sms_notify_get_state(retry, &value) == 0 else { return 0 }
-        }
-        return value
-    }
-
-    private static func writeRegister(channel: String, storage: inout Int32, value: UInt64) {
-        stateLock.lock()
-        if let token = ensurePinnedTokenLocked(channel: channel, storage: &storage) {
-            if sms_notify_set_state(token, value) != 0 {
-                storage = -1
-                if let retry = ensurePinnedTokenLocked(channel: channel, storage: &storage) {
-                    _ = sms_notify_set_state(retry, value)
-                }
-            }
-        }
-        stateLock.unlock()
-    }
-
-    /// Consumes the latest 56-bit sender hash written by iTamasNotificationContent via notifyd,
-    /// returning the 56-bit hash if a new pull-down occurred since the last consumption.
-    static func consumeDarwinExpandedReadHash() -> UInt64? {
-        let raw = readRegister(channel: expandedReadStateChannel, storage: &pinnedExpandedToken)
-        let seq = UInt8((raw >> 56) & 0xFF)
-        guard seq != 0 else { return nil }
-        stateLock.lock()
-        let isNew = (seq != lastConsumedDarwinSeq)
-        if isNew { lastConsumedDarwinSeq = seq }
-        stateLock.unlock()
-        guard isNew else { return nil }
-        return raw & 0x00FF_FFFF_FFFF_FFFF
-    }
 
     struct PendingRead: Codable, Equatable {
         let sender: String
@@ -284,12 +162,9 @@ enum SMSNotificationReadBridge {
     }
 
     static func publishBadgeSnapshot(totalBadge: Int, unreadCountBySenderKey: [String: Int]) {
-        let clamped = max(0, min(65535, totalBadge))
         let defaults = store
-        defaults.set(clamped, forKey: badgeTotalKey)
+        defaults.set(max(0, totalBadge), forKey: badgeTotalKey)
         defaults.set(unreadCountBySenderKey, forKey: unreadBySenderKey)
-        let packedBadge: UInt64 = 1 | (UInt64(clamped) << 8)
-        writeRegister(channel: badgeStateChannel, storage: &pinnedBadgeToken, value: packedBadge)
     }
 
     /// Called by iTamasNotificationContent the moment the user pulls down / expands
@@ -319,9 +194,7 @@ enum SMSNotificationReadBridge {
         let alreadyQueued = queue.contains { existing in
             if let d1 = item.deliveryID, let d2 = existing.deliveryID, d1 == d2 { return true }
             if let n1 = item.notificationID, let n2 = existing.notificationID, n1 == n2 { return true }
-            return !cleanSender.isEmpty
-                && conversationKey(existing.sender) == conversationKey(cleanSender)
-                && abs(existing.timestamp - item.timestamp) < 2.0
+            return false
         }
         if !alreadyQueued {
             queue.append(item)
@@ -333,17 +206,6 @@ enum SMSNotificationReadBridge {
             }
         }
 
-        // 1. Always write the 56-bit sender hash + monotonic sequence into Darwin notifyd
-        //    so the host app receives it IMMEDIATELY even if App Group defaults are unshared!
-        let prevRaw = readRegister(channel: expandedReadStateChannel, storage: &pinnedExpandedToken)
-        let prevSeq = UInt8((prevRaw >> 56) & 0xFF)
-        var nextSeq = prevSeq &+ 1
-        if nextSeq == 0 { nextSeq = 1 }
-        let hash56 = senderHash56(cleanSender)
-        let packedRead: UInt64 = (UInt64(nextSeq) << 56) | hash56
-        writeRegister(channel: expandedReadStateChannel, storage: &pinnedExpandedToken, value: packedRead)
-
-        // 2. Compute and persist immediate badge decrement (App Group first, Darwin notifyd fallback)
         var updatedBadge: Int? = nil
         if defaults.object(forKey: badgeTotalKey) != nil {
             let currentTotal = max(0, defaults.integer(forKey: badgeTotalKey))
@@ -353,7 +215,7 @@ enum SMSNotificationReadBridge {
             if !key.isEmpty, let senderUnread = bySender[key], senderUnread > 0 {
                 decrement = senderUnread
                 bySender.removeValue(forKey: key)
-            } else if !alreadyQueued && currentTotal > 0 {
+            } else if !alreadyQueued && currentTotal > 0 && key.isEmpty {
                 decrement = 1
             } else {
                 decrement = 0
@@ -361,29 +223,31 @@ enum SMSNotificationReadBridge {
             let nextTotal = max(0, currentTotal - decrement)
             defaults.set(nextTotal, forKey: badgeTotalKey)
             defaults.set(bySender, forKey: unreadBySenderKey)
-            writeRegister(channel: badgeStateChannel, storage: &pinnedBadgeToken, value: 1 | (UInt64(min(65535, nextTotal)) << 8))
             updatedBadge = nextTotal
-        } else {
-            let darwinBadgeRaw = readRegister(channel: badgeStateChannel, storage: &pinnedBadgeToken)
-            if (darwinBadgeRaw & 1) != 0 {
-                let currentTotal = Int((darwinBadgeRaw >> 8) & 0xFFFF)
-                let nextTotal = max(0, currentTotal - 1)
-                writeRegister(channel: badgeStateChannel, storage: &pinnedBadgeToken, value: 1 | (UInt64(min(65535, nextTotal)) << 8))
-                updatedBadge = nextTotal
-            }
         }
 
+        // Flush the cross-process handoff before waking a running host.
+        defaults.synchronize()
         postDarwinNotification()
         return updatedBadge
     }
 
-    static func consumePendingReads() -> [PendingRead] {
+    static func consumePendingReads(ready: (PendingRead) -> Bool) -> [PendingRead] {
         let defaults = store
         let items = loadPendingReads(from: defaults)
-        if !items.isEmpty {
-            defaults.removeObject(forKey: pendingReadsKey)
+        guard !items.isEmpty else { return [] }
+        var pending: [PendingRead] = []
+        var consumed: [PendingRead] = []
+        for item in items {
+            if ready(item) { consumed.append(item) } else { pending.append(item) }
         }
-        return items
+        guard !consumed.isEmpty else { return [] }
+        if pending.isEmpty {
+            defaults.removeObject(forKey: pendingReadsKey)
+        } else if let data = try? JSONEncoder().encode(pending) {
+            defaults.set(data, forKey: pendingReadsKey)
+        }
+        return consumed
     }
 
     private static func loadPendingReads(from defaults: UserDefaults) -> [PendingRead] {
@@ -396,7 +260,6 @@ enum SMSNotificationReadBridge {
     }
 
     private static func postDarwinNotification() {
-        _ = darwinNotificationName.withCString { sms_notify_post($0) }
         let center = CFNotificationCenterGetDarwinNotifyCenter()
         CFNotificationCenterPostNotification(
             center,
@@ -409,8 +272,24 @@ enum SMSNotificationReadBridge {
 
     // MARK: - Shared Spam Filter Mirror (for NotificationService / background delegate)
 
+    private static let exceptionsKey = "itamas.sms.notSpam.v1"
+
+    static func exceptions(in defaults: UserDefaults) -> Set<String> {
+        Set(defaults.stringArray(forKey: exceptionsKey) ?? [])
+    }
+
+    static func setException(_ enabled: Bool, sender: String) {
+        let key = conversationKey(sender)
+        guard !key.isEmpty else { return }
+        var keys = exceptions(in: .standard)
+        if enabled { keys.insert(key) } else { keys.remove(key) }
+        UserDefaults.standard.set(Array(keys), forKey: exceptionsKey)
+        store.set(Array(keys), forKey: exceptionsKey)
+    }
+
     static func syncSpamPreferences(enabled: Bool, keywords: [String]) {
         let defaults = store
+        defaults.set(Array(exceptions(in: .standard)), forKey: exceptionsKey)
         defaults.set(enabled, forKey: sharedSpamEnabledKey)
         defaults.set(keywords, forKey: sharedSpamKeywordsKey)
     }
@@ -452,24 +331,12 @@ enum SMSNotificationReadBridge {
             .joined(separator: " ")
     }
 
-    private static let quickOTPRegex = try? NSRegularExpression(
-        pattern: #"(?:رمز|کد\s*(?:تایید|ورود|فعال|احراز|یک\s*بار|پویا|موقت|امنیتی)|otp|passcode|verification\s*code|security\s*code|login\s*code)"#,
-        options: [.caseInsensitive]
-    )
-    private static let quickDigitsRegex = try? NSRegularExpression(
-        pattern: #"(?<![0-9])[0-9]{4,8}(?![0-9])"#,
-        options: []
-    )
-
     static func looksLikeOTP(_ content: String) -> Bool {
-        let norm = normalizeSpamText(content)
-        let range = NSRange(norm.startIndex..., in: norm)
-        guard quickDigitsRegex?.firstMatch(in: norm, range: range) != nil else { return false }
-        return quickOTPRegex?.firstMatch(in: norm, range: range) != nil
+        SMSVerificationCodeExtractor.extract(from: content) != nil
     }
 
     static func isSpamPayload(content: String, sender: String) -> Bool {
-        guard isSpamFilterEnabledInSharedDefaults() else { return false }
+        guard isSpamFilterEnabledInSharedDefaults(), !exceptions(in: store).contains(conversationKey(sender)) else { return false }
         let keywords = spamKeywordsInSharedDefaults()
         guard !keywords.isEmpty else { return false }
         if looksLikeOTP(content) { return false }

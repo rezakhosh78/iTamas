@@ -617,11 +617,31 @@ public final class iTamasInCallService extends InCallService {
         });
     }
 
+    // Route negotiation can reset device gains after Telecom already reports ACTIVE.
+    // Recheck ownership on the main thread, including after a quick local takeover.
+    public static void relockIncomingOutput(String callId) {
+        iTamasInCallService owner = instance;
+        if (owner == null || callId == null || callId.isEmpty() || android.os.Build.VERSION.SDK_INT < 33) return;
+        Runnable check = () -> {
+            if (instance != owner || owner.localAudio == null || owner.callStates.size() != 1
+                    || !callId.equals(owner.pstnMediaActiveCallId)
+                    || !CallRepository.isRemoteOwned(callId) || !CallRepository.isIncoming(callId)
+                    || CallRepository.isLocallyOwnedOnAndroid(callId)) return;
+            Call call = owner.callStates.keySet().iterator().next();
+            if (call.getState() == Call.STATE_ACTIVE && callId.equals(CallRepository.id(call))) {
+                owner.localAudio.forceReassertIfSilencing();
+            }
+        };
+        MAIN.post(check);
+        MAIN.postDelayed(check, 750L);
+    }
+
     public static void onRemoteMediaStarted(String callId) {
         iTamasInCallService active = instance;
         if (active == null) return;
         if (callId != null && !callId.isEmpty()) {
             active.pstnMediaActiveCallId = callId;
+            relockIncomingOutput(callId);
             MAIN.postAtFrontOfQueue(() -> {
                 if (instance != active || !callId.equals(active.pstnMediaActiveCallId)
                         || active.localAudio == null) return;

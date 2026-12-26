@@ -121,6 +121,7 @@ final class VoBLERadioController: NSObject, ObservableObject {
     private var lastScanRestart = Date.distantPast
     private var mediaPaused = false
     private var backgroundWakeTaskID: UIBackgroundTaskIdentifier = .invalid
+    private var backgroundWakeDeadline: TimeInterval = 0
     private var backgroundWakeReleaseTask: Task<Void, Never>?
     @Published private(set) var scanning = false
     @Published private(set) var bluetoothState: CBManagerState = .unknown
@@ -259,6 +260,10 @@ final class VoBLERadioController: NSObject, ObservableObject {
     /// runtime to finish GATT handshake / disconnect handling and commit Live Activity updates.
     func extendBackgroundWake(seconds: Double = 4.0) {
         guard UIApplication.shared.applicationState != .active else { return }
+        let until = ProcessInfo.processInfo.systemUptime + seconds
+        // A bars update must never cut short an in-flight call or SMS wake.
+        guard backgroundWakeTaskID == .invalid || until > backgroundWakeDeadline else { return }
+        backgroundWakeDeadline = until
         backgroundWakeReleaseTask?.cancel()
         if backgroundWakeTaskID == .invalid {
             backgroundWakeTaskID = UIApplication.shared.beginBackgroundTask(withName: "iTamas.BLEBackgroundWake") { [weak self] in
@@ -275,6 +280,7 @@ final class VoBLERadioController: NSObject, ObservableObject {
     }
 
     private func endBackgroundWake() {
+        backgroundWakeDeadline = 0
         backgroundWakeReleaseTask?.cancel()
         backgroundWakeReleaseTask = nil
         if backgroundWakeTaskID != .invalid {

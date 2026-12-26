@@ -927,10 +927,14 @@ struct iTamasSettingsView: View {
                         ) { EmptyView() }
                     }
                     Divider().padding(.leading, 42)
-                    Toggle(isOn: $backgroundStandbyEnabled) {
-                        bridgeSettingsRow(L10n.t("Silent Audio Maintenance"), "waveform", .indigo) { EmptyView() }
+                    if model.usesVoBLEStandby {
+                        voBLEStandbyHint
+                    } else {
+                        Toggle(isOn: $backgroundStandbyEnabled) {
+                            bridgeSettingsRow(L10n.t("Silent Audio Maintenance"), "waveform", .indigo) { EmptyView() }
+                        }
+                        .onChange(of: backgroundStandbyEnabled) { model.setBackgroundStandbyEnabled($0) }
                     }
-                    .onChange(of: backgroundStandbyEnabled) { model.setBackgroundStandbyEnabled($0) }
                     Divider().padding(.leading, 42)
                     Toggle(isOn: Binding(
                         get: { model.androidKeepScreenOffInCalls },
@@ -981,6 +985,16 @@ struct iTamasSettingsView: View {
                     }
                     .buttonStyle(.plain)
                     Divider().padding(.leading, 42)
+                    if #available(iOS 18, *) {
+                        VStack(alignment: .leading, spacing: 5) {
+                            Label(dashboardText("AutoFill verification codes", "پر کردن خودکار کد تأیید"),
+                                  systemImage: "keyboard.badge.ellipsis")
+                            Text(dashboardText("Enable iTamas in Settings → General → AutoFill & Passwords. Select a code from iTamas to mark just that message read. Clipboard suggestions are separate.",
+                                "در تنظیمات آیفون، از بخش General و سپس AutoFill & Passwords، گزینهٔ iTamas را فعال کنید. انتخاب کد از iTamas فقط همان پیام را خوانده‌شده می‌کند. پیشنهاد کلیپ‌بورد جداست."))
+                                .font(.footnote).foregroundStyle(.secondary)
+                        }
+                        Divider().padding(.leading, 42)
+                    }
                     Toggle(isOn: $autoCopySMSCode) {
                         bridgeSettingsRow(dashboardText("Auto-Copy OTP", "کپی خودکار کد تأیید"),
                             "key.fill", .purple) { EmptyView() }
@@ -1705,10 +1719,12 @@ struct iTamasSettingsView: View {
                 settingHint("Play the carrier’s ringing and connection audio before the other person answers. This does not start the connected call timer.")
             }
             Section {
-                Toggle(isOn: $backgroundStandbyEnabled) { Label(L10n.t("Silent Audio Maintenance"), systemImage: "waveform") }
-                    .onChange(of: backgroundStandbyEnabled) { model.setBackgroundStandbyEnabled($0) }
-                    .accessibilityIdentifier("backgroundStandby")
-                settingHint("Use silent audio to help maintain the background connection. Keeping this enabled may increase battery use.")
+                if model.usesVoBLEStandby { voBLEStandbyHint } else {
+                    Toggle(isOn: $backgroundStandbyEnabled) { Label(L10n.t("Silent Audio Maintenance"), systemImage: "waveform") }
+                        .onChange(of: backgroundStandbyEnabled) { model.setBackgroundStandbyEnabled($0) }
+                        .accessibilityIdentifier("backgroundStandby")
+                    settingHint("Use silent audio to help maintain the background connection. Keeping this enabled may increase battery use.")
+                }
             }
         case .background: backgroundSection
         case .widgets:
@@ -2023,22 +2039,39 @@ struct iTamasSettingsView: View {
         }
     }
 
+    private var voBLEStandbyHint: some View {
+        Label {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(dashboardText("VoBLE standby", "آماده‌به‌کار با بلوتوث"))
+                Text(dashboardText("Calls, SMS and cellular bars use Bluetooth events. Silent audio is off. For background relay backup, select Auto.",
+                    "تماس، پیامک و آنتن از بلوتوث به‌روز می‌شوند. پخش بی‌صدا خاموش است. برای پشتیبانی ریموت در پس‌زمینه، حالت خودکار را انتخاب کنید."))
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+        } icon: { Image(systemName: "leaf.fill").foregroundStyle(.green) }
+        .accessibilityIdentifier("voBLEStandby")
+    }
+
+    @ViewBuilder
     private var backgroundSection: some View {
-        Section {
-            Toggle(isOn: $backgroundStandbyEnabled) { Label(L10n.t("Silent Audio Maintenance"), systemImage: "waveform") }
-                .onChange(of: backgroundStandbyEnabled) { enabled in
-                    model.setBackgroundStandbyEnabled(enabled)
-                }
-                .accessibilityIdentifier("backgroundStandby")
-            Text(backgroundStandbyEnabled
-                 ? L10n.t("It's turned on:App Play mute audio when backstage, try to keep polling,CallKit With Push processing; will significantly increase power consumption.")
-                 : L10n.t("Closed: no background mute audio, reduce power consumption;iOS Still available through PushKit Wake, but backstage polling may be hung."))
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-        } header: {
-            Text(L10n.t("Backstage Care"))
-        } footer: {
-            Text(L10n.t("This is the global switch, all background mute audio retention paths will stop after shutdown; will not turn off VoWLANBluetooth or Cloud Push Features."))
+        if model.usesVoBLEStandby {
+            Section { voBLEStandbyHint }
+        } else {
+            Section {
+                Toggle(isOn: $backgroundStandbyEnabled) { Label(L10n.t("Silent Audio Maintenance"), systemImage: "waveform") }
+                    .onChange(of: backgroundStandbyEnabled) { enabled in
+                        model.setBackgroundStandbyEnabled(enabled)
+                    }
+                    .accessibilityIdentifier("backgroundStandby")
+                Text(backgroundStandbyEnabled
+                     ? L10n.t("It's turned on:App Play mute audio when backstage, try to keep polling,CallKit With Push processing; will significantly increase power consumption.")
+                     : L10n.t("Closed: no background mute audio, reduce power consumption;iOS Still available through PushKit Wake, but backstage polling may be hung."))
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            } header: {
+                Text(L10n.t("Backstage Care"))
+            } footer: {
+                Text(L10n.t("This is the global switch, all background mute audio retention paths will stop after shutdown; will not turn off VoWLANBluetooth or Cloud Push Features."))
+            }
         }
     }
 

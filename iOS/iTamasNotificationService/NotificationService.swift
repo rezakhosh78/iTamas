@@ -1,6 +1,20 @@
 import AudioToolbox
 import UserNotifications
 
+// Limit the effect of an unresponsive credential store on alert delivery.
+private final class OTPAlertCompletion: @unchecked Sendable {
+    private let lock = NSLock()
+    private var action: (() -> Void)?
+    init(_ action: @escaping () -> Void) { self.action = action }
+    func send() {
+        lock.lock()
+        let callback = action
+        action = nil
+        lock.unlock()
+        callback?()
+    }
+}
+
 /// Replaces the Relay's placeholder ("iTamas／New text messages") for end-to-end encrypted SMS (issue #24) with
 /// the decrypted sender and text, using the key the app keeps in the shared keychain group. Other
 /// pushes pass through unchanged, except scoped missed-call alerts which replace
@@ -35,6 +49,32 @@ final class NotificationService: UNNotificationServiceExtension {
             return
         }
         let outcome = E2ESMSPush.open(request.content.userInfo, store: KeychainE2EKeyStore.shared)
+        var pendingOTP: OTPBridge.Entry?
+        if #available(iOS 18, *), request.content.userInfo["event"] as? String == "incoming_sms" {
+            let info = request.content.userInfo
+            let delivery = (info["delivery_id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let agent = (info["agent_id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let raw = info["timestamp"] as? String ?? ""
+            let parser = ISO8601DateFormatter()
+            parser.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            let date = parser.date(from: raw) ?? ISO8601DateFormatter().date(from: raw)
+            var payload: (String, String, String?)?
+            switch outcome {
+            case .decrypted(let sms) where !sms.truncated: payload = (sms.sender, sms.content, nil)
+            case .plaintext where info["content_truncated"] as? Bool != true:
+                if let sender = info["sender"] as? String, let body = info["content"] as? String {
+                    payload = (sender, body, info["code"] as? String)
+                }
+            default: break
+            }
+            if let date, let payload, !delivery.isEmpty {
+                let prefix = agent.isEmpty ? "" : "source:\(agent.utf8.count):\(agent)\u{0}"
+                if let entry = OTPBridge.entry(id: prefix + "delivery:" + delivery, sender: payload.0,
+                      body: payload.1, hint: payload.2, date: date) {
+                    pendingOTP = entry
+                }
+            }
+        }
         var detectedSpam = false
         if let notification = E2ESMSPush.notification(for: outcome) {
             content.title = notification.title
@@ -65,14 +105,18 @@ final class NotificationService: UNNotificationServiceExtension {
             } else {
                 let alertMode = IPhoneSMSNotificationSound.selectedMode
                 content.sound = IPhoneSMSNotificationSound.selectedSound
-                // Use `.active` (not `.timeSensitive`) so iOS 26 renders SMS notifications
-                // with the user's configured Liquid Glass translucency level!
                 content.interruptionLevel = alertMode == .silent ? .passive : .active
                 if alertMode == .vibrateOnly {
                     AudioServicesPlaySystemSound(kSystemSoundID_Vibrate)
                 }
             }
         }
-        contentHandler(content)
+        if let pendingOTP {
+            let delivery = OTPAlertCompletion { contentHandler(content) }
+            DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(350)) { delivery.send() }
+            OTPBridge.publish([pendingOTP]) { delivery.send() }
+        } else {
+            contentHandler(content)
+        }
     }
 }

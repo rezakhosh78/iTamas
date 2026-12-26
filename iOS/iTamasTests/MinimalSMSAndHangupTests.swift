@@ -101,6 +101,35 @@ final class CallbackSIMDialChoiceTests: XCTestCase {
 
 
 final class SMSCodeHighlightTests: XCTestCase {
+    func testAutoFillScopedKeysAndExpiry() throws {
+        let now = Date()
+        let first = SMSMessage(sender: "Bank", content: "OTP: 314159", code: nil, timestamp: now,
+                               deliveryID: "one", sourceAgentID: "A")
+        var second = first
+        second.deliveryID = "two"
+        var otherPhone = first
+        otherPhone.sourceAgentID = "B"
+        XCTAssertEqual(Set([first, second, otherPhone].map { OTPBridge.key($0.id) }).count, 3)
+        let entry = try XCTUnwrap(OTPBridge.entry(id: first.id, sender: first.sender,
+            body: first.content, hint: nil, date: now))
+        XCTAssertTrue(entry.usable(at: now.addingTimeInterval(299)))
+        XCTAssertFalse(entry.usable(at: now.addingTimeInterval(300)))
+        XCTAssertNil(OTPBridge.entry(id: first.id, sender: first.sender, body: first.content,
+            hint: nil, date: now.addingTimeInterval(-360)))
+        XCTAssertEqual(OTPBridge.domain("Login\n@site.example #314159", code: "314159"), "site.example")
+        XCTAssertNil(OTPBridge.domain("https://site.example/314159", code: "314159"))
+        XCTAssertNil(OTPBridge.domain("@site.example #314159", code: "314150"))
+    }
+
+    func testMixedOTPMessagesAndFalseHints() {
+        XCTAssertEqual(SMSVerificationCodeExtractor.preferred(
+            body: "کد پیگیری: ۷۶۵۴۳۲\nرمز پویا: ۰۱ ۲۳ ۴۵\nمبلغ: ۵۰۰۰۰ ریال", hint: "765432"), "012345")
+        XCTAssertEqual(SMSVerificationCodeExtractor.extract(from: "کد ورود: ٠ ١ ٢ ٣ ٤ ٥"), "012345")
+        XCTAssertEqual(SMSVerificationCodeExtractor.extract(from: "OTP: A7K9M2"), "A7K9M2")
+        XCTAssertNil(SMSVerificationCodeExtractor.preferred(body: "شماره سفارش: 123456", hint: "123456"))
+        XCTAssertNil(SMSVerificationCodeExtractor.preferred(body: "کد تخفیف 123456", hint: "123456"))
+    }
+
     func testMissingBackendCodeStillHighlightsContextualCode() {
         for text in ["Your verification code:123456, Do Not Leak", "Dynamic code for123456", "Confirmation code 123456", "Your security code: 123456", "123456 It is your captcha", "Your OTP is 123456"] {
             XCTAssertEqual(SMSCodeHighlight.match(in: text)?.code, "123456", text)

@@ -6,6 +6,36 @@ import CryptoKit
 
 @MainActor
 final class VoBLEMultiDeviceTests: XCTestCase {
+    func testNativeStandbyIgnoresOldManualAndRelayKeepaliveSettings() {
+        for mode in iTamasConnectionMode.allCases {
+            for remoteOnly in [true, false] {
+                let native = VoBLEStandbyPolicy.usesBluetooth(mode: mode, remoteOnly: remoteOnly)
+                let expected = (mode == .bluetooth || mode == .localDual) && !remoteOnly
+                XCTAssertEqual(native, expected)
+                for manual in [true, false] {
+                    for relay in [true, false] {
+                        XCTAssertEqual(VoBLEStandbyPolicy.needsPlayback(native: native, manual: manual, relay: relay),
+                                       !expected && (manual || relay))
+                    }
+                }
+            }
+        }
+    }
+
+    func testNativeStandbyDoesNotChangeRadioOwnership() {
+        let io = RadioIOProbe()
+        let radio = VoBLERadioController(io: io)
+        let hub = VoBLEDeviceHub(radio: radio, pairingStore: MemoryPairings())
+        let peer = UUID()
+        let session = hub.prepare(peripheralID: peer)
+        hub.setEventDrivenStandby(true)
+        hub.setApplicationIsBackground(true)
+        XCTAssertTrue(hub.sessions[peer] === session)
+        hub.setEventDrivenStandby(false)
+        XCTAssertTrue(hub.sessions[peer] === session)
+        hub.stop()
+    }
+
     func testAddressRotationProbesBoundedCandidatesAndSelectsOnlyAuthenticatedTarget() async throws {
         let binding = AndroidAgentBindingPreference.selected()
         AndroidAgentBindingPreference.set("recovery-A")

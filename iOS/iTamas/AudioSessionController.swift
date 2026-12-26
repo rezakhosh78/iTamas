@@ -1375,8 +1375,11 @@ final class AudioSessionController: ObservableObject {
             mode: .voiceChat,
             options: [.allowBluetoothHFP]
         )
-        try session.setPreferredSampleRate(48_000)
-        try session.setPreferredIOBufferDuration(0.02)
+        // HFP negotiates its own clock. Avoid forcing a route reconfiguration.
+        if !session.currentRoute.outputs.contains(where: { $0.portType == .bluetoothHFP }) {
+            try? session.setPreferredSampleRate(48_000)
+        }
+        try? session.setPreferredIOBufferDuration(0.02)
     }
 
     private func handleTransportEvent(_ event: NetworkPCMTransport.Event) {

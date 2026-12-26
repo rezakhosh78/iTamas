@@ -433,8 +433,60 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
         start()
     }
 
+    private var eventDrivenStandby = false
+    private var lastProximitySample: TimeInterval = -.infinity
+    func setEventDrivenStandby(_ active: Bool) {
+        guard eventDrivenStandby != active else { return }
+        eventDrivenStandby = active
+        if applicationIsBackground { restartTelemetryTasks() }
+    }
+
+    private func restartTelemetryTasks() {
+        rssiSamplingTask?.cancel()
+        rssiSamplingTask = nil
+        deviceInformationRefreshTask?.cancel()
+        deviceInformationRefreshTask = nil
+        // RSSI measures the iPhone-to-Android link, not cellular bars. Android pushes
+        // radio_slots on controlTX; keep its subscription and connection intact.
+        guard state == .ready else { return }
+        if !(applicationIsBackground && eventDrivenStandby) {
+            rssiSamplingTask = Task { @MainActor [weak self] in
+                while !Task.isCancelled {
+                    guard let self, self.state == .ready, let peripheral = self.peripheral else { return }
+                    let foreground = UIApplication.shared.applicationState == .active
+                    if foreground || self.bluetoothRSSI == nil {
+                        peripheral.readRSSI()
+                    }
+                    do { try await Task.sleep(for: .seconds(foreground ? 3 : 45)) } catch { return }
+                    if !foreground, self.state == .ready, let current = self.peripheral {
+                        current.readRSSI()
+                    }
+                }
+            }
+        }
+        // Keep the stale-link safety net on an existing wake. Task.sleep does not
+        // request background runtime or wake a process suspended by iOS.
+        deviceInformationRefreshTask = Task { [weak self] in
+            while !Task.isCancelled {
+                let foreground = UIApplication.shared.applicationState == .active
+                do { try await Task.sleep(for: .seconds(foreground ? 10 : 30)) } catch { return }
+                guard let self, self.state == .ready else { return }
+                // Android runs a 3-tier event-driven delta push (0ms critical, 1.5s signal, 25s heartbeat).
+                // Only probe from iOS as a dead-link safety net when a push was missed (no polling storm!).
+                let sinceLastPush = Date().timeIntervalSince(self.lastMetricsUpdateAt)
+                if sinceLastPush < (foreground ? 16.0 : 45.0) { continue }
+                if !CallKitController.shared.managesCurrentCall {
+                    await self.refreshDeviceInformation(preserveCachedUntilResponse: true,
+                        lightweight: self.deviceInformation != nil)
+                }
+            }
+        }
+    }
+
     func setApplicationIsBackground(_ value: Bool) {
+        let changed = applicationIsBackground != value
         applicationIsBackground = value
+        if changed && eventDrivenStandby { restartTelemetryTasks() }
         connectionTimeoutTask?.cancel(); connectionTimeoutTask = nil
         if !value || addressRecoveryIdentity != nil, let peripheral {
             scheduleConnectionTimeout(for: peripheral)
@@ -1194,7 +1246,7 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
         }
         if previous != state || restartedPhase, let peripheral { scheduleConnectionTimeout(for: peripheral) }
         if state != .ready, previous == .ready {
-            rssiSamplingTask?.cancel(); rssiSamplingTask = nil
+            restartTelemetryTasks()
             bluetoothSignalLevel = nil
             bluetoothRSSI = nil
             // A real loss of readiness must reach ActivityKit before iOS suspends us.
@@ -1222,40 +1274,17 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
             if let pid = peripheral?.identifier, let observed = lastDiscoveredRSSI[pid] {
                 recordRSSI(observed)
             }
-            peripheral?.readRSSI()
+            if applicationIsBackground && eventDrivenStandby {
+                lastProximitySample = -.infinity
+                radio.extendBackgroundWake(seconds: 6)
+            } else {
+                peripheral?.readRSSI()
+            }
             onReady?()
             Task { [weak self] in
                 await self?.refreshDeviceInformation(preserveCachedUntilResponse: true)
             }
-            rssiSamplingTask?.cancel()
-            rssiSamplingTask = Task { @MainActor [weak self] in
-                while !Task.isCancelled {
-                    guard let self, self.state == .ready, let peripheral = self.peripheral else { return }
-                    let foreground = UIApplication.shared.applicationState == .active
-                    if foreground || self.bluetoothRSSI == nil {
-                        peripheral.readRSSI()
-                    }
-                    do { try await Task.sleep(for: .seconds(foreground ? 3 : 45)) } catch { return }
-                    if !foreground, self.state == .ready, let current = self.peripheral {
-                        current.readRSSI()
-                    }
-                }
-            }
-            deviceInformationRefreshTask?.cancel()
-            deviceInformationRefreshTask = Task { [weak self] in
-                while !Task.isCancelled {
-                    let foreground = UIApplication.shared.applicationState == .active
-                    do { try await Task.sleep(for: .seconds(foreground ? 10 : 30)) } catch { return }
-                    guard let self, self.state == .ready else { return }
-                    // Android runs a 3-tier event-driven delta push (0ms critical, 1.5s signal, 25s heartbeat).
-                    // Only probe from iOS as a dead-link safety net when a push was missed (no polling storm!).
-                    let sinceLastPush = Date().timeIntervalSince(self.lastMetricsUpdateAt)
-                    if sinceLastPush < (foreground ? 16.0 : 45.0) { continue }
-                    if !CallKitController.shared.managesCurrentCall {
-                        await self.refreshDeviceInformation(preserveCachedUntilResponse: true, lightweight: true)
-                    }
-                }
-            }
+            restartTelemetryTasks()
         }
         if case .disconnected = event, enabled, reconnectBarrier.permitsConnection {
             radio.restartDiscoveryAfterDisconnect()
@@ -1673,6 +1702,14 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
                 if enabled, reconnectBarrier.permitsConnection { restoreOrScan() }
             } else if envelope.command == "metrics_update" {
                 lastMetricsUpdateAt = Date()
+                // Piggyback proximity sampling on Android pushes, never a separate
+                // repeating wake. The cellular SIM levels are in the push itself.
+                if applicationIsBackground && eventDrivenStandby,
+                   !CallKitController.shared.managesCurrentCall,
+                   ProcessInfo.processInfo.systemUptime - lastProximitySample >= 45 {
+                    lastProximitySample = ProcessInfo.processInfo.systemUptime
+                    peripheral?.readRSSI()
+                }
                 consecutiveMetadataFailures = 0
                 var updated = false
                 if let identity = authenticatedIdentity,
@@ -1692,6 +1729,11 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
                             updated = true
                         }
                     }
+                }
+                if updated && applicationIsBackground && eventDrivenStandby {
+                    // Cover the next-main-turn Combine delivery and ActivityKit coalescing.
+                    // Identical heartbeats do not prolong background execution.
+                    radio.extendBackgroundWake(seconds: 1.8)
                 }
                 if !updated { onKeepalive?() }
             } else if envelope.command == "sms_event" {
@@ -2353,6 +2395,7 @@ extension VoBLECentralController: @preconcurrency CBPeripheralDelegate {
 
     private func recordRSSI(_ rssiValue: Int) {
         guard rssiValue < 0 && rssiValue != 127 else { return }
+        lastProximitySample = ProcessInfo.processInfo.systemUptime
         let level = BluetoothProximitySignal.level(forRSSI: rssiValue)
         let levelChanged = bluetoothSignalLevel != level
         if levelChanged { bluetoothSignalLevel = level }

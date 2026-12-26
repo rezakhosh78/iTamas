@@ -63,6 +63,13 @@ final class VoBLEDeviceHub: ObservableObject, VoBLECentralControlling {
     private var reconnectTasks: [UUID: Task<Void, Never>] = [:]
     private var reconnectAttempts: [UUID: Int] = [:]
     private var isAppBackground = false
+    private var eventDrivenStandby = false
+
+    func setEventDrivenStandby(_ active: Bool) {
+        guard eventDrivenStandby != active else { return }
+        eventDrivenStandby = active
+        for session in sessions.values { session.central.setEventDrivenStandby(active) }
+    }
     private var foregroundScanWatcherTask: Task<Void, Never>?
     private var callActive = false
     private var recoveryAgentID: String?
@@ -651,6 +658,8 @@ final class VoBLEDeviceHub: ObservableObject, VoBLECentralControlling {
         let value = VoBLEDeviceSession(central: VoBLECentralController(radio: radio,
             peripheralID: peripheralID, pairingStore: pairingStore))
         sessions[peripheralID] = value
+        value.central.setEventDrivenStandby(eventDrivenStandby)
+        if isAppBackground { value.central.setApplicationIsBackground(true) }
         value.calls.mediaPermission = { _ in false }
         onSessionCreated?(value)
         value.central.onHandshakeSettled = { [weak self] in

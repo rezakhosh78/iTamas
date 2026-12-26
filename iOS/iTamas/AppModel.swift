@@ -340,6 +340,7 @@ final class AppModel: ObservableObject {
     } }
     @Published var messages: [SMSMessage] = [] { didSet {
         refreshHistoryAttention()
+        consumePendingNotificationReads()
     } }
     private var latestUnreadIslandSMS: SMSMessage?
     private var islandAttentionRefreshTask: Task<Void, Never>?
@@ -2061,7 +2062,6 @@ final class AppModel: ObservableObject {
             .sink { [weak self] _ in self?.refreshHistoryAttention() }
             .store(in: &cancellables)
         UnknownSendersPreference.syncSpamConfigToSharedDefaults()
-        SMSNotificationReadBridge.pinHostRegisters()
         let runtimePolicy = ConnectionModeRuntimePolicy(mode: ConnectionModePreference.selected())
         VoIPPushController.shared.callInProgress = { [weak self] in
             self?.callLifecycleSnapshot.state.representsCall == true
@@ -2163,6 +2163,7 @@ final class AppModel: ObservableObject {
             iTamasControlIPC.cmdHotspotToggle,
             iTamasControlIPC.cmdHotspotOn,
             iTamasControlIPC.cmdHotspotOff,
+            OTPBridge.event,
             SMSNotificationReadBridge.darwinNotificationName,
         ] {
             CFNotificationCenterAddObserver(
@@ -2248,7 +2249,7 @@ final class AppModel: ObservableObject {
         }
         remoteRelay.onConnectionChanged = { [weak self] in
             guard let self else { return }
-            self.syncBackgroundStandbyForRemoteRelay()
+            self.syncBackgroundStandby()
             let remoteReady = self.remoteRelay.isReadyForCommands
             if remoteReady {
                 // Cancel any pending/delivered Bluetooth left-behind alert while Remote Server is online!
@@ -2647,13 +2648,10 @@ final class AppModel: ObservableObject {
         guard !hasStarted else { return }
         hasStarted = true
         appIsActive = sceneIsActive
-        let storedValue = UserDefaults.standard.object(forKey: backgroundStandbyKey)
-            .map { _ in UserDefaults.standard.bool(forKey: backgroundStandbyKey) }
         let storedLowPowerValue = UserDefaults.standard.object(forKey: lowPowerModeKey) as? Bool
         lowPowerModeEnabled = storedLowPowerValue ?? true
         liveActivity.setEnabled(LiveActivityVisibilityPreference.isEnabled())
-        backgroundStandby.setEnabled(storedValue ?? false)
-        syncBackgroundStandbyForRemoteRelay()
+        syncBackgroundStandby()
         if sceneIsActive {
             requestMicrophoneOnForegroundIfNeeded()
             startCloudStatusQueryIfNeeded()
@@ -2661,6 +2659,7 @@ final class AppModel: ObservableObject {
             // running CNContactThumbnailImageData enumeration in cold background wakes
             // spikes RAM past iOS's strict background Jetsam limit and causes crash loops!
             restoreLocalHistory()
+            OTPBridge.publishMessages(Array(messages.prefix { $0.timestamp > Date().addingTimeInterval(-300) }))
             updateApplicationIconBadge()
             ensureBadgeAuthorizationIfNeeded()
             Task { await flushSeen() }
@@ -2695,6 +2694,11 @@ final class AppModel: ObservableObject {
         if messages.isEmpty && callHistory.isEmpty {
             restoreLocalHistory()
         }
+        if #available(iOS 18, *) {
+            reconcileAutoFillReads()
+            OTPBridge.clean()
+            OTPBridge.publishMessages(Array(messages.prefix { $0.timestamp > Date().addingTimeInterval(-300) }))
+        }
         if LiveActivityVisibilityPreference.isEnabled() {
             liveActivity.setEnabled(true)
             VoIPPushController.shared.setLiveActivityEnabled(true)
@@ -2704,7 +2708,7 @@ final class AppModel: ObservableObject {
         ensureBadgeAuthorizationIfNeeded()
         updateApplicationIconBadge()
         if voble.state == .ready { Task { await voble.refreshDeviceInformation() } }
-        syncBackgroundStandbyForRemoteRelay()
+        syncBackgroundStandby()
         remoteRelay.startIfEnabled()
         if remoteRelay.isConnected { remoteRelay.measurePingNow() }
         if remoteRelay.isReadyForCommands { Task { await remoteRelay.refreshDeviceInformation() } }
@@ -2766,14 +2770,24 @@ final class AppModel: ObservableObject {
         restartPolling()
     }
 
-    private func syncBackgroundStandbyForRemoteRelay() {
-        let needsRemoteKeepAlive = remoteRelay.enabled
+    var usesVoBLEStandby: Bool {
+        VoBLEStandbyPolicy.usesBluetooth(mode: ConnectionModePreference.selected(),
+            remoteOnly: bluetoothBypassedByRemoteOnly)
+    }
+
+    private func syncBackgroundStandby() {
+        let relayConfigured = remoteRelay.enabled
             && !remoteRelay.serverURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        backgroundStandby.setRemoteRelayRequired(needsRemoteKeepAlive)
+        let native = usesVoBLEStandby
+        // Apply both reasons in one pass so a stale preference cannot start the player
+        // between reading the user's mode and reading the relay configuration.
+        backgroundStandby.setEnabled(hasStarted && VoBLEStandbyPolicy.needsPlayback(
+            native: native, manual: BackgroundStandbyPreference.isEnabled(), relay: relayConfigured))
+        vobleHub.setEventDrivenStandby(native)
     }
 
     func willResignActive() {
-        syncBackgroundStandbyForRemoteRelay()
+        syncBackgroundStandby()
         backgroundStandby.prepareForBackground()
     }
 
@@ -2793,7 +2807,7 @@ final class AppModel: ObservableObject {
         cloudStatusRefreshTask = nil
         cloudStatusRefreshGeneration &+= 1
         lastCloudStatusRefresh = .distantPast
-        syncBackgroundStandbyForRemoteRelay()
+        syncBackgroundStandby()
         backgroundStandby.setApplicationIsBackground(true)
         moduleMetadataTask?.cancel()
         moduleMetadataTask = nil
@@ -2833,7 +2847,7 @@ final class AppModel: ObservableObject {
 
     func setBackgroundStandbyEnabled(_ enabled: Bool) {
         UserDefaults.standard.set(enabled, forKey: backgroundStandbyKey)
-        backgroundStandby.setEnabled(UserDefaults.standard.bool(forKey: backgroundStandbyKey))
+        syncBackgroundStandby()
     }
 
     func setLowPowerModeEnabled(_ enabled: Bool) {
@@ -2962,6 +2976,7 @@ final class AppModel: ObservableObject {
 
     func setConnectionMode(_ mode: iTamasConnectionMode) {
         ConnectionModePreference.set(mode)
+        syncBackgroundStandby()
         // Explicit cloud/automatic media needs Relay signaling; VoWLAN keeps
         // whatever notification choice the user made.
         if mode == .cloud || mode == .automatic {
@@ -6985,7 +7000,7 @@ extension AppModel {
         }
     }
 
-    func markNotificationSMSRead(sender: String?, deliveryID: String?, agentID: String?) {
+    func markNotificationSMSRead(sender: String?, deliveryID: String?, agentID: String?, expandedAt: TimeInterval? = nil) {
         let senderKey = sender.flatMap {
             let clean = $0.trimmingCharacters(in: .whitespacesAndNewlines)
             return clean.isEmpty ? nil : SMSConversationPresentation.conversationKey(clean)
@@ -6995,9 +7010,11 @@ extension AppModel {
         let pool = messages.isEmpty ? (historyStore.messageSnapshot() ?? []) : messages
         let matching = pool.filter { msg in
             guard !msg.isOutgoing else { return false }
+            if let agentID, !agentID.isEmpty, let source = msg.sourceAgentID, source != agentID { return false }
             if let cleanDelivery, !cleanDelivery.isEmpty, msg.deliveryID == cleanDelivery {
                 return agentID == nil || msg.sourceAgentID == nil || msg.sourceAgentID == agentID
             }
+            if let expandedAt, msg.timestamp.timeIntervalSince1970 > expandedAt { return false }
             if let senderKey, SMSConversationPresentation.conversationKey(msg.sender) == senderKey {
                 return true
             }
@@ -7010,47 +7027,49 @@ extension AppModel {
         }
     }
 
+    // A receipt belongs to one source-scoped SMS, even if a bank reuses a code.
+    // Leave it pending if the push arrived before the local history transaction.
+    private func reconcileAutoFillReads() {
+        guard #available(iOS 18, *) else { return }
+        let receipts = OTPBridge.files("used")
+        guard !receipts.isEmpty else { return }
+        let keys = Set(receipts.map { $0.deletingPathExtension().lastPathComponent })
+        let cutoff = Date().addingTimeInterval(-7 * 86400)
+        let targets = messages.filter {
+            !$0.isOutgoing && $0.timestamp >= cutoff && keys.contains(OTPBridge.key($0.id))
+        }
+        if !targets.isEmpty { markMessagesRead(targets) }
+        let remaining = historyStore.unreadMessageIDs(in: targets)
+        let done = Set(targets.filter { !remaining.contains($0.id) }.map { OTPBridge.key($0.id) })
+        for url in receipts {
+            let base = url.deletingPathExtension()
+            if done.contains(base.lastPathComponent) {
+                try? FileManager.default.moveItem(at: url, to: base.appendingPathExtension("ack"))
+            } else if let date = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
+                      date < cutoff {
+                try? FileManager.default.removeItem(at: url)
+            }
+        }
+    }
+
     func consumePendingNotificationReads() {
-        let pending = SMSNotificationReadBridge.consumePendingReads()
-        var handledCount = 0
+        reconcileAutoFillReads()
+        // An APNs preview may be expanded before the encrypted SMS enters local history.
+        let pending = SMSNotificationReadBridge.consumePendingReads { item in
+            guard let delivery = item.deliveryID, !delivery.isEmpty else { return true }
+            return self.messages.contains { message in
+                !message.isOutgoing && message.deliveryID == delivery &&
+                (item.agentID == nil || item.agentID == "" || message.sourceAgentID == nil || message.sourceAgentID == item.agentID)
+            }
+        }
+        guard !pending.isEmpty else { return }
         for item in pending {
             markNotificationSMSRead(
                 sender: item.sender,
                 deliveryID: item.deliveryID,
-                agentID: item.agentID
+                agentID: item.agentID,
+                expandedAt: item.timestamp
             )
-            handledCount += 1
-        }
-        if let darwinHash = SMSNotificationReadBridge.consumeDarwinExpandedReadHash() {
-            let pool = messages.isEmpty ? (historyStore.messageSnapshot() ?? []) : messages
-            let matching: [SMSMessage]
-            if darwinHash != 0 {
-                matching = pool.filter { msg in
-                    !msg.isOutgoing
-                        && SMSNotificationReadBridge.senderHash56(msg.sender) == darwinHash
-                }
-            } else {
-                let latestUnread = pool
-                    .filter { !$0.isOutgoing && unreadMessageIDs.contains($0.id) }
-                    .max { $0.timestamp < $1.timestamp }
-                matching = latestUnread.map { [$0] } ?? []
-            }
-            if !matching.isEmpty {
-                markMessagesRead(matching)
-            } else {
-                refreshHistoryAttention()
-            }
-            handledCount += 1
-        }
-        if handledCount > 0 {
-            let remainingUnread = unreadMessageIDs.count
-            Task {
-                await AgentVerboseTraceRecorder.shared.recordEvent(
-                    source: "ios", category: "sms", phase: "sms_notif_expanded_read",
-                    title: "SMS marked read from expanded notification",
-                    fields: ["handled": String(handledCount), "remaining_unread": String(remainingUnread)]
-                )
-            }
         }
     }
 
@@ -7942,7 +7961,9 @@ extension AppModel {
         guard hasStarted else { return }
         guard widgetSnapshotTask == nil else { return }
         widgetSnapshotTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .milliseconds(160))
+            // Coalesce widget history scans only. Live Activity and transports run independently.
+            let delay = self?.appIsActive == false ? 3000 : 160
+            try? await Task.sleep(for: .milliseconds(delay), tolerance: .milliseconds(delay / 10))
             guard let self, !Task.isCancelled else { return }
             self.widgetSnapshotTask = nil
             self.publishWidgetSnapshotNow()
@@ -7957,6 +7978,18 @@ extension AppModel {
             if a.isCurrent != b.isCurrent { return a.isCurrent }
             return a.deviceName.localizedStandardCompare(b.deviceName) == .orderedAscending
         }
+        var unreadCounts: [String: Int] = [:]
+        var missedCounts: [String: Int] = [:]
+        if !unreadMessageIDs.isEmpty {
+            for message in messages where unreadMessageIDs.contains(message.id) {
+                if let id = message.sourceAgentID { unreadCounts[id, default: 0] += 1 }
+            }
+        }
+        if !unseenMissedCallIDs.isEmpty {
+            for call in callHistory where unseenMissedCallIDs.contains(call.id) {
+                if let id = call.sourceAgentID { missedCounts[id, default: 0] += 1 }
+            }
+        }
         let devices = agents.prefix(12).map { agent -> iTamasWidgetSnapshot.Device in
             let local = agent.vowlanOnline || agent.bluetoothOnline
             let reachable = local || agent.cloudOnline
@@ -7969,8 +8002,8 @@ extension AppModel {
                          transport: agent.vowlanOnline ? "VoWLAN" : agent.bluetoothOnline ? "VoBLE" : agent.cloudOnline ? "Cloud" : "",
                          recentlyReachable: reachable, observedAt: observed,
                          battery: androidBattery(for: agent.id, at: now),
-                         unreadMessages: messages.filter { $0.sourceAgentID == agent.id && unreadMessageIDs.contains($0.id) }.count,
-                         unseenMissedCalls: callHistory.filter { $0.sourceAgentID == agent.id && unseenMissedCallIDs.contains($0.id) }.count)
+                         unreadMessages: unreadCounts[agent.id, default: 0],
+                         unseenMissedCalls: missedCounts[agent.id, default: 0])
         }
         let completedCalls = callHistory.filter { $0.endedAt != nil }
         let calls = devices.flatMap { device in
@@ -8215,6 +8248,10 @@ extension AppModel {
     }
 
     private func processControlCenterDarwinNotification(name: String) async {
+        if name == OTPBridge.event {
+            reconcileAutoFillReads()
+            return
+        }
         if name == SMSNotificationReadBridge.darwinNotificationName {
             consumePendingNotificationReads()
             return

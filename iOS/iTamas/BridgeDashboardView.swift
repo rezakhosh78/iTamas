@@ -627,11 +627,11 @@ struct BridgeDashboardView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                if autoCopySMSCode, let code = message.code.flatMap({ $0.isEmpty ? nil : $0 })
-                    ?? SMSVerificationCodeExtractor.extract(from: message.content) {
+                if autoCopySMSCode, let code = SMSVerificationCodeExtractor.preferred(body: message.content, hint: message.code) {
                     let copied = copiedMessageID == message.id
                     Button {
                         UIPasteboard.general.string = code
+                        model.markMessagesRead([message])
                         copiedMessageID = message.id
                     } label: {
                         Label(copied ? dashboardText("Code copied", "کد کپی شد") :

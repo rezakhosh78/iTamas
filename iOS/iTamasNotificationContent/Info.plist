@@ -34,7 +34,7 @@
 			<key>UNNotificationExtensionDefaultContentHidden</key>
 			<false/>
 			<key>UNNotificationExtensionInitialContentSizeRatio</key>
-			<real>0.001</real>
+			<real>0.003</real>
 			<key>UNNotificationExtensionUserInteractionEnabled</key>
 			<false/>
 		</dict>
