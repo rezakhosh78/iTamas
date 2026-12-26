@@ -2480,7 +2480,7 @@
 "SMS sent but saved to this machine failed, please refresh confirmation later" = "SMS sent but saved to this machine failed, please refresh confirmation later";
 "SMS source scope" = "SMS source scope";
 "SMS supports search of contacts, numbers, and message content; large widgets are displayed at most 5 Recent calls and texts." = "SMS supports search of contacts, numbers, and message content; large widgets are displayed at most 5 Recent calls and texts.";
-"SMS will be sent via 4G module" = "SMS will be sent via 4G module";
+"SMS will be sent via 4G module" = "SMS will be sent via LTE module";
 "SMSC address is invalid (19)" = "SMSC address is invalid (19)";
 "Same Android first VoWLAN, second VoBLE; cloud shutdown, fixed link during call" = "Same Android first VoWLAN, second VoBLE; cloud shutdown, fixed link during call";
 "Same Wi-Fi / Samsung Hotspot" = "Same Wi-Fi / Samsung Hotspot";

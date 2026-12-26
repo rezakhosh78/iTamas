@@ -2461,7 +2461,7 @@
 "SMS sent but saved to this machine failed, please refresh confirmation later" = "SMS ارسال شده اما ذخیره شده به این دستگاه شکست خورده است، لطفا دوباره تایید بعد";
 "SMS source scope" = "SMS محدوده منبع";
 "SMS supports search of contacts, numbers, and message content; large widgets are displayed at most 5 Recent calls and texts." = "SMS پشتیبانی از جستجوی مخاطبین، اعداد و محتوای پیام؛ ویدجت های بزرگ در حداکثر 5 تماس و متون اخیر نمایش داده می شوند.";
-"SMS will be sent via 4G module" = "ارسال پیامک از طریق ماژول 4G";
+"SMS will be sent via 4G module" = "ارسال پیامک از طریق ماژول LTE";
 "SMSC address is invalid (19)" = "آدرس SMSC نامعتبر است (19)";
 "Same Android first VoWLAN, second VoBLE; cloud shutdown, fixed link during call" = "همان آندروید اول VOWLAN، دوم VOBLE؛ خاموش کردن ابر، لینک ثابت در طول تماس";
 "Same Wi-Fi / Samsung Hotspot" = "همان Wi-Fi / Samsung Hotspot";

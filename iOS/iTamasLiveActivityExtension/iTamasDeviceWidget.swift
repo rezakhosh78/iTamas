@@ -129,7 +129,7 @@ struct iTamasMobileDataControlProvider: ControlValueProvider {
         return iTamasMobileDataControlValue(
             isOn: state.enabled,
             simLabel: state.activeSIMLabel,
-            networkMode: state.activeNetworkMode
+            networkMode: state.activeNetworkMode.replacingOccurrences(of: "4G", with: "LTE")
         )
     }
 }
@@ -186,7 +186,7 @@ struct iTamasDataSIMControlProvider: ControlValueProvider {
         let state = iTamasMobileDataControlStore().load()
         let isFa = PresentationLocalizer.selectedLanguage == "fa"
         let label = state.activeSIMLabel.isEmpty ? (isFa ? "تغییر سیم دیتا" : "Data SIM") : state.activeSIMLabel
-        return iTamasDataSIMControlValue(activeSIMLabel: label, networkMode: state.activeNetworkMode)
+        return iTamasDataSIMControlValue(activeSIMLabel: label, networkMode: state.activeNetworkMode.replacingOccurrences(of: "4G", with: "LTE"))
     }
 }
 

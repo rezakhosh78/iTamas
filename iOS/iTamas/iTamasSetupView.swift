@@ -985,16 +985,6 @@ struct iTamasSettingsView: View {
                     }
                     .buttonStyle(.plain)
                     Divider().padding(.leading, 42)
-                    if #available(iOS 18, *) {
-                        VStack(alignment: .leading, spacing: 5) {
-                            Label(dashboardText("AutoFill verification codes", "پر کردن خودکار کد تأیید"),
-                                  systemImage: "keyboard.badge.ellipsis")
-                            Text(dashboardText("Enable iTamas in Settings → General → AutoFill & Passwords. Select a code from iTamas to mark just that message read. Clipboard suggestions are separate.",
-                                "در تنظیمات آیفون، از بخش General و سپس AutoFill & Passwords، گزینهٔ iTamas را فعال کنید. انتخاب کد از iTamas فقط همان پیام را خوانده‌شده می‌کند. پیشنهاد کلیپ‌بورد جداست."))
-                                .font(.footnote).foregroundStyle(.secondary)
-                        }
-                        Divider().padding(.leading, 42)
-                    }
                     Toggle(isOn: $autoCopySMSCode) {
                         bridgeSettingsRow(dashboardText("Auto-Copy OTP", "کپی خودکار کد تأیید"),
                             "key.fill", .purple) { EmptyView() }
@@ -1238,8 +1228,7 @@ struct iTamasSettingsView: View {
                 guard mobileDataOn else { return nil }
                 let slots = model.radioSlots(for: agentID)
                 guard let dataSlot = slots.first(where: { $0.defaultData == true }) ?? slots.first else { return nil }
-                let rawNet = SIMPreferredNetworkStore.resolvedNetworkMode(for: dataSlot)
-                let net = rawNet == "LTE" ? "4G" : rawNet
+                let net = SIMPreferredNetworkStore.resolvedNetworkMode(for: dataSlot)
                 let carrier = SIMCustomNameStore.customName(for: dataSlot)
                 let fallbackCarrier = dataSlot.carrierName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 let label = !carrier.isEmpty ? carrier : fallbackCarrier
@@ -2849,10 +2838,10 @@ struct AndroidSIMNetworkSettings: View {
                 }
 
                 let _ = networkRevision
-                let currentMode = shownPreferredMode ?? ""
+                let currentMode = (shownPreferredMode ?? "").replacingOccurrences(of: "4G", with: "LTE")
                 let modes: [(id: String, label: String)] = [
                     ("5g", "5G"),
-                    ("lte", "4G / LTE"),
+                    ("lte", "LTE"),
                     ("3g", "3G")
                 ]
                 let canControlNetwork = model.currentAndroidAgent.map { model.canChangeAndroidHotspot(for: $0.id) } ?? model.remoteRelay.isReadyForCommands
@@ -2873,8 +2862,8 @@ struct AndroidSIMNetworkSettings: View {
                                         .font(.subheadline.weight(.semibold))
                                         .foregroundStyle(.primary)
                                     Text(currentMode.isEmpty
-                                        ? dashboardText("Select 5G, 4G or 3G", "انتخاب 5G، 4G یا 3G")
-                                        : (currentMode == "LTE" ? "4G / LTE" : currentMode))
+                                        ? dashboardText("Select 5G, LTE or 3G", "انتخاب 5G، LTE یا 3G")
+                                        : currentMode)
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
                                 }
@@ -3046,10 +3035,10 @@ enum SIMPreferredNetworkStore {
     /// always uses the iPhone's saved Preferred Network (5G / LTE / 3G) when set.
     static func resolvedNetworkMode(for slot: AndroidSIMSlot) -> String {
         if let saved = savedPreferredNetwork(for: slot), !saved.isEmpty {
-            return saved
+            return saved.replacingOccurrences(of: "4G", with: "LTE")
         }
         if let live = slot.networkMode, !live.isEmpty {
-            return live
+            return live.replacingOccurrences(of: "4G", with: "LTE")
         }
         return ""
     }
@@ -3093,7 +3082,7 @@ private struct AndroidSIMPreferredNetworkView: View {
                                 applyNetwork(mode)
                             } label: {
                                 HStack {
-                                    Text(mode == "lte" ? "4G (LTE)" : mode.uppercased())
+                                    Text(mode.uppercased())
                                         .font(.body)
                                         .foregroundStyle(.primary)
                                     Spacer()
@@ -3887,7 +3876,7 @@ struct AndroidMobileDataSettingsView: View {
                                 let detailParts: [String] = {
                                     var parts: [String] = []
                                     if !resolvedMode.isEmpty {
-                                        parts.append(resolvedMode == "LTE" ? "4G / LTE" : resolvedMode)
+                                        parts.append(resolvedMode)
                                     }
                                     if let num = slot.number?.trimmingCharacters(in: .whitespacesAndNewlines), !num.isEmpty {
                                         parts.append(num)
@@ -3981,7 +3970,7 @@ struct AndroidMobileDataSettingsView: View {
         let isBusy = networkBusySlots.contains(slot.id)
         let modes: [(id: String, label: String)] = [
             ("5g", "5G"),
-            ("lte", "4G"),
+            ("lte", "LTE"),
             ("3g", "3G")
         ]
 
@@ -4011,8 +4000,8 @@ struct AndroidMobileDataSettingsView: View {
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(.primary)
                             Text(currentMode.isEmpty
-                                ? dashboardText("Select 5G, 4G or 3G", "انتخاب 5G، 4G یا 3G")
-                                : (currentMode == "LTE" ? "4G / LTE" : currentMode))
+                                ? dashboardText("Select 5G, LTE or 3G", "انتخاب 5G، LTE یا 3G")
+                                : currentMode)
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }

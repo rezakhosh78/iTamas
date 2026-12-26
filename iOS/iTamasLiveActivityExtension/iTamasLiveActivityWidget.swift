@@ -398,7 +398,7 @@ struct iTamasLiveActivityWidget: Widget {
                         Text(sim.name)
                             .font(compact ? .system(size: 9, weight: .medium) : .subheadline.weight(.medium))
                             .lineLimit(1)
-                        Text([sim.mode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : sim.mode, sim.dbm.map { "\($0) dBm" }].compactMap { $0 }.joined(separator: " · "))
+                        Text([sim.mode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : sim.mode.replacingOccurrences(of: "4G", with: "LTE"), sim.dbm.map { "\($0) dBm" }].compactMap { $0 }.joined(separator: " · "))
                             .font(.system(size: compact ? 7 : 11)).foregroundStyle(.secondary).lineLimit(1)
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading)
@@ -1044,7 +1044,7 @@ struct iTamasLiveActivityWidget: Widget {
         if let sims = state.cellularSIMs, !sims.isEmpty {
             let formatted = sims.prefix(2).compactMap { sim -> String? in
                 let name = sim.name.trimmingCharacters(in: .whitespacesAndNewlines)
-                let mode = sim.mode.trimmingCharacters(in: .whitespacesAndNewlines)
+                let mode = sim.mode.replacingOccurrences(of: "4G", with: "LTE").trimmingCharacters(in: .whitespacesAndNewlines)
                 if !name.isEmpty && !mode.isEmpty { return "\(name) \(mode)" }
                 if !name.isEmpty { return name }
                 if !mode.isEmpty { return mode }
@@ -1055,7 +1055,7 @@ struct iTamasLiveActivityWidget: Widget {
             }
         }
         var parts: [String] = []
-        if let mode = state.networkMode, !mode.isEmpty { parts.append(mode) }
+        if let mode = state.networkMode?.replacingOccurrences(of: "4G", with: "LTE"), !mode.isEmpty { parts.append(mode) }
         if let band = state.radioBand, !band.isEmpty { parts.append(band) }
         return parts.isEmpty ? PresentationLocalizer.t("Reading the cellular network") : parts.joined(separator: " · ")
     }
