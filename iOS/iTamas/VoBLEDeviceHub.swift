@@ -322,6 +322,8 @@ final class VoBLEDeviceHub: ObservableObject, VoBLECentralControlling {
             if selectedPeripheralID == nil { selectedPeripheralID = id }
             let session = prepare(peripheralID: id)
             switch session.central.state {
+            case .ready where session.central.isPeerRadioStopping:
+                session.central.recoverFromPeerRadioRestart(reason: "OS reconnected after Android Bluetooth toggle")
             case .connected, .authenticating, .ready:
                 adoptedAny = true
                 continue
@@ -799,6 +801,12 @@ final class VoBLEDeviceHub: ObservableObject, VoBLECentralControlling {
                 return
             }
             switch existingCentral.state {
+            case .ready where existingCentral.isPeerRadioStopping:
+                if handshake == peer.id { handshake = nil }
+                existingCentral.clearConnectCooldown()
+                existingCentral.recoverFromPeerRadioRestart(reason: "Android re-advertised after toggle")
+                existingCentral.connect(peer, forceReconnect: false)
+                return
             case .connected, .authenticating, .ready:
                 return
             case .connecting:

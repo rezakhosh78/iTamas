@@ -371,7 +371,10 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                         pendingBluetoothClose = null;
                         if (!destroyed && gatt != null) gatt.close();
                     };
-                    mainHandler.postDelayed(pendingBluetoothClose, 600L);
+                    // 180ms gives `peer_disconnecting` indication time to flush while still
+                    // calling `cancelConnection(peer)` before the radio cuts power so iOS
+                    // receives an immediate `didDisconnect` in the background!
+                    mainHandler.postDelayed(pendingBluetoothClose, 180L);
                 } else if (gatt != null) {
                     gatt.close();
                 }

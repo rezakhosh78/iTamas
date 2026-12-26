@@ -169,6 +169,7 @@ public final class VoBLEGattServer implements AutoCloseable {
         shortUnauthDropWindowStart = 0L;
         lastValidHandshakeAt.put(deviceId, android.os.SystemClock.elapsedRealtime());
         handleShiftedSinceSecure = false;
+        postBluetoothToggle = false;
         // Request LE 2M PHY (iTell pattern) to double BLE audio throughput and halve 2.4GHz airtime!
         if (Build.VERSION.SDK_INT >= 26 && server != null && adapter != null && hasBluetoothPermissions()) {
             try {
@@ -741,7 +742,8 @@ public final class VoBLEGattServer implements AutoCloseable {
                         + " shifted=" + handleShiftedSinceSecure);
                 adoptConnectedGattPeersLocked(token);
                 advertise(token);
-                postBluetoothToggle = false;
+                // Keep `postBluetoothToggle = true` until `markAuthenticated()` confirms the
+                // iPhone reconnected cleanly so the first post-toggle link gets the fast 250ms nudge!
                 proactiveAutoConnectRememberedPeerLocked(token);
             }
         }

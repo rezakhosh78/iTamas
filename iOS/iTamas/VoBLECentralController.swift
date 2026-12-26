@@ -398,6 +398,8 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
     private var applicationIsBackground = UIApplication.shared.applicationState == .background
     private var systemReconnecting = false
     private var peerRadioStopping = false
+    private var peerRadioStoppingRecoveryTask: Task<Void, Never>?
+    var isPeerRadioStopping: Bool { peerRadioStopping }
     /// Set only when this side asks CoreBluetooth to cancel. It is diagnostic,
     /// never used to infer the remote disconnect reason.
     private var localCancelRequested = false
@@ -1199,22 +1201,53 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
         } else { restoreOrScan() }
     }
 
+    func recoverFromPeerRadioRestart(reason: String = "Android Bluetooth restarted") {
+        guard peerRadioStopping else { return }
+        peerRadioStoppingRecoveryTask?.cancel()
+        peerRadioStoppingRecoveryTask = nil
+        let failingID = peripheral?.identifier
+        traceConnectionEvent(
+            phase: "peer_radio_restart_recovered",
+            title: "Resetting link after Android Bluetooth toggle",
+            fields: ["reason": reason]
+        )
+        failPending(with: VoBLECentralError.disconnected)
+        cancelCurrentConnection()
+        resetConnection(saveStaleHandles: false)
+        if let failingID {
+            staleNotifiableCharacteristics.removeAll { $0.0 == failingID }
+        }
+        onDisconnected?()
+        apply(.disconnected(reason))
+        if enabled && !BridgeUserConnection.paused {
+            radio.rearmScan()
+            if reconnectBarrier.permitsConnection { restoreOrScan() }
+        }
+    }
+
     private func recoverFromStaleReadyConnection(reason: String) {
         guard state == .ready else { return }
         traceConnectionEvent(phase: "stale_ready_connection_recovered",
             title: "Resetting unresponsive Bluetooth link",
             fields: ["failures": String(consecutiveMetadataFailures)], isFailure: true)
         consecutiveMetadataFailures = 0
+        let failingID = peripheral?.identifier
         failPending(with: VoBLECentralError.disconnected)
         cancelCurrentConnection()
-        resetConnection()
+        // Never save broken/shifted handles from an expired/errored `.ready` link into RECONNECT_CCCD_RESET!
+        resetConnection(saveStaleHandles: false)
+        if let failingID {
+            staleNotifiableCharacteristics.removeAll { $0.0 == failingID }
+        }
         onDisconnected?()
         apply(.disconnected(reason))
         if enabled, reconnectBarrier.permitsConnection { restoreOrScan() }
     }
 
-    private func resetConnection(keepingPeripheral: Bool = false) {
+    private func resetConnection(keepingPeripheral: Bool = false, saveStaleHandles: Bool = true) {
         peerRadioStopping = false
+        peerRadioStoppingRecoveryTask?.cancel()
+        peerRadioStoppingRecoveryTask = nil
         deviceInformationRevision &+= 1
         deviceInformationRequestInFlight = false
         consecutiveMetadataFailures = 0
@@ -1233,9 +1266,9 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
         pairingTask?.cancel(); pairingTask = nil; queuedPairingMessages = 0
         systemReconnecting = false
         connectionTimeoutTask?.cancel(); connectionTimeoutTask = nil
-        // Only record previously subscribed characteristics when tearing down an authenticated
-        // `.ready` link — never save broken/shifted handles from a failed handshake!
-        if state == .ready, let peripheral {
+        // Only record previously subscribed characteristics when tearing down a healthy authenticated
+        // `.ready` link — never save broken/shifted handles from a failed handshake or peer radio restart!
+        if saveStaleHandles, state == .ready, let peripheral {
             for characteristic in [pairing, controlTX, audioDownlink].compactMap({ $0 }) {
                 if !staleNotifiableCharacteristics.contains(where: {
                     $0.0 == peripheral.identifier && $0.1 === characteristic
@@ -1579,10 +1612,10 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
             // stale ATT handle cache quickly without waiting 17-22 seconds across loops.
             let cooldownSec: TimeInterval
             switch staleHandleErrorCount {
-            case 1: cooldownSec = 1.2
-            case 2: cooldownSec = 2.0
-            case 3: cooldownSec = 3.0
-            default: cooldownSec = 4.0
+            case 1: cooldownSec = 2.0
+            case 2: cooldownSec = 2.5
+            case 3: cooldownSec = 3.5
+            default: cooldownSec = 4.5
             }
             let until = Date().addingTimeInterval(cooldownSec)
             connectCooldownUntil = until
@@ -1727,14 +1760,24 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
                     disconnectCode: dcCode,
                     disconnectReason: dcReason?.isEmpty == false ? dcReason : nil))
             } else if envelope.command == "peer_disconnecting" {
-                radio.extendBackgroundWake(seconds: 3.5)
+                radio.extendBackgroundWake(seconds: 6.5)
                 traceConnectionEvent(phase: "peer_disconnecting", title: "Android Bluetooth turning off")
-                // Let the remote radio drop the link. Locally cancelling it
-                // would also cancel bluetoothd's auto-reconnect registration.
-                // Invalidate presentation now, without cancelling the OS reconnect.
+                // Invalidate presentation immediately, and arm a 2.5s safety watchdog:
+                // if Android's radio powers off silently without firing didDisconnect/didModifyServices,
+                // cleanly exit stale `.ready` (without saving broken handles) and re-arm OS auto-reconnect + scan!
                 peerRadioStopping = true
                 onPeerDisconnecting?()
                 if enabled && !BridgeUserConnection.paused { radio.rearmScan() }
+                peerRadioStoppingRecoveryTask?.cancel()
+                let stoppingRev = connectionRevision
+                peerRadioStoppingRecoveryTask = Task { @MainActor [weak self] in
+                    do { try await Task.sleep(for: .milliseconds(2_500)) } catch { return }
+                    guard !Task.isCancelled, let self,
+                          self.peerRadioStopping,
+                          self.connectionRevision == stoppingRev else { return }
+                    self.peerRadioStoppingRecoveryTask = nil
+                    self.recoverFromPeerRadioRestart(reason: "Android Bluetooth off timeout")
+                }
             } else if envelope.command == "metrics_update" {
                 // Piggyback proximity sampling on Android pushes, never a separate
                 // repeating wake. The cellular SIM levels are in the push itself.
@@ -1952,19 +1995,21 @@ extension VoBLECentralController: @preconcurrency CBCentralManagerDelegate {
                     fields: ["pending": String(pendingCount)], isFailure: true)
                 self.pendingStaleUnsubscriptions.removeAll()
             }
-            self.finishStaleUnsubscriptionReset(for: peripheral)
+            self.finishStaleUnsubscriptionReset(for: peripheral, timedOut: true)
         }
         staleUnsubscriptionTimeout = timeout
         DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(250), execute: timeout)
     }
 
-    private func finishStaleUnsubscriptionReset(for peripheral: CBPeripheral) {
+    private func finishStaleUnsubscriptionReset(for peripheral: CBPeripheral, timedOut: Bool = false) {
         guard staleUnsubscriptionPeripheralID == peripheral.identifier,
               pendingStaleUnsubscriptions.isEmpty,
               acceptsCallback(from: peripheral) else { return }
         staleUnsubscriptionTimeout?.cancel(); staleUnsubscriptionTimeout = nil
         staleUnsubscriptionPeripheralID = nil
-        peripheral.discoverServices([Self.serviceUUID])
+        // On CCCD reset timeout, perform wildcard service discovery (`nil`) so CoreBluetooth
+        // refreshes its GATT table instead of reading stale cached handles for `[Self.serviceUUID]`.
+        peripheral.discoverServices(timedOut ? nil : [Self.serviceUUID])
     }
     func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
         if reconnectBarrier.finish(peripheral.identifier) { continueAfterCancellation(); return }
@@ -2034,7 +2079,7 @@ extension VoBLECentralController: @preconcurrency CBCentralManagerDelegate {
         // Native automatic reconnect still targets this same peripheral. Keep
         // its reference so didConnect can rediscover and authenticate it.
         let discardOldHandles = peerRadioStopping
-        resetConnection(keepingPeripheral: isReconnecting)
+        resetConnection(keepingPeripheral: isReconnecting, saveStaleHandles: !discardOldHandles)
         if discardOldHandles { staleNotifiableCharacteristics.removeAll() }
         onDisconnected?()
         if isReconnecting {
