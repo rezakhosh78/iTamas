@@ -969,7 +969,7 @@ final class RemoteRelayController: ObservableObject {
 
             var request = URLRequest(url: wsURL)
             request.timeoutInterval = 15
-            request.setValue("iTamas-iOS/1.1.5", forHTTPHeaderField: "User-Agent")
+            request.setValue("iTamas-iOS/1.1.4", forHTTPHeaderField: "User-Agent")
 
             let task = session.webSocketTask(with: request)
             socketTask = task

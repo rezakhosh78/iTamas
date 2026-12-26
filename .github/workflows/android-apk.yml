@@ -4,19 +4,19 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: 'شماره تگ ریلیز (مثلاً v1.1.5)'
+        description: 'شماره تگ ریلیز (مثلاً v1.1.4)'
         required: true
-        default: 'v1.1.5'
+        default: 'v1.1.4'
         type: string
       release_name:
         description: 'نام ریلیز (Release Name)'
         required: true
-        default: 'iTamas v1.1.5'
+        default: 'iTamas v1.1.4'
         type: string
       apk_name:
-        description: 'نام فایل خروجی APK (مثلاً iTamas-Android-v1.1.5.apk)'
+        description: 'نام فایل خروجی APK (مثلاً iTamas-Android-v1.1.4.apk)'
         required: true
-        default: 'iTamas-Android-1.1.5-build416-Free.apk'
+        default: 'iTamas-Android-1.1.4-build416-Free.apk'
         type: string
       publish_release:
         description: 'ساخت یا بروزرسانی خودکار GitHub Release با این تگ و پیوست APK؟'
@@ -64,24 +64,24 @@ jobs:
           if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
             TAG="$IN_TAG"
             RNAME="${IN_RELEASE:-iTamas $TAG}"
-            RAW_APK="${IN_APK:-iTamas-Android-1.1.5-build416-Free.apk}"
+            RAW_APK="${IN_APK:-iTamas-Android-1.1.4-build416-Free.apk}"
             SHOULD_PUB="${IN_PUBLISH:-true}"
           elif [ "$EVENT_NAME" = "release" ]; then
             TAG="$REL_TAG"
             RNAME="${REL_NAME:-iTamas $TAG}"
-            RAW_APK="iTamas-Android-1.1.5-build416-Free.apk"
+            RAW_APK="iTamas-Android-1.1.4-build416-Free.apk"
             SHOULD_PUB="true"
           else
             TAG="$REF_NAME"
             RNAME="iTamas $TAG"
-            RAW_APK="iTamas-Android-1.1.5-build416-Free.apk"
+            RAW_APK="iTamas-Android-1.1.4-build416-Free.apk"
             SHOULD_PUB="false"
           fi
 
           # Sanitize APK filename and guarantee .apk suffix
           CLEAN_APK="$(basename "$RAW_APK" | tr ' ' '-' | tr -cd 'A-Za-z0-9._-')"
           if [ -z "$CLEAN_APK" ]; then
-            CLEAN_APK="iTamas-Android-1.1.5-build416-Free.apk"
+            CLEAN_APK="iTamas-Android-1.1.4-build416-Free.apk"
           fi
           case "$CLEAN_APK" in
             *.apk) ;;

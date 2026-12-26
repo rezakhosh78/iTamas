@@ -872,7 +872,7 @@ public final class RemoteRelayClient {
                 + "Connection: Upgrade\r\n"
                 + "Sec-WebSocket-Key: " + wsKey + "\r\n"
                 + "Sec-WebSocket-Version: 13\r\n"
-                + "User-Agent: iTamas-Android/1.1.5\r\n\r\n";
+                + "User-Agent: iTamas-Android/1.1.4\r\n\r\n";
         out.write(handshake.getBytes(StandardCharsets.US_ASCII));
         out.flush();
 
