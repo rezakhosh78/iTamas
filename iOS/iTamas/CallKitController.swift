@@ -826,9 +826,10 @@ final class CallKitController: NSObject {
         if CallKitEndActionPolicy.shouldForwardToBackend(
             systemCallWasCurrent: systemCallWasCurrent
         ) {
-            fulfillingEndUUID = action.callUUID
+            let callUUID = action.callUUID
+            fulfillingEndUUID = callUUID
             defer {
-                if fulfillingEndUUID == action.callUUID { fulfillingEndUUID = nil }
+                if fulfillingEndUUID == callUUID { fulfillingEndUUID = nil }
             }
             // Start forwarding hangup to Android immediately (0ms delay), while playing the
             // 290ms local disconnect beep on CallKit's STILL-ACTIVE audio session BEFORE
@@ -837,13 +838,13 @@ final class CallKitController: NSObject {
             let shouldPlayLocalCue = audioSessionIsActive && currentHandler != nil
             let cueTask: Task<Void, Never>? = shouldPlayLocalCue
                 ? Task { @MainActor in
-                    await currentHandler?.callKitPlayLocalDisconnectCueBeforeFulfill(uuid: action.callUUID)
+                    await currentHandler?.callKitPlayLocalDisconnectCueBeforeFulfill(uuid: callUUID)
                 }
                 : nil
             let backendTask = Task { @MainActor () -> Error? in
                 do {
                     guard let currentHandler else { throw CallKitBridgeError.handlerUnavailable }
-                    try await currentHandler.callKitEnd(uuid: action.callUUID)
+                    try await currentHandler.callKitEnd(uuid: callUUID)
                     return nil
                 } catch {
                     return error
