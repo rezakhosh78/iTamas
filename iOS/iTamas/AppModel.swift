@@ -4439,11 +4439,27 @@ final class AppModel: ObservableObject {
         }
     }
 
+    private func voicemailNumber(for id: String) -> String {
+        var candidates: [String?] = []
+        if let key = presentedDeviceCall, localPresentationID(key) == id || key.callID == id {
+            candidates.append(deviceCalls.latestEvent(for: key)?.number)
+            candidates.append(ownedRecords[key]?.number)
+        }
+        if let identity = vobleCalls.currentIdentity, identity.callID == id {
+            candidates.append(identity.number)
+        }
+        for record in [remoteCall, activeCall].compactMap({ $0 }) where record.id == id {
+            candidates.append(record.number)
+        }
+        return candidates.compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first { $0.contains(where: { $0.isNumber }) } ?? ""
+    }
+
     func answerWithVoicemail() async {
         let call = remoteCall ?? activeCall ?? pendingOutgoingCall
         let callID = callLifecycleSnapshot.callID ?? call?.id ?? remoteRelay.activeCallID ?? ""
-        let number = call?.number ?? ""
-        let caller = number.isEmpty ? dashboardText("Unknown", "ناشناس") : contacts.displayName(for: number)
+        let number = voicemailNumber(for: callID)
+        let caller = number.isEmpty ? dashboardText("Unknown", "ناشناس") : (contacts.resolvedCallerName(for: number) ?? number)
         let simLabel: String? = call?.slotIndex.flatMap { idx in
             idx >= 0 ? dashboardText("SIM \(idx + 1)", "سیم‌کارت \(idx + 1)") : nil
         }
@@ -5579,9 +5595,10 @@ final class AppModel: ObservableObject {
         }
         if event.state == .ringing && previous.state != .ringing {
             let incomingRecord = remoteCall ?? activeCall
-            let number = incomingRecord?.number ?? ""
-            let knownContact = !number.isEmpty && contacts.contact(for: number) != nil
-            let caller = number.isEmpty ? dashboardText("Unknown", "ناشناس") : contacts.displayName(for: number)
+            let number = voicemailNumber(for: event.callID)
+            let resolved = contacts.resolvedCallerName(for: number)
+            let knownContact = resolved != nil
+            let caller = resolved ?? (number.isEmpty ? dashboardText("Unknown", "ناشناس") : number)
             let simLabel: String? = incomingRecord?.slotIndex.flatMap { idx in
                 idx >= 0 ? dashboardText("SIM \(idx + 1)", "سیم‌کارت \(idx + 1)") : nil
             }
@@ -5605,7 +5622,12 @@ final class AppModel: ObservableObject {
                 // reaches .active. Retry here so local/cloud audio starts even when
                 // the earlier didActivate callback was too early.
                 Task { @MainActor [weak self] in await self?.startCallAudioIfReady() }
-                let screenedByVoicemail = SmartVoicemailController.shared.beginScreeningIfArmed(callID: event.callID)
+                let voicemail = SmartVoicemailController.shared
+                if voicemail.isArmed(for: event.callID) {
+                    let number = voicemailNumber(for: event.callID)
+                    voicemail.updateCaller(number: number, name: contacts.resolvedCallerName(for: number))
+                }
+                let screenedByVoicemail = voicemail.beginScreeningIfArmed(callID: event.callID)
                 if !screenedByVoicemail {
                     let activeRec = remoteCall ?? activeCall ?? pendingOutgoingCall
                     let number = activeRec?.number ?? ""

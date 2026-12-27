@@ -716,23 +716,28 @@ public final class PhoneAudioBridge {
                         android.content.Context shellCtx = PstnAudioEndpoints.shellContextBestEffort();
                         AudioManager shellAm = shellCtx == null ? null : shellCtx.getSystemService(AudioManager.class);
                         if (shellAm == null) return;
-                        if (shellAm.isMicrophoneMute()) {
-                            try { shellAm.setMicrophoneMute(false); } catch (Throwable ignored) { }
-                        }
-                        // Guard MODE_CALL_REDIRECT (5) for the full call duration: if a VoLTE/IMS
-                        // handover or OEM AudioService reset drops mode back to MODE_IN_CALL (2),
-                        // Android's physical mic immediately reconnects to the caller. Reassert mode 5!
-                        while (running.get()) {
-                            try { Thread.sleep(1_500L); }
-                            catch (InterruptedException ie) { Thread.currentThread().interrupt(); break; }
-                            if (!running.get()) break;
+                        // Wake the existing guard on route changes. Keep Binder callbacks nonblocking.
+                        java.util.concurrent.Semaphore changes = new java.util.concurrent.Semaphore(0);
+                        AudioManager.OnModeChangedListener listener = mode -> {
+                            if (running.get() && mode != 5 && changes.availablePermits() == 0) changes.release();
+                        };
+                        boolean registered = false;
+                        try {
                             try {
-                                int curMode = shellAm.getMode();
-                                if (curMode == AudioManager.MODE_IN_CALL || curMode == 4 /* MODE_IN_COMMUNICATION */) {
-                                    shellAm.setMode(5 /* MODE_CALL_REDIRECT */);
-                                    emit(started, "pstn_mode_reasserted", Map.of("previous_mode", curMode, "new_mode", shellAm.getMode()));
+                                shellAm.addOnModeChangedListener(Runnable::run, listener);
+                                registered = true;
+                            } catch (RuntimeException ignored) { }
+                            while (running.get()) {
+                                try { endpoints.restoreRedirectIfOwned(shellAm); }
+                                catch (RuntimeException ignored) { }
+                                try { changes.tryAcquire(1500L, java.util.concurrent.TimeUnit.MILLISECONDS); }
+                                catch (InterruptedException stopped) {
+                                    Thread.currentThread().interrupt();
+                                    break;
                                 }
-                            } catch (Throwable ignored) { }
+                            }
+                        } finally {
+                            if (registered) shellAm.removeOnModeChangedListener(listener);
                         }
                     } catch (Throwable ignored) { }
                 }, "itamas-pstn-mode-guard");

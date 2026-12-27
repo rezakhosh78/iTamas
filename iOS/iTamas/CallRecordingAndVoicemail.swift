@@ -699,6 +699,12 @@ final class SmartVoicemailController: ObservableObject {
         pendingAutoAnswerCallID = nil
     }
 
+    func updateCaller(number: String, name: String?) {
+        guard phase == .armed, !number.isEmpty else { return }
+        phoneNumber = number
+        callerName = name ?? number
+    }
+
     func armForCall(callID: String, callerName: String, phoneNumber: String, simLabel: String?) {
         cancelPendingAutoAnswer()
         self.activeCallID = callID
@@ -1054,6 +1060,7 @@ final class SmartVoicemailController: ObservableObject {
 // MARK: - SwiftUI Views: Recordings & Voicemail Inbox
 
 struct CallRecordingsAndVoicemailView: View {
+    @EnvironmentObject private var model: AppModel
     enum Scope {
         case recordings
         case voicemail
@@ -1153,6 +1160,19 @@ struct CallRecordingsAndVoicemailView: View {
         .onDisappear { stopPlayback() }
     }
 
+    private func callerTitle(for entry: CallRecordingEntry) -> String {
+        guard entry.kind == .voicemail else { return entry.callerName }
+        let number = entry.phoneNumber.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !number.isEmpty, let name = model.contacts.contact(for: number)?.name, !name.isEmpty {
+            return name
+        }
+        let saved = entry.callerName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if ["", "unknown", "unknown number", "ناشناس"].contains(saved.lowercased()) {
+            return number.isEmpty ? dashboardText("Unknown", "ناشناس") : number
+        }
+        return saved
+    }
+
     @ViewBuilder
     private func recordingRow(_ entry: CallRecordingEntry) -> some View {
         let isPlaying = (playingID == entry.id)
@@ -1173,7 +1193,7 @@ struct CallRecordingsAndVoicemailView: View {
                         if entry.isUnread {
                             Circle().fill(.blue).frame(width: 8, height: 8)
                         }
-                        Text(entry.callerName)
+                        Text(callerTitle(for: entry))
                             .font(.body.weight(.semibold))
                             .lineLimit(1)
                         Text(entry.kind == .voicemail

@@ -138,9 +138,8 @@ public final class iTamasInCallService extends InCallService {
                 && state.getRoute() != android.telecom.CallAudioState.ROUTE_WIRED_HEADSET;
         if (state != null && state.getRoute() == lastAudioRoute && !micUnexpectedlyUnmuted
                 && !speakerActive && !virtualHeadsetReady && !lateMute) return;
-        boolean builtInTransition = usesPstnRedirection && state != null
-                && lastAudioRoute != state.getRoute()
-                && (speakerActive || state.getRoute() == android.telecom.CallAudioState.ROUTE_EARPIECE);
+        boolean remoteRouteChanged = usesPstnRedirection && state != null
+                && lastAudioRoute != state.getRoute();
         if (state != null) lastAudioRoute = state.getRoute();
         if (micUnexpectedlyUnmuted) {
             try { setMuted(true); } catch (RuntimeException ignored) { }
@@ -156,13 +155,13 @@ public final class iTamasInCallService extends InCallService {
         if (!usesPstnRedirection && legacyLocalSilenceActive) {
             applyImmediateLegacyLocalSilence();
         }
-        if (builtInTransition && callStates.size() == 1
+        if (remoteRouteChanged && callStates.size() == 1
                 && (remoteAnswerPending || !pstnMediaActiveCallId.isEmpty())) {
             String id = CallRepository.id(callStates.keySet().iterator().next());
-            if (CallRepository.isRemoteOwned(id) && CallRepository.isIncoming(id)) {
+            if (CallRepository.isRemoteOwned(id) && !CallRepository.isLocallyOwnedOnAndroid(id)) {
                 // A route change can reset per-device indices within the normal throttle window.
                 localAudio.forceReassertIfSilencing();
-                BridgeLog.info("incoming_builtin_route_reassert route=" + state.getRoute());
+                BridgeLog.info("remote_route_reassert route=" + state.getRoute());
                 return;
             }
         }
@@ -434,7 +433,7 @@ public final class iTamasInCallService extends InCallService {
         // physical microphone directly; keep Telecom TX unmuted so iPhone voice always goes through.
         boolean usesPstnRedirection = android.os.Build.VERSION.SDK_INT >= 33;
         boolean wantMicMute = !usesPstnRedirection && shouldSilence && !terminal;
-        if (usesPstnRedirection && shouldSilence && !terminal) {
+        if (usesPstnRedirection && shouldSilence && !terminal && !pstnMediaActiveCallId.isEmpty()) {
             try {
                 android.telecom.CallAudioState curAudio = getCallAudioState();
                 if (remoteMicMutedByService || (curAudio != null && curAudio.isMuted())) {
@@ -625,7 +624,7 @@ public final class iTamasInCallService extends InCallService {
         Runnable check = () -> {
             if (instance != owner || owner.localAudio == null || owner.callStates.size() != 1
                     || !callId.equals(owner.pstnMediaActiveCallId)
-                    || !CallRepository.isRemoteOwned(callId) || !CallRepository.isIncoming(callId)
+                    || !CallRepository.isRemoteOwned(callId)
                     || CallRepository.isLocallyOwnedOnAndroid(callId)) return;
             Call call = owner.callStates.keySet().iterator().next();
             if (call.getState() == Call.STATE_ACTIVE && callId.equals(CallRepository.id(call))) {
@@ -633,6 +632,7 @@ public final class iTamasInCallService extends InCallService {
             }
         };
         MAIN.post(check);
+        MAIN.postDelayed(check, 180L);
         MAIN.postDelayed(check, 750L);
     }
 

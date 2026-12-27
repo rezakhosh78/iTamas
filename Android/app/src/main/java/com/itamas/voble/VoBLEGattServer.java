@@ -139,6 +139,8 @@ public final class VoBLEGattServer implements AutoCloseable {
     private boolean advertisingRestartPending;
     private static final long IDLE_ADVERTISING_REFRESH_MS = 3L * 60L * 1_000L;
     private static final long ZOMBIE_PEER_GRACE_MS = 15_000L;
+    // Allow two confirmed 25-second heartbeats when the OS peer list is incomplete.
+    private static final long READY_PEER_GRACE_MS = 60_000L;
     private volatile boolean postBluetoothToggle;
     private volatile String lastAuthenticatedPeerAddr;
     private final Map<String, Long> lastValidHandshakeAt = new ConcurrentHashMap<>();
@@ -1250,8 +1252,8 @@ public final class VoBLEGattServer implements AutoCloseable {
         for (int profile : profiles) {
             try {
                 List<BluetoothDevice> list = manager.getConnectedDevices(profile);
-                queriedAny = true;
                 if (list == null) continue;
+                queriedAny = true;
                 for (BluetoothDevice peer : list) {
                     if (peer != null && peer.getAddress() != null && !peer.getAddress().isEmpty()) {
                         liveAddresses.add(peer.getAddress());
@@ -1266,8 +1268,9 @@ public final class VoBLEGattServer implements AutoCloseable {
             if (liveAddresses.contains(id)) continue;
             Long connectedAt = peerConnectedAt.get(id);
             Long lastActivity = lastPeerActivityAt.get(id);
-            if (connectedAt != null && (now - connectedAt) < ZOMBIE_PEER_GRACE_MS) continue;
-            if (lastActivity != null && (now - lastActivity) < ZOMBIE_PEER_GRACE_MS) continue;
+            long grace = channel.isReady(id) ? READY_PEER_GRACE_MS : ZOMBIE_PEER_GRACE_MS;
+            if (connectedAt != null && now - connectedAt < grace) continue;
+            if (lastActivity != null && now - lastActivity < grace) continue;
             BluetoothDevice stale = devices.remove(id);
             peerConnectedAt.remove(id);
             lastPeerActivityAt.remove(id);

@@ -55,7 +55,7 @@ final class PstnAudioEndpoints implements AutoCloseable {
     final boolean modeRedirectApplied;
     final String modeRedirectError;
     final String apiKind;
-    private final AudioManager modeManager;
+    private AudioManager modeManager;
     private final long modeGeneration;
     private final boolean deferModeRelease;
     private boolean closed;
@@ -560,6 +560,18 @@ final class PstnAudioEndpoints implements AutoCloseable {
             }
             this.record = fresh;
             return fresh;
+        }
+    }
+
+    void restoreRedirectIfOwned(AudioManager manager) {
+        synchronized (PSTN_LIFECYCLE_LOCK) {
+            if (closed || track == null || MODE_GENERATION.get() != modeGeneration) return;
+            if (modeManager != null) manager = modeManager;
+            int mode = manager.getMode();
+            if (mode == MODE_CALL_REDIRECT) return;
+            if (mode != AudioManager.MODE_IN_CALL && !Boolean.TRUE.equals(isCallStillActive(shellContext))) return;
+            manager.setMode(MODE_CALL_REDIRECT);
+            modeManager = manager;
         }
     }
 

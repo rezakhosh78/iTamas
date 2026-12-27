@@ -642,10 +642,12 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
             if !preserveCachedUntilResponse, sessionID == session, deviceInformationRevision == revision {
                 deviceInformation = nil
             }
-            if state == .ready, sessionID == session {
+            if state == .ready, sessionID == session, deviceInformationRevision == revision {
                 consecutiveMetadataFailures += 1
                 let linkLost = peripheral == nil || peripheral?.state != .connected
-                if linkLost || consecutiveMetadataFailures >= 3 {
+                let idleAndSilent = !CallKitController.shared.managesCurrentCall
+                    && Date().timeIntervalSince(lastMetricsUpdateAt) >= 75
+                if linkLost || (idleAndSilent && consecutiveMetadataFailures >= 3) {
                     recoverFromStaleReadyConnection(reason: "Bluetooth connection lost. Reconnecting…")
                 }
             }
@@ -933,6 +935,7 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
             sessionID: sessionID, nonce: nonce, ciphertext: wireCiphertext,
             authenticationTag: sealed.tag).encoded()
 
+        let sendingSession = sessionID
         do {
             let reply = try await commandMailbox.perform(
                 requestID: requestID, generation: generation, timeout: timeout
@@ -942,6 +945,11 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
             consecutiveCommandTimeouts = 0
             return reply
         } catch VoBLECentralError.commandTimedOut {
+            guard sendingSession == sessionID else { throw VoBLECentralError.disconnected }
+            // A missing telemetry response must not tear down a working call or SMS session.
+            if command == "device_info" || command == "device_metrics" {
+                throw VoBLECentralError.commandTimedOut
+            }
             consecutiveCommandTimeouts += 1
             traceConnectionEvent(phase: "command_timeout", title: "VoBLE command timed out",
                 fields: ["command": command, "count": String(consecutiveCommandTimeouts)], isFailure: true)

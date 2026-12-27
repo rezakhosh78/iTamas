@@ -283,6 +283,7 @@ extension LiveActivityStore {
 final class SystemLiveActivityStore: LiveActivityStore {
     var onActivityAdded: (() -> Void)?
     private var handles: [String: Activity<iTamasCallActivityAttributes>] = [:]
+    private var lastScheduleAttempt = Date.distantPast
     private var observation: Task<Void, Never>?
     private var authorizationObservation: Task<Void, Never>?
     private var stateObservations: [String: Task<Void, Never>] = [:]
@@ -338,6 +339,7 @@ final class SystemLiveActivityStore: LiveActivityStore {
         stateObservations[activity.id] = Task { @MainActor [weak self] in
             for await state in activity.activityStateUpdates {
                 guard !Task.isCancelled, let self else { return }
+                if state == .active { self.onActivityAdded?() }
                 if state == .ended {
                     // iOS automatically ends Live Activities after 8 hours; dismiss cleanly
                     // so frozen ended cards never pile up on the Lock Screen.
@@ -371,6 +373,43 @@ final class SystemLiveActivityStore: LiveActivityStore {
             .init(id: $0.id, state: $0.content.state,
                   isRunning: $0.activityState == .active || $0.activityState == .stale,
                   isStale: $0.activityState == .stale)
+        }
+    }
+
+    func isScheduled(_ id: String) -> Bool {
+        if #available(iOS 26.0, *) { return handles[id]?.activityState == .pending }
+        return false
+    }
+
+    // Only schedule while foregrounded. Never reuse stale signal or call data.
+    func scheduleSuccessor(for id: String) async {
+        guard #available(iOS 26.0, *), available,
+              UIApplication.shared.applicationState == .active,
+              let created = createdAt(for: id) else { return }
+        let start = created.addingTimeInterval(8 * 3600 + 2)
+        guard start > Date() else { return }
+        let pending = handles.values.filter { $0.activityState == .pending }
+        if pending.contains(where: { abs((createdAt(for: $0.id) ?? .distantPast).timeIntervalSince(start)) < 1 }) { return }
+        guard Date().timeIntervalSince(lastScheduleAttempt) > 30 else { return }
+        lastScheduleAttempt = Date()
+        for old in pending { await end(old.id) }
+        guard handles[id]?.activityState == .active || handles[id]?.activityState == .stale,
+              UIApplication.shared.applicationState == .active else { return }
+        let initial = LiveActivityStateBuilder.make(call: nil, callerName: nil, moduleOnline: false,
+            radio: nil, idleStartedAt: start)
+        do {
+            let next = try Activity<iTamasCallActivityAttributes>.request(
+                attributes: .init(moduleName: "iTamas"),
+                content: ActivityContent(state: initial, staleDate: nil, relevanceScore: -100),
+                pushType: nil, style: .standard,
+                alertConfiguration: .init(title: "iTamas", body: "Live status resumed", sound: .default),
+                startDate: start)
+            recordCreatedAt(start, for: next.id)
+            observeState(next)
+        } catch {
+            #if DEBUG
+            print("Live Activity scheduling failed: \(error)")
+            #endif
         }
     }
 
@@ -664,6 +703,7 @@ final class LiveActivityController {
             // End both duplicates and lingering ended cards immediately without
             // aborting on frequent RSSI/metric revision bumps.
             for entry in entries where entry.id != selectedID {
+                if (store as? SystemLiveActivityStore)?.isScheduled(entry.id) == true { continue }
                 await store.end(entry.id)
             }
             guard revision == currentRevision else { continue }
@@ -685,6 +725,7 @@ final class LiveActivityController {
                             selectedID = replacementID
                             lastUpdateAt = Date()
                             await store.end(selected.id)
+                            needsSync = true
                             continue
                         } catch {
 #if DEBUG
@@ -692,6 +733,10 @@ final class LiveActivityController {
 #endif
                         }
                     }
+                }
+                if request.appIsActive, let system = store as? SystemLiveActivityStore {
+                    await system.scheduleSuccessor(for: selected.id)
+                    guard revision == currentRevision else { continue }
                 }
                 // Compare actual ActivityKit content, not a cache of our last write.
                 // Never fire redundant identical IPC updates on foreground return (`force` only
@@ -798,7 +843,11 @@ final class LiveActivityController {
                     await store.update(selected.id, state: request.state)
                 }
             } else if request.appIsActive, store.available {
-                do { selectedID = try store.create(request.state) }
+                do {
+                    let id = try store.create(request.state)
+                    selectedID = id
+                    if let system = store as? SystemLiveActivityStore { await system.scheduleSuccessor(for: id) }
+                }
                 catch {
 #if DEBUG
                     print(String(describing: "[iTamas LiveActivity] create_failed error=\(error)").replacingOccurrences(of: "[\\x{2E80}-\\x{9FFF}\\x{F900}-\\x{FAFF}\\x{20000}-\\x{323AF}]+", with: "[external text]", options: .regularExpression))
