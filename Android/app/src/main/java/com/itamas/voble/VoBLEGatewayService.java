@@ -681,6 +681,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                 outgoingOwnedCallId = id;
                 RemoteAudioSessionRegistry.ownCall(outgoingControlOwner, id);
                 RemoteAudioSessionRegistry.setVoBLE(true);
+                com.itamas.iTamasInCallService.reassertAudioSilence();
                 // Audio routing runs independently. Its result cannot veto Telecom.
                 if (destroyed || !id.equals(outgoingOwnedCallId)) {
                     mainHandler.post(() -> abandonRingingAnswer(id, request.generation()));
@@ -2364,12 +2365,16 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                 if (res.success && "answer".equals(normalized)) {
                     final String answeredId = (effectiveCallId != null && !effectiveCallId.isEmpty())
                             ? effectiveCallId : CallRepository.firstId();
-                    mainHandler.postDelayed(() -> {
-                        if (!destroyed && !remoteRelayMediaRunning && answeredId != null && !answeredId.isEmpty()
-                                && CallRepository.state(answeredId) == android.telecom.Call.STATE_ACTIVE) {
-                            controlQueue.execute(() -> startRemoteRelayMedia(answeredId));
-                        }
-                    }, 350L);
+                    for (long delayMs : new long[]{80L, 320L}) {
+                        mainHandler.postDelayed(() -> {
+                            if (!destroyed && !remoteRelayMediaRunning && answeredId != null && !answeredId.isEmpty()) {
+                                int st = CallRepository.state(answeredId);
+                                if (st == android.telecom.Call.STATE_RINGING || st == android.telecom.Call.STATE_ACTIVE) {
+                                    controlQueue.execute(() -> startRemoteRelayMedia(answeredId));
+                                }
+                            }
+                        }, delayMs);
+                    }
                 }
                 return new JSONObject().put("ok", res.success)
                         .put("code", res.success ? "ok" : "telecom_failed")
@@ -2442,6 +2447,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                 String finalOwnId = (ownId != null && !ownId.isEmpty()) ? ownId : callId;
                 remoteRelayCallId = finalOwnId;
                 RemoteAudioSessionRegistry.setCloud(remoteMediaLock, true, finalOwnId);
+                com.itamas.iTamasInCallService.onRemoteMediaStarted(finalOwnId);
                 com.itamas.iTamasInCallService.reassertAudioSilence();
 
                 final VoBLEPCMBridgeSession activeBridge = opened;
@@ -2525,8 +2531,12 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
         RemoteRelayClient.get(this).setAudioListener(null);
         RemoteRelayClient.get(this).clearAudioQueues();
         remoteUplinkQueue.clear();
+        String previousId = remoteRelayCallId;
         RemoteAudioSessionRegistry.setCloud(remoteMediaLock, false, null);
         remoteRelayCallId = "";
+        if (previousId != null && !previousId.isEmpty()) {
+            com.itamas.iTamasInCallService.onRemoteMediaStopped(previousId);
+        }
         ExecutorService pool = remoteRelayMediaPumps;
         remoteRelayMediaPumps = null;
         if (pool != null) pool.shutdownNow();

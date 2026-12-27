@@ -150,6 +150,23 @@ public final class RemoteRelayBridge {
                         body.optString("number", ""), body.optString("sim_account", ""));
                 BridgeLog.info("remote_relay_cmd action=" + normalized + " ok=" + res.success
                         + (res.success ? "" : (" err=" + (res.error == null ? "failed" : res.error))));
+                if (res.success && "answer".equals(normalized)) {
+                    final String answeredId = (effectiveCallId != null && !effectiveCallId.isEmpty())
+                            ? effectiveCallId : CallRepository.firstId();
+                    if (answeredId != null && !answeredId.isEmpty()) {
+                        android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
+                        for (long delayMs : new long[]{80L, 320L}) {
+                            main.postDelayed(() -> {
+                                if (!mediaRunning && !CallRepository.resolvesToLocalCall(answeredId)) {
+                                    int st = CallRepository.state(answeredId);
+                                    if (st == android.telecom.Call.STATE_RINGING || st == android.telecom.Call.STATE_ACTIVE) {
+                                        new Thread(() -> startMedia(app, answeredId, false), "itamas-remote-prestart").start();
+                                    }
+                                }
+                            }, delayMs);
+                        }
+                    }
+                }
                 return new JSONObject().put("ok", res.success)
                         .put("code", res.success ? "ok" : "telecom_failed")
                         .put("detail", res.success ? "accepted" : (res.error == null ? "failed" : res.error));
@@ -443,6 +460,7 @@ public final class RemoteRelayBridge {
                 String finalOwnId = (resolvedLiveId != null && !resolvedLiveId.isEmpty()) ? resolvedLiveId : callId;
                 activeCallId = finalOwnId;
                 RemoteAudioSessionRegistry.setCloud(MEDIA_LOCK, true, finalOwnId);
+                iTamasInCallService.onRemoteMediaStarted(finalOwnId);
                 iTamasInCallService.reassertAudioSilence();
 
                 final VoBLEPCMBridgeSession bound = opened;
@@ -526,8 +544,12 @@ public final class RemoteRelayBridge {
         RemoteRelayClient.get(app).setAudioListener(null);
         RemoteRelayClient.get(app).clearAudioQueues();
         UPLINK_QUEUE.clear();
+        String previousId = activeCallId;
         RemoteAudioSessionRegistry.setCloud(MEDIA_LOCK, false, null);
         activeCallId = "";
+        if (previousId != null && !previousId.isEmpty()) {
+            iTamasInCallService.onRemoteMediaStopped(previousId);
+        }
         ExecutorService pool = mediaPumps;
         mediaPumps = null;
         if (pool != null) pool.shutdownNow();

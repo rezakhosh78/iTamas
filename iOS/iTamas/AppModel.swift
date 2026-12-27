@@ -1129,13 +1129,18 @@ final class AppModel: ObservableObject {
     private func persistOwnedTerminal(_ key: DeviceCallKey, event: DeviceCallEvent, previous: CallRecord?) {
         guard ownedHistoryFinished.insert(key).inserted else { return }
         let userEndedOnPhone = wasCallLocallyEnded(key: key, callID: event.callID, backendID: event.backendCallID)
+        let handledByVoicemail = event.direction == "incoming"
+            && SmartVoicemailController.shared.wasHandledByVoicemail(callIDs: [
+                event.callID, event.backendCallID, key.callID,
+                localPresentationID(key), previous?.id, previous?.androidID
+            ])
         let wasAnswered = previous?.connectedAt != nil || previous?.state == "active" || previous?.state == "held"
             || callKit.currentCallIsAnswered
         var record = CallRecord(id: event.backendCallID ?? event.callID, index: 0, direction: event.direction,
             state: "ended", number: event.number, startedAt: previous?.startedAt ?? Date(), updatedAt: Date(),
-            endedAt: Date(), missed: event.direction == "incoming" && !wasAnswered && !userEndedOnPhone,
+            endedAt: Date(), missed: handledByVoicemail || (event.direction == "incoming" && !wasAnswered && !userEndedOnPhone),
             androidID: event.callID)
-        record.connectedAt = previous?.connectedAt
+        record.connectedAt = handledByVoicemail ? nil : previous?.connectedAt
         record.slotIndex = event.slotIndex.flatMap { $0 >= 0 ? $0 : nil } ?? previous?.slotIndex
         record.slotID = previous?.slotID
         record.historyEstimated = true
@@ -1150,6 +1155,13 @@ final class AppModel: ObservableObject {
         let scopedIncoming = records.map { $0.scopedHistory(to: agentID) }
         let reconciledIncoming = LocalHistoryStore.absorbImportedCallDuplicates(byID: &byID, incoming: scopedIncoming)
         for var record in reconciledIncoming {
+            if record.direction == "incoming", record.isTerminal,
+               SmartVoicemailController.shared.wasHandledByVoicemail(callIDs: [
+                   record.id, record.androidID, record.sourceCallID
+               ]) {
+                record.missed = true
+                record.connectedAt = nil
+            }
             if let old = byID[record.id] {
                 record = record.preservingHistoryEvidence(from: old)
                 if old.historyEstimated != true && record.historyEstimated == true {
@@ -2232,6 +2244,15 @@ final class AppModel: ObservableObject {
             guard let self else { return }
             guard self.callLifecycleSnapshot.state == .ringing,
                   self.callLifecycleSnapshot.callID == callID else { return }
+            SmartVoicemailController.shared.registerCallIDs([
+                callID,
+                self.presentedDeviceCall?.callID,
+                self.presentedDeviceCall.map { self.localPresentationID($0) },
+                self.remoteCall?.id,
+                self.remoteCall?.androidID,
+                self.vobleCalls.currentIdentity?.callID,
+                self.remoteRelay.activeCallID
+            ])
             await self.answer()
         }
         SmartVoicemailController.shared.onRequestHangup = { [weak self] in
@@ -2536,13 +2557,19 @@ final class AppModel: ObservableObject {
             state: callLifecycleSnapshot.state.callRecordState, number: identity.number,
             startedAt: Date(), updatedAt: Date(), endedAt: Date(), missed: false)
         let userEndedOnPhone = wasCallLocallyEnded(key: key, callID: identity.callID, backendID: previous.androidID)
+        let handledByVoicemail = previous.direction == "incoming"
+            && SmartVoicemailController.shared.wasHandledByVoicemail(callIDs: [
+                identity.callID, key.callID, localPresentationID(key),
+                previous.id, previous.androidID, provisionalID
+            ])
         let wasMissed = previous.direction == "incoming" && previous.connectedAt == nil
             && previous.state != "active" && previous.state != "held" && !userEndedOnPhone
         let ended = CallRecord(
             id: identity.callID, index: previous.index, direction: previous.direction,
             state: "ended", number: previous.number, startedAt: previous.startedAt,
-            updatedAt: Date(), endedAt: Date(), missed: !userEndedOnPhone && (previous.missed || wasMissed),
-            connectedAt: previous.connectedAt, androidID: identity.callID,
+            updatedAt: Date(), endedAt: Date(),
+            missed: handledByVoicemail || (!userEndedOnPhone && (previous.missed || wasMissed)),
+            connectedAt: handledByVoicemail ? nil : previous.connectedAt, androidID: identity.callID,
             sourceAgentID: agentID, slotIndex: identity.slotIndex)
         _ = persistDeviceHistory([ended], agentID: agentID)
         guard applyCallLifecycle(CallLifecycleEvent(
@@ -4467,7 +4494,15 @@ final class AppModel: ObservableObject {
             callID: callID,
             callerName: caller,
             phoneNumber: number,
-            simLabel: simLabel
+            simLabel: simLabel,
+            additionalIDs: [
+                call?.id,
+                call?.androidID,
+                presentedDeviceCall?.callID,
+                presentedDeviceCall.map { localPresentationID($0) },
+                vobleCalls.currentIdentity?.callID,
+                remoteRelay.activeCallID
+            ]
         )
         await answer()
     }
@@ -4475,6 +4510,18 @@ final class AppModel: ObservableObject {
     func takeOverFromVoicemail() {
         SmartVoicemailController.shared.takeOverCall()
         isRecording = CallRecordingEngine.shared.isRecording
+        // Re-open the iPhone microphone cleanly now that the user took over the call!
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            if self.remoteRelay.hasActiveCall && self.currentCallTransport != .bluetooth {
+                await self.remoteRelay.restartAudioForVoicemailTakeOver()
+            } else if self.currentCallTransport == .bluetooth || self.vobleAudio.voicemailNoMicMode {
+                await self.vobleAudio.restartForVoicemailTakeOver()
+            } else if self.audio.active && self.audio.voicemailNoMicMode {
+                self.audio.deactivate(preservingSharedSession: self.callKit.managesCurrentCall)
+                await self.startCallAudioIfReady()
+            }
+        }
     }
 
     /// The on-device intercom stage outputs a dial link, does not record phone numbers; Release builds are removed completely.
@@ -5627,7 +5674,17 @@ final class AppModel: ObservableObject {
                     let number = voicemailNumber(for: event.callID)
                     voicemail.updateCaller(number: number, name: contacts.resolvedCallerName(for: number))
                 }
-                let screenedByVoicemail = voicemail.beginScreeningIfArmed(callID: event.callID)
+                let screenedByVoicemail = voicemail.beginScreeningIfArmed(
+                    callID: event.callID,
+                    additionalIDs: [
+                        presentedDeviceCall?.callID,
+                        presentedDeviceCall.map { localPresentationID($0) },
+                        remoteCall?.id,
+                        remoteCall?.androidID,
+                        vobleCalls.currentIdentity?.callID,
+                        remoteRelay.activeCallID
+                    ]
+                )
                 if !screenedByVoicemail {
                     let activeRec = remoteCall ?? activeCall ?? pendingOutgoingCall
                     let number = activeRec?.number ?? ""
@@ -7179,6 +7236,11 @@ extension AppModel {
                 || (!isTrackedRemoteCall && event.direction == "incoming")
             let dir = remoteRelay.activeCallDirection ?? event.direction
             let endedCallID = event.callID.isEmpty ? (remoteRelay.activeCallID ?? UUID().uuidString) : event.callID
+            let handledByVoicemail = dir == "incoming"
+                && SmartVoicemailController.shared.wasHandledByVoicemail(callIDs: [
+                    endedCallID, event.callID, remoteRelay.activeCallID,
+                    remoteCall?.id, remoteCall?.androidID, callLifecycleSnapshot.callID
+                ])
             let endedRecord = CallRecord(
                 id: endedCallID,
                 index: 0,
@@ -7188,9 +7250,10 @@ extension AppModel {
                 startedAt: remoteCall?.startedAt ?? now,
                 updatedAt: now,
                 endedAt: now,
-                missed: wasRinging && dir == "incoming" && remoteCall?.connectedAt == nil
-                && !wasCallLocallyEnded(key: nil, callID: endedCallID, backendID: remoteCall?.androidID),
-                connectedAt: remoteCall?.connectedAt,
+                missed: handledByVoicemail
+                    || (wasRinging && dir == "incoming" && remoteCall?.connectedAt == nil
+                        && !wasCallLocallyEnded(key: nil, callID: endedCallID, backendID: remoteCall?.androidID)),
+                connectedAt: handledByVoicemail ? nil : remoteCall?.connectedAt,
                 androidID: endedCallID,
                 sourceAgentID: agentID,
                 slotIndex: slotIdx

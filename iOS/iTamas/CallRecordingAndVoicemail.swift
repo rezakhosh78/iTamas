@@ -516,6 +516,7 @@ final class CallRecordingEngine: ObservableObject {
 private final class VoicemailAudioCore: @unchecked Sendable {
     enum ActiveMode {
         case inactive
+        case armed
         case playingGreeting
         case recordingMessage
     }
@@ -527,6 +528,17 @@ private final class VoicemailAudioCore: @unchecked Sendable {
     private var silentScreening = true
     private var listenLive = false
     private var onGreetingFinished: (@Sendable () -> Void)?
+
+    func armBeforeAnswer(silentScreening: Bool, listenLive: Bool) {
+        lock.lock()
+        self.greetingPCM = Data()
+        self.greetingOffset = 0
+        self.silentScreening = silentScreening
+        self.listenLive = listenLive
+        self.onGreetingFinished = nil
+        self.mode = .armed
+        lock.unlock()
+    }
 
     func beginGreeting(pcm: Data, silentScreening: Bool, listenLive: Bool, onFinished: @escaping @Sendable () -> Void) {
         lock.lock()
@@ -554,6 +566,13 @@ private final class VoicemailAudioCore: @unchecked Sendable {
         lock.unlock()
     }
 
+    var isMicSuppressed: Bool {
+        lock.lock()
+        let suppressed = (mode != .inactive)
+        lock.unlock()
+        return suppressed
+    }
+
     var shouldMuteLocalPlayback: Bool {
         lock.lock()
         let muted = (mode != .inactive) && silentScreening && !listenLive
@@ -568,6 +587,8 @@ private final class VoicemailAudioCore: @unchecked Sendable {
         switch mode {
         case .inactive:
             result = original
+        case .armed:
+            result = Data(count: original.count)
         case .playingGreeting:
             let needed = original.count
             if greetingOffset < greetingPCM.count {
@@ -629,6 +650,7 @@ final class SmartVoicemailController: ObservableObject {
 
     var onRequestAutoAnswer: ((String) async -> Void)?
     var onRequestHangup: (() async -> Void)?
+    var onTakeOverCall: (() -> Void)?
 
     private nonisolated static let sharedAudioCore = VoicemailAudioCore()
     private var audioCore: VoicemailAudioCore { Self.sharedAudioCore }
@@ -636,6 +658,9 @@ final class SmartVoicemailController: ObservableObject {
     private var ringTimerTask: Task<Void, Never>?
     private var maxDurationTask: Task<Void, Never>?
     private var activeSIMLabel: String?
+    private var currentCallTrackedIDs: Set<String> = []
+    private var voicemailHandledCallIDs: Set<String> = []
+    private var voicemailHandledOrder: [String] = []
     private var greetingRecorder: AVAudioRecorder?
     private var greetingRecordTimer: Task<Void, Never>?
     private var greetingPreviewPlayer: AVAudioPlayer?
@@ -652,6 +677,10 @@ final class SmartVoicemailController: ObservableObject {
         sharedAudioCore.interceptUplinkPCM(original)
     }
 
+    nonisolated static var isMicSuppressed: Bool {
+        sharedAudioCore.isMicSuppressed
+    }
+
     nonisolated static var shouldMuteLocalPlayback: Bool {
         sharedAudioCore.shouldMuteLocalPlayback
     }
@@ -665,7 +694,43 @@ final class SmartVoicemailController: ObservableObject {
     }
 
     func isArmed(for callID: String) -> Bool {
-        phase == .armed && activeCallID == callID
+        guard phase == .armed else { return false }
+        return activeCallID == callID
+            || currentCallTrackedIDs.contains(callID)
+            || activeCallID?.isEmpty != false
+    }
+
+    func registerCallIDs(_ ids: [String?]) {
+        for raw in ids {
+            let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard !trimmed.isEmpty else { continue }
+            currentCallTrackedIDs.insert(trimmed)
+            if voicemailHandledCallIDs.insert(trimmed).inserted {
+                voicemailHandledOrder.append(trimmed)
+            }
+        }
+        while voicemailHandledOrder.count > 64 {
+            let oldest = voicemailHandledOrder.removeFirst()
+            voicemailHandledCallIDs.remove(oldest)
+        }
+    }
+
+    func wasHandledByVoicemail(callIDs: [String?]) -> Bool {
+        if phase == .armed || isScreeningActive {
+            for raw in callIDs {
+                let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                if !trimmed.isEmpty, trimmed == activeCallID || currentCallTrackedIDs.contains(trimmed) {
+                    return true
+                }
+            }
+        }
+        for raw in callIDs {
+            let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !trimmed.isEmpty, voicemailHandledCallIDs.contains(trimmed) {
+                return true
+            }
+        }
+        return false
     }
 
     func handleIncomingCallRinging(
@@ -705,7 +770,13 @@ final class SmartVoicemailController: ObservableObject {
         callerName = name ?? number
     }
 
-    func armForCall(callID: String, callerName: String, phoneNumber: String, simLabel: String?) {
+    func armForCall(
+        callID: String,
+        callerName: String,
+        phoneNumber: String,
+        simLabel: String?,
+        additionalIDs: [String?] = []
+    ) {
         cancelPendingAutoAnswer()
         self.activeCallID = callID
         self.callerName = callerName
@@ -713,16 +784,28 @@ final class SmartVoicemailController: ObservableObject {
         self.activeSIMLabel = simLabel
         self.listenLive = !SmartVoicemailPreferences.silentScreening
         self.recordingElapsed = 0
+        self.currentCallTrackedIDs.removeAll()
+        registerCallIDs([callID] + additionalIDs)
+        // Arm the lock-protected audio core IMMEDIATELY (before answer() starts any audio engine)
+        // so iPhone microphone is never opened and caller audio never leaks locally during startup!
+        audioCore.armBeforeAnswer(
+            silentScreening: SmartVoicemailPreferences.silentScreening,
+            listenLive: self.listenLive
+        )
         self.phase = .armed
     }
 
     @discardableResult
-    func beginScreeningIfArmed(callID: String) -> Bool {
-        guard phase == .armed, (activeCallID == callID || activeCallID?.isEmpty != false) else {
+    func beginScreeningIfArmed(callID: String, additionalIDs: [String?] = []) -> Bool {
+        guard phase == .armed,
+              (activeCallID == callID
+                || currentCallTrackedIDs.contains(callID)
+                || activeCallID?.isEmpty != false) else {
             cancelPendingAutoAnswer()
             return false
         }
         activeCallID = callID
+        registerCallIDs([callID] + additionalIDs)
         phase = .playingGreeting
         recordingElapsed = 0
         let greetingPCM = buildGreetingPlusBeepPCM()
@@ -769,12 +852,22 @@ final class SmartVoicemailController: ObservableObject {
         maxDurationTask?.cancel()
         maxDurationTask = nil
         let wasRecording = (phase == .recordingMessage)
+        // User explicitly took over the call -> no longer a missed voicemail call.
+        for id in currentCallTrackedIDs {
+            voicemailHandledCallIDs.remove(id)
+        }
+        if let activeCallID {
+            voicemailHandledCallIDs.remove(activeCallID)
+        }
+        currentCallTrackedIDs.removeAll()
         audioCore.reset()
         phase = .idle
+        activeCallID = nil
         recordingElapsed = 0
         if wasRecording {
             _ = CallRecordingEngine.shared.stopRecording(discardIfShorterThan: 1.0)
         }
+        onTakeOverCall?()
     }
 
     func handleCallEnded() {
@@ -786,6 +879,7 @@ final class SmartVoicemailController: ObservableObject {
         audioCore.reset()
         phase = .idle
         activeCallID = nil
+        currentCallTrackedIDs.removeAll()
         recordingElapsed = 0
         if wasRecordingVoicemail {
             if let saved = CallRecordingEngine.shared.stopRecording(discardIfShorterThan: 0.9) {

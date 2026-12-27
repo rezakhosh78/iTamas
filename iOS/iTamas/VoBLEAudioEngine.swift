@@ -27,6 +27,7 @@ final class VoBLEAudioEngine: ObservableObject {
     private var captureSink: AVAudioSinkNode?
     private var encoder: VoicePCMEncoder?
     private var playbackTask: Task<Void, Never>?
+    private var syntheticUplinkTask: Task<Void, Never>?
     private var startRetryTask: Task<Void, Never>?
     private var configRestartTask: Task<Void, Never>?
     private var startRetryCount = 0
@@ -43,6 +44,7 @@ final class VoBLEAudioEngine: ObservableObject {
     private var pendingCapture = Data()
     private var muted = false
     private(set) var receiveOnly = false
+    private(set) var voicemailNoMicMode = false
     private var captureInstalled = false
     private var earlyMediaAudibleObserved = false
     private var pendingEarlyFrames: [VoBLEPlaybackFrame] = []
@@ -69,7 +71,8 @@ final class VoBLEAudioEngine: ObservableObject {
             gate.mediaReady = false
         }
         self.receiveOnly = receiveOnly
-        if !receiveOnly {
+        let suppressMicForVoicemail = !receiveOnly && SmartVoicemailController.isMicSuppressed
+        if !receiveOnly && !suppressMicForVoicemail {
             let granted: Bool
             if #available(iOS 17.0, *) {
                 if AVAudioApplication.shared.recordPermission == .granted {
@@ -91,7 +94,8 @@ final class VoBLEAudioEngine: ObservableObject {
         gate.callKitAudioActive = callKitAudioActive
         if !managedByCallKit {
             let session = AVAudioSession.sharedInstance()
-            try session.setCategory(receiveOnly ? .playback : .playAndRecord, mode: receiveOnly ? .default : .voiceChat, options: receiveOnly ? [] : [.allowBluetoothHFP])
+            let playbackOnlySession = receiveOnly || suppressMicForVoicemail
+            try session.setCategory(playbackOnlySession ? .playback : .playAndRecord, mode: playbackOnlySession ? .default : .voiceChat, options: playbackOnlySession ? [] : [.allowBluetoothHFP])
             // HFP negotiates its own clock. Avoid forcing a route reconfiguration.
             if !session.currentRoute.outputs.contains(where: { $0.portType == .bluetoothHFP }) {
                 try? session.setPreferredSampleRate(48_000)
@@ -183,6 +187,16 @@ final class VoBLEAudioEngine: ObservableObject {
         pendingCapture.removeAll(keepingCapacity: true)
     }
 
+    func restartForVoicemailTakeOver() async {
+        guard voicemailNoMicMode, gate.canStart, !receiveOnly else { return }
+        if gate.appAudioSessionActive {
+            let session = AVAudioSession.sharedInstance()
+            try? session.setCategory(.playAndRecord, mode: .voiceChat, options: [.allowBluetoothHFP])
+            try? session.setActive(true)
+        }
+        restartEngineIfNeeded(reason: "voicemail_takeover")
+    }
+
     func stop() {
         let deactivateAppSession = gate.appAudioSessionActive
         let fields = ["app_owned_session": String(deactivateAppSession),
@@ -252,11 +266,13 @@ final class VoBLEAudioEngine: ObservableObject {
             let engineGeneration = UUID()
             let encoder = VoicePCMEncoder()
             encoder.setMuted(muted)
+            let noMicScreening = !receiveOnly && SmartVoicemailController.isMicSuppressed
+            self.voicemailNoMicMode = noMicScreening
             try ObjCExceptionBridge.run {
                 engine.attach(player)
                 // VoiceProcessingIO replaces the I/O nodes. Configure it before
-                // connecting the fixed-rate player graph.
-                if !receiveOnly {
+                // connecting the fixed-rate player graph. Never open mic hardware during Voicemail!
+                if !receiveOnly && !noMicScreening {
                     try enableVoiceProcessing(engine)
                     engine.inputNode.isVoiceProcessingBypassed = false
                     engine.inputNode.isVoiceProcessingAGCEnabled = true
@@ -276,7 +292,7 @@ final class VoBLEAudioEngine: ObservableObject {
             phase = "connect_playback"
             try CallAudioGraph.connectPlayback(player, engine: engine, format: format)
             var inputRate: Double = 0
-            if !receiveOnly {
+            if !receiveOnly && !noMicScreening {
             let input = engine.inputNode
             let inputFormat = input.outputFormat(forBus: 0)
             guard inputFormat.channelCount > 0 else { throw VoiceAudioError.microphoneUnavailable }
@@ -353,6 +369,25 @@ final class VoBLEAudioEngine: ObservableObject {
             startRetryCount = 0
             playbackGeneration = engineGeneration
             playbackQueue.reset()
+            syntheticUplinkTask?.cancel()
+            syntheticUplinkTask = nil
+            if noMicScreening {
+                // Pump 20ms (320-byte @ 8kHz Int16) synthetic Voicemail greeting/silence frames
+                // without ever opening the iPhone microphone input hardware!
+                syntheticUplinkTask = Task { @MainActor [weak self] in
+                    let silentChunk = Data(count: 320)
+                    let clock = ContinuousClock()
+                    var nextTick = clock.now
+                    while !Task.isCancelled {
+                        nextTick = nextTick.advanced(by: .milliseconds(20))
+                        try? await clock.sleep(until: nextTick)
+                        guard !Task.isCancelled, let self, self.running,
+                              self.playbackGeneration == engineGeneration,
+                              self.voicemailNoMicMode else { return }
+                        self.acceptCaptured(silentChunk, generation: engineGeneration)
+                    }
+                }
+            }
             lastRealDownlinkPCM = nil
             hardwarePLCStreak = 0
             syncRouteCoexistenceProfile(notify: true)
@@ -388,6 +423,7 @@ final class VoBLEAudioEngine: ObservableObject {
                         }
                         // 2. Self-heal dead microphone capture on full-duplex call (>1.5s with 0 captured buffers)
                         if !self.receiveOnly,
+                           !self.voicemailNoMicMode,
                            self.watchdogRestartCount < 3,
                            (now - self.engineStartedAt) > 1.5,
                            (self.encoder?.capturedBuffers ?? 0) == 0 {
@@ -624,6 +660,8 @@ final class VoBLEAudioEngine: ObservableObject {
         if running { print(String(describing: "[iTamas VoBLE Audio] stopped").replacingOccurrences(of: "[\\x{2E80}-\\x{9FFF}\\x{F900}-\\x{FAFF}\\x{20000}-\\x{323AF}]+", with: "[external text]", options: .regularExpression)) }
 #endif
         playbackTask?.cancel(); playbackTask = nil
+        syntheticUplinkTask?.cancel(); syntheticUplinkTask = nil
+        voicemailNoMicMode = false
         configRestartTask?.cancel(); configRestartTask = nil
         if let observer = configChangeObserver {
             NotificationCenter.default.removeObserver(observer)

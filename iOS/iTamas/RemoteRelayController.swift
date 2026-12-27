@@ -54,6 +54,8 @@ final class RemoteRelayAudioEngine {
     private var desiredActive = false
     private var callKitAudioActive = false
     private var appOwnedAudioSession = false
+    private(set) var voicemailNoMicMode = false
+    private var syntheticUplinkTask: Task<Void, Never>?
     private var routeRecovery: Task<Void, Never>?
     private var configChangeObserver: NSObjectProtocol?
     private var interruptionObserver: NSObjectProtocol?
@@ -81,26 +83,34 @@ final class RemoteRelayAudioEngine {
     func prepareAndStart(managedByCallKit: Bool, callKitAudioActive: Bool) async {
         desiredActive = true
         self.callKitAudioActive = callKitAudioActive
-        let granted: Bool
-        if #available(iOS 17.0, *) {
-            granted = await AVAudioApplication.requestRecordPermission()
-        } else {
-            granted = await withCheckedContinuation { cont in
-                AVAudioSession.sharedInstance().requestRecordPermission { cont.resume(returning: $0) }
+        let suppressMic = SmartVoicemailController.isMicSuppressed
+        if !suppressMic {
+            let granted: Bool
+            if #available(iOS 17.0, *) {
+                granted = await AVAudioApplication.requestRecordPermission()
+            } else {
+                granted = await withCheckedContinuation { cont in
+                    AVAudioSession.sharedInstance().requestRecordPermission { cont.resume(returning: $0) }
+                }
             }
+            guard granted, desiredActive else { return }
         }
-        guard granted, desiredActive else { return }
+        guard desiredActive else { return }
 
-        // Always configure & activate playAndRecord/voiceChat when CallKit audio is not active yet,
-        // so both incoming & outgoing Remote calls always have active mic + earpiece/speaker audio.
+        // Use playback-only category during Voicemail screening so the iPhone microphone
+        // never turns on; otherwise use full-duplex playAndRecord/voiceChat.
         if !managedByCallKit || !callKitAudioActive {
             let session = AVAudioSession.sharedInstance()
-            try? session.setCategory(.playAndRecord, mode: .voiceChat, options: [.allowBluetoothHFP])
-            // HFP negotiates its own clock. Avoid forcing a route reconfiguration.
-            if !session.currentRoute.outputs.contains(where: { $0.portType == .bluetoothHFP }) {
-                try? session.setPreferredSampleRate(48_000)
+            if suppressMic {
+                try? session.setCategory(.playback, mode: .default, options: [])
+            } else {
+                try? session.setCategory(.playAndRecord, mode: .voiceChat, options: [.allowBluetoothHFP])
+                // HFP negotiates its own clock. Avoid forcing a route reconfiguration.
+                if !session.currentRoute.outputs.contains(where: { $0.portType == .bluetoothHFP }) {
+                    try? session.setPreferredSampleRate(48_000)
+                }
+                try? session.setPreferredIOBufferDuration(0.02)
             }
-            try? session.setPreferredIOBufferDuration(0.02)
             try? session.setActive(true)
             appOwnedAudioSession = true
         }
@@ -134,6 +144,16 @@ final class RemoteRelayAudioEngine {
     func setMuted(_ value: Bool) {
         muted = value
         encoder?.setMuted(value)
+    }
+
+    func restartForVoicemailTakeOver() async {
+        guard desiredActive, voicemailNoMicMode else { return }
+        if appOwnedAudioSession {
+            let session = AVAudioSession.sharedInstance()
+            try? session.setCategory(.playAndRecord, mode: .voiceChat, options: [.allowBluetoothHFP])
+            try? session.setActive(true)
+        }
+        restartEngineIfReady()
     }
 
     func enqueueDownlinkPCM(_ pcm16: Data) {
@@ -180,6 +200,8 @@ final class RemoteRelayAudioEngine {
     private func startEngineIfNeeded() {
         guard !running, desiredActive else { return }
         do {
+            let noMicScreening = SmartVoicemailController.isMicSuppressed
+            self.voicemailNoMicMode = noMicScreening
             let engine = AVAudioEngine()
             let player = AVAudioPlayerNode()
             let encoder = VoicePCMEncoder()
@@ -187,9 +209,11 @@ final class RemoteRelayAudioEngine {
 
             try ObjCExceptionBridge.run {
                 engine.attach(player)
-                try engine.inputNode.setVoiceProcessingEnabled(true)
-                engine.inputNode.isVoiceProcessingBypassed = false
-                engine.inputNode.isVoiceProcessingAGCEnabled = true
+                if !noMicScreening {
+                    try engine.inputNode.setVoiceProcessingEnabled(true)
+                    engine.inputNode.isVoiceProcessingBypassed = false
+                    engine.inputNode.isVoiceProcessingAGCEnabled = true
+                }
             }
             guard let format = AVAudioFormat(
                 commonFormat: .pcmFormatFloat32, sampleRate: 8_000,
@@ -198,54 +222,58 @@ final class RemoteRelayAudioEngine {
             self.playbackFormat = format
             try CallAudioGraph.connectPlayback(player, engine: engine, format: format)
 
-            let input = engine.inputNode
-            let inputFormat = input.outputFormat(forBus: 0)
-            guard inputFormat.channelCount > 0, inputFormat.sampleRate > 0 else {
-                throw NSError(domain: "iTamas.AudioRoute", code: 1)
-            }
+            var inRate: Double = 0
+            if !noMicScreening {
+                let input = engine.inputNode
+                let inputFormat = input.outputFormat(forBus: 0)
+                guard inputFormat.channelCount > 0, inputFormat.sampleRate > 0 else {
+                    throw NSError(domain: "iTamas.AudioRoute", code: 1)
+                }
+                inRate = inputFormat.sampleRate
 
-            if inputFormat.commonFormat == .pcmFormatFloat32 {
-                let rate = inputFormat.sampleRate
-                let channels = Int(inputFormat.channelCount)
-                let interleaved = inputFormat.isInterleaved
-                let sink = AVAudioSinkNode { [weak self, weak encoder] _, frameCount, audioBufferList in
-                    let count = Int(frameCount)
-                    guard count > 0, let encoder else { return noErr }
-                    let buffers = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: audioBufferList))
-                    guard let first = buffers.first, let rawData = first.mData else { return noErr }
-                    let strideChannels = (interleaved && channels > 1) ? channels : 1
-                    let requiredBytes = count * strideChannels * MemoryLayout<Float>.size
-                    guard requiredBytes > 0, Int(first.mDataByteSize) >= requiredBytes else { return noErr }
-                    let floats = rawData.assumingMemoryBound(to: Float.self)
-                    let copied: [Float]
-                    if interleaved && channels > 1 {
-                        var mono = [Float](repeating: 0, count: count)
-                        for idx in 0..<count { mono[idx] = floats[idx * channels] }
-                        copied = mono
-                    } else {
-                        copied = Array(UnsafeBufferPointer(start: floats, count: count))
+                if inputFormat.commonFormat == .pcmFormatFloat32 {
+                    let rate = inputFormat.sampleRate
+                    let channels = Int(inputFormat.channelCount)
+                    let interleaved = inputFormat.isInterleaved
+                    let sink = AVAudioSinkNode { [weak self, weak encoder] _, frameCount, audioBufferList in
+                        let count = Int(frameCount)
+                        guard count > 0, let encoder else { return noErr }
+                        let buffers = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: audioBufferList))
+                        guard let first = buffers.first, let rawData = first.mData else { return noErr }
+                        let strideChannels = (interleaved && channels > 1) ? channels : 1
+                        let requiredBytes = count * strideChannels * MemoryLayout<Float>.size
+                        guard requiredBytes > 0, Int(first.mDataByteSize) >= requiredBytes else { return noErr }
+                        let floats = rawData.assumingMemoryBound(to: Float.self)
+                        let copied: [Float]
+                        if interleaved && channels > 1 {
+                            var mono = [Float](repeating: 0, count: count)
+                            for idx in 0..<count { mono[idx] = floats[idx * channels] }
+                            copied = mono
+                        } else {
+                            copied = Array(UnsafeBufferPointer(start: floats, count: count))
+                        }
+                        let encoded = encoder.encodeSamples(copied, sampleRate: rate)
+                        if !encoded.isEmpty {
+                            Task { @MainActor [weak self, weak encoder] in
+                                guard let self, let encoder, self.encoder === encoder else { return }
+                                self.acceptCaptured(encoded)
+                            }
+                        }
+                        return noErr
                     }
-                    let encoded = encoder.encodeSamples(copied, sampleRate: rate)
-                    if !encoded.isEmpty {
+                    try ObjCExceptionBridge.run {
+                        engine.attach(sink)
+                        engine.connect(input, to: sink, format: inputFormat)
+                    }
+                    self.captureSink = sink
+                } else {
+                    try CallAudioGraph.installCapture(input, format: nil) { [weak self, weak encoder] buffer, _ in
+                        guard let encoded = encoder?.encode(buffer), !encoded.isEmpty else { return }
                         Task { @MainActor [weak self, weak encoder] in
                             guard let self, let encoder, self.encoder === encoder else { return }
                             self.acceptCaptured(encoded)
                         }
                     }
-                    return noErr
-                }
-                try ObjCExceptionBridge.run {
-                    engine.attach(sink)
-                    engine.connect(input, to: sink, format: inputFormat)
-                }
-                self.captureSink = sink
-            } else {
-                try CallAudioGraph.installCapture(input, format: nil) { [weak self, weak encoder] buffer, _ in
-                    guard let encoded = encoder?.encode(buffer), !encoded.isEmpty else { return }
-                    Task { @MainActor [weak self, weak encoder] in
-                            guard let self, let encoder, self.encoder === encoder else { return }
-                            self.acceptCaptured(encoded)
-                        }
                 }
             }
 
@@ -260,7 +288,23 @@ final class RemoteRelayAudioEngine {
             self.encoder = encoder
             self.scheduledBuffers = 0
             self.running = true
-            let inRate = inputFormat.sampleRate
+            self.syntheticUplinkTask?.cancel()
+            self.syntheticUplinkTask = nil
+            if noMicScreening {
+                self.syntheticUplinkTask = Task { @MainActor [weak self, weak engine] in
+                    let silentChunk = Data(count: 320)
+                    let clock = ContinuousClock()
+                    var nextTick = clock.now
+                    while !Task.isCancelled {
+                        nextTick = nextTick.advanced(by: .milliseconds(20))
+                        try? await clock.sleep(until: nextTick)
+                        guard !Task.isCancelled, let self, let engine,
+                              self.engine === engine, self.running,
+                              self.voicemailNoMicMode else { return }
+                        self.onCapturedPCM?(silentChunk)
+                    }
+                }
+            }
             Task {
                 await AgentVerboseTraceRecorder.shared.recordEvent(
                     source: "ios", category: "remote_relay", phase: "audio_engine_ready",
@@ -301,6 +345,8 @@ final class RemoteRelayAudioEngine {
 
     private func teardownEngine(cancelRecovery: Bool = true) {
         if cancelRecovery { routeRecovery?.cancel(); routeRecovery = nil }
+        syntheticUplinkTask?.cancel(); syntheticUplinkTask = nil
+        voicemailNoMicMode = false
         if let obs = configChangeObserver {
             NotificationCenter.default.removeObserver(obs)
             configChangeObserver = nil
@@ -611,6 +657,10 @@ final class RemoteRelayController: ObservableObject {
 
     func setMuted(_ muted: Bool) {
         audioEngine.setMuted(muted)
+    }
+
+    func restartAudioForVoicemailTakeOver() async {
+        await audioEngine.restartForVoicemailTakeOver()
     }
 
     func stopAudio() {

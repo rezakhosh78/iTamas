@@ -27,6 +27,7 @@ public final class iTamasInCallService extends InCallService {
     private final RemoteOutputTail outputTail = new RemoteOutputTail();
     private long scheduledTailDeadline;
     private boolean remoteMicMutedByService;
+    private boolean android13PreRedirectMicMuted;
     private long releaseMuteUntil;
     private String lastSleptCallId = "";
     private boolean remoteAnswerPending;
@@ -381,13 +382,15 @@ public final class iTamasInCallService extends InCallService {
         // answers, earpiece is ALREADY silent (0ms leak) and zero AudioPolicy IPC contends with
         // call.answer() or PstnAudioEndpoints.open()! If answered locally on Android,
         // anyLocallyOwned=true immediately restores earpiece volume.
+        boolean blePeerReady = com.itamas.voble.VoBLEGatewayService.isPeerReady();
+        boolean remoteRelayReady = com.itamas.RemoteRelayClient.get(this).isPartnerOnline();
         boolean preSilenceIncomingPstn = android.os.Build.VERSION.SDK_INT >= 33
                 && anyIncomingRinging && !anyLocallyOwned
-                && com.itamas.voble.VoBLEGatewayService.isPeerReady();
+                && (blePeerReady || remoteRelayReady);
         boolean shouldSilence = (((relayingAudio || anyRemoteOwned) && (ownsRemoteCall || anyRemoteOwned))
                 || preSilenceIncomingPstn) && !anyLocallyOwned;
         String policyTransport = preSilenceIncomingPstn
-                ? PrivilegedBridgeProtocol.TRANSPORT_VOBLE
+                ? (blePeerReady ? PrivilegedBridgeProtocol.TRANSPORT_VOBLE : PrivilegedBridgeProtocol.TRANSPORT_VOWLAN)
                 : RemoteAudioSessionRegistry.streamPolicy();
         Call sole = callStates.size() == 1 ? callStates.keySet().iterator().next() : null;
         boolean terminal = sole != null && (sole.getState() == Call.STATE_DISCONNECTING
@@ -433,6 +436,22 @@ public final class iTamasInCallService extends InCallService {
         // physical microphone directly; keep Telecom TX unmuted so iPhone voice always goes through.
         boolean usesPstnRedirection = android.os.Build.VERSION.SDK_INT >= 33;
         boolean wantMicMute = !usesPstnRedirection && shouldSilence && !terminal;
+        // On Android 13+, mute the physical microphone via AudioManager ONLY during the brief window
+        // after a remote answer (e.g. Voicemail) BEFORE MODE_CALL_REDIRECT (`pstnMediaActiveCallId`)
+        // opens, without touching Telecom setMuted(true). As soon as MODE_CALL_REDIRECT opens,
+        // unmute AudioManager immediately so CALL_REDIRECT_PSTN uplink from iPhone flows cleanly!
+        boolean wantAndroid13PreRedirectMicMute = usesPstnRedirection
+                && shouldSilence && !terminal && !preSilenceIncomingPstn
+                && anyRemoteOwned && pstnMediaActiveCallId.isEmpty();
+        if (wantAndroid13PreRedirectMicMute && !android13PreRedirectMicMuted) {
+            localAudio.setMicMuted(true);
+            android13PreRedirectMicMuted = true;
+            BridgeLog.info("local_mic_pre_redirect_muted muted=true");
+        } else if (!wantAndroid13PreRedirectMicMute && android13PreRedirectMicMuted) {
+            localAudio.setMicMuted(false);
+            android13PreRedirectMicMuted = false;
+            BridgeLog.info("local_mic_pre_redirect_muted muted=false");
+        }
         if (usesPstnRedirection && shouldSilence && !terminal && !pstnMediaActiveCallId.isEmpty()) {
             try {
                 android.telecom.CallAudioState curAudio = getCallAudioState();
@@ -646,7 +665,12 @@ public final class iTamasInCallService extends InCallService {
                 if (instance != active || !callId.equals(active.pstnMediaActiveCallId)
                         || active.localAudio == null) return;
                 if (android.os.Build.VERSION.SDK_INT >= 33) {
-                    // Guarantee Telecom TX is unmuted now that MODE_CALL_REDIRECT is live.
+                    // Release pre-redirect AudioManager mic mute & guarantee Telecom TX is unmuted
+                    // now that MODE_CALL_REDIRECT is live and hardware-decouples Android's mic.
+                    if (active.android13PreRedirectMicMuted) {
+                        active.localAudio.setMicMuted(false);
+                        active.android13PreRedirectMicMuted = false;
+                    }
                     try {
                         android.telecom.CallAudioState st = active.getCallAudioState();
                         if (st != null && st.isMuted()) {
@@ -904,6 +928,10 @@ public final class iTamasInCallService extends InCallService {
             try { setMuted(false); } catch (RuntimeException ignored) { }
             if (localAudio != null) localAudio.setMicMuted(false);
             remoteMicMutedByService = false;
+        }
+        if (android13PreRedirectMicMuted) {
+            if (localAudio != null) localAudio.setMicMuted(false);
+            android13PreRedirectMicMuted = false;
         }
         lastSleptCallId = "";
 		if (localAudio != null) {

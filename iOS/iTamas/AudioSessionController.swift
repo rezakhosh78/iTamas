@@ -652,6 +652,8 @@ final class AudioSessionController: ObservableObject {
     private var earlyMediaLease: EarlyMediaLeaseState?
     private var earlyMediaClockOffset: TimeInterval = 0
     private var captureInstalled = false
+    private(set) var voicemailNoMicMode = false
+    private var syntheticUplinkTask: Task<Void, Never>?
     private var player: AVAudioPlayerNode?
     private var transport: NetworkPCMTransport?
     private var encoder: VoicePCMEncoder?
@@ -779,7 +781,8 @@ final class AudioSessionController: ObservableObject {
         do {
             let session = AVAudioSession.sharedInstance()
             sessionActivationManagedByCallKit = sessionAlreadyActive
-            if receiveOnly {
+            let noMicScreening = !receiveOnly && SmartVoicemailController.isMicSuppressed
+            if receiveOnly || noMicScreening {
                 if !sessionAlreadyActive { try session.setCategory(.playback, mode: .default) }
             } else { try configureCallAudioSession() }
             if !sessionAlreadyActive {
@@ -827,7 +830,7 @@ final class AudioSessionController: ObservableObject {
             engine.attach(player)
             startupPhase = "enable_voice_processing"
             // Switching I/O must precede all fixed-rate graph connections.
-            if !receiveOnly { try engine.inputNode.setVoiceProcessingEnabled(true) }
+            if !receiveOnly && !noMicScreening { try engine.inputNode.setVoiceProcessingEnabled(true) }
             guard let playbackFormat = AVAudioFormat(
                 commonFormat: .pcmFormatFloat32,
                 sampleRate: 8_000,
@@ -839,7 +842,7 @@ final class AudioSessionController: ObservableObject {
             startupPhase = "connect_playback"
             try CallAudioGraph.connectPlayback(player, engine: engine, format: playbackFormat)
 
-            if !receiveOnly {
+            if !receiveOnly && !noMicScreening {
             let input = engine.inputNode
             // Read the final input format only after enabling VoiceProcessingIO.
             let inputFormat = input.outputFormat(forBus: 0)
@@ -870,6 +873,26 @@ final class AudioSessionController: ObservableObject {
 
             self.engine = engine
             self.receiveOnly = receiveOnly
+            self.voicemailNoMicMode = noMicScreening
+            self.syntheticUplinkTask?.cancel()
+            self.syntheticUplinkTask = nil
+            if noMicScreening {
+                self.syntheticUplinkTask = Task { @MainActor [weak self, weak engine] in
+                    let silentChunk = Data(count: 320)
+                    let clock = ContinuousClock()
+                    var nextTick = clock.now
+                    while !Task.isCancelled {
+                        nextTick = nextTick.advanced(by: .milliseconds(20))
+                        try? await clock.sleep(until: nextTick)
+                        guard !Task.isCancelled, let self, let engine,
+                              self.engine === engine, self.active,
+                              self.voicemailNoMicMode, let activeTransport = self.transport else { return }
+                        let outbound = SmartVoicemailController.interceptUplinkPCM(silentChunk)
+                        CallRecordingEngine.feedUplinkPCM(outbound)
+                        activeTransport.sendPCM(outbound)
+                    }
+                }
+            }
             self.earlyMediaLease = earlyLease
             if case let .vowlan(_, credential) = route { earlyMediaClockOffset = credential.clockOffset }
             sessionOwner = owner
@@ -1313,6 +1336,9 @@ final class AudioSessionController: ObservableObject {
                 engine.stop()
             }
         }
+        syntheticUplinkTask?.cancel()
+        syntheticUplinkTask = nil
+        voicemailNoMicMode = false
         captureInstalled = false
         receiveOnly = false
         earlyMediaLease = nil
