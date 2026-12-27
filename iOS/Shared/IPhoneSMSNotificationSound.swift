@@ -273,6 +273,7 @@ enum SMSNotificationReadBridge {
     // MARK: - Shared Spam Filter Mirror (for NotificationService / background delegate)
 
     private static let exceptionsKey = "itamas.sms.notSpam.v1"
+    private static let manualSpamKey = "itamas.sms.manualSpam.v1"
 
     static func exceptions(in defaults: UserDefaults) -> Set<String> {
         Set(defaults.stringArray(forKey: exceptionsKey) ?? [])
@@ -282,20 +283,66 @@ enum SMSNotificationReadBridge {
         let key = conversationKey(sender)
         guard !key.isEmpty else { return }
         var keys = exceptions(in: .standard)
-        if enabled { keys.insert(key) } else { keys.remove(key) }
+        if enabled {
+            keys.insert(key)
+            // Restoring a sender to Inbox also removes any manual spam assignment.
+            var manual = manualSpamSenders(in: .standard)
+            if manual.remove(key) != nil {
+                UserDefaults.standard.set(Array(manual), forKey: manualSpamKey)
+                store.set(Array(manual), forKey: manualSpamKey)
+            }
+        } else {
+            keys.remove(key)
+        }
         UserDefaults.standard.set(Array(keys), forKey: exceptionsKey)
         store.set(Array(keys), forKey: exceptionsKey)
+    }
+
+    static func manualSpamSenders(in defaults: UserDefaults) -> Set<String> {
+        Set(defaults.stringArray(forKey: manualSpamKey) ?? [])
+    }
+
+    static func hasManualSpamSenders(in defaults: UserDefaults = .standard) -> Bool {
+        !manualSpamSenders(in: defaults).isEmpty
+    }
+
+    static func setManualSpam(_ enabled: Bool, sender: String, defaults: UserDefaults = .standard) {
+        let key = conversationKey(sender)
+        guard !key.isEmpty else { return }
+        var manual = manualSpamSenders(in: defaults)
+        if enabled {
+            manual.insert(key)
+            // Moving a sender to Spam clears any previous "Not Spam" exception.
+            var exempt = exceptions(in: defaults)
+            if exempt.remove(key) != nil {
+                defaults.set(Array(exempt), forKey: exceptionsKey)
+                if defaults == .standard {
+                    store.set(Array(exempt), forKey: exceptionsKey)
+                }
+            }
+        } else {
+            manual.remove(key)
+        }
+        defaults.set(Array(manual), forKey: manualSpamKey)
+        if defaults == .standard {
+            store.set(Array(manual), forKey: manualSpamKey)
+        }
     }
 
     static func syncSpamPreferences(enabled: Bool, keywords: [String]) {
         let defaults = store
         defaults.set(Array(exceptions(in: .standard)), forKey: exceptionsKey)
+        defaults.set(Array(manualSpamSenders(in: .standard)), forKey: manualSpamKey)
         defaults.set(enabled, forKey: sharedSpamEnabledKey)
         defaults.set(keywords, forKey: sharedSpamKeywordsKey)
     }
 
     static func isSpamFilterEnabledInSharedDefaults() -> Bool {
         store.bool(forKey: sharedSpamEnabledKey)
+    }
+
+    static var hasAnyActiveSpamRuleInSharedDefaults: Bool {
+        isSpamFilterEnabledInSharedDefaults() || !manualSpamSenders(in: store).isEmpty
     }
 
     static func spamKeywordsInSharedDefaults() -> [String] {
@@ -336,7 +383,11 @@ enum SMSNotificationReadBridge {
     }
 
     static func isSpamPayload(content: String, sender: String) -> Bool {
-        guard isSpamFilterEnabledInSharedDefaults(), !exceptions(in: store).contains(conversationKey(sender)) else { return false }
+        let key = conversationKey(sender)
+        if !key.isEmpty && manualSpamSenders(in: store).contains(key) {
+            return true
+        }
+        guard isSpamFilterEnabledInSharedDefaults(), !exceptions(in: store).contains(key) else { return false }
         let keywords = spamKeywordsInSharedDefaults()
         guard !keywords.isEmpty else { return false }
         if looksLikeOTP(content) { return false }

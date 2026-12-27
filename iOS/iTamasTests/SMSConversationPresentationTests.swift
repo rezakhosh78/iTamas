@@ -14,6 +14,24 @@ final class SMSConversationPresentationTests: XCTestCase {
         }
     }
 
+    func testManualSpamSenderMatchesAcrossFormattingAndClearsException() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(["09123456789"], forKey: "itamas.sms.notSpam.v1")
+        SMSNotificationReadBridge.setManualSpam(true, sender: "+98 912 345 6789", defaults: defaults)
+        XCTAssertTrue(UnknownSendersPreference.isManualSpamSender("09123456789", defaults: defaults))
+        XCTAssertTrue(UnknownSendersPreference.shouldShowSpamFilter(defaults: defaults))
+        XCTAssertFalse(SMSNotificationReadBridge.exceptions(in: defaults).contains("09123456789"))
+        XCTAssertTrue(UnknownSendersPreference.isSpamMessage(
+            content: "Hello", sender: "09123456789",
+            isKnownContact: true, hasVerificationCode: true, defaults: defaults
+        ))
+        SMSNotificationReadBridge.setManualSpam(false, sender: "09123456789", defaults: defaults)
+        XCTAssertFalse(UnknownSendersPreference.isManualSpamSender("+989123456789", defaults: defaults))
+        XCTAssertFalse(UnknownSendersPreference.shouldShowSpamFilter(defaults: defaults))
+    }
+
     private let english = Locale(identifier: "en_US")
 
     private func calendar(_ zone: String = "UTC") -> Calendar {

@@ -94,6 +94,20 @@ enum UnknownSendersPreference {
         defaults.bool(forKey: spamFilterEnabledKey)
     }
 
+    static func isManualSpamSender(_ sender: String, defaults: UserDefaults = .standard) -> Bool {
+        let key = SMSNotificationReadBridge.conversationKey(sender)
+        guard !key.isEmpty else { return false }
+        return SMSNotificationReadBridge.manualSpamSenders(in: defaults).contains(key)
+    }
+
+    static func hasManualSpamSenders(defaults: UserDefaults = .standard) -> Bool {
+        SMSNotificationReadBridge.hasManualSpamSenders(in: defaults)
+    }
+
+    static func shouldShowSpamFilter(defaults: UserDefaults = .standard) -> Bool {
+        isSpamFilterEnabled(defaults: defaults) || hasManualSpamSenders(defaults: defaults)
+    }
+
     static func spamKeywords(defaults: UserDefaults = .standard) -> [String] {
         defaults.stringArray(forKey: spamKeywordsKey) ?? []
     }
@@ -212,6 +226,7 @@ enum UnknownSendersPreference {
         hasVerificationCode: Bool,
         defaults: UserDefaults = .standard
     ) -> Bool {
+        if isManualSpamSender(sender, defaults: defaults) { return true }
         guard !isKnownContact, !hasVerificationCode else { return false }
         return matchesSpamKeyword(content: content, sender: sender, defaults: defaults)
     }

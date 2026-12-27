@@ -6952,12 +6952,22 @@ extension AppModel {
     }
 
     func currentSpamConversationKeys(in records: [SMSMessage]) -> Set<String> {
-        guard UnknownSendersPreference.isSpamFilterEnabled() else { return [] }
-        let matcher = UnknownSendersPreference.compiledSpamMatcher()
-        guard !matcher.isEmpty else { return [] }
+        let manualSpamKeys = SMSNotificationReadBridge.manualSpamSenders(in: .standard)
+        let keywordFilterActive = UnknownSendersPreference.isSpamFilterEnabled()
+        let matcher = keywordFilterActive
+            ? UnknownSendersPreference.compiledSpamMatcher()
+            : UnknownSendersPreference.CompiledSpamMatcher(keywords: [])
+        let hasKeywordMatcher = !matcher.isEmpty
+        guard !manualSpamKeys.isEmpty || hasKeywordMatcher else { return [] }
+        var spamKeys: Set<String> = []
         var latestByKey: [String: SMSMessage] = [:]
-        for msg in records where !msg.isOutgoing {
+        for msg in records {
             let key = SMSConversationPresentation.conversationKey(msg.sender)
+            if manualSpamKeys.contains(key) {
+                spamKeys.insert(key)
+                continue
+            }
+            guard !msg.isOutgoing, hasKeywordMatcher else { continue }
             if let existing = latestByKey[key] {
                 if msg.timestamp > existing.timestamp || (msg.timestamp == existing.timestamp && msg.id > existing.id) {
                     latestByKey[key] = msg
@@ -6966,12 +6976,13 @@ extension AppModel {
                 latestByKey[key] = msg
             }
         }
-        var spamKeys: Set<String> = []
-        for (key, latestIncoming) in latestByKey {
-            guard contacts.contact(for: latestIncoming.sender) == nil else { continue }
-            guard matcher.matches(content: latestIncoming.content, sender: latestIncoming.sender) else { continue }
-            guard SMSVerificationCodeExtractor.extract(from: latestIncoming.content) == nil else { continue }
-            spamKeys.insert(key)
+        if hasKeywordMatcher {
+            for (key, latestIncoming) in latestByKey where !spamKeys.contains(key) {
+                guard contacts.contact(for: latestIncoming.sender) == nil else { continue }
+                guard matcher.matches(content: latestIncoming.content, sender: latestIncoming.sender) else { continue }
+                guard SMSVerificationCodeExtractor.extract(from: latestIncoming.content) == nil else { continue }
+                spamKeys.insert(key)
+            }
         }
         return spamKeys
     }

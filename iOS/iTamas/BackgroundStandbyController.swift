@@ -662,7 +662,7 @@ final class iTamasNotificationDelegate: NSObject, UIApplicationDelegate, @precon
         } else {
             let all = historyStore.loadMessages()
             let rawUnread = historyStore.unreadMessageIDs(in: all)
-            if SMSNotificationReadBridge.isSpamFilterEnabledInSharedDefaults() {
+            if SMSNotificationReadBridge.hasAnyActiveSpamRuleInSharedDefaults {
                 unreadCount = all.filter { msg in
                     rawUnread.contains(msg.id)
                         && !SMSNotificationReadBridge.isSpamPayload(content: msg.content, sender: msg.sender)

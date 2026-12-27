@@ -2284,7 +2284,7 @@ struct SMSConversationListToolbar: ToolbarContent {
         phoneMorphingToolbarItem(placement: .topBarTrailing, id: "messages-actions", shape: .circle) {
             Menu {
                 let showUnknown = UnknownSendersPreference.isFilterEnabled()
-                let showSpam = UnknownSendersPreference.isSpamFilterEnabled()
+                let showSpam = UnknownSendersPreference.shouldShowSpamFilter()
                 if showUnknown || showSpam {
                     Section {
                         ForEach(SMSConversationFilter.visibleCases(filterUnknown: showUnknown, filterSpam: showSpam)) { filter in
@@ -2413,7 +2413,7 @@ struct SMSConversationListToolbar: ToolbarContent {
         })
         var menuChildren: [UIMenuElement] = []
         let showUnknown = UnknownSendersPreference.isFilterEnabled()
-        let showSpam = UnknownSendersPreference.isSpamFilterEnabled()
+        let showSpam = UnknownSendersPreference.shouldShowSpamFilter()
         if showUnknown || showSpam {
             let filterActions = SMSConversationFilter.visibleCases(filterUnknown: showUnknown, filterSpam: showSpam).map { filter in
                 UIAction(
@@ -2487,6 +2487,7 @@ struct MessagesView: View {
     @State private var cachedConversations: [ConversationSummary] = []
     @State private var hasCachedConversations = false
     @State private var lastSpamKeywordsSnapshot: [String] = []
+    @State private var lastManualSpamSnapshot: Set<String> = []
     @StateObject private var keyboard = BottomBarKeyboardObserver()
     @ObservedObject private var dockMetrics = DockLayoutMetrics.shared
     @FocusState private var searchFocused: Bool
@@ -2513,28 +2514,31 @@ struct MessagesView: View {
         let unreadIDs = model.allUnreadMessageIDs
         let query = state.searchText
         let hasQuery = !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let manualSpamKeys = SMSNotificationReadBridge.manualSpamSenders(in: .standard)
         let spamMatcher = filterSpamByKeywords
             ? UnknownSendersPreference.compiledSpamMatcher()
             : UnknownSendersPreference.CompiledSpamMatcher(keywords: [])
         let hasActiveSpamMatcher = !spamMatcher.isEmpty
+        let hasAnySpamFilter = filterSpamByKeywords || !manualSpamKeys.isEmpty
         return Dictionary(grouping: model.messages, by: { SMSConversationPresentation.conversationKey($0.sender) })
             .compactMap { key, values -> ConversationSummary? in
                 let ordered = values.sorted { $0.timestamp == $1.timestamp ? $0.id < $1.id : $0.timestamp < $1.timestamp }
                 let sender = ordered.last?.sender ?? key
                 let matchedContact = contacts.contact(for: sender)
                 let isSpamConversation: Bool = {
+                    if manualSpamKeys.contains(key) { return true }
                     guard hasActiveSpamMatcher, matchedContact == nil else { return false }
                     guard let latestIncoming = ordered.last(where: { !$0.isOutgoing }) else { return false }
                     // Fast keyword check first; only run OTP regex on the few messages that actually match a spam word.
                     guard spamMatcher.matches(content: latestIncoming.content, sender: sender) else { return false }
                     return SMSVerificationCodeExtractor.extract(from: latestIncoming.content) == nil
                 }()
-                if filterUnknownSenders || filterSpamByKeywords {
+                if filterUnknownSenders || hasAnySpamFilter {
                     switch state.activeFilter {
                     case .all:
                         if isSpamConversation { return nil }
                     case .known:
-                        if matchedContact == nil { return nil }
+                        if matchedContact == nil || isSpamConversation { return nil }
                     case .unknown:
                         if matchedContact != nil || isSpamConversation { return nil }
                     case .spam:
@@ -2603,6 +2607,10 @@ struct MessagesView: View {
 
     private func refreshConversations() {
         lastSpamKeywordsSnapshot = UnknownSendersPreference.spamKeywords()
+        lastManualSpamSnapshot = SMSNotificationReadBridge.manualSpamSenders(in: .standard)
+        if state.activeFilter == .spam && !UnknownSendersPreference.shouldShowSpamFilter() {
+            state.activeFilter = .all
+        }
         cachedConversations = buildConversations()
         hasCachedConversations = true
     }
@@ -2773,7 +2781,8 @@ struct MessagesView: View {
             .onChange(of: presentationLocale.identifier) { _ in refreshConversations() }
             .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)) { _ in
                 let latestKeywords = UnknownSendersPreference.spamKeywords()
-                if latestKeywords != lastSpamKeywordsSnapshot {
+                let latestManualSpam = SMSNotificationReadBridge.manualSpamSenders(in: .standard)
+                if latestKeywords != lastSpamKeywordsSnapshot || latestManualSpam != lastManualSpamSnapshot {
                     model.refreshAttentionForSpamFilterChange()
                     refreshConversations()
                 }
@@ -2944,10 +2953,11 @@ struct MessagesView: View {
                 .allowsHitTesting(false)
         } trailingMenuElements: {
             var sections: [UIMenuElement] = []
-            if filterUnknownSenders || filterSpamByKeywords {
+            let showSpamFilter = filterSpamByKeywords || UnknownSendersPreference.hasManualSpamSenders()
+            if filterUnknownSenders || showSpamFilter {
                 let filters = SMSConversationFilter.visibleCases(
                     filterUnknown: filterUnknownSenders,
-                    filterSpam: filterSpamByKeywords
+                    filterSpam: showSpamFilter
                 ).map { filter in
                     UIAction(
                         title: filter.menuTitle,
@@ -3184,17 +3194,63 @@ struct MessagesView: View {
 
     @ViewBuilder
     private func conversationContextMenuItems(for conversation: ConversationSummary) -> some View {
-        let exempt = SMSNotificationReadBridge.exceptions(in: .standard)
-            .contains(SMSNotificationReadBridge.conversationKey(conversation.sender))
-        if state.activeFilter == .spam || exempt {
+        let senderKey = SMSNotificationReadBridge.conversationKey(conversation.sender)
+        let isManualSpam = SMSNotificationReadBridge.manualSpamSenders(in: .standard).contains(senderKey)
+        let isInSpam = state.activeFilter == .spam || isManualSpam
+
+        if isInSpam {
             Button {
-                SMSNotificationReadBridge.setException(!exempt, sender: conversation.sender)
-                model.refreshAttentionForSpamFilterChange()
-                refreshConversations()
+                withAnimation(.spring(response: 0.32, dampingFraction: 0.82)) {
+                    if isManualSpam {
+                        SMSNotificationReadBridge.setManualSpam(false, sender: conversation.sender)
+                    }
+                    let matchesKeyword = UnknownSendersPreference.isSpamFilterEnabled()
+                        && conversation.messages.last(where: { !$0.isOutgoing }).map { latest in
+                            UnknownSendersPreference.compiledSpamMatcher()
+                                .matches(content: latest.content, sender: conversation.sender)
+                        } == true
+                    if !isManualSpam || matchesKeyword {
+                        SMSNotificationReadBridge.setException(true, sender: conversation.sender)
+                    }
+                    if state.activeFilter == .spam && !UnknownSendersPreference.shouldShowSpamFilter() {
+                        state.activeFilter = .all
+                    }
+                    model.refreshAttentionForSpamFilterChange()
+                    refreshConversations()
+                }
             } label: {
-                Label(exempt ? dashboardText("Apply spam filter again", "اعمال دوبارهٔ فیلتر هرزنامه")
-                             : dashboardText("Move to Inbox", "انتقال به پیام‌های عادی"),
-                      systemImage: exempt ? "line.3.horizontal.decrease.circle" : "tray.and.arrow.down")
+                Label(
+                    dashboardText("Move to Inbox", "انتقال به پیام‌های عادی"),
+                    systemImage: "tray.and.arrow.down"
+                )
+            }
+        } else {
+            Button {
+                withAnimation(.spring(response: 0.32, dampingFraction: 0.82)) {
+                    SMSNotificationReadBridge.setManualSpam(true, sender: conversation.sender)
+                    model.refreshAttentionForSpamFilterChange()
+                    refreshConversations()
+                }
+                // Clear any existing delivered notifications from this newly spammed sender.
+                UNUserNotificationCenter.current().getDeliveredNotifications { delivered in
+                    let ids = delivered.compactMap { notif -> String? in
+                        let rawSender = notif.request.content.userInfo["sender"] as? String ?? ""
+                        let thread = notif.request.content.threadIdentifier
+                        let resolved = !rawSender.isEmpty ? rawSender
+                            : (thread.hasPrefix("airsim-sms-") ? String(thread.dropFirst("airsim-sms-".count)) : "")
+                        guard !resolved.isEmpty,
+                              SMSConversationPresentation.conversationKey(resolved) == senderKey else { return nil }
+                        return notif.request.identifier
+                    }
+                    if !ids.isEmpty {
+                        UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ids)
+                    }
+                }
+            } label: {
+                Label(
+                    dashboardText("Move to Spam", "انتقال به هرزنامه"),
+                    systemImage: "exclamationmark.octagon"
+                )
             }
         }
         let isPinned = conversation.isPinned
