@@ -22,7 +22,6 @@
 
 <br/><br/>
 
-[![Website](https://img.shields.io/badge/Website-itamas.ir-10b981?style=for-the-badge)](https://itamas.ir)
 [![GitHub Releases](https://img.shields.io/github/v/release/rezakhosh78/iTamas?label=Download%20APK%20%2F%20IPA&style=for-the-badge&color=0ea5e9)](https://github.com/rezakhosh78/iTamas/releases)
 [![Telegram Channel](https://img.shields.io/badge/Telegram-@pingplas__channel-2563eb?style=for-the-badge)](https://t.me/pingplas_channel)
 
