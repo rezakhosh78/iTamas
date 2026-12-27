@@ -28,6 +28,7 @@ protocol CallKitActionHandling: AnyObject {
     func callKitDidFail(_ message: String)
     func callKitDidReceiveIncoming(_ call: IncomingVoIPCall)
     func callKitCallDidEnd()
+    func callKitPlayLocalDisconnectCueBeforeFulfill(uuid: UUID) async
 }
 
 enum CallAnswerOrigin: Equatable, Sendable {
@@ -71,6 +72,7 @@ extension CallKitActionHandling {
     func callKitPrepareAudioSession() throws {}
     func callKitDidReceiveIncoming(_ call: IncomingVoIPCall) {}
     func callKitCallDidEnd() {}
+    func callKitPlayLocalDisconnectCueBeforeFulfill(uuid: UUID) async {}
 }
 
 /// PushKit, local long polling and system callbacks may arrive out of order after hang up. Short term retention is over
@@ -125,6 +127,8 @@ final class CallKitController: NSObject {
     private var incomingReportFailed = false
     private var systemCallReported = false
     private var endActionFulfilled = false
+    private var fulfillingEndUUID: UUID?
+    func isFulfillingEndAction(for uuid: UUID) -> Bool { fulfillingEndUUID == uuid }
     private var missingCallPolls = 0
     private var outgoingStartInFlight = false
     private var outgoingStartID = UUID()
@@ -665,6 +669,7 @@ final class CallKitController: NSObject {
         incomingReportFailed = false
         systemCallReported = false
         endActionFulfilled = false
+        fulfillingEndUUID = nil
         missingCallPolls = 0
         outgoingStartInFlight = false
         outgoingWatchdogTask?.cancel()
@@ -817,18 +822,42 @@ final class CallKitController: NSObject {
         // is cleanup, not a new user hangup whose missing transport needs an alert.
         let systemCallWasCurrent = currentUUID == action.callUUID
         guard systemCallWasCurrent else { action.fulfill(); return }
-        endActionFulfilled = true
-        action.fulfill()
         var backendError: Error?
         if CallKitEndActionPolicy.shouldForwardToBackend(
             systemCallWasCurrent: systemCallWasCurrent
         ) {
-            do {
-                guard let currentHandler else { throw CallKitBridgeError.handlerUnavailable }
-                try await currentHandler.callKitEnd(uuid: action.callUUID)
-            } catch {
-                backendError = error
+            fulfillingEndUUID = action.callUUID
+            defer {
+                if fulfillingEndUUID == action.callUUID { fulfillingEndUUID = nil }
             }
+            // Start forwarding hangup to Android immediately (0ms delay), while playing the
+            // 290ms local disconnect beep on CallKit's STILL-ACTIVE audio session BEFORE
+            // fulfilling CXEndCallAction (fulfilling first deactivates CallKit audio and
+            // prevents background AVAudioSession activation on the Lock Screen!).
+            let shouldPlayLocalCue = audioSessionIsActive && currentHandler != nil
+            let cueTask: Task<Void, Never>? = shouldPlayLocalCue
+                ? Task { @MainActor in
+                    await currentHandler?.callKitPlayLocalDisconnectCueBeforeFulfill(uuid: action.callUUID)
+                }
+                : nil
+            let backendTask = Task { @MainActor () -> Error? in
+                do {
+                    guard let currentHandler else { throw CallKitBridgeError.handlerUnavailable }
+                    try await currentHandler.callKitEnd(uuid: action.callUUID)
+                    return nil
+                } catch {
+                    return error
+                }
+            }
+            if let cueTask {
+                await cueTask.value
+            }
+            endActionFulfilled = true
+            action.fulfill()
+            backendError = await backendTask.value
+        } else {
+            endActionFulfilled = true
+            action.fulfill()
         }
 
         // CallKit owns the local system-call lifecycle. A temporarily missing

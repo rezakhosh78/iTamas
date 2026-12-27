@@ -393,6 +393,7 @@ final class AppModel: ObservableObject {
     private var connectedEndFeedbackUUIDs: Set<UUID> = []
     private var disconnectCueTask: Task<Void, Never>?
     private var disconnectCueID: UUID?
+    private var deferredCallKitEnd: (uuid: UUID, reason: CXCallEndedReason)?
     private var carrierEarlyMediaEnabled = CarrierRingbackPreference.isEnabled()
     @Published private(set) var carrierEarlyMediaNotice: String?
     @Published private(set) var isFindingAndroidPhone = false
@@ -1044,9 +1045,7 @@ final class AppModel: ObservableObject {
             ownedWLANLossTask?.cancel(); ownedWLANLossTask = nil; ownedWLANEpoch = nil
             remoteCall = nil; activeCall = nil; pendingOutgoingCall = nil
             presentedDeviceCall = nil
-            if callKit.currentSystemCallUUID == route.systemUUID {
-                callKit.reportCurrentCallEnded(reason: .remoteEnded)
-            }
+            reportCallKitEndedOrDefer(uuid: route.systemUUID, reason: .remoteEnded)
             if route.transport == .vowlan, audio.active || audio.sessionOwner != nil { audio.deactivate() }
             else { audio.stopCallTone() }
             updateOwnedPrimaryAlerts(nil)
@@ -5483,12 +5482,34 @@ final class AppModel: ObservableObject {
         }
     }
 
+    private func reportCallKitEndedOrDefer(uuid: UUID, reason: CXCallEndedReason) {
+        guard callKit.currentSystemCallUUID == uuid else { return }
+        if disconnectCueID == uuid && callKit.audioSessionIsActive {
+            if !callKit.isFulfillingEndAction(for: uuid) {
+                deferredCallKitEnd = (uuid, reason)
+            }
+            return
+        }
+        callKit.reportCurrentCallEnded(reason: reason)
+    }
+
+    private func flushDeferredCallKitEnd(for uuid: UUID?) {
+        guard let deferred = deferredCallKitEnd else { return }
+        if let uuid, deferred.uuid != uuid { return }
+        deferredCallKitEnd = nil
+        if callKit.currentSystemCallUUID == deferred.uuid, !callKit.isFulfillingEndAction(for: deferred.uuid) {
+            callKit.reportCurrentCallEnded(reason: deferred.reason)
+        }
+    }
+
     private func cancelDisconnectCue() {
-        guard disconnectCueID != nil else { return }
+        let hadCue = disconnectCueID != nil || deferredCallKitEnd != nil
+        guard hadCue else { return }
         disconnectCueID = nil
         disconnectCueTask?.cancel()
         disconnectCueTask = nil
         audio.finishDisconnectCue(releasingSession: false)
+        flushDeferredCallKitEnd(for: nil)
         backgroundStandby.setDisconnectCuePending(false)
     }
 
@@ -5501,17 +5522,35 @@ final class AppModel: ObservableObject {
                 if self?.disconnectCueID == uuid { self?.cancelDisconnectCue() }
             }
         }
+        // Fast path for Lock Screen / active CallKit audio session:
+        // Play the synthesized disconnect tone IMMEDIATELY on CallKit's STILL-ACTIVE audio session
+        // (before CallKit deactivates it, because iOS blocks activating a fresh AVAudioSession
+        // in background on the Lock Screen!). Calling `reportCallKitEndedOrDefer` keeps CallKit's
+        // session alive for the exact tone duration (~320ms local / ~680ms remote) and then ends cleanly.
+        var startedOnLiveCallKit = false
+        if CallEndBeepPreference.isEnabled(), callKit.audioSessionIsActive {
+            vobleAudio.stop()
+            remoteRelay.stopAudio()
+            if audio.active { audio.deactivate(preservingSharedSession: true) }
+            callEndNoticeIsLocal = locallyEnded
+            callEndNoticeIsRejection = !locallyEnded
+            callEndNotice = dashboardText("Call Ended", "تماس قطع شد")
+            callEndFeedbackRevision &+= 1
+            startedOnLiveCallKit = audio.playCallEndedTone(locallyEnded: locallyEnded, allowSystemSoundFallback: false)
+        }
+        let playedOnLiveSessionInitially = startedOnLiveCallKit
         disconnectCueTask = Task { @MainActor [weak self] in
             defer {
                 if backgroundID != .invalid { UIApplication.shared.endBackgroundTask(backgroundID) }
             }
             guard let self else { return }
-            var attempted = false
+            var attemptedOutsideCallKit = false
             defer {
                 if self.disconnectCueID == uuid {
                     self.disconnectCueID = nil
                     self.disconnectCueTask = nil
-                    self.audio.finishDisconnectCue(releasingSession: attempted)
+                    self.audio.finishDisconnectCue(releasingSession: attemptedOutsideCallKit)
+                    self.flushDeferredCallKitEnd(for: uuid)
                     self.backgroundStandby.setDisconnectCuePending(false)
                 }
             }
@@ -5523,6 +5562,34 @@ final class AppModel: ObservableObject {
                     && self.pendingOutgoingCall == nil
                     && (self.callKit.currentSystemCallUUID == nil || self.callKit.currentSystemCallUUID == uuid)
             }
+            let targetDurationMs = locallyEnded ? 340 : 700
+            let minAudibleMs = locallyEnded ? 180 : 380
+            if playedOnLiveSessionInitially {
+                var elapsedMs = 0
+                var interruptedEarly = false
+                while elapsedMs < targetDurationMs {
+                    let stepMs = min(60, targetDurationMs - elapsedMs)
+                    do { try await Task.sleep(for: .milliseconds(stepMs)) } catch { return }
+                    guard stillEnded() else { return }
+                    elapsedMs += stepMs
+                    if !self.audio.disconnectCuePlaying {
+                        if elapsedMs < minAudibleMs {
+                            interruptedEarly = true
+                        }
+                        break
+                    }
+                }
+                if !interruptedEarly {
+                    self.traceTerminalProcessing("disconnect_cue_started", fields: [
+                        "origin": locallyEnded ? "local" : "remote",
+                        "mode": "live_callkit",
+                        "elapsed_ms": String(elapsedMs)
+                    ])
+                    return
+                }
+                // Live session was deactivated unexpectedly early; flush CallKit end and fall through to retry.
+                self.flushDeferredCallKitEnd(for: uuid)
+            }
             await Task.yield()
             guard stillEnded() else { return }
             self.callEndNoticeIsLocal = locallyEnded
@@ -5530,23 +5597,17 @@ final class AppModel: ObservableObject {
             self.callEndNotice = dashboardText("Call Ended", "تماس قطع شد")
             self.callEndFeedbackRevision &+= 1
             guard CallEndBeepPreference.isEnabled() else { return }
-            // When ending a call (especially on the Lock Screen), CallKit typically fires
-            // `didDeactivate(audioSession:)` 150-350ms after hangup. Waiting briefly for CallKit
-            // to release its dying session prevents iOS from silencing our beep mid-playback!
             if self.callKit.audioSessionIsActive {
                 for _ in 0..<14 {
                     do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
                     guard stillEnded() else { return }
                     if !self.callKit.audioSessionIsActive {
-                        // Brief 40ms settle after CallKit deactivation before activating .playback.
                         do { try await Task.sleep(for: .milliseconds(40)) } catch { return }
                         break
                     }
                 }
             }
             guard stillEnded() else { return }
-            let targetDurationMs = locallyEnded ? 340 : 740
-            let minAudibleMs = locallyEnded ? 180 : 380
             var attempts = 0
             for iteration in 0..<32 {
                 if iteration > 0 {
@@ -5554,7 +5615,7 @@ final class AppModel: ObservableObject {
                 }
                 guard stillEnded() else { return }
                 if self.audio.active { continue }
-                attempted = true
+                attemptedOutsideCallKit = !self.callKit.audioSessionIsActive
                 attempts += 1
                 let allowFallback = attempts >= 7
                 if self.audio.playCallEndedTone(locallyEnded: locallyEnded, allowSystemSoundFallback: allowFallback) {
@@ -5580,7 +5641,6 @@ final class AppModel: ObservableObject {
                         ])
                         return
                     }
-                    // Interrupted mid-play by a late CallKit deactivation; retry cleanly on the next iteration!
                 }
                 if attempts >= 8 { break }
             }
@@ -5726,22 +5786,22 @@ final class AppModel: ObservableObject {
             if connectedEndFeedbackUUIDs.count > 128 {
                 connectedEndFeedbackUUIDs = [event.callUUID]
             }
-            if shouldPlayConnectedEndCue {
-                scheduleDisconnectCue(uuid: event.callUUID, locallyEnded: locallyEndedCall)
-            }
             outgoingIntentGate.finish(event.callUUID)
             outgoingAttemptID = UUID() // invalidate late dial success/error, including direct app calls
             localAudioStartup.cancel()
             earlyMediaTask?.cancel(); earlyMediaTask = nil
-            audio.deactivate()
+            audio.deactivate(preservingSharedSession: callKit.audioSessionIsActive && (shouldPlayConnectedEndCue || disconnectCueID == event.callUUID))
             if IPhoneCloudCallSession.shared.call?.uuid == event.callUUID {
                 IPhoneCloudCallSession.shared.stop()
+            }
+            if shouldPlayConnectedEndCue {
+                scheduleDisconnectCue(uuid: event.callUUID, locallyEnded: locallyEndedCall)
             }
             // Owned routes clear their presentation key before reporting to
             // CallKit. Reporting here would re-enter Router.finished via its
             // synchronous call-ended callback while that key is still live.
-            if !ownsLocalCallPresentation, callKit.currentSystemCallUUID == event.callUUID {
-                callKit.reportCurrentCallEnded(reason: .remoteEnded)
+            if !ownsLocalCallPresentation {
+                reportCallKitEndedOrDefer(uuid: event.callUUID, reason: .remoteEnded)
             }
             SmartVoicemailController.shared.handleCallEnded()
             if CallRecordingEngine.shared.isRecording {
@@ -6178,6 +6238,53 @@ extension AppModel: CallKitActionHandling {
             throw DeviceCallRoutingError.stale
         }
         try await callKitAnswer(origin: origin)
+    }
+
+    func callKitPlayLocalDisconnectCueBeforeFulfill(uuid: UUID) async {
+        guard CallEndBeepPreference.isEnabled(), callKit.audioSessionIsActive else { return }
+        let wasConnected = callLifecycleSnapshot.state == .active
+            || callConnectedAt != nil
+            || remoteCall?.connectedAt != nil
+            || activeCall?.connectedAt != nil
+            || (presentedDeviceCall.flatMap { ownedRecords[$0]?.connectedAt } != nil)
+        guard wasConnected else { return }
+        guard connectedEndFeedbackUUIDs.insert(uuid).inserted else { return }
+        if connectedEndFeedbackUUIDs.count > 128 {
+            connectedEndFeedbackUUIDs = [uuid]
+        }
+        cancelDisconnectCue()
+        disconnectCueID = uuid
+        backgroundStandby.setDisconnectCuePending(true)
+        defer {
+            if disconnectCueID == uuid {
+                disconnectCueID = nil
+                audio.finishDisconnectCue(releasingSession: false)
+                backgroundStandby.setDisconnectCuePending(false)
+            }
+        }
+        vobleAudio.stop()
+        remoteRelay.stopAudio()
+        if audio.active {
+            audio.deactivate(preservingSharedSession: true)
+        }
+        callEndNoticeIsLocal = true
+        callEndNoticeIsRejection = false
+        callEndNotice = dashboardText("Call Ended", "تماس قطع شد")
+        callEndFeedbackRevision &+= 1
+        guard audio.playCallEndedTone(locallyEnded: true, allowSystemSoundFallback: false) else { return }
+        var elapsedMs = 0
+        while elapsedMs < 330 {
+            let stepMs = min(55, 330 - elapsedMs)
+            do { try await Task.sleep(for: .milliseconds(stepMs)) } catch { return }
+            guard disconnectCueID == uuid, callKit.audioSessionIsActive else { return }
+            elapsedMs += stepMs
+            if !audio.disconnectCuePlaying { break }
+        }
+        traceTerminalProcessing("disconnect_cue_started", fields: [
+            "origin": "local",
+            "mode": "callkit_before_fulfill",
+            "elapsed_ms": String(elapsedMs)
+        ])
     }
 
     func callKitEnd(uuid: UUID) async throws {
@@ -7266,9 +7373,6 @@ extension AppModel {
             remoteRelayCallUUID = nil
             if currentCallTransport == .cloud { clearLockedTransport() }
             audio.stopCallTone()
-            // Report ended to CallKit BEFORE scheduling disconnect cue so CallKit clears its
-            // system UUID & starts deactivating its audio session cleanly for the Call End Beep!
-            callKit.reportCurrentCallEnded(reason: wasRinging && dir == "incoming" ? .unanswered : .remoteEnded)
             _ = applyCallLifecycle(CallLifecycleEvent(
                 callID: endedCallID, callUUID: callUUID, generation: gen,
                 state: .ended, source: .relay, timestamp: now,
@@ -7276,6 +7380,8 @@ extension AppModel {
                 disconnectCode: event.disconnectCode,
                 disconnectReason: event.disconnectReason
             ))
+            // Keep CallKit's active audio session alive if a Lock Screen disconnect cue just started playing.
+            reportCallKitEndedOrDefer(uuid: callUUID, reason: wasRinging && dir == "incoming" ? .unanswered : .remoteEnded)
             remoteCall = nil
             pendingOutgoingCall = nil
             callPresentationSurface = nil
