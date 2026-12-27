@@ -1,6 +1,6 @@
 {
   "name": "itamas-cloudflare-relay",
-  "version": "1.1.4",
+  "version": "1.1.5",
   "private": true,
   "description": "Cloudflare Worker + Durable Object WebSocket E2EE relay for iTamas (calls, SMS, live metrics)",
   "scripts": {
