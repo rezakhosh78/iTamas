@@ -1,6 +1,67 @@
 import XCTest
+import UIKit
 
 final class SMSNavigationUITests: XCTestCase {
+    @MainActor func testLandscapeMessageDockOnBothSidesAndAfterPop() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone)
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launchEnvironment["AIRSIM_UI_FIXTURE"] = "sms-navigation"
+        app.launch()
+        defer { app.terminate(); XCUIDevice.shared.orientation = .portrait }
+        let contacts = app.buttons["Contacts"]
+        let compose = app.buttons["sms-compose"]
+        XCTAssertTrue(compose.waitForExistence(timeout: 10))
+        for side in [UIDeviceOrientation.landscapeLeft, .landscapeRight] {
+            XCUIDevice.shared.orientation = side
+            XCTAssertGreaterThan(app.frame.width, app.frame.height)
+            XCTAssertTrue(contacts.waitForExistence(timeout: 5))
+            XCTAssertGreaterThan(contacts.frame.midY, app.frame.midY)
+            XCTAssertTrue(contacts.isHittable)
+            contacts.tap()
+            XCTAssertTrue(app.textFields["contacts.search"].waitForExistence(timeout: 5))
+            app.buttons["Messages"].tap()
+            XCTAssertTrue(compose.waitForExistence(timeout: 5))
+            XCTAssertTrue(compose.isHittable)
+            XCTAssertTrue(app.textFields["sms.search"].isHittable)
+            let emptyToggle = app.buttons["sms.sidebar"]
+            if emptyToggle.exists {
+                emptyToggle.tap()
+                let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: compose)
+                wait(for: [gone], timeout: 3)
+                XCTAssertTrue(emptyToggle.isHittable)
+                emptyToggle.tap()
+                XCTAssertTrue(compose.waitForExistence(timeout: 3))
+            }
+            let row = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "sms-navigation-fixture")).firstMatch
+            XCTAssertTrue(row.waitForExistence(timeout: 5))
+            row.tap()
+            let sidebar = app.buttons["sms.sidebar"]
+            if sidebar.waitForExistence(timeout: 1) {
+                for _ in 0..<3 {
+                    sidebar.tap()
+                    XCTAssertTrue(sidebar.waitForExistence(timeout: 3))
+                    XCTAssertTrue(sidebar.isHittable)
+                    XCTAssertFalse(compose.isHittable)
+                    sidebar.tap()
+                    XCTAssertTrue(compose.waitForExistence(timeout: 3))
+                    XCTAssertTrue(compose.isHittable)
+                }
+            } else {
+                let back = app.buttons["sms.back"]
+                XCTAssertTrue(back.waitForExistence(timeout: 5))
+                back.tap()
+            }
+            XCTAssertTrue(app.buttons["Settings"].waitForExistence(timeout: 5))
+            XCTAssertTrue(app.buttons["Settings"].isHittable)
+            let shot = XCTAttachment(screenshot: app.screenshot())
+            shot.name = "messages-dock-\(side.rawValue)"
+            shot.lifetime = .keepAlways
+            add(shot)
+        }
+    }
+
     @MainActor private func openPreferences(in app: XCUIApplication) {
         let row = app.buttons["settings.link.preferences"]
         let form = app.collectionViews.firstMatch
@@ -282,8 +343,8 @@ final class SMSNavigationUITests: XCTestCase {
         XCTAssertTrue(app.buttons["sms-compose"].waitForExistence(timeout: 10))
         for _ in 0..<2 {
             app.buttons["Contacts"].tap()
-            XCTAssertTrue(app.searchFields.firstMatch.waitForExistence(timeout: 5))
-            XCTAssertTrue(app.searchFields.firstMatch.isHittable)
+            XCTAssertTrue(app.textFields["contacts.search"].waitForExistence(timeout: 5))
+            XCTAssertTrue(app.textFields["contacts.search"].isHittable)
             app.buttons["Recents"].tap()
             XCTAssertTrue(app.navigationBars["Recents"].waitForExistence(timeout: 5))
             app.buttons["Settings"].tap()
@@ -317,8 +378,7 @@ final class SMSNavigationUITests: XCTestCase {
             let row = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "sms-navigation-fixture")).firstMatch
             XCTAssertTrue(row.waitForExistence(timeout: 5))
             row.tap()
-            let navigation = app.navigationBars["sms-navigation-fixture"]
-            XCTAssertTrue(navigation.waitForExistence(timeout: 5))
+            XCTAssertTrue(app.descendants(matching: .any)["sms.reply"].waitForExistence(timeout: 5))
             if compose.exists && compose.isHittable {
                 // Expanded Duo/iPad keeps the conversation beside the list and
                 // preserves tabs. Verify distinct columns, not just visible chrome.
@@ -330,12 +390,7 @@ final class SMSNavigationUITests: XCTestCase {
                 XCTAssertTrue(app.buttons["Messages"].isHittable)
             } else {
                 XCTAssertFalse(app.buttons["Messages"].isHittable, "compact conversation must cover the root tabs")
-                let systemBack = app.buttons["BackButton"]
-                if systemBack.exists {
-                    systemBack.tap()
-                } else {
-                    navigation.buttons.firstMatch.tap()
-                }
+                app.buttons["sms.back"].tap()
             }
             XCTAssertTrue(compose.waitForExistence(timeout: 5))
             XCTAssertTrue(app.buttons["Messages"].isHittable)

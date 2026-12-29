@@ -261,6 +261,7 @@ struct VoBLEPairingView: View {
             }
         }
         .listStyle(.insetGrouped)
+        .phoneReadingColumn()
         .scrollContentBackground(.hidden)
         .background(PhoneBackdrop())
         .navigationTitle(dashboardText("Bluetooth Pairing", "جفت‌سازی بلوتوث"))
@@ -300,81 +301,85 @@ struct VoBLEPairingView: View {
             codeFieldFocused = false
         }) {
             NavigationStack {
-                VStack(spacing: 20) {
-                    Image(systemName: "lock.shield.fill")
-                        .font(.system(size: 46))
-                        .foregroundStyle(.blue)
-                        .padding(.top, 8)
+                ScrollView {
+                    VStack(spacing: 20) {
+                        Image(systemName: "lock.shield.fill")
+                            .font(.system(size: 46))
+                            .foregroundStyle(.blue)
+                            .padding(.top, 8)
 
-                    Text(dashboardText(
-                        "Enter the 6-digit security code shown on your Android phone:",
-                        "کد امنیتی ۶ رقمی نمایش‌داده‌شده در گوشی اندروید را وارد کنید:"
-                    ))
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal)
-
-                    TextField("000000", text: $enteredCode)
-                        .focused($codeFieldFocused)
-                        .keyboardType(.numberPad)
-                        .multilineTextAlignment(.center)
-                        .font(.system(size: 36, weight: .bold, design: .monospaced))
-                        .monospacedDigit()
-                        .environment(\.layoutDirection, .leftToRight)
-                        .padding(.vertical, 14)
-                        .padding(.horizontal, 18)
-                        .background(Color(.secondarySystemGroupedBackground))
-                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                        .onChange(of: enteredCode) { newValue in
-                            let digits = Self.normalizedDigits(newValue)
-                            let clamped = String(digits.prefix(6))
-                            if clamped != newValue {
-                                enteredCode = clamped
-                            }
-                            codeMismatch = false
-                        }
-
-                    if codeMismatch {
                         Text(dashboardText(
-                            "The code does not match. Check the number on Android and try again.",
-                            "کد واردشده مطابقت ندارد. عدد نمایش‌داده‌شده در اندروید را بررسی و دوباره تلاش کنید."
+                            "Enter the 6-digit security code shown on your Android phone:",
+                            "کد امنیتی ۶ رقمی نمایش‌داده‌شده در گوشی اندروید را وارد کنید:"
                         ))
-                        .font(.footnote)
-                        .foregroundStyle(.red)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
-                    }
+                        .padding(.horizontal)
 
-                    Button {
-                        guard let sas = model.voble.pendingSAS else { return }
-                        let expected = Self.normalizedDigits(sas)
-                        let actual = Self.normalizedDigits(enteredCode)
-                        if !actual.isEmpty && actual == expected {
-                            codeMismatch = false
-                            enteredCode = ""
-                            showingCodeSheet = false
-                            model.voble.confirmPairing()
-                        } else {
-                            codeMismatch = true
-                        }
-                    } label: {
-                        HStack(spacing: 8) {
-                            Spacer(minLength: 0)
-                            Image(systemName: "checkmark.shield.fill")
-                            Text(dashboardText("Confirm Pairing", "تأیید جفت‌سازی"))
-                            Spacer(minLength: 0)
-                        }
-                        .font(.headline)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 12)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(.green)
-                    .disabled(Self.normalizedDigits(enteredCode).count < 6)
+                        TextField("000000", text: $enteredCode)
+                            .focused($codeFieldFocused)
+                            .keyboardType(.numberPad)
+                            .multilineTextAlignment(.center)
+                            .font(.system(size: 36, weight: .bold, design: .monospaced))
+                            .monospacedDigit()
+                            .environment(\.layoutDirection, .leftToRight)
+                            .padding(.vertical, 14)
+                            .padding(.horizontal, 18)
+                            .background(Color(.secondarySystemGroupedBackground))
+                            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            .onChange(of: enteredCode) { newValue in
+                                let digits = Self.normalizedDigits(newValue)
+                                let clamped = String(digits.prefix(6))
+                                if clamped != newValue {
+                                    enteredCode = clamped
+                                }
+                                codeMismatch = false
+                            }
 
-                    Spacer(minLength: 0)
+                        if codeMismatch {
+                            Text(dashboardText(
+                                "The code does not match. Check the number on Android and try again.",
+                                "کد واردشده مطابقت ندارد. عدد نمایش‌داده‌شده در اندروید را بررسی و دوباره تلاش کنید."
+                            ))
+                            .font(.footnote)
+                            .foregroundStyle(.red)
+                            .multilineTextAlignment(.center)
+                        }
+
+                        Button {
+                            guard let sas = model.voble.pendingSAS else { return }
+                            let expected = Self.normalizedDigits(sas)
+                            let actual = Self.normalizedDigits(enteredCode)
+                            if !actual.isEmpty && actual == expected {
+                                codeMismatch = false
+                                enteredCode = ""
+                                showingCodeSheet = false
+                                model.voble.confirmPairing()
+                            } else {
+                                codeMismatch = true
+                            }
+                        } label: {
+                            HStack(spacing: 8) {
+                                Spacer(minLength: 0)
+                                Image(systemName: "checkmark.shield.fill")
+                                Text(dashboardText("Confirm Pairing", "تأیید جفت‌سازی"))
+                                Spacer(minLength: 0)
+                            }
+                            .font(.headline)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 12)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.green)
+                        .disabled(Self.normalizedDigits(enteredCode).count < 6)
+
+                        Spacer(minLength: 0)
+                    }
+                    .padding(22)
+                    .frame(maxWidth: 480)
+                    .frame(maxWidth: .infinity)
                 }
-                .padding(22)
                 .navigationTitle(dashboardText("Security Code", "کد امنیتی ۶ رقمی"))
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
@@ -390,7 +395,7 @@ struct VoBLEPairingView: View {
                     }
                 }
             }
-            .presentationDetents([.medium])
+            .presentationDetents([.medium, .large])
             .interactiveDismissDisabled(false)
         }
     }

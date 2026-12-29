@@ -333,11 +333,7 @@ final class AppModel: ObservableObject {
         refreshHistoryAttention()
         incomingNotifier.reconcileHistory(callHistory.filter { $0.importedFromAndroid != true },
             previous: oldValue.filter { $0.importedFromAndroid != true },
-            callerName: { contacts.displayName(for: $0) },
-            badgeCount: { [weak self] in
-                guard let self else { return 0 }
-                return self.unreadMessageIDs.count + self.unseenMissedCallIDs.count
-            })
+            callerName: { contacts.displayName(for: $0) })
     } }
     @Published var messages: [SMSMessage] = [] { didSet {
         refreshHistoryAttention()
@@ -446,9 +442,11 @@ final class AppModel: ObservableObject {
     private var lastSyncedAirplaneCC: Bool?
     private var lastSyncedHotspotCC: Bool?
     private var lastSyncedMobileDataSignature: String?
-    private var explicitAirplaneCCOverride: (value: Bool, until: Date)?
-    private var explicitMobileDataCCOverride: (value: Bool, until: Date)?
-    private var explicitHotspotCCOverride: (value: Bool, until: Date)?
+    private var lastKnownMobileData: Bool?
+    private var controlAgentID: String?
+    private var lastControlRepair = Date.distantPast
+    private var controlRecheck: Task<Void, Never>?
+    private var pendingControlKinds = Set<String>()
 
     private var pollingTask: Task<Void, Never>?
     private let callUpdateWork = CallUpdateWorkScheduler()
@@ -2261,6 +2259,7 @@ final class AppModel: ObservableObject {
         remoteRelay.onMetricsUpdated = { [weak self] in
             guard let self else { return }
             self.notifyObjectWillChangeOnMain()
+            self.syncControlValues(verify: true)
             self.publishWidgetSnapshot()
             // Force immediate Dynamic Island update when Android pushes Airplane Mode, signal, or battery over Remote Server!
             self.refreshVoBLELiveActivity(force: true, allowGraceBypass: true)
@@ -2402,6 +2401,7 @@ final class AppModel: ObservableObject {
                 }
                 self.objectWillChange.send()
                 self.refreshVoBLELiveActivity()
+                self.syncControlValues(verify: true)
                 self.publishWidgetSnapshot()
                 self.evaluateAndroidBatteryAlert(information?.battery)
                 self.evaluateAndroidSignalAlert(slots: information?.radioSlots ?? information?.simSlots,
@@ -2755,13 +2755,15 @@ final class AppModel: ObservableObject {
         }
         vobleHub.setApplicationIsBackground(false)
         ensureBadgeAuthorizationIfNeeded()
-        updateApplicationIconBadge()
+        consumePendingNotificationReads()
+        refreshHistoryAttention()
         if voble.state == .ready { Task { await voble.refreshDeviceInformation() } }
         syncBackgroundStandby()
         remoteRelay.startIfEnabled()
         if remoteRelay.isConnected { remoteRelay.measurePingNow() }
         if remoteRelay.isReadyForCommands { Task { await remoteRelay.refreshDeviceInformation() } }
         if #available(iOS 18.0, *) {
+            syncControlValues(force: true)
             ControlCenter.shared.reloadAllControls()
         }
         let discoveryWasAlreadyStarted = initialPermissionCoordinator.didStartDiscovery
@@ -4781,13 +4783,9 @@ final class AppModel: ObservableObject {
                 && UnknownSendersPreference.isSilenceNotificationsEnabled()
                 && !isKnownContact)
         if !silenceUnknown && historyStore.canNotifyBeforeIngestion(message) {
-            let pendingBadge = unreadMessageIDs.count
-                + (unreadMessageIDs.contains(message.id) ? 0 : 1)
-                + unseenMissedCallIDs.count
             incomingSMSNotifier.notify(
                 message: message,
-                displayName: contacts.displayName(for: message.sender),
-                badgeCount: pendingBadge
+                displayName: contacts.displayName(for: message.sender)
             )
         }
         let saved = PairedAndroidDeviceStore.withSMSIdentitySnapshot(
@@ -4797,11 +4795,9 @@ final class AppModel: ObservableObject {
         guard let saved else { return }
         if let incoming = saved.newMessages.first {
             if !silenceUnknown {
-                let nextBadge = visibleUnreadMessageIDs(in: saved.messages).count + unseenMissedCallIDs.count
                 incomingSMSNotifier.notify(
                     message: incoming,
-                    displayName: contacts.displayName(for: incoming.sender),
-                    badgeCount: nextBadge
+                    displayName: contacts.displayName(for: incoming.sender)
                 )
             }
             let elapsedMS = Int((ProcessInfo.processInfo.systemUptime - started) * 1_000)
@@ -4887,8 +4883,8 @@ final class AppModel: ObservableObject {
             // Android's delivery acknowledgment. The Messages screen can update
             // immediately, so the notification must not be held behind that RTT.
             if notifyIfBackground {
-                let totalBadge = unreadMessageIDs.count + unseenMissedCallIDs.count
-                for message in historyStore.visibleMessages(newlyReceived).filter { !$0.isOutgoing && $0.importedFromAndroid != true }.suffix(3) {
+                let candidates = historyStore.visibleMessages(newlyReceived).filter { !$0.isOutgoing && $0.importedFromAndroid != true }
+                for message in candidates.suffix(3) {
                     let hasOTP = SMSVerificationCodeExtractor.extract(from: message.content) != nil
                     let known = contacts.contact(for: message.sender) != nil
                     let isSpam = UnknownSendersPreference.isSpamMessage(
@@ -4905,8 +4901,7 @@ final class AppModel: ObservableObject {
                     guard !silence else { continue }
                     incomingSMSNotifier.notify(
                         message: message,
-                        displayName: contacts.displayName(for: message.sender),
-                        badgeCount: totalBadge
+                        displayName: contacts.displayName(for: message.sender)
                     )
                 }
             }
@@ -7112,11 +7107,19 @@ extension AppModel {
             await Task.yield()
             guard let self else { return }
             self.islandAttentionRefreshTask = nil
-            await self.refreshLiveActivityIdle(force: false)
+            if self.activeCall != nil || self.remoteCall != nil {
+                self.refreshVoBLELiveActivity(force: true)
+            } else {
+                await self.refreshLiveActivityIdle(force: true)
+            }
         }
     }
 
     func currentSpamConversationKeys(in records: [SMSMessage]) -> Set<String> {
+        Self.spamKeys(in: records, known: { contacts.contact(for: $0) != nil })
+    }
+
+    static func spamKeys(in records: [SMSMessage], known: (String) -> Bool) -> Set<String> {
         let manualSpamKeys = SMSNotificationReadBridge.manualSpamSenders(in: .standard)
         let keywordFilterActive = UnknownSendersPreference.isSpamFilterEnabled()
         let matcher = keywordFilterActive
@@ -7143,7 +7146,7 @@ extension AppModel {
         }
         if hasKeywordMatcher {
             for (key, latestIncoming) in latestByKey where !spamKeys.contains(key) {
-                guard contacts.contact(for: latestIncoming.sender) == nil else { continue }
+                guard !known(latestIncoming.sender) else { continue }
                 guard matcher.matches(content: latestIncoming.content, sender: latestIncoming.sender) else { continue }
                 guard SMSVerificationCodeExtractor.extract(from: latestIncoming.content) == nil else { continue }
                 spamKeys.insert(key)
@@ -7152,14 +7155,12 @@ extension AppModel {
         return spamKeys
     }
 
-    private func visibleUnreadMessageIDs(in records: [SMSMessage]) -> Set<String> {
-        let rawUnread = historyStore.unreadMessageIDs(in: records)
-        guard !rawUnread.isEmpty else { return [] }
-        let spamKeys = currentSpamConversationKeys(in: records)
-        guard !spamKeys.isEmpty else { return rawUnread }
-        return Set(records.lazy.filter { msg in
-            rawUnread.contains(msg.id)
-                && !spamKeys.contains(SMSConversationPresentation.conversationKey(msg.sender))
+    static func visibleUnread(in records: [SMSMessage], raw: Set<String>, known: (String) -> Bool) -> Set<String> {
+        guard !raw.isEmpty else { return [] }
+        let spam = spamKeys(in: records, known: known)
+        guard !spam.isEmpty else { return raw }
+        return Set(records.lazy.filter {
+            raw.contains($0.id) && !spam.contains(SMSConversationPresentation.conversationKey($0.sender))
         }.map(\.id))
     }
 
@@ -7167,19 +7168,13 @@ extension AppModel {
         UnknownSendersPreference.syncSpamConfigToSharedDefaults()
         refreshHistoryAttention()
         publishWidgetSnapshot()
-        Task { await refreshLiveActivityIdle(force: false) }
+        scheduleIslandAttentionRefresh()
     }
 
     private func refreshHistoryAttention() {
         UnknownSendersPreference.syncSpamConfigToSharedDefaults()
         let rawUnread = historyStore.unreadMessageIDs(in: messages)
-        let spamKeys = rawUnread.isEmpty ? Set<String>() : currentSpamConversationKeys(in: messages)
-        let visibleUnread: Set<String> = spamKeys.isEmpty
-            ? rawUnread
-            : Set(messages.lazy.filter { msg in
-                rawUnread.contains(msg.id)
-                    && !spamKeys.contains(SMSConversationPresentation.conversationKey(msg.sender))
-            }.map(\.id))
+        let visibleUnread = Self.visibleUnread(in: messages, raw: rawUnread) { contacts.contact(for: $0) != nil }
         let missed = historyStore.unseenMissedCallIDs(in: callHistory)
         let previousSMS = latestUnreadIslandSMS?.id
         latestUnreadIslandSMS = visibleUnread.isEmpty ? nil : messages.lazy
@@ -7216,23 +7211,7 @@ extension AppModel {
     }
 
     func updateApplicationIconBadge() {
-        let total = max(0, unreadMessageIDs.count + unseenMissedCallIDs.count)
-        var countsBySender: [String: Int] = [:]
-        if !unreadMessageIDs.isEmpty {
-            for msg in messages where !msg.isOutgoing && unreadMessageIDs.contains(msg.id) {
-                let key = SMSConversationPresentation.conversationKey(msg.sender)
-                countsBySender[key, default: 0] += 1
-            }
-        }
-        SMSNotificationReadBridge.publishBadgeSnapshot(
-            totalBadge: total,
-            unreadCountBySenderKey: countsBySender
-        )
-        if #available(iOS 16.0, *) {
-            UNUserNotificationCenter.current().setBadgeCount(total) { _ in }
-        } else {
-            UIApplication.shared.applicationIconBadgeNumber = total
-        }
+        AttentionBadge.publish(messages: messages, unread: unreadMessageIDs, missed: unseenMissedCallIDs.count)
     }
 
     func markNotificationSMSRead(sender: String?, deliveryID: String?, agentID: String?, expandedAt: TimeInterval? = nil) {
@@ -8168,12 +8147,15 @@ extension AppModel {
                 || allUnreadMessageIDs.contains($0.id)
                 || storeUnread.contains($0.id)
         }
-        guard !changed.isEmpty,
-              historyStore.markMessagesRead(changed) else { return }
+        guard !changed.isEmpty else { return }
+        guard historyStore.markMessagesRead(changed) else {
+            refreshHistoryAttention()
+            return
+        }
         queueSeen(changed.filter { $0.sourceAgentID != nil }.map { "sms:" + $0.id })
         refreshHistoryAttention()
         publishWidgetSnapshot()
-        Task { await refreshLiveActivityIdle(force: false) }
+        scheduleIslandAttentionRefresh()
     }
 
     func markMessagesUnread(_ records: [SMSMessage]) {
@@ -8181,7 +8163,7 @@ extension AppModel {
               historyStore.markMessagesUnread(records) else { return }
         refreshHistoryAttention()
         publishWidgetSnapshot()
-        Task { await refreshLiveActivityIdle(force: false) }
+        scheduleIslandAttentionRefresh()
     }
 
     func markMissedCallsSeen(_ records: [CallRecord]? = nil) {
@@ -8192,7 +8174,7 @@ extension AppModel {
         queueSeen(changed.filter { $0.sourceAgentID != nil }.map { "call:" + $0.id })
         refreshHistoryAttention()
         publishWidgetSnapshot()
-        Task { await refreshLiveActivityIdle(force: false) }
+        scheduleIslandAttentionRefresh()
     }
 
     /// Widgets observe the app's verified state; they never open their own
@@ -8284,11 +8266,7 @@ extension AppModel {
                 != devices.map { [$0.battery?.percent ?? -1, $0.battery?.charging == true ? 1 : 0] }
             || lastWidgetSnapshot?.devices.map { [$0.unreadMessages ?? 0, $0.unseenMissedCalls ?? 0] }
                 != devices.map { [$0.unreadMessages ?? 0, $0.unseenMissedCalls ?? 0] }
-        // Always sync Control Center state (App Group + Zero-AppGroup Darwin register),
-        // even when sideloading strips App Groups and causes iTamasWidgetStore().save() to return false!
-        syncAirplaneControlCenterState()
-        syncMobileDataControlCenterState()
-        syncHotspotControlCenterState()
+        syncControlValues()
         if !appIsActive {
             let linkOrCountChanged = lastWidgetSnapshot?.devices.map { "\($0.id)|\($0.transport)|\($0.recentlyReachable)|\($0.unreadMessages ?? 0)|\($0.unseenMissedCalls ?? 0)" }
                 != devices.map { "\($0.id)|\($0.transport)|\($0.recentlyReachable)|\($0.unreadMessages ?? 0)|\($0.unseenMissedCalls ?? 0)" }
@@ -8313,37 +8291,74 @@ extension AppModel {
         }
     }
 
+    // Called after BLE/relay metadata is committed. Never wait for history
+    // scans or the background widget debounce to publish a control change.
+    private func syncControlValues(force: Bool = false, verify: Bool = false) {
+        let id = currentAndroidAgent?.id ?? boundAgentID ?? pairedAndroidAgents.first?.id
+        if id != controlAgentID || force {
+            if id != controlAgentID { lastKnownMobileData = nil }
+            controlAgentID = id
+            lastSyncedAirplaneCC = nil
+            lastSyncedHotspotCC = nil
+            lastSyncedMobileDataSignature = nil
+        }
+        if verify && Date().timeIntervalSince(lastControlRepair) >= 15 {
+            // notifyd can lose the shared register when the processes are restarted.
+            // Re-publish missing bits on a real device update, without polling.
+            let shared = iTamasDarwinStateBridge.read()
+            if !shared.valid { lastControlRepair = Date() }
+            if !shared.airplaneKnown || shared.airplane != lastSyncedAirplaneCC {
+                lastSyncedAirplaneCC = nil
+            }
+            if !shared.hotspotKnown || shared.hotspot != lastSyncedHotspotCC {
+                lastSyncedHotspotCC = nil
+            }
+            if !shared.mobileDataKnown || shared.mobileData != lastKnownMobileData {
+                lastSyncedMobileDataSignature = nil
+            }
+        }
+        syncAirplaneControlCenterState()
+        syncMobileDataControlCenterState()
+        syncHotspotControlCenterState()
+    }
+
+    @available(iOS 18.0, *)
+    private func reloadControl(_ kind: String) {
+        ControlCenter.shared.reloadControls(ofKind: kind)
+        pendingControlKinds.insert(kind)
+        guard controlRecheck == nil else { return }
+        controlRecheck = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(850))
+            guard let self else { return }
+            // Re-read the same source as the UI after the intent has finished.
+            // Keep the task set during reconciliation to avoid a reload loop.
+            self.syncControlValues(verify: true)
+            let kinds = self.pendingControlKinds
+            self.pendingControlKinds.removeAll()
+            self.controlRecheck = nil
+            for key in kinds { ControlCenter.shared.reloadControls(ofKind: key) }
+        }
+    }
+
     private func syncHotspotControlCenterState(explicit: Bool? = nil) {
         let now = Date()
         let agentID = currentAndroidAgent?.id ?? boundAgentID ?? pairedAndroidAgents.first?.id
         let observed = agentID.flatMap { androidHotspotEnabled(for: $0) }
-        let current: Bool
-        if let explicit {
-            explicitHotspotCCOverride = (explicit, now.addingTimeInterval(10.0))
-            current = explicit
-        } else if let hold = explicitHotspotCCOverride, now < hold.until {
-            if observed == hold.value {
-                explicitHotspotCCOverride = nil
-            }
-            current = hold.value
-        } else {
-            explicitHotspotCCOverride = nil
-            guard let observed else { return }
-            current = observed
-        }
+        guard let current = observed ?? explicit else { return }
         guard explicit != nil || lastSyncedHotspotCC != current else { return }
         lastSyncedHotspotCC = current
         let nextState = iTamasHotspotControlState(enabled: current, updatedAt: now)
         // Update atomic Darwin state & store synchronously BEFORE intent completion so
         // iOS Control Center currentValue() immediately reads the confirmed ON/OFF state.
+        let store = iTamasHotspotControlStore()
+        if !store.save(nextState) && store.fileURL != nil { lastSyncedHotspotCC = nil }
         iTamasDarwinStateBridge.update {
             $0.hotspot = current
             $0.hotspotKnown = true
         }
         iTamasDarwinStateBridge.publishState(feature: "hotspot", enabled: current)
-        iTamasHotspotControlStore().save(nextState)
         if #available(iOS 18.0, *) {
-            ControlCenter.shared.reloadControls(ofKind: iTamasHotspotControlState.kind)
+            reloadControl(iTamasHotspotControlState.kind)
         }
     }
 
@@ -8353,21 +8368,9 @@ extension AppModel {
         guard let agentID, !agentID.isEmpty else { return }
         let slots = radioSlots(for: agentID).sorted { ($0.slotIndex ?? 99) < ($1.slotIndex ?? 99) }
         let observed = androidMobileDataEnabled(for: agentID)
-        let enabled: Bool?
-        if let explicitEnabled {
-            explicitMobileDataCCOverride = (explicitEnabled, now.addingTimeInterval(10.0))
-            enabled = explicitEnabled
-        } else if let hold = explicitMobileDataCCOverride, now < hold.until {
-            if observed == hold.value {
-                explicitMobileDataCCOverride = nil
-            }
-            enabled = hold.value
-        } else {
-            explicitMobileDataCCOverride = nil
-            enabled = observed
-        }
-        guard enabled != nil || !slots.isEmpty else { return }
-        let resolvedEnabled = enabled ?? false
+        // A SIM-only update is not evidence that mobile data has turned off.
+        guard let resolvedEnabled = observed ?? explicitEnabled ?? lastKnownMobileData else { return }
+        lastKnownMobileData = resolvedEnabled
         let options: [iTamasMobileDataControlState.SIMOption] = slots.compactMap { slot in
             guard let sub = slot.subID, sub >= 0 else { return nil }
             let idx = slot.slotIndex ?? 0
@@ -8397,52 +8400,37 @@ extension AppModel {
         lastSyncedMobileDataSignature = signature
         let simSlotNum = (activeSIM?.slotIndex ?? -1) + 1
         let netCode = iTamasDarwinStateBridge.Snapshot.encodeNetworkMode(next.activeNetworkMode)
+        let store = iTamasMobileDataControlStore()
+        if !store.save(next) && store.fileURL != nil { lastSyncedMobileDataSignature = nil }
         iTamasDarwinStateBridge.update { snap in
-            if enabled != nil {
-                snap.mobileData = next.enabled
-                snap.mobileDataKnown = true
-            }
-            if simSlotNum > 0 { snap.dataSimSlot = simSlotNum }
+            snap.mobileData = next.enabled
+            snap.mobileDataKnown = true
+            snap.dataSimSlot = simSlotNum
             snap.networkCode = netCode
         }
-        if enabled != nil {
-            iTamasDarwinStateBridge.publishState(feature: "mobile_data", enabled: next.enabled)
-        }
-        iTamasMobileDataControlStore().save(next)
+        iTamasDarwinStateBridge.publishState(feature: "mobile_data", enabled: next.enabled)
         if #available(iOS 18.0, *) {
-            ControlCenter.shared.reloadControls(ofKind: iTamasMobileDataControlState.kind)
-            ControlCenter.shared.reloadControls(ofKind: iTamasMobileDataControlState.simSwitchKind)
+            reloadControl(iTamasMobileDataControlState.kind)
+            reloadControl(iTamasMobileDataControlState.simSwitchKind)
         }
     }
 
     private func syncAirplaneControlCenterState(explicit: Bool? = nil) {
         let now = Date()
         let observed = androidAirplaneMode
-        let current: Bool
-        if let explicit {
-            explicitAirplaneCCOverride = (explicit, now.addingTimeInterval(10.0))
-            current = explicit
-        } else if let hold = explicitAirplaneCCOverride, now < hold.until {
-            if observed == hold.value {
-                explicitAirplaneCCOverride = nil
-            }
-            current = hold.value
-        } else {
-            explicitAirplaneCCOverride = nil
-            guard let observed else { return }
-            current = observed
-        }
+        guard let current = observed ?? explicit else { return }
         guard explicit != nil || lastSyncedAirplaneCC != current else { return }
         lastSyncedAirplaneCC = current
         let nextState = iTamasAirplaneControlState(enabled: current, updatedAt: now)
+        let store = iTamasAirplaneControlStore()
+        if !store.save(nextState) && store.fileURL != nil { lastSyncedAirplaneCC = nil }
         iTamasDarwinStateBridge.update {
             $0.airplane = current
             $0.airplaneKnown = true
         }
         iTamasDarwinStateBridge.publishState(feature: "airplane", enabled: current)
-        iTamasAirplaneControlStore().save(nextState)
         if #available(iOS 18.0, *) {
-            ControlCenter.shared.reloadControls(ofKind: iTamasAirplaneControlState.kind)
+            reloadControl(iTamasAirplaneControlState.kind)
         }
     }
 
@@ -8577,9 +8565,7 @@ extension AppModel {
             let desired: Bool = (target == "toggle")
                 ? !(androidAirplaneMode ?? false)
                 : (target == "on" || target == "true" || target == "1")
-            explicitAirplaneCCOverride = (desired, Date().addingTimeInterval(10.0))
             let ok = await changeAndroidAirplaneMode(desired)
-            if !ok { explicitAirplaneCCOverride = nil }
             syncAirplaneControlCenterState(explicit: ok ? desired : androidAirplaneMode)
             if ok {
                 publishWidgetSnapshot()
@@ -8615,9 +8601,7 @@ extension AppModel {
                     await selectDataSIM(targetSlot, agentID: agentID)
                 }
             }
-            explicitMobileDataCCOverride = (desired, Date().addingTimeInterval(10.0))
             let ok = await changeAndroidMobileData(desired, agentID: agentID)
-            if !ok { explicitMobileDataCCOverride = nil }
             syncMobileDataControlCenterState(
                 explicitEnabled: ok ? desired : androidMobileDataEnabled(for: agentID),
                 explicitSubID: (ok && desired) ? requestedSubID : nil
@@ -8683,9 +8667,7 @@ extension AppModel {
             let desired: Bool = (target == "toggle")
                 ? !(androidHotspotEnabled(for: agentID) ?? false)
                 : (target == "on" || target == "true" || target == "1")
-            explicitHotspotCCOverride = (desired, Date().addingTimeInterval(10.0))
             let ok = await changeAndroidHotspot(desired, agentID: agentID)
-            if !ok { explicitHotspotCCOverride = nil }
             syncHotspotControlCenterState(explicit: ok ? desired : androidHotspotEnabled(for: agentID))
             if ok {
                 publishWidgetSnapshot()

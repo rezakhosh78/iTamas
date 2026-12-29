@@ -128,7 +128,6 @@ public final class BridgeNotification {
         Context app = context.getApplicationContext();
         boolean fa = AppLocalization.isPersian();
         boolean widgetEnabled = AppConfig.pinnedWidgetEnabled(app);
-        boolean compactOnly = AppConfig.pinnedWidgetCompact(app);
 
         PendingIntent openApp = PendingIntent.getActivity(
                 app, 0,
@@ -164,23 +163,11 @@ public final class BridgeNotification {
         boolean btOn = isBluetoothEnabled(app);
         boolean bluetoothOff = !btOn && !bridgeConnected && !remoteServerUp;
 
-        boolean callsOk = bridgeConnected
-                && app.checkSelfPermission(Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED;
-        boolean smsOk = bridgeConnected
-                && app.checkSelfPermission(Manifest.permission.RECEIVE_SMS) == PackageManager.PERMISSION_GRANTED;
         ItamasBridgeManager bridgeMgr = ItamasBridgeManager.get(app);
         boolean pcmOk = bridgeMgr.bridgeRunning();
-        boolean adbOk = bridgeMgr.privilegeConnected();
-
-        String simLabel = "";
-        try {
-            simLabel = DefaultCallAccount.selectedLabel(app);
-        } catch (Throwable ignored) { }
-        if (simLabel == null) simLabel = "";
-
+        String simLabel = widgetSimLabel(app);
         String titleText;
         String badgeText;
-        String headerSub;
         int accentColor;
         int mainDotRes;
         int badgeBgRes;
@@ -194,7 +181,6 @@ public final class BridgeNotification {
                     ? ((fa ? "دوگانه · " : "Dual · ") + AppLocalization.localizedDigits(rPing + "ms"))
                     : (fa ? "بلوتوث + ریموت" : "BT + Remote");
             String btPart = btT.latencyMs() > 0 ? AppLocalization.localizedDigits(btT.latencyMs() + " ms") : qualityWord(btT.qualityLevel(), fa);
-            headerSub = (fa ? "بلوتوث " : "BT ") + btPart + (simLabel.isEmpty() ? "" : (" · " + simLabel));
             accentColor = Color.rgb(16, 185, 129);
             mainDotRes = R.drawable.notif_dot_ok;
             badgeBgRes = R.drawable.notif_badge_ok;
@@ -206,7 +192,6 @@ public final class BridgeNotification {
             badgeText = rPing > 0
                     ? ((fa ? "ریموت · " : "Remote · ") + AppLocalization.localizedDigits(rPing + "ms"))
                     : (fa ? "سرور ریموت" : "Remote");
-            headerSub = qualityWord(lvl, fa) + (simLabel.isEmpty() ? "" : (" · " + simLabel));
             accentColor = Color.rgb(37, 99, 235);
             mainDotRes = R.drawable.notif_dot_info;
             badgeBgRes = R.drawable.notif_badge_info;
@@ -218,7 +203,6 @@ public final class BridgeNotification {
             badgeText = btT.latencyMs() > 0
                     ? ((fa ? "بلوتوث · " : "BT · ") + AppLocalization.localizedDigits(btT.latencyMs() + "ms"))
                     : (fa ? "بلوتوث (VoBLE)" : "VoBLE");
-            headerSub = qualityWord(lvl, fa) + (simLabel.isEmpty() ? "" : (" · " + simLabel));
             accentColor = Color.rgb(16, 185, 129);
             mainDotRes = R.drawable.notif_dot_ok;
             badgeBgRes = R.drawable.notif_badge_ok;
@@ -226,7 +210,6 @@ public final class BridgeNotification {
         } else if (wlan) {
             titleText = fa ? "متصل به آیفون" : "Connected to iPhone";
             badgeText = fa ? "Wi-Fi محلی" : "Local Wi-Fi";
-            headerSub = (fa ? "شبکه محلی" : "LAN") + (simLabel.isEmpty() ? "" : (" · " + simLabel));
             accentColor = Color.rgb(6, 182, 212);
             mainDotRes = R.drawable.notif_dot_info;
             badgeBgRes = R.drawable.notif_badge_info;
@@ -235,8 +218,6 @@ public final class BridgeNotification {
             int rPing = relay.lastPingMs();
             titleText = fa ? "سرور ریموت آماده" : "Remote Server Ready";
             badgeText = rPing > 0 ? AppLocalization.localizedDigits(rPing + "ms") : (fa ? "در انتظار" : "Waiting");
-            headerSub = (fa ? "در انتظار آنلاین شدن آیفون" : "Waiting for iPhone")
-                    + (simLabel.isEmpty() ? "" : (" · " + simLabel));
             accentColor = Color.rgb(217, 119, 6);
             mainDotRes = R.drawable.notif_dot_warn;
             badgeBgRes = R.drawable.notif_badge_warn;
@@ -244,7 +225,6 @@ public final class BridgeNotification {
         } else if (bluetoothOff) {
             titleText = fa ? "بلوتوث خاموش است" : "Bluetooth is Off";
             badgeText = fa ? "قطع" : "Off";
-            headerSub = fa ? "بلوتوث را برای اتصال روشن کنید" : "Turn on Bluetooth to connect";
             accentColor = Color.rgb(225, 29, 72);
             mainDotRes = R.drawable.notif_dot_off;
             badgeBgRes = R.drawable.notif_badge_off;
@@ -252,8 +232,6 @@ public final class BridgeNotification {
         } else {
             titleText = fa ? "متصل به آیفون نیست" : "Not Connected";
             badgeText = fa ? "قطع" : "Offline";
-            headerSub = (fa ? "آماده اتصال به آیفون" : "Ready to pair")
-                    + (simLabel.isEmpty() ? "" : (" · " + simLabel));
             accentColor = Color.rgb(100, 116, 139);
             mainDotRes = R.drawable.notif_dot_off;
             badgeBgRes = R.drawable.notif_badge_off;
@@ -262,8 +240,6 @@ public final class BridgeNotification {
 
         String runTxt = fa ? "در حال اجرا" : "Running";
         String offTxt = fa ? "قطع" : "Off";
-        int okColor = app.getColor(R.color.notif_ok_text);
-        int offColor = app.getColor(R.color.notif_off_text);
         int badgeTxtColor = app.getColor(badgeTextColorRes);
 
         String compactSub = (fa ? "پل صوتی: " : "Audio: ") + (pcmOk ? runTxt : offTxt)
@@ -279,25 +255,6 @@ public final class BridgeNotification {
         compact.setTextColor(R.id.ns_compact_badge, badgeTxtColor);
         compact.setOnClickPendingIntent(R.id.ns_compact_root, openApp);
 
-        // 2. Clean Native-Adaptive Categorized Expanded View (2x2 Service Grid)
-        RemoteViews expanded = new RemoteViews(app.getPackageName(), R.layout.notification_summary_expanded);
-        expanded.setImageViewResource(R.id.ns_exp_dot, mainDotRes);
-        expanded.setTextViewText(R.id.ns_exp_title, titleText);
-        expanded.setTextViewText(R.id.ns_exp_sub, headerSub);
-        expanded.setTextViewText(R.id.ns_exp_badge, badgeText);
-        expanded.setInt(R.id.ns_exp_badge, "setBackgroundResource", badgeBgRes);
-        expanded.setTextColor(R.id.ns_exp_badge, badgeTxtColor);
-
-        bindNativeServiceTile(expanded, R.id.ns_dot_calls, R.id.ns_lbl_calls, R.id.ns_val_calls,
-                fa ? "تماس" : "Calls", callsOk, runTxt, offTxt, okColor, offColor);
-        bindNativeServiceTile(expanded, R.id.ns_dot_sms, R.id.ns_lbl_sms, R.id.ns_val_sms,
-                fa ? "پیامک" : "SMS", smsOk, runTxt, offTxt, okColor, offColor);
-        bindNativeServiceTile(expanded, R.id.ns_dot_audio, R.id.ns_lbl_audio, R.id.ns_val_audio,
-                fa ? "پل صوتی" : "Audio", pcmOk, runTxt, offTxt, okColor, offColor);
-        bindNativeServiceTile(expanded, R.id.ns_dot_adb, R.id.ns_lbl_adb, R.id.ns_val_adb,
-                fa ? "دسترسی" : "ADB", adbOk, runTxt, offTxt, okColor, offColor);
-        expanded.setOnClickPendingIntent(R.id.ns_exp_root, openApp);
-
         Notification.Builder builder = new Notification.Builder(app, CHANNEL_PINNED_WIDGET)
                 .setSmallIcon(app.getResources().getIdentifier("itamas_notification", "drawable", app.getPackageName()))
                 .setColor(accentColor)
@@ -305,7 +262,6 @@ public final class BridgeNotification {
                 .setContentText(compactSub)
                 .setContentIntent(openApp)
                 .setCustomContentView(compact)
-                .setCustomBigContentView(compactOnly ? compact : expanded)
                 .setStyle(new Notification.DecoratedCustomViewStyle())
                 .setCategory(Notification.CATEGORY_SERVICE)
                 .setVisibility(Notification.VISIBILITY_PUBLIC)
@@ -314,31 +270,18 @@ public final class BridgeNotification {
                 .setOngoing(true)
                 .setOnlyAlertOnce(true);
 
-        if (!compactOnly) {
-            builder.addAction(
-                    android.R.drawable.ic_menu_manage,
-                    fa ? "تغییر سیم‌کارت" : "Switch SIM",
-                    CallNotificationActionReceiver.switchSimIntent(app));
-            builder.addAction(
-                    android.R.drawable.ic_popup_sync,
-                    fa ? "بروزرسانی" : "Refresh",
-                    CallNotificationActionReceiver.refreshWidgetIntent(app));
-        }
-
         if (Build.VERSION.SDK_INT >= 31) {
             builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE);
         }
         return builder.build();
     }
 
-    private static void bindNativeServiceTile(
-            RemoteViews views, int dotId, int lblId, int valId,
-            String label, boolean active, String runTxt, String offTxt,
-            int okColor, int offColor) {
-        views.setImageViewResource(dotId, active ? R.drawable.notif_dot_ok : R.drawable.notif_dot_off);
-        views.setTextViewText(lblId, label.endsWith(":") ? label : (label + ":"));
-        views.setTextViewText(valId, active ? runTxt : offTxt);
-        views.setTextColor(valId, active ? okColor : offColor);
+    private static String widgetSimLabel(Context app) {
+        try {
+            if (DefaultCallAccount.selectedKey(app).isEmpty()) return "";
+            String label = DefaultCallAccount.selectedLabel(app);
+            return label == null ? "" : label;
+        } catch (RuntimeException ignored) { return ""; }
     }
 
     private static String computeWidgetSignature(Context context) {
@@ -355,11 +298,9 @@ public final class BridgeNotification {
         ItamasBridgeManager bm = ItamasBridgeManager.get(app);
         boolean pcm = bm.bridgeRunning();
         boolean adb = bm.privilegeConnected();
-        String sim = "";
-        try { sim = DefaultCallAccount.selectedLabel(app); } catch (Throwable ignored) { }
+        String sim = widgetSimLabel(app);
         boolean wOn = AppConfig.pinnedWidgetEnabled(app);
-        boolean wCompact = AppConfig.pinnedWidgetCompact(app);
-        return wOn + "|" + wCompact + "|" + fa + "|" + wlan + "|" + ble + "|" + remoteOnline + "|" + remoteUp
+        return wOn + "|" + fa + "|" + wlan + "|" + ble + "|" + remoteOnline + "|" + remoteUp
                 + "|" + rPing + "|" + btLat + "|" + btOn + "|" + pcm + "|" + adb + "|" + sim;
     }
 

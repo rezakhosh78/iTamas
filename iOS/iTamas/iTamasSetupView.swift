@@ -781,6 +781,7 @@ struct iTamasSettingsView: View {
                 Task { await model.refreshLiveActivityForLanguageChange() }
             }
             .formStyle(.grouped)
+            .phoneReadingColumn()
             .scrollContentBackground(.hidden)
             .background(PhoneBackdrop())
             .settingsSoftScrollEdge()
@@ -1117,7 +1118,7 @@ struct iTamasSettingsView: View {
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(.plain)
-            .frame(maxWidth: 540)
+            .frame(maxWidth: PhoneWindowLayout.actionWidth)
             .padding(16)
             .frame(maxWidth: .infinity)
         }
@@ -2932,6 +2933,7 @@ struct AndroidSIMNetworkSettings: View {
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
+            .phoneReadingColumn()
         }
         .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
         .navigationTitle(SIMCustomNameStore.displayName(for: current))
@@ -3111,6 +3113,7 @@ private struct AndroidSIMPreferredNetworkView: View {
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
+            .phoneReadingColumn()
         }
         .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
         .navigationTitle(dashboardText("Preferred Network", "نوع شبکهٔ ترجیحی"))
@@ -3296,6 +3299,7 @@ private struct AndroidSIMAPNListView: View {
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
+            .phoneReadingColumn()
         }
         .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
         .navigationTitle("APN")
@@ -3439,6 +3443,7 @@ private struct AndroidSIMAPNEditView: View {
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
+            .phoneReadingColumn()
         }
         .scrollDismissesKeyboard(.interactively)
         .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
@@ -3956,6 +3961,7 @@ struct AndroidMobileDataSettingsView: View {
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
+            .phoneReadingColumn()
         }
         .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
         .navigationTitle(dashboardText("Mobile Data", "اینترنت همراه"))
@@ -4220,6 +4226,7 @@ struct AndroidHotspotSettingsView: View {
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
+            .phoneReadingColumn()
         }
         .scrollDismissesKeyboard(.interactively)
         .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
@@ -4372,6 +4379,7 @@ private struct SIMRingtonesSettingsView: View {
                 ))
             }
         }
+        .phoneReadingColumn()
         .navigationTitle(dashboardText("SIM Ringtones", "زنگ تماس سیم‌کارت‌ها"))
         .navigationBarTitleDisplayMode(.inline)
         .onAppear { refreshRevision &+= 1 }
@@ -4641,6 +4649,7 @@ private struct SMSNotificationSoundPickerView: View {
                 }
             }
         }
+        .phoneReadingColumn()
         .navigationTitle(dashboardText("SMS notification sound", "صدای اعلان پیامک"))
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -4954,6 +4963,7 @@ private struct AlertsAndShortcutsView: View {
                 ))
             }
         }
+        .phoneReadingColumn()
         .navigationTitle(dashboardText("Alert & Shortcuts", "هشدارها و میان‌برها"))
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
@@ -5155,6 +5165,7 @@ private struct UnknownSendersSettingsView: View {
         .formStyle(.grouped)
         .scrollContentBackground(.hidden)
         .background(PhoneBackdrop())
+        .phoneReadingColumn()
         .navigationTitle(dashboardText("Unknown Senders", "فرستندگان ناشناس"))
         .navigationBarTitleDisplayMode(.inline)
         .onChange(of: spamFilterEnabled) { _ in
@@ -5446,6 +5457,7 @@ struct RemoteRelaySettingsView: View {
                 }
             }
         }
+        .phoneReadingColumn()
         .navigationTitle(dashboardText("Remote Server", "سرور از راه دور"))
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $showingQRScanner) {
@@ -5756,6 +5768,7 @@ private struct AndroidWiFiListView: View {
                 }
             }
         }
+        .phoneReadingColumn()
         .navigationTitle(dashboardText("Wi-Fi", "وای‌فای"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -5938,6 +5951,7 @@ private struct SMSAlertModePickerView: View {
                 ))
             }
         }
+        .phoneReadingColumn()
         .navigationTitle(dashboardText("Alert Mode", "حالت اعلان"))
         .navigationBarTitleDisplayMode(.inline)
     }

@@ -497,6 +497,7 @@ struct AgentVerboseTraceView: View {
                 CrashDiagnosticsStore.shared.recent()
             }.value
         }
+        .phoneReadingColumn()
         .navigationTitle(L10n.t("Verbose Log Debugging"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {

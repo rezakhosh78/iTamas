@@ -61,6 +61,7 @@ private enum iTamasControlExtensionSync {
                 ControlCenter.shared.reloadControls(ofKind: iTamasAirplaneControlState.kind)
             case "mobile_data":
                 ControlCenter.shared.reloadControls(ofKind: iTamasMobileDataControlState.kind)
+                ControlCenter.shared.reloadControls(ofKind: iTamasMobileDataControlState.simSwitchKind)
             case "hotspot":
                 ControlCenter.shared.reloadControls(ofKind: iTamasHotspotControlState.kind)
             default:
@@ -183,6 +184,7 @@ struct iTamasDataSIMControlProvider: ControlValueProvider {
     }
 
     func currentValue() async throws -> iTamasDataSIMControlValue {
+        iTamasControlExtensionSync.registerIfNeeded()
         let state = iTamasMobileDataControlStore().load()
         let isFa = PresentationLocalizer.selectedLanguage == "fa"
         let label = state.activeSIMLabel.isEmpty ? (isFa ? "تغییر سیم دیتا" : "Data SIM") : state.activeSIMLabel

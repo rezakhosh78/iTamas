@@ -3690,7 +3690,6 @@ public final class MainActivity extends Activity {
             notifWidgetCard.setElevation(dp(3));
 
             boolean pinnedOnNow = AppConfig.pinnedWidgetEnabled(this);
-            boolean compactNow = AppConfig.pinnedWidgetCompact(this);
 
             LinearLayout pinnedRow = row();
             pinnedRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -3705,8 +3704,8 @@ public final class MainActivity extends Activity {
             pinnedTitle.setTypeface(uiTypeface(true));
             pinnedCopy.addView(pinnedTitle);
             TextView pinnedSub = label(fa
-                    ? "نمایش کامل جزئیات اتصال در نوتیفیکیشن‌بار"
-                    : "Show full connection details in notification bar", 11, MUTED, Gravity.START);
+                    ? "نمایش جمع‌وجور وضعیت اتصال در نوار اعلان"
+                    : "Show compact connection status in the notification bar", 11, MUTED, Gravity.START);
             pinnedCopy.addView(pinnedSub, matchWithTop(2));
             LinearLayout.LayoutParams pcLp = weighted();
             pcLp.setMarginStart(dp(11));
@@ -3719,56 +3718,13 @@ public final class MainActivity extends Activity {
             pinnedRow.addView(pinnedSwitch);
             notifWidgetCard.addView(pinnedRow);
 
-            View compactDivider = new View(this);
-            compactDivider.setBackgroundColor(BORDER);
-            LinearLayout.LayoutParams cdLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1));
-            cdLp.topMargin = dp(8);
-            cdLp.bottomMargin = dp(6);
-            cdLp.setMarginStart(dp(49));
-            compactDivider.setVisibility(pinnedOnNow ? View.VISIBLE : View.GONE);
-            notifWidgetCard.addView(compactDivider, cdLp);
-
-            LinearLayout compactRow = row();
-            compactRow.setGravity(Gravity.CENTER_VERTICAL);
-            compactRow.setPadding(dp(2), dp(2), dp(2), dp(2));
-            compactRow.setVisibility(pinnedOnNow ? View.VISIBLE : View.GONE);
-
-            LinearLayout compactCopy = column(0);
-            TextView compactTitle = label(fa ? "حالت جمع‌وجور ویجت" : "Compact Widget Mode", 13, TEXT, Gravity.START);
-            compactTitle.setTypeface(uiTypeface(true));
-            compactCopy.addView(compactTitle);
-            TextView compactSub = label(fa
-                    ? "نمایش فقط نوار فشرده بدون بخش بازشونده و دکمه‌ها"
-                    : "Show slim single-bar card only", 11, MUTED, Gravity.START);
-            compactCopy.addView(compactSub, matchWithTop(1));
-            LinearLayout.LayoutParams ccLp = weighted();
-            ccLp.setMarginStart(dp(49));
-            ccLp.setMarginEnd(dp(8));
-            compactRow.addView(compactCopy, ccLp);
-
-            Switch compactSwitch = new Switch(this);
-            compactSwitch.setChecked(compactNow);
-            compactSwitch.setThumbTintList(ColorStateList.valueOf(BLUE));
-            compactRow.addView(compactSwitch);
-            notifWidgetCard.addView(compactRow);
-
             pinnedSwitch.setOnCheckedChangeListener((btn, checked) -> {
                 AppConfig.setPinnedWidgetEnabled(this, checked);
                 pinnedIcon.setActiveState(checked, checked ? CYAN : MUTED);
-                compactDivider.setVisibility(checked ? View.VISIBLE : View.GONE);
-                compactRow.setVisibility(checked ? View.VISIBLE : View.GONE);
                 BridgeNotification.refreshPinnedWidgetForced(this);
                 toast(checked
                         ? (fa ? "ویجت ثابت نوتیفیکیشن‌بار فعال شد" : "Pinned status widget enabled")
                         : (fa ? "ویجت نوتیفیکیشن‌بار به حالت ساده و بی‌صدا تغییر کرد" : "Switched to minimal silent notification"));
-            });
-
-            compactSwitch.setOnCheckedChangeListener((btn, checked) -> {
-                AppConfig.setPinnedWidgetCompact(this, checked);
-                BridgeNotification.refreshPinnedWidgetForced(this);
-                toast(checked
-                        ? (fa ? "ویجت نوتیفیکیشن‌بار به حالت جمع‌وجور تغییر کرد" : "Compact widget mode enabled")
-                        : (fa ? "حالت کامل ویجت نوتیفیکیشن‌بار فعال شد" : "Full expanded widget mode enabled"));
             });
 
             root.addView(notifWidgetCard, matchWithTop(10));

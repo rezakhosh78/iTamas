@@ -466,23 +466,27 @@ enum iTamasDarwinStateBridge {
     static func update(_ mutate: (inout Snapshot) -> Void) {
         ensureStateObserverInstalled()
         lock.lock()
-        var snap = Snapshot()
-        if let token = ensurePersistentTokenLocked() {
+        var published = false
+        // Never start from a blank register on a failed read. An acknowledgement
+        // must not erase the other controls, even after a notifyd restart.
+        for _ in 0..<2 {
+            guard let token = ensurePersistentTokenLocked() else { break }
             var raw: UInt64 = 0
-            if itamas_notify_get_state(token, &raw) == 0 {
-                snap = Snapshot.unpack(raw)
+            guard itamas_notify_get_state(token, &raw) == 0 else {
+                persistentStateToken = -1
+                continue
             }
+            var snap = Snapshot.unpack(raw)
             snap.valid = true
             mutate(&snap)
-            if itamas_notify_set_state(token, snap.packed) != 0 {
-                persistentStateToken = -1
-                if let retryToken = ensurePersistentTokenLocked() {
-                    _ = itamas_notify_set_state(retryToken, snap.packed)
-                }
+            if itamas_notify_set_state(token, snap.packed) == 0 {
+                published = true
+                break
             }
+            persistentStateToken = -1
         }
         lock.unlock()
-        _ = stateChannel.withCString { itamas_notify_post($0) }
+        if published { _ = stateChannel.withCString { itamas_notify_post($0) } }
     }
 
     static func writeAck(ok: Bool) {
@@ -538,14 +542,11 @@ struct iTamasAirplaneControlStore: Sendable {
     }
     func load() -> iTamasAirplaneControlState {
         let darwin = iTamasDarwinStateBridge.read()
-        if darwin.valid && darwin.airplaneKnown {
-            return iTamasAirplaneControlState(enabled: darwin.airplane, updatedAt: Date())
-        }
         if let fileURL, let data = try? Data(contentsOf: fileURL), data.count < 8_192,
            let state = try? JSONDecoder().decode(iTamasAirplaneControlState.self, from: data) {
             return state
         }
-        if darwin.valid {
+        if darwin.valid && darwin.airplaneKnown {
             return iTamasAirplaneControlState(enabled: darwin.airplane, updatedAt: Date())
         }
         if UserDefaults.standard.object(forKey: iTamasDarwinStateBridge.fallbackAirplaneKey) != nil {
@@ -620,13 +621,7 @@ struct iTamasMobileDataControlStore: Sendable {
     func load() -> iTamasMobileDataControlState {
         let darwin = iTamasDarwinStateBridge.read()
         if let fileURL, let data = try? Data(contentsOf: fileURL), data.count < 32_768,
-           var state = try? JSONDecoder().decode(iTamasMobileDataControlState.self, from: data) {
-            if darwin.valid && darwin.mobileDataKnown {
-                state.enabled = darwin.mobileData
-                if !darwin.networkModeLabel.isEmpty {
-                    state.activeNetworkMode = darwin.networkModeLabel
-                }
-            }
+           let state = try? JSONDecoder().decode(iTamasMobileDataControlState.self, from: data) {
             return state
         }
         if darwin.valid && darwin.mobileDataKnown {
@@ -644,17 +639,6 @@ struct iTamasMobileDataControlStore: Sendable {
             let simLabel = darwin.dataSimSlot > 0 ? "SIM \(darwin.dataSimSlot)" : ""
             return iTamasMobileDataControlState(
                 enabled: UserDefaults.standard.bool(forKey: iTamasDarwinStateBridge.fallbackMobileDataKey),
-                activeSubID: nil,
-                activeSIMLabel: simLabel,
-                activeNetworkMode: darwin.networkModeLabel,
-                sims: [],
-                updatedAt: Date()
-            )
-        }
-        if darwin.valid {
-            let simLabel = darwin.dataSimSlot > 0 ? "SIM \(darwin.dataSimSlot)" : ""
-            return iTamasMobileDataControlState(
-                enabled: darwin.mobileData,
                 activeSubID: nil,
                 activeSIMLabel: simLabel,
                 activeNetworkMode: darwin.networkModeLabel,
@@ -693,14 +677,11 @@ struct iTamasHotspotControlStore: Sendable {
     }
     func load() -> iTamasHotspotControlState {
         let darwin = iTamasDarwinStateBridge.read()
-        if darwin.valid && darwin.hotspotKnown {
-            return iTamasHotspotControlState(enabled: darwin.hotspot, updatedAt: Date())
-        }
         if let fileURL, let data = try? Data(contentsOf: fileURL), data.count < 8_192,
            let state = try? JSONDecoder().decode(iTamasHotspotControlState.self, from: data) {
             return state
         }
-        if darwin.valid {
+        if darwin.valid && darwin.hotspotKnown {
             return iTamasHotspotControlState(enabled: darwin.hotspot, updatedAt: Date())
         }
         if UserDefaults.standard.object(forKey: iTamasDarwinStateBridge.fallbackHotspotKey) != nil {

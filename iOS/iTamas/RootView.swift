@@ -70,6 +70,7 @@ enum PhoneTab: String, CaseIterable, Identifiable {
 /// Five major destinations use system TabView; iOS 26 native tab bar is responsible for Liquid Glass,
 /// Long press zoom to interact with the selected state to avoid paging gestures and self-draw button scramble lateral swipes.
 struct RootView: View {
+    @Environment(\.horizontalSizeClass) private var windowClass
     @Environment(\.locale) private var presentationLocale
 
     @EnvironmentObject private var model: AppModel
@@ -119,6 +120,7 @@ struct RootView: View {
         ZStack(alignment: .topTrailing) {
                 TabView(selection: selectedTabBinding) {
                     DialPadView()
+                        .environment(\.horizontalSizeClass, windowClass)
                         .tag(PhoneTab.dial)
                         .tabItem { Label { Text(L10n.t(PhoneTab.dial.tabTitle)) } icon: {
                             Image(uiImage: PhoneTab.dial.tabImage)
@@ -126,6 +128,7 @@ struct RootView: View {
 
 
                     RecentsView(notificationPath: $recentCallPath, onCall: dial, onMessage: openSMSConversation)
+                        .environment(\.horizontalSizeClass, windowClass)
                         .tag(PhoneTab.recents)
                         .tabItem { Label { Text(L10n.t(PhoneTab.recents.tabTitle)) } icon: {
                             Image(uiImage: PhoneTab.recents.tabImage)
@@ -148,6 +151,7 @@ struct RootView: View {
                                     openConversation: showSMSConversation
                                 )
                                 .toolbar(.hidden, for: .navigationBar)
+                                .toolbar(.visible, for: .tabBar)
                                 .navigationDestination(isPresented: $showingConversation) {
                                     if let sender = conversationSender {
                                         MessageThreadView(sender: sender)
@@ -158,6 +162,7 @@ struct RootView: View {
                             }
                         }
                     }
+                        .environment(\.horizontalSizeClass, windowClass)
                         .tag(PhoneTab.messages)
                         .tabItem { Label { Text(L10n.t(PhoneTab.messages.tabTitle)) } icon: {
                             Image(uiImage: PhoneTab.messages.tabImage)
@@ -166,6 +171,7 @@ struct RootView: View {
                         .badge(iTamasWidgetSnapshot.badgeText(model.unreadMessageIDs.count))
 
                     ContactsView(onCall: dial, onMessage: composeMessage)
+                        .environment(\.horizontalSizeClass, windowClass)
                         .tag(PhoneTab.contacts)
                         .tabItem { Label { Text(L10n.t(PhoneTab.contacts.tabTitle)) } icon: {
                             Image(uiImage: PhoneTab.contacts.tabImage)
@@ -173,6 +179,7 @@ struct RootView: View {
 
 
                     iTamasSettingsView(dashboard: BridgeDashboardView(onCall: dial, onMessage: openSMSConversation, onBluetoothPairing: { showingBluetoothPairing = true }, onRecentCall: openRecentCall))
+                        .environment(\.horizontalSizeClass, windowClass)
                         .tag(PhoneTab.settings)
                         .tabItem { Label { Text(L10n.t(PhoneTab.settings.tabTitle)) } icon: {
                             Image(uiImage: PhoneTab.settings.tabImage)
@@ -185,6 +192,9 @@ struct RootView: View {
                 .opacity(presentedCall == nil ? 1 : 0)
                 .allowsHitTesting(presentedCall == nil)
                 .accessibilityHidden(presentedCall != nil)
+                // Keep the phone's native bottom tab strip across rotations.
+                // Each destination above inherits the actual window traits.
+                .environment(\.horizontalSizeClass, UIDevice.current.userInterfaceIdiom == .phone ? .compact : windowClass)
                 .phoneTabBarAlwaysExpanded()
                 .phoneTabSelectionFeedback(selectedTabRawValue)
                 .tint(settings.theme.accent)
@@ -756,144 +766,89 @@ extension View {
     }
 }
 
-/// The entire TabView is the root of the outer navigation stack. Its native
-/// bar fades with that root, below the opaque conversation being pushed/popped.
-private struct PhoneTabBarNavigationFade: UIViewControllerRepresentable {
-    func makeUIViewController(context: Context) -> Controller { Controller() }
-    func updateUIViewController(_ controller: Controller, context: Context) {}
-
-    final class Controller: UIViewController {
-        private weak var nativeTabBar: UITabBar?
-
-        override func loadView() {
-            view = UIView()
-            view.backgroundColor = .clear
-            view.isUserInteractionEnabled = false
-        }
-
-        override func viewWillAppear(_ animated: Bool) {
-            super.viewWillAppear(animated)
-            transitionTabBar(visible: true, animated: animated)
-        }
-
-        override func viewWillDisappear(_ animated: Bool) {
-            super.viewWillDisappear(animated)
-            transitionTabBar(visible: false, animated: animated)
-        }
-
-        override func viewDidAppear(_ animated: Bool) {
-            super.viewDidAppear(animated)
-            if let bar = findTabBar() { Self.settle(bar, visible: true) }
-        }
-
-        override func viewDidDisappear(_ animated: Bool) {
-            super.viewDidDisappear(animated)
-            if let bar = nativeTabBar { Self.settle(bar, visible: false) }
-        }
-
-
-        private func findTabBar() -> UITabBar? {
-            if let nativeTabBar { return nativeTabBar }
-            func find(in controller: UIViewController) -> UITabBar? {
-                if let tabs = controller as? UITabBarController { return tabs.tabBar }
-                for child in controller.children {
-                    if let bar = find(in: child) { return bar }
-                }
-                return nil
-            }
-            var ancestor = parent
-            while let controller = ancestor {
-                if let bar = find(in: controller) {
-                    nativeTabBar = bar
-                    return bar
-                }
-                ancestor = controller.parent
-            }
-            return nil
-        }
-
-        private func transitionTabBar(visible: Bool, animated: Bool) {
-            guard let bar = findTabBar() else { return }
-            bar.isUserInteractionEnabled = false
-            bar.accessibilityElementsHidden = true
-            guard animated, !UIAccessibility.isReduceMotionEnabled,
-                  let coordinator = transitionCoordinator else {
-                Self.settle(bar, visible: visible)
-                return
-            }
-            let queued = coordinator.animateAlongsideTransition(in: bar, animation: { _ in
-                bar.alpha = visible ? 1 : 0
-            }, completion: { context in
-                let finalVisible = context.isCancelled ? !visible : visible
-                Self.settle(bar, visible: finalVisible)
-            })
-            if !queued { Self.settle(bar, visible: visible) }
-        }
-
-        private static func settle(_ bar: UITabBar, visible: Bool) {
-            bar.alpha = visible ? 1 : 0
-            bar.isUserInteractionEnabled = visible
-            bar.accessibilityElementsHidden = !visible
-        }
-    }
-}
-
-/// One split-view hierarchy survives folding/resizing without recreating the
-/// thread composer. Compact columns are managed by the system's back gesture.
 @available(iOS 17.0, *)
 private struct AdaptiveMessagesView: View {
-    @Environment(\.locale) private var presentationLocale
-
-    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Binding var pendingRecipient: String?
     @Binding var state: SMSConversationListState
     @Binding var sender: String?
     @Binding var showingConversation: Bool
     let openConversation: (String) -> Void
-    @State private var compactColumn: NavigationSplitViewColumn = .sidebar
+    @State private var sidebarHidden = false
+    @State private var drafts: [String: String] = [:]
+
+    private func draft(for address: String) -> Binding<String> {
+        Binding(get: { drafts[address] ?? "" }, set: { text in
+            drafts[address] = text.isEmpty ? nil : text
+        })
+    }
+
+    private func toggleSidebar() {
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
+            sidebarHidden.toggle()
+        }
+    }
+
+    private var inbox: some View {
+        MessagesView(pendingRecipient: $pendingRecipient, state: $state,
+                     usesEmbeddedHeader: true, openConversation: openConversation)
+            .toolbar(.hidden, for: .navigationBar)
+            .toolbar(.visible, for: .tabBar)
+    }
 
     var body: some View {
-        let _ = presentationLocale
-
-        if horizontalSizeClass == .regular {
-            NavigationSplitView(preferredCompactColumn: $compactColumn) {
-                MessagesView(pendingRecipient: $pendingRecipient, state: $state,
-                             openConversation: openConversation)
-                    .navigationTitle(L10n.t("Messages"))
-                    .navigationBarTitleDisplayMode(.large)
-                    .toolbar { SMSConversationListToolbar(state: $state) }
-                    .navigationSplitViewColumnWidth(min: 280, ideal: 320, max: 400)
-            } detail: {
-                if let sender, showingConversation {
-                    MessageThreadView(sender: sender)
-                        .id(sender)
-                } else {
-                    ContentUnavailableView(L10n.t("Select a Conversation"), systemImage: "message",
-                        description: Text(L10n.t("Select a conversation on the left, or create a new message.")))
+        GeometryReader { window in
+            if PhoneWindowLayout.canSplitMessages(window.size, accessibility: typeSize.isAccessibilitySize) {
+                HStack(spacing: 0) {
+                    if !sidebarHidden {
+                        NavigationStack { inbox }
+                            .frame(width: PhoneWindowLayout.sidebarWidth(window.size.width))
+                        Divider()
+                    }
+                    // The button belongs to the detail pane. It survives removal of
+                    // the sidebar, with or without a conversation selected.
+                    NavigationStack {
+                        if let sender, showingConversation {
+                            MessageThreadView(sender: sender, isSplitDetail: true,
+                                              sidebarToggle: toggleSidebar, sidebarHidden: sidebarHidden,
+                                              retainedDraft: draft(for: sender))
+                                .id(sender)
+                        } else {
+                            ContentUnavailableView(L10n.t("Select a Conversation"), systemImage: "message",
+                                description: Text(dashboardText("Choose a conversation or create a new message.",
+                                                                "یک گفت‌وگو انتخاب کنید یا پیام جدیدی بنویسید.")))
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                .overlay(alignment: .topLeading) {
+                                    MessageSidebarButton(hidden: sidebarHidden, action: toggleSidebar)
+                                        .padding(12)
+                                }
+                                .toolbar(.hidden, for: .navigationBar)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-            }
-            .navigationSplitViewStyle(.balanced)
-        } else {
-            // Native NavigationStack on iPhone avoids NavigationSplitView-inside-TabView
-            // two-pass safe-area collapse jumps on both the Messages search bar and Chat composer.
-            NavigationStack {
-                MessagesView(pendingRecipient: $pendingRecipient, state: $state,
-                             usesEmbeddedHeader: true,
-                             openConversation: openConversation)
-                    .toolbar(.hidden, for: .navigationBar)
-                    .toolbar(.visible, for: .tabBar)
-                    .navigationDestination(isPresented: $showingConversation) {
+                .toolbar(.visible, for: .tabBar)
+            } else {
+                NavigationStack {
+                    inbox.navigationDestination(isPresented: $showingConversation) {
                         if let sender {
-                            MessageThreadView(sender: sender)
+                            MessageThreadView(sender: sender, retainedDraft: draft(for: sender))
                                 .id(sender)
                                 .toolbar(.hidden, for: .tabBar)
                         }
                     }
+                }
             }
+        }
+        .onChange(of: pendingRecipient) { recipient in
+            if recipient != nil { sidebarHidden = false }
+        }
+        .onChange(of: showingConversation) { visible in
+            if !visible { sidebarHidden = false }
         }
     }
 }
-
 
 /// UI-only callback intent. The existing model/router remains the dial owner.
 struct CallbackSIMDialRequest: Identifiable {

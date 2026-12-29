@@ -108,14 +108,6 @@ public final class AppConfig {
         preferences(context).edit().putBoolean("pinned_status_widget_enabled", enabled).apply();
     }
 
-    public static boolean pinnedWidgetCompact(Context context) {
-        return preferences(context).getBoolean("pinned_status_widget_compact", true);
-    }
-
-    public static void setPinnedWidgetCompact(Context context, boolean compact) {
-        preferences(context).edit().putBoolean("pinned_status_widget_compact", compact).apply();
-    }
-
     public static void setMode(Context context, String mode) {
         String normalized = MODE_LOCAL_AND_PUSH.equals(mode) ? MODE_LOCAL_AND_PUSH : MODE_REMOTE_SILENT;
         preferences(context).edit().putString("mode", normalized).apply();

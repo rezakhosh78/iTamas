@@ -206,6 +206,13 @@ final class iTamasNotificationDelegate: NSObject, UIApplicationDelegate, @precon
         coldLaunchCallHandler.stop()
     }
     private let historyStore = LocalHistoryStore()
+    private lazy var badgeContacts = ContactStore()
+
+    private func visibleUnread(_ records: [SMSMessage]) -> Set<String> {
+        AppModel.visibleUnread(in: records, raw: historyStore.unreadMessageIDs(in: records)) {
+            self.badgeContacts.contact(for: $0) != nil
+        }
+    }
 
     func application(
         _ application: UIApplication,
@@ -590,7 +597,7 @@ final class iTamasNotificationDelegate: NSObject, UIApplicationDelegate, @precon
         let store = iTamasWidgetStore()
         var snapshot = store.load()
         let stored = historyStore.loadMessages()
-        let unread = historyStore.unreadMessageIDs(in: stored)
+        let unread = visibleUnread(stored)
         snapshot.devices = snapshot.devices.map { device in
             var updated = device
             updated.unreadMessages = Set(stored.filter {
@@ -607,7 +614,7 @@ final class iTamasNotificationDelegate: NSObject, UIApplicationDelegate, @precon
             }
         }
         if store.save(snapshot) { WidgetCenter.shared.reloadTimelines(ofKind: iTamasWidgetSnapshot.kind) }
-        syncApplicationIconBadgeFromHistory(precomputedUnread: unread.count)
+        syncApplicationIconBadgeFromHistory(records: stored, unread: unread)
         return true
     }
 
@@ -655,29 +662,10 @@ final class iTamasNotificationDelegate: NSObject, UIApplicationDelegate, @precon
         NotificationCenter.default.post(name: .airsimRemoteSMSReceived, object: nil)
     }
 
-    private func syncApplicationIconBadgeFromHistory(precomputedUnread: Int? = nil) {
-        let unreadCount: Int
-        if let precomputedUnread {
-            unreadCount = precomputedUnread
-        } else {
-            let all = historyStore.loadMessages()
-            let rawUnread = historyStore.unreadMessageIDs(in: all)
-            if SMSNotificationReadBridge.hasAnyActiveSpamRuleInSharedDefaults {
-                unreadCount = all.filter { msg in
-                    rawUnread.contains(msg.id)
-                        && !SMSNotificationReadBridge.isSpamPayload(content: msg.content, sender: msg.sender)
-                }.count
-            } else {
-                unreadCount = rawUnread.count
-            }
-        }
-        let missedCount = historyStore.unseenMissedCallIDs(in: historyStore.loadCallHistory()).count
-        let total = max(0, unreadCount + missedCount)
-        if #available(iOS 16.0, *) {
-            UNUserNotificationCenter.current().setBadgeCount(total) { _ in }
-        } else {
-            UIApplication.shared.applicationIconBadgeNumber = total
-        }
+    private func syncApplicationIconBadgeFromHistory(records: [SMSMessage]? = nil, unread: Set<String>? = nil) {
+        let all = records ?? historyStore.loadMessages()
+        AttentionBadge.publish(messages: all, unread: unread ?? visibleUnread(all),
+            missed: historyStore.unseenMissedCallIDs(in: historyStore.loadCallHistory()).count)
     }
 }
 
@@ -1578,4 +1566,41 @@ enum ThreadAlerts {
     static func muted(_ sender: String) -> Bool { UserDefaults.standard.bool(forKey: key(sender)) }
     static func set(_ muted: Bool, _ sender: String) { UserDefaults.standard.set(muted, forKey: key(sender)) }
     static func toggle(_ sender: String) { set(!muted(sender), sender) }
+}
+
+/// Keep the notification extension snapshot and the icon on the same revision.
+/// While iOS applies a count, retain only the most recent pending count.
+@MainActor
+enum AttentionBadge {
+    private static var writing = false
+    private static var pending: Int?
+
+    static func publish(messages: [SMSMessage], unread: Set<String>, missed: Int) {
+        var counts: [String: Int] = [:]
+        if !unread.isEmpty {
+            for message in messages where !message.isOutgoing && unread.contains(message.id) {
+                counts[SMSNotificationReadBridge.badgeKey(sender: message.sender, agentID: message.sourceAgentID), default: 0] += 1
+            }
+        }
+        let total = unread.count + missed
+        SMSNotificationReadBridge.publishBadgeSnapshot(totalBadge: total, unreadCountBySenderKey: counts)
+        pending = total
+        drain()
+    }
+
+    private static func drain() {
+        guard !writing, let total = pending else { return }
+        pending = nil
+        if #available(iOS 16.0, *) {
+            writing = true
+            UNUserNotificationCenter.current().setBadgeCount(total) { _ in
+                Task { @MainActor in
+                    AttentionBadge.writing = false
+                    AttentionBadge.drain()
+                }
+            }
+        } else {
+            UIApplication.shared.applicationIconBadgeNumber = total
+        }
+    }
 }

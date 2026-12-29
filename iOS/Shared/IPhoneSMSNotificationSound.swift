@@ -132,7 +132,7 @@ enum SMSNotificationReadBridge {
     static let darwinNotificationName = "com.itamas.sms.notification_expanded"
     private static let pendingReadsKey = "itamas.sms.pending_notif_reads.v1"
     private static let badgeTotalKey = "itamas.sms.badge_total.v1"
-    private static let unreadBySenderKey = "itamas.sms.unread_by_sender.v1"
+    private static let unreadBySenderKey = "itamas.sms.unread_by_sender.v2"
     private static let sharedSpamEnabledKey = "itamas.shared.sms_spam_filter_enabled.v1"
     private static let sharedSpamKeywordsKey = "itamas.shared.sms_spam_keywords.v1"
 
@@ -159,6 +159,20 @@ enum SMSNotificationReadBridge {
         if digits.count == 14, digits.hasPrefix("0098") { return "0" + String(digits.dropFirst(4)) }
         if digits.count == 12, digits.hasPrefix("98") { return "0" + String(digits.dropFirst(2)) }
         return digits
+    }
+
+    // Base64 contains no colon. A missing source denotes a legacy message.
+    static func badgeKey(sender: String, agentID: String?) -> String {
+        let prefix = Data(conversationKey(sender).utf8).base64EncodedString()
+        return prefix + ":" + (agentID?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "")
+    }
+
+    static func consumeSenderCount(sender: String, agentID: String?, counts: inout [String: Int]) -> Int {
+        guard !sender.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return 0 }
+        let legacy = badgeKey(sender: sender, agentID: nil)
+        let scoped = badgeKey(sender: sender, agentID: agentID)
+        let keys = scoped == legacy ? counts.keys.filter { $0.hasPrefix(legacy) } : [scoped, legacy]
+        return keys.reduce(0) { $0 + max(0, counts.removeValue(forKey: $1) ?? 0) }
     }
 
     static func publishBadgeSnapshot(totalBadge: Int, unreadCountBySenderKey: [String: Int]) {
@@ -192,6 +206,7 @@ enum SMSNotificationReadBridge {
             timestamp: Date().timeIntervalSince1970
         )
         let alreadyQueued = queue.contains { existing in
+            guard (item.agentID ?? "") == (existing.agentID ?? "") else { return false }
             if let d1 = item.deliveryID, let d2 = existing.deliveryID, d1 == d2 { return true }
             if let n1 = item.notificationID, let n2 = existing.notificationID, n1 == n2 { return true }
             return false
@@ -206,24 +221,18 @@ enum SMSNotificationReadBridge {
             }
         }
 
-        var updatedBadge: Int? = nil
-        if defaults.object(forKey: badgeTotalKey) != nil {
+        var updatedBadge: Int?
+        if !alreadyQueued, defaults.object(forKey: badgeTotalKey) != nil {
             let currentTotal = max(0, defaults.integer(forKey: badgeTotalKey))
             var bySender = (defaults.dictionary(forKey: unreadBySenderKey) as? [String: Int]) ?? [:]
-            let key = cleanSender.isEmpty ? "" : conversationKey(cleanSender)
-            let decrement: Int
-            if !key.isEmpty, let senderUnread = bySender[key], senderUnread > 0 {
-                decrement = senderUnread
-                bySender.removeValue(forKey: key)
-            } else if !alreadyQueued && currentTotal > 0 && key.isEmpty {
-                decrement = 1
-            } else {
-                decrement = 0
+            let decrement = consumeSenderCount(sender: cleanSender, agentID: item.agentID, counts: &bySender)
+            // Unknown senders and spam must never consume a missed-call badge.
+            if decrement > 0 {
+                let nextTotal = max(0, currentTotal - decrement)
+                defaults.set(nextTotal, forKey: badgeTotalKey)
+                defaults.set(bySender, forKey: unreadBySenderKey)
+                updatedBadge = nextTotal
             }
-            let nextTotal = max(0, currentTotal - decrement)
-            defaults.set(nextTotal, forKey: badgeTotalKey)
-            defaults.set(bySender, forKey: unreadBySenderKey)
-            updatedBadge = nextTotal
         }
 
         // Flush the cross-process handoff before waking a running host.

@@ -56,7 +56,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
     }
 
     private static final String CHANNEL_ID = "airsim_voble";
-    private static final int NOTIFICATION_ID = 4108;
+    private static final int PAIRING_NOTIFICATION_ID = 4108;
     private static final com.itamas.ServiceStartGate START_GATE =
             new com.itamas.ServiceStartGate();
     private static volatile VoBLEGatewayService instance;
@@ -119,7 +119,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
         }
         String identity = AndroidAgentIdentity.agentID(context);
         VoBLECredentialStore.androidPrivatePreferences(context).revoke(identity);
-        pendingPairingCode = "";
+        clearPairingCode(context);
         diagnostics = VoBLEDiagnostics.idle(RuntimeMode.agentLabel(context));
     }
 
@@ -648,19 +648,13 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                 1000, 2000, java.util.concurrent.TimeUnit.MILLISECONDS);
         START_GATE.created(this);
         SimSlotJson.startDisplayListeners(this, this::triggerInstantMetricsPush);
-        createNotificationChannel();
-        Notification notification = new Notification.Builder(this, CHANNEL_ID)
-                .setSmallIcon(getResources().getIdentifier("itamas_notification", "drawable", getPackageName()))
-                .setContentTitle("iTamas Bluetooth Calling")
-                .setContentText("Waiting for an authenticated iPhone")
-                .setGroup(com.itamas.BridgeNotification.GROUP)
-                .setOnlyAlertOnce(true)
-                .setOngoing(true).build();
+        // Both foreground services own the same status row. Keep the connected-device type.
+        Notification notification = com.itamas.BridgeNotification.startup(this, "iTamas local bridge is active");
         if (Build.VERSION.SDK_INT >= 34) {
-            startForeground(NOTIFICATION_ID, notification,
+            startForeground(com.itamas.BridgeNotification.WATCHDOG_ID, notification,
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE);
         } else {
-            startForeground(NOTIFICATION_ID, notification);
+            startForeground(com.itamas.BridgeNotification.WATCHDOG_ID, notification);
         }
         VoBLECredentialStore credentials = VoBLECredentialStore.androidPrivatePreferences(this);
         pairingManager = new VoBLEPairingManager(credentials);
@@ -782,6 +776,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
         if (!com.itamas.BridgeConnectionState.allowed(this, false)) { stopSelf(); return START_NOT_STICKY; }
         registerSmsInboxObserverIfPermitted();
+        com.itamas.BridgeNotification.refreshPinnedWidgetForced(this);
         recoverAdvertising();
         return START_STICKY;
     }
@@ -871,7 +866,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
             JSONObject response = new JSONObject().put("version", 1).put("op", operation);
             String identity = AndroidAgentIdentity.agentID(this);
             if ("begin".equals(operation)) {
-                pendingPairingCode = "";
+                clearPairingCode(this);
                 VoBLEPairingManager.Challenge challenge = pairingManager.begin(
                         identity, System.currentTimeMillis());
                 response.put("challenge_id", challenge.id())
@@ -1368,7 +1363,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                 session = null;
                 stopMedia("", 0);
             }
-            pendingPairingCode = "";
+            clearPairingCode(this);
             diagnostics = VoBLEDiagnostics.idle(RuntimeMode.agentLabel(this));
             publishDiagnostics();
             com.itamas.BridgeNotification.refreshPinnedWidgetForced(this);
@@ -2957,7 +2952,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
         releaseOutgoingControlOwner();
         peerIdentities.clear();
         session = null;
-        pendingPairingCode = "";
+        clearPairingCode(this);
         stopMedia("", 0);
         diagnostics = VoBLEDiagnostics.idle(RuntimeMode.agentLabel(this));
         publishDiagnostics();
@@ -2974,7 +2969,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
             RemoteAudioSessionRegistry.remoteOwnerLost(current.callId);
             session = null;
         }
-        pendingPairingCode = "";
+        clearPairingCode(this);
         stopMedia("", 0);
         diagnostics = VoBLEDiagnostics.idle(RuntimeMode.agentLabel(this));
         publishDiagnostics();
@@ -3048,11 +3043,19 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
     private void createNotificationChannel() {
         NotificationManager manager = getSystemService(NotificationManager.class);
         if (manager != null) manager.createNotificationChannel(new NotificationChannel(
-                CHANNEL_ID, "iTamas Bluetooth Calling", NotificationManager.IMPORTANCE_LOW));
+                CHANNEL_ID, "iTamas Bluetooth Pairing", NotificationManager.IMPORTANCE_LOW));
+    }
+
+    private static void clearPairingCode(Context context) {
+        pendingPairingCode = "";
+        NotificationManager manager = context.getSystemService(NotificationManager.class);
+        if (manager != null) manager.cancel(PAIRING_NOTIFICATION_ID);
     }
 
     private void showPairingCode(String sas) {
-        pendingPairingCode = sas == null ? "" : sas;
+        if (sas == null || sas.isEmpty()) { clearPairingCode(this); return; }
+        createNotificationChannel();
+        pendingPairingCode = sas;
         NotificationManager manager = getSystemService(NotificationManager.class);
         if (manager == null) return;
         boolean fa = com.itamas.AppLocalization.isPersian();
@@ -3060,7 +3063,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
         String codeText = "--- ---".equals(formattedCode)
                 ? com.itamas.AppLocalization.localizedDigits(pendingPairingCode)
                 : formattedCode;
-        manager.notify(NOTIFICATION_ID, new Notification.Builder(this, CHANNEL_ID)
+        manager.notify(PAIRING_NOTIFICATION_ID, new Notification.Builder(this, CHANNEL_ID)
                 .setSmallIcon(getResources().getIdentifier("itamas_notification", "drawable", getPackageName()))
                 .setContentTitle(fa ? "جفت‌سازی بلوتوث آی‌تماس" : "iTamas Bluetooth Pairing")
                 .setContentText(fa
@@ -3068,21 +3071,13 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                         : ("Security Code: " + codeText + " · Enter on iPhone"))
                 .setGroup(com.itamas.BridgeNotification.GROUP)
                 .setOnlyAlertOnce(true)
+                .setTimeoutAfter(120_000L)
                 .setOngoing(true).build());
     }
 
     private void showReadyNotification() {
-        pendingPairingCode = "";
+        clearPairingCode(this);
         com.itamas.BridgeNotification.refreshPinnedWidgetForced(this);
-        NotificationManager manager = getSystemService(NotificationManager.class);
-        if (manager == null) return;
-        manager.notify(NOTIFICATION_ID, new Notification.Builder(this, CHANNEL_ID)
-                .setSmallIcon(getResources().getIdentifier("itamas_notification", "drawable", getPackageName()))
-                .setContentTitle("iTamas Bluetooth Calling")
-                .setContentText("A certified iPhone has been connected")
-                .setGroup(com.itamas.BridgeNotification.GROUP)
-                .setOnlyAlertOnce(true)
-                .setOngoing(true).build());
     }
 
     private static final Object FIND_PHONE_LOCK = new Object();
@@ -3324,7 +3319,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
         if (instance == this) instance = null;
         SimSlotJson.stopDisplayListeners();
         START_GATE.destroyed(this);
-        pendingPairingCode = "";
+        clearPairingCode(this);
         diagnostics = VoBLEDiagnostics.idle(RuntimeMode.agentLabel(this));
         clearAdvertisingRetry();
         try {

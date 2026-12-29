@@ -4984,6 +4984,30 @@ final class iTamasTests: XCTestCase {
 }
 
 final class PhoneWindowLayoutTests: XCTestCase {
+    func testWideInboxKeepsItsColumnsWhenKeyboardAppears() {
+        for height: CGFloat in [440, 205, 132] {
+            let size = CGSize(width: 840, height: height)
+            XCTAssertTrue(PhoneWindowLayout.canSplitMessages(size, accessibility: false))
+            XCTAssertFalse(PhoneWindowLayout.canSplitMessages(size, accessibility: true))
+            XCTAssertGreaterThan(size.width - PhoneWindowLayout.sidebarWidth(size.width), 400)
+        }
+        XCTAssertFalse(PhoneWindowLayout.canSplitMessages(CGSize(width: 400, height: 900), accessibility: false))
+    }
+
+    func testCompactAndExpandedPhoneControls() {
+        for size in [CGSize(width: 320, height: 480), CGSize(width: 640, height: 300),
+                     CGSize(width: 760, height: 310), CGSize(width: 880, height: 720)] {
+            let split = PhoneWindowLayout.usesTwoColumns(size, accessibilitySize: false)
+            let key = PhoneWindowLayout.callKeySize(size, split: split)
+            XCTAssertGreaterThanOrEqual(key, 44)
+            XCTAssertLessThanOrEqual(key, 78)
+            XCTAssertLessThanOrEqual(3 * key + 28, split ? (size.width - 64) / 2 : size.width - 40)
+            let preview = PhoneWindowLayout.previewSize(size)
+            XCTAssertLessThanOrEqual(preview.width, size.width - 32)
+            XCTAssertLessThanOrEqual(preview.height, size.height)
+        }
+    }
+
     func testWindowWidthNotDeviceIdentitySelectsColumns() {
         for size in [CGSize(width: 390, height: 780), CGSize(width: 560, height: 700),
                      CGSize(width: 800, height: 240)] {
@@ -5010,6 +5034,49 @@ final class PhoneWindowLayoutTests: XCTestCase {
 
 @MainActor
 final class iTamasWidgetTests: XCTestCase {
+    @MainActor
+    func testBadgeExcludesSpamAndReadMessages() {
+        let sender = "spam-" + UUID().uuidString
+        let spam = SMSMessage(sender: sender, content: "offer", code: nil, timestamp: Date(), deliveryID: nil)
+        let normal = SMSMessage(sender: "inbox-" + UUID().uuidString, content: "hello", code: nil, timestamp: Date(), deliveryID: nil)
+        let records = [spam, normal]
+        SMSNotificationReadBridge.setManualSpam(true, sender: sender)
+        defer { SMSNotificationReadBridge.setManualSpam(false, sender: sender) }
+        XCTAssertEqual(AppModel.visibleUnread(in: records, raw: [spam.id, normal.id], known: { _ in true }), [normal.id])
+        XCTAssertTrue(AppModel.visibleUnread(in: records, raw: [spam.id], known: { _ in true }).isEmpty)
+        SMSNotificationReadBridge.setManualSpam(false, sender: sender)
+        XCTAssertEqual(AppModel.visibleUnread(in: records, raw: [spam.id], known: { _ in true }), [spam.id])
+    }
+
+    func testControlReadsLatestAtomicSnapshotAcrossRapidChanges() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let store = iTamasMobileDataControlStore(fileURL: url)
+        for enabled in [true, false, true, true, false] {
+            var data = iTamasMobileDataControlState.defaultState
+            data.enabled = enabled
+            data.activeSIMLabel = enabled ? "SIM 1" : "SIM 2"
+            data.updatedAt = Date()
+            try JSONEncoder().encode(data).write(to: url, options: .atomic)
+            XCTAssertEqual(store.load().enabled, enabled)
+            XCTAssertEqual(store.load().activeSIMLabel, data.activeSIMLabel)
+        }
+    }
+
+    func testControlAcknowledgementRetainsKnownStates() {
+        var state = iTamasDarwinStateBridge.Snapshot()
+        state.valid = true
+        state.mobileDataKnown = true
+        state.mobileData = true
+        state.hotspotKnown = true
+        state.ackSeq = 42
+        let restored = iTamasDarwinStateBridge.Snapshot.unpack(state.packed)
+        XCTAssertTrue(restored.mobileDataKnown && restored.mobileData)
+        XCTAssertTrue(restored.hotspotKnown && !restored.hotspot)
+        XCTAssertFalse(restored.airplaneKnown)
+        XCTAssertEqual(restored.ackSeq, 42)
+    }
+
     func testBatteryExpiryAndMalformedMetadataDoNotBreakHealth() throws {
         let now = Date(timeIntervalSince1970: 1800000000)
         let zero = AndroidBatteryReading(percent: 0, charging: true, observedAtMS: now.timeIntervalSince1970 * 1000)

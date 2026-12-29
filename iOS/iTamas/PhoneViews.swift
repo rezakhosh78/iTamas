@@ -216,8 +216,37 @@ private enum PhoneListMetrics {
 /// Window-based rules: regular-width phones and resizable windows are not iPads.
 /// Keep two usable columns; accessibility sizes retain a scrollable single column.
 enum PhoneWindowLayout {
+    static let readingWidth: CGFloat = 760
+    static let actionWidth: CGFloat = 680
+
+    static func canSplitMessages(_ size: CGSize, accessibility: Bool) -> Bool {
+        !accessibility && size.width >= 740 // keyboard changes height without changing columns
+    }
+
+    static func sidebarWidth(_ width: CGFloat) -> CGFloat {
+        min(400, max(320, width * 0.40))
+    }
+
+    static func previewSize(_ window: CGSize) -> CGSize {
+        CGSize(width: min(460, max(1, window.width - 32)),
+               height: min(500, max(1, window.height * 0.62)))
+    }
+
+    static func callKeySize(_ size: CGSize, split: Bool) -> CGFloat {
+        let controlWidth = split ? (size.width - 64) / 2 : size.width - 40
+        let heightLimit = split ? (size.height - 58) / 5 : (size.height - 225) / 5
+        return min(78, max(44, min(heightLimit, (controlWidth - 28) / 3)))
+    }
+
     static func usesTwoColumns(_ size: CGSize, accessibilitySize: Bool) -> Bool {
         !accessibilitySize && size.width >= 700 && size.height >= 280
+    }
+}
+
+extension View {
+    func phoneReadingColumn() -> some View {
+        frame(maxWidth: PhoneWindowLayout.readingWidth)
+            .frame(maxWidth: .infinity, alignment: .center)
     }
 }
 
@@ -337,85 +366,87 @@ struct DialPadView: View {
                     twoColumns: twoColumns
                 )
 
-                layout {
-                    VStack(spacing: metrics.sectionSpacing) {
-                        VStack(spacing: 4) {
-                            Text(model.numberInput.isEmpty ? " " : model.numberInput)
-                                .environment(\.layoutDirection, .leftToRight)
-                                .font(
-                                    .system(
-                                        size: metrics.numberFontSize,
-                                        weight: .light,
-                                        design: .rounded
+                ScrollView(.vertical, showsIndicators: false) {
+                    layout {
+                        VStack(spacing: metrics.sectionSpacing) {
+                            VStack(spacing: 4) {
+                                Text(model.numberInput.isEmpty ? " " : model.numberInput)
+                                    .environment(\.layoutDirection, .leftToRight)
+                                    .font(
+                                        .system(
+                                            size: metrics.numberFontSize,
+                                            weight: .light,
+                                            design: .rounded
+                                        )
                                     )
-                                )
-                                .monospacedDigit()
-                                .foregroundStyle(model.numberInput.isEmpty ? .secondary : .primary)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.45)
-                                .frame(maxWidth: .infinity, minHeight: metrics.numberHeight, maxHeight: metrics.numberHeight, alignment: .center)
-                                .transaction { $0.animation = nil }
-                                .accessibilityIdentifier("dialpad.number")
+                                    .monospacedDigit()
+                                    .foregroundStyle(model.numberInput.isEmpty ? .secondary : .primary)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.45)
+                                    .frame(maxWidth: .infinity, minHeight: metrics.numberHeight, maxHeight: metrics.numberHeight, alignment: .center)
+                                    .transaction { $0.animation = nil }
+                                    .accessibilityIdentifier("dialpad.number")
 
-                            ZStack {
-                                if let suggestion = closestContactSuggestion {
-                                    Button {
-                                        model.numberInput = DialPadPasteSanitizer.sanitize(suggestion.number)
-                                    } label: {
-                                        HStack(spacing: 6) {
-                                            Image(systemName: "person.crop.circle.fill")
-                                                .font(.caption)
-                                                .foregroundStyle(.blue)
-                                            Text(suggestion.name)
-                                                .font(.subheadline.weight(.semibold))
-                                                .foregroundStyle(.primary)
-                                                .lineLimit(1)
-                                            if matchedName == nil {
-                                                Text(suggestion.number)
-                                                    .font(.caption.monospacedDigit())
-                                                    .foregroundStyle(.secondary)
+                                ZStack {
+                                    if let suggestion = closestContactSuggestion {
+                                        Button {
+                                            model.numberInput = DialPadPasteSanitizer.sanitize(suggestion.number)
+                                        } label: {
+                                            HStack(spacing: 6) {
+                                                Image(systemName: "person.crop.circle.fill")
+                                                    .font(.caption)
+                                                    .foregroundStyle(.blue)
+                                                Text(suggestion.name)
+                                                    .font(.subheadline.weight(.semibold))
+                                                    .foregroundStyle(.primary)
                                                     .lineLimit(1)
-                                                    .environment(\.layoutDirection, .leftToRight)
+                                                if matchedName == nil {
+                                                    Text(suggestion.number)
+                                                        .font(.caption.monospacedDigit())
+                                                        .foregroundStyle(.secondary)
+                                                        .lineLimit(1)
+                                                        .environment(\.layoutDirection, .leftToRight)
+                                                }
                                             }
+                                            .padding(.horizontal, 10)
+                                            .padding(.vertical, 4)
+                                            .background(Color(.secondarySystemGroupedBackground), in: Capsule())
                                         }
-                                        .padding(.horizontal, 10)
-                                        .padding(.vertical, 4)
-                                        .background(Color(.secondarySystemGroupedBackground), in: Capsule())
+                                        .buttonStyle(.plain)
                                     }
-                                    .buttonStyle(.plain)
+                                }
+                                .frame(maxWidth: .infinity, minHeight: metrics.contactHeight, maxHeight: metrics.contactHeight, alignment: .center)
+                                .clipped()
+                                .transaction { $0.animation = nil }
+                            }
+                            .padding(.horizontal, 12)
+                            .contextMenu {
+                                Button {
+                                    UIPasteboard.general.string = model.numberInput
+                                } label: {
+                                    Label(L10n.t("Copy the number"), systemImage: "doc.on.doc")
+                                }
+                                .disabled(model.numberInput.isEmpty)
+                                Button {
+                                    guard let raw = UIPasteboard.general.string else { return }
+                                    model.numberInput = DialPadPasteSanitizer.sanitize(raw)
+                                } label: {
+                                    Label(L10n.t("Paste the number"), systemImage: "doc.on.clipboard")
                                 }
                             }
-                            .frame(maxWidth: .infinity, minHeight: metrics.contactHeight, maxHeight: metrics.contactHeight, alignment: .center)
-                            .clipped()
-                            .transaction { $0.animation = nil }
                         }
-                        .padding(.horizontal, 12)
-                        .contextMenu {
-                            Button {
-                                UIPasteboard.general.string = model.numberInput
-                            } label: {
-                                Label(L10n.t("Copy the number"), systemImage: "doc.on.doc")
-                            }
-                            .disabled(model.numberInput.isEmpty)
-                            Button {
-                                guard let raw = UIPasteboard.general.string else { return }
-                                model.numberInput = DialPadPasteSanitizer.sanitize(raw)
-                            } label: {
-                                Label(L10n.t("Paste the number"), systemImage: "doc.on.clipboard")
-                            }
-                        }
-                    }
-                    .frame(maxWidth: twoColumns ? 420 : 520)
+                        .frame(maxWidth: twoColumns ? 420 : 520)
 
-                    VStack(spacing: metrics.sectionSpacing) {
-                        dialKeyGrid(metrics: metrics)
-                        dialActions(metrics: metrics)
+                        VStack(spacing: metrics.sectionSpacing) {
+                            dialKeyGrid(metrics: metrics)
+                            dialActions(metrics: metrics)
+                        }
                     }
+                    .frame(maxWidth: twoColumns ? 1000 : 520)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, metrics.verticalPadding)
+                    .frame(maxWidth: .infinity, minHeight: proxy.size.height, alignment: .center)
                 }
-                .frame(maxWidth: twoColumns ? 1000 : 520)
-                .padding(.horizontal, 16)
-                .padding(.vertical, metrics.verticalPadding)
-                .frame(width: proxy.size.width, height: proxy.size.height, alignment: .center)
             }
             .background(Color(uiColor: .systemBackground))
 
@@ -1053,6 +1084,7 @@ private struct PhoneEmbeddedTabHeader<CenterContent: View>: View {
 }
 
 struct RecentsView: View {
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Binding var notificationPath: [RecentCallNotificationDestination]
     @Environment(\.locale) private var presentationLocale
 
@@ -1075,16 +1107,12 @@ struct RecentsView: View {
     @State private var newContactTarget: RecentContactNumberTarget?
     @State private var addToExistingTarget: RecentContactNumberTarget?
     @State private var editingExistingCard: CNContact?
-    @State private var bottomAnchorY: CGFloat = 0
-    @StateObject private var keyboard = BottomBarKeyboardObserver()
-    @ObservedObject private var dockMetrics = DockLayoutMetrics.shared
     @FocusState private var searchFocused: Bool
     @Namespace private var filterNamespace
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private func dismissSearchKeyboard() {
         searchFocused = false
-        keyboard.dismissNow()
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     }
 
@@ -1106,12 +1134,11 @@ struct RecentsView: View {
     var body: some View {
         let _ = presentationLocale
         let displayedGroups = groups
-        let keyboardLift = keyboard.lift(forAnchorBottomY: bottomAnchorY)
 
         NavigationStack(path: $notificationPath) {
             ZStack(alignment: .bottom) {
                 List {
-                    recentsLargeTitleRow
+                    if verticalSizeClass != .compact { recentsLargeTitleRow }
                     if displayedGroups.isEmpty {
                         EmptyStateView(title: searchText.isEmpty ? (missedOnly ? L10n.t("No incoming calls yet") : L10n.t("No Recents")) : L10n.t("No match number found"),
                                        systemImage: searchText.isEmpty ? (missedOnly ? "phone.badge.checkmark" : "phone.arrow.up.right") : "magnifyingglass")
@@ -1123,10 +1150,12 @@ struct RecentsView: View {
                     }
                 }
                 .listStyle(.plain)
+                .phoneReadingColumn()
                 .scrollDismissesKeyboard(.interactively)
-                .messagesBottomScrollClearance((!editing && keyboardLift > 0) ? keyboardLift + 76 : 82)
                 .safeAreaInset(edge: .top, spacing: 0) {
-                    embeddedRecentsHeader(displayedGroups: displayedGroups)
+                    if verticalSizeClass != .compact || !searchFocused {
+                        embeddedRecentsHeader(displayedGroups: displayedGroups)
+                    }
                 }
                 .scrollContentBackground(.hidden)
                 .environment(\.defaultMinListRowHeight, PhoneListMetrics.rowHeight)
@@ -1134,8 +1163,8 @@ struct RecentsView: View {
                 .animation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.82), value: missedOnly)
                 .animation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.82), value: displayedGroups.map(\.id))
 
-                BottomBarAnchorProbe()
-
+            }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
                 Group {
                     if editing {
                         recentsBatchActionBar(displayedGroups: displayedGroups)
@@ -1145,22 +1174,10 @@ struct RecentsView: View {
                             .transition(.move(edge: .bottom).combined(with: .opacity))
                     }
                 }
-                .padding(.horizontal, dockMetrics.horizontalInset)
-                .padding(.bottom, (!editing && keyboardLift > 0) ? keyboardLift + 10 : 10)
-                .animation(reduceMotion ? nil : .spring(response: 0.30, dampingFraction: 0.86), value: editing)
-                .animation(
-                    keyboardLift > 0
-                        ? .spring(response: 0.24, dampingFraction: 0.92)
-                        : .spring(response: 0.17, dampingFraction: 0.96),
-                    value: keyboardLift
-                )
-                .animation(.spring(response: 0.16, dampingFraction: 0.94), value: searchFocused || keyboard.isVisible)
-                .zIndex(30)
-            }
-            .background(DockMetricsProbe())
-            .ignoresSafeArea(.keyboard, edges: .bottom)
-            .onPreferenceChange(BottomBarAnchorMaxYKey.self) { value in
-                if value > 0 { bottomAnchorY = value }
+                .frame(maxWidth: PhoneWindowLayout.actionWidth)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 6)
+                .animation(.easeInOut(duration: 0.18), value: editing)
             }
             .toolbar(.hidden, for: .navigationBar)
             .toolbar(.visible, for: .tabBar)
@@ -1486,7 +1503,7 @@ struct RecentsView: View {
             .frame(height: 48)
             .phoneGlassSurface(cornerRadius: 24, interactive: false)
 
-            if searchFocused || keyboard.isVisible {
+            if searchFocused {
                 Button {
                     dismissSearchKeyboard()
                 } label: {
@@ -2469,6 +2486,7 @@ private struct SMSCompactActionsMenu: UIViewRepresentable {
 }
 
 struct MessagesView: View {
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.locale) private var presentationLocale
     @Environment(\.layoutDirection) private var layoutDirection
 
@@ -2480,7 +2498,6 @@ struct MessagesView: View {
     @AppStorage(UnknownSendersPreference.spamFilterEnabledKey) private var filterSpamByKeywords = false
     @State private var sentComposerRecipient: String?
     @State private var didInitialLoad = false
-    @State private var bottomAnchorY: CGFloat = 0
     @State private var headerBottomY: CGFloat = 0
     @State private var largeTitleCollapseProgress: CGFloat = 0
     @State private var hasMeasuredLargeTitle = false
@@ -2488,9 +2505,8 @@ struct MessagesView: View {
     @State private var hasCachedConversations = false
     @State private var lastSpamKeywordsSnapshot: [String] = []
     @State private var lastManualSpamSnapshot: Set<String> = []
-    @StateObject private var keyboard = BottomBarKeyboardObserver()
-    @ObservedObject private var dockMetrics = DockLayoutMetrics.shared
     @FocusState private var searchFocused: Bool
+    @State private var listSize = CGSize(width: 350, height: 560)
     var usesEmbeddedHeader: Bool = false
     let openConversation: (String) -> Void
 
@@ -2593,7 +2609,6 @@ struct MessagesView: View {
 
     private func dismissSearchKeyboard() {
         searchFocused = false
-        keyboard.dismissNow()
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     }
 
@@ -2623,12 +2638,11 @@ struct MessagesView: View {
         let listConversations = allConversations.filter {
             state.editMode.isEditing || !state.searchText.isEmpty || !$0.isPinned
         }
-        let keyboardLift = keyboard.lift(forAnchorBottomY: bottomAnchorY)
 
         ZStack(alignment: .bottom) {
             // Outside explicit deletion mode, row taps belong to navigation, not selection.
             List(selection: state.editMode.isEditing ? $state.selectedConversations : nil) {
-                if usesEmbeddedHeader {
+                if usesEmbeddedHeader && verticalSizeClass != .compact {
                     messagesLargeTitleRow
                 }
                 if allConversations.isEmpty {
@@ -2637,7 +2651,7 @@ struct MessagesView: View {
                         .listRowBackground(Color.clear)
                 } else {
                     if !pinnedConversations.isEmpty {
-                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 14), count: min(3, max(1, pinnedConversations.count))), spacing: 16) {
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 88, maximum: 140), spacing: 12)], spacing: 16) {
                             ForEach(pinnedConversations) { conversation in
                                 Button {
                                     dismissSearchKeyboard()
@@ -2668,7 +2682,7 @@ struct MessagesView: View {
                                 .contextMenu {
                                     conversationContextMenuItems(for: conversation)
                                 } preview: {
-                                    SMSConversationPreviewView(messages: conversation.messages, locale: presentationLocale)
+                                    SMSConversationPreviewView(messages: conversation.messages, locale: presentationLocale, viewport: listSize)
                                 }
                             }
                         }.listRowSeparator(.hidden).listRowBackground(Color.clear)
@@ -2750,16 +2764,16 @@ struct MessagesView: View {
                         .contextMenu {
                             conversationContextMenuItems(for: conversation)
                         } preview: {
-                            SMSConversationPreviewView(messages: conversation.messages, locale: presentationLocale)
+                            SMSConversationPreviewView(messages: conversation.messages, locale: presentationLocale, viewport: listSize)
                         }
                     }
                 }
             }
             .listStyle(.plain)
+            .phoneReadingColumn()
             .scrollDismissesKeyboard(.interactively)
-            .messagesBottomScrollClearance(keyboardLift > 0 ? keyboardLift + 76 : 82)
             .safeAreaInset(edge: .top, spacing: 0) {
-                if usesEmbeddedHeader {
+                if usesEmbeddedHeader && (verticalSizeClass != .compact || !searchFocused) {
                     embeddedMessagesHeader
                 }
             }
@@ -2854,8 +2868,15 @@ struct MessagesView: View {
             }
 
 
-            BottomBarAnchorProbe()
-
+        }
+        .coordinateSpace(name: "messages-scroll")
+        .background {
+            GeometryReader { geo in
+                Color.clear.onAppear { listSize = geo.size }
+                    .onChange(of: geo.size) { listSize = $0 }
+            }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
             Group {
                 if state.editMode.isEditing {
                     messagesEditActionBar(allConversations: allConversations)
@@ -2865,23 +2886,10 @@ struct MessagesView: View {
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
-            .padding(.horizontal, dockMetrics.horizontalInset)
-            .padding(.bottom, (!state.editMode.isEditing && keyboardLift > 0) ? keyboardLift + 10 : 10)
-            .animation(.spring(response: 0.30, dampingFraction: 0.86), value: state.editMode.isEditing)
-            .animation(
-                keyboardLift > 0
-                    ? .spring(response: 0.24, dampingFraction: 0.92)
-                    : .spring(response: 0.17, dampingFraction: 0.96),
-                value: keyboardLift
-            )
-            .animation(.spring(response: 0.16, dampingFraction: 0.94), value: searchFocused || keyboard.isVisible)
-            .zIndex(30)
-        }
-        .coordinateSpace(name: "messages-scroll")
-        .background(DockMetricsProbe())
-        .ignoresSafeArea(.keyboard, edges: .bottom)
-        .onPreferenceChange(BottomBarAnchorMaxYKey.self) { value in
-            if value > 0 { bottomAnchorY = value }
+            .frame(maxWidth: PhoneWindowLayout.actionWidth)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 6)
+            .animation(.easeInOut(duration: 0.18), value: state.editMode.isEditing)
         }
         .onPreferenceChange(MessagesHeaderBottomYKey.self) { value in
             if value > 0, abs(headerBottomY - value) > 0.5 {
@@ -2935,7 +2943,7 @@ struct MessagesView: View {
 
     @ViewBuilder
     private var embeddedMessagesHeader: some View {
-        let inlineTitleProgress = Double(largeTitleCollapseProgress)
+        let inlineTitleProgress = verticalSizeClass == .compact ? 1.0 : Double(largeTitleCollapseProgress)
         PhoneEmbeddedTabHeader(
             editTitle: state.editMode.isEditing ? L10n.t("Done") : L10n.t("Edit"),
             isEditing: state.editMode.isEditing,
@@ -3132,6 +3140,7 @@ struct MessagesView: View {
                 Image(systemName: "magnifyingglass")
                     .foregroundStyle(.secondary)
                 TextField(L10n.t("Search"), text: $state.searchText)
+                    .accessibilityIdentifier("sms.search")
                     .textFieldStyle(.plain)
                     .focused($searchFocused)
                     .submitLabel(.search)
@@ -3156,7 +3165,7 @@ struct MessagesView: View {
             .frame(height: 48)
             .phoneGlassSurface(cornerRadius: 24, interactive: false)
 
-            if searchFocused || keyboard.isVisible {
+            if searchFocused {
                 Button {
                     dismissSearchKeyboard()
                 } label: {
@@ -3367,6 +3376,7 @@ struct MessagesView: View {
 private struct SMSConversationPreviewView: View {
     let messages: [SMSMessage]
     let locale: Locale
+    let viewport: CGSize
 
     private var recentMessages: [SMSMessage] {
         Array(messages.suffix(12))
@@ -3422,8 +3432,8 @@ private struct SMSConversationPreviewView: View {
             .padding(.vertical, 12)
         }
         .frame(
-            width: max(300, UIScreen.main.bounds.width - 32),
-            height: min(500, UIScreen.main.bounds.height * 0.56),
+            width: PhoneWindowLayout.previewSize(viewport).width,
+            height: PhoneWindowLayout.previewSize(viewport).height,
             alignment: .bottom
         )
         .background(Color(uiColor: .systemBackground))
@@ -3537,18 +3547,39 @@ private struct SMSLineSurface: ViewModifier {
     }
 }
 
+struct MessageSidebarButton: View {
+    let hidden: Bool
+    let action: () -> Void
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "sidebar.leading")
+                .font(.title3)
+                .frame(width: 44, height: 44)
+                .contentShape(Circle())
+                .phoneGlassSurface(cornerRadius: 22, interactive: true)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(hidden ? dashboardText("Show conversations", "نمایش گفت‌وگوها")
+                                   : dashboardText("Hide conversations", "پنهان کردن گفت‌وگوها"))
+        .accessibilityIdentifier("sms.sidebar")
+    }
+}
+
 struct MessageThreadView: View {
     @Environment(\.locale) private var presentationLocale
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var settings: AppSettings
     @Environment(\.scenePhase) private var scenePhase
     @State private var isVisible = false
     @State private var threadToken = UUID()
     let sender: String
+    var isSplitDetail = false
+    var sidebarToggle: (() -> Void)? = nil
+    var sidebarHidden = false
+    var retainedDraft: Binding<String>? = nil
+    private var draftBinding: Binding<String> { retainedDraft ?? $reply }
     @State private var showingProfile = false
     @State private var reply = ""
     @State private var pendingAskSMSBody: String?
@@ -3558,7 +3589,6 @@ struct MessageThreadView: View {
     @State private var showingDeleteConfirmation = false
     @State private var selection = SMSMessageSelection()
     @State private var replyBarHeight: CGFloat = 62
-    @ObservedObject private var dockMetrics = DockLayoutMetrics.shared
     @FocusState private var composerFocused: Bool
 
     private var dateLocale: Locale {
@@ -3666,7 +3696,7 @@ struct MessageThreadView: View {
 
 
     private var trimmedReply: String {
-        reply.trimmingCharacters(in: .whitespacesAndNewlines)
+        draftBinding.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private var chatCanvasColor: Color {
@@ -3693,12 +3723,14 @@ struct MessageThreadView: View {
     private var floatingChatHeader: some View {
         let displayName = model.contacts.displayName(for: sender)
         let unreadCount = otherUnreadThreadCount
-        let isCompactPhone = horizontalSizeClass != .regular
+        let isCompactPhone = !isSplitDetail
 
         let chrome = ZStack(alignment: .top) {
             // Left: floating Liquid Glass "<" + unread count badge (exact iOS 26 Messages)
             HStack {
-                if isCompactPhone {
+                if let sidebarToggle {
+                    MessageSidebarButton(hidden: sidebarHidden, action: sidebarToggle)
+                } else if isCompactPhone {
                     Button {
                         composerFocused = false
                         dismiss()
@@ -3729,6 +3761,7 @@ struct MessageThreadView: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(L10n.t("Back"))
+                    .accessibilityIdentifier("sms.back")
                 }
                 Spacer()
                 if selection.isSelecting {
@@ -3832,7 +3865,7 @@ struct MessageThreadView: View {
         let controls = HStack(alignment: .bottom, spacing: 10) {
             Menu {
                 Button(L10n.t("Paste"), systemImage: "doc.on.clipboard") {
-                    if let text = UIPasteboard.general.string { reply += text }
+                    if let text = UIPasteboard.general.string { draftBinding.wrappedValue += text }
                 }
                 .disabled(!UIPasteboard.general.hasStrings)
                 if let agentID = AndroidAgentBindingPreference.selected() ?? model.currentAndroidAgent?.id {
@@ -3860,7 +3893,7 @@ struct MessageThreadView: View {
                     .smsComposerCircleGlass(interactive: true)
             }
             HStack(alignment: .bottom, spacing: 4) {
-                TextField(dashboardText("Text Message · SMS", "پیامک · SMS"), text: $reply, axis: .vertical)
+                TextField(dashboardText("Text Message · SMS", "پیامک · SMS"), text: draftBinding, axis: .vertical)
                     .accessibilityIdentifier("sms.reply")
                     .focused($composerFocused)
                     .textFieldStyle(.plain)
@@ -3922,7 +3955,8 @@ struct MessageThreadView: View {
                 controls
             }
         }
-        .padding(.horizontal, dockMetrics.horizontalInset)
+        .frame(maxWidth: PhoneWindowLayout.actionWidth)
+        .padding(.horizontal, 14)
         .padding(.bottom, 10)
         .padding(.top, 4)
         .background(
@@ -3967,7 +4001,7 @@ struct MessageThreadView: View {
         if SMSSendVibrationPreference.isEnabled() {
             UIImpactFeedbackGenerator(style: .medium).impactOccurred(intensity: 0.75)
         }
-        reply = ""
+        draftBinding.wrappedValue = ""
         Task { _ = await model.sendSMS(to: sender, content: body, simSlotIDOverride: simSlotIDOverride) }
     }
 
@@ -4001,7 +4035,7 @@ struct MessageThreadView: View {
         .background(chatCanvasColor.ignoresSafeArea())
         .background(
             ChatInteractivePopRestorer(
-                isEnabled: !selection.isSelecting && horizontalSizeClass != .regular,
+                isEnabled: !selection.isSelecting && !isSplitDetail,
                 isRTL: false,
                 isKeyboardFocused: composerFocused,
                 onDismiss: {
@@ -4030,7 +4064,7 @@ struct MessageThreadView: View {
         .onChange(of: sender) { _ in acknowledgeVisibleMessages() }
         .onChange(of: scenePhase) { _ in acknowledgeVisibleMessages() }
         .onChange(of: model.inAppPresentedCall?.id) { _ in acknowledgeVisibleMessages() }
-        .toolbar(.hidden, for: .tabBar)
+        .toolbar(isSplitDetail ? .visible : .hidden, for: .tabBar)
         .toolbar(.hidden, for: .navigationBar)
         .navigationBarBackButtonHidden(true)
         .confirmationDialog(
@@ -4055,7 +4089,7 @@ struct MessageThreadView: View {
                 showingProfile = false
             }
             .environmentObject(model)
-            .toolbar(.hidden, for: .tabBar)
+            .toolbar(isSplitDetail ? .visible : .hidden, for: .tabBar)
             .toolbar(.hidden, for: .navigationBar)
             .navigationBarBackButtonHidden(true)
         }
@@ -5691,6 +5725,7 @@ struct ContactsView: View {
                                 .frame(maxHeight: CGFloat(displayedSections.count) * 15.5)
                                 .padding(.trailing, 3)
                             }
+                            .phoneReadingColumn()
                         }
                     }
                 }
@@ -5785,6 +5820,7 @@ struct ContactsView: View {
                 TextField(L10n.t("Search name or number"), text: $search)
                     .frame(minWidth: 44, maxWidth: .infinity)
                     .accessibilityLabel(L10n.t("Search name or number"))
+                    .accessibilityIdentifier("contacts.search")
                     .textFieldStyle(.plain)
                     .focused($searchFocused)
                     .submitLabel(.search)
@@ -5930,17 +5966,6 @@ private extension View {
                             lineWidth: 0.75
                         )
                 )
-        }
-    }
-
-    @ViewBuilder
-    func messagesBottomScrollClearance(_ points: CGFloat) -> some View {
-        if #available(iOS 17.0, *) {
-            contentMargins(.bottom, points, for: .scrollContent)
-        } else {
-            safeAreaInset(edge: .bottom, spacing: 0) {
-                Color.clear.frame(height: points)
-            }
         }
     }
 
@@ -7071,7 +7096,7 @@ struct ActiveCallView: View {
                         .frame(maxWidth: 1000, maxHeight: .infinity)
                     }
                     .padding(24)
-                    .frame(maxWidth: .infinity, minHeight: proxy.size.height)
+                    .frame(maxWidth: .infinity, minHeight: max(0, proxy.size.height - 48))
                 }
                 .scrollIndicators(.hidden)
             }
@@ -7116,145 +7141,157 @@ struct ActiveCallView: View {
 
     private var nativeCallSurface: some View {
         GeometryReader { geometry in
-            let keySize = min(78.0, (geometry.size.width - 80) / 3)
+            let split = PhoneWindowLayout.usesTwoColumns(geometry.size,
+                accessibilitySize: dynamicTypeSize.isAccessibilitySize)
+            let keySize = PhoneWindowLayout.callKeySize(geometry.size, split: split)
+            let layout = split ? AnyLayout(HStackLayout(alignment: .center, spacing: 24))
+                               : AnyLayout(VStackLayout(spacing: 0))
             ZStack {
                 LinearGradient(colors: showingKeypad ? [Color(white: 0.32), Color(white: 0.34)] : [Color(white: 0.14), Color(red: 0.30, green: 0.17, blue: 0.20), Color(white: 0.14)], startPoint: .top, endPoint: .bottom).ignoresSafeArea()
                 callBackgroundPhoto
-                VStack {
-                    VStack(spacing: 4) {
-                        if !showingKeypad {
-                            if content.showsDuration {
-                                TimelineView(.periodic(from: .now, by: 1)) { context in
-                                    Text(durationText(at: context.date)).monospacedDigit()
-                                }
-                            } else { Text(dashboardText("Calling…", "در حال تماس…")) }
-                        }
-                        Text(showingKeypad && !dtmfDigits.isEmpty ? dtmfDigits : displayName)
-                            .font(.system(size: showingKeypad ? 64 : 32, weight: showingKeypad ? .regular : .semibold))
-                            .foregroundStyle(.white).lineLimit(2).minimumScaleFactor(0.5)
-                        if !showingKeypad, let label = callSIMLabel {
-                            Text(label).font(.title3).foregroundStyle(.white.opacity(0.55))
-                        }
-                        if !showingKeypad, callRecorder.isRecording, !voicemail.isScreeningActive {
-                            let recSec = max(0, Int(callRecorder.activeDurationSeconds))
-                            HStack(spacing: 6) {
-                                Circle().fill(.red).frame(width: 8, height: 8)
-                                Text(String(format: "REC %02d:%02d", recSec / 60, recSec % 60))
-                                    .font(.caption.bold().monospacedDigit())
-                                    .foregroundStyle(.white)
-                            }
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 5)
-                            .background(Color.red.opacity(0.32), in: Capsule())
-                            .padding(.top, 4)
-                        }
-                        if !showingKeypad, voicemail.isScreeningActive {
-                            VStack(spacing: 10) {
-                                HStack(spacing: 7) {
-                                    Image(systemName: "recordingtape")
-                                        .foregroundStyle(.purple)
-                                    Text(voicemail.phase == .playingGreeting
-                                        ? dashboardText("Playing voicemail greeting…", "در حال پخش پیام منشی تلفنی…")
-                                        : dashboardText(
-                                            String(format: "Recording voicemail · %02d:%02d", voicemail.recordingElapsed / 60, voicemail.recordingElapsed % 60),
-                                            String(format: "در حال ضبط پیام تماس‌گیرنده · %02d:%02d", voicemail.recordingElapsed / 60, voicemail.recordingElapsed % 60)
-                                        ))
-                                        .font(.subheadline.weight(.semibold))
-                                        .foregroundStyle(.white)
-                                }
-                                HStack(spacing: 10) {
-                                    Button {
-                                        voicemail.toggleListenLive()
-                                    } label: {
-                                        Label(
-                                            voicemail.listenLive
-                                                ? dashboardText("Mute Live", "بی‌صدا")
-                                                : dashboardText("Listen Live", "گوش دادن زنده"),
-                                            systemImage: voicemail.listenLive ? "speaker.slash.fill" : "ear.fill"
-                                        )
-                                        .font(.caption.bold())
-                                        .foregroundStyle(.white)
-                                        .padding(.horizontal, 12)
-                                        .padding(.vertical, 7)
-                                        .background(Color.white.opacity(0.18), in: Capsule())
+                ScrollView(.vertical, showsIndicators: false) {
+                    layout {
+                        VStack(spacing: 4) {
+                            if !showingKeypad {
+                                if content.showsDuration {
+                                    TimelineView(.periodic(from: .now, by: 1)) { context in
+                                        Text(durationText(at: context.date)).monospacedDigit()
                                     }
-                                    .buttonStyle(.plain)
-
-                                    Button {
-                                        model.takeOverFromVoicemail()
-                                    } label: {
-                                        Label(
-                                            dashboardText("Take Over Call", "برداشتن تماس"),
-                                            systemImage: "phone.fill"
-                                        )
-                                        .font(.caption.bold())
-                                        .foregroundStyle(.white)
-                                        .padding(.horizontal, 14)
-                                        .padding(.vertical, 7)
-                                        .background(Color.green, in: Capsule())
-                                    }
-                                    .buttonStyle(.plain)
-                                }
+                                } else { Text(dashboardText("Calling…", "در حال تماس…")) }
                             }
-                            .padding(12)
-                            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                            .padding(.top, 8)
-                        }
-                    }
-                    .font(.title3).foregroundStyle(.white.opacity(0.55))
-                    .frame(maxWidth: .infinity)
-                    .padding(.top, showingKeypad ? 70 : 50)
-                    Spacer(minLength: 24)
-                    if showingKeypad {
-                        VStack(spacing: 17) {
-                            ForEach([["1","2","3"],["4","5","6"],["7","8","9"],["*","0","#"]], id: \.self) { row in
-                                HStack {
-                                    ForEach(row, id: \.self) { digit in
+                            Text(showingKeypad && !dtmfDigits.isEmpty ? dtmfDigits : displayName)
+                                .font(.system(size: showingKeypad ? 64 : 32, weight: showingKeypad ? .regular : .semibold))
+                                .foregroundStyle(.white).lineLimit(2).minimumScaleFactor(0.5)
+                            if !showingKeypad, let label = callSIMLabel {
+                                Text(label).font(.title3).foregroundStyle(.white.opacity(0.55))
+                            }
+                            if !showingKeypad, callRecorder.isRecording, !voicemail.isScreeningActive {
+                                let recSec = max(0, Int(callRecorder.activeDurationSeconds))
+                                HStack(spacing: 6) {
+                                    Circle().fill(.red).frame(width: 8, height: 8)
+                                    Text(String(format: "REC %02d:%02d", recSec / 60, recSec % 60))
+                                        .font(.caption.bold().monospacedDigit())
+                                        .foregroundStyle(.white)
+                                }
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 5)
+                                .background(Color.red.opacity(0.32), in: Capsule())
+                                .padding(.top, 4)
+                            }
+                            if !showingKeypad, voicemail.isScreeningActive {
+                                VStack(spacing: 10) {
+                                    HStack(spacing: 7) {
+                                        Image(systemName: "recordingtape")
+                                            .foregroundStyle(.purple)
+                                        Text(voicemail.phase == .playingGreeting
+                                            ? dashboardText("Playing voicemail greeting…", "در حال پخش پیام منشی تلفنی…")
+                                            : dashboardText(
+                                                String(format: "Recording voicemail · %02d:%02d", voicemail.recordingElapsed / 60, voicemail.recordingElapsed % 60),
+                                                String(format: "در حال ضبط پیام تماس‌گیرنده · %02d:%02d", voicemail.recordingElapsed / 60, voicemail.recordingElapsed % 60)
+                                            ))
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundStyle(.white)
+                                    }
+                                    HStack(spacing: 10) {
                                         Button {
-                                            dtmfDigits = String((dtmfDigits + digit).suffix(24))
-                                            Task { await model.sendDTMF(digit) }
+                                            voicemail.toggleListenLive()
                                         } label: {
-                                            VStack(spacing: -3) {
-                                                Text(digit).font(.system(size: 38))
-                                                Text(["2":"ABC","3":"DEF","4":"GHI","5":"JKL","6":"MNO","7":"PQRS","8":"TUV","9":"WXYZ","0":"＋"][digit] ?? " ")
-                                                    .font(.system(size: 10, weight: .bold)).tracking(3)
-                                            }.frame(width: keySize, height: keySize)
-                                                .background(.white.opacity(0.16), in: Circle())
-                                                .overlay(Circle().strokeBorder(.white.opacity(0.4), lineWidth: 0.6))
-                                        }.frame(maxWidth: .infinity)
+                                            Label(
+                                                voicemail.listenLive
+                                                    ? dashboardText("Mute Live", "بی‌صدا")
+                                                    : dashboardText("Listen Live", "گوش دادن زنده"),
+                                                systemImage: voicemail.listenLive ? "speaker.slash.fill" : "ear.fill"
+                                            )
+                                            .font(.caption.bold())
+                                            .foregroundStyle(.white)
+                                            .padding(.horizontal, 12)
+                                            .padding(.vertical, 7)
+                                            .background(Color.white.opacity(0.18), in: Capsule())
+                                        }
+                                        .buttonStyle(.plain)
+
+                                        Button {
+                                            model.takeOverFromVoicemail()
+                                        } label: {
+                                            Label(
+                                                dashboardText("Take Over Call", "برداشتن تماس"),
+                                                systemImage: "phone.fill"
+                                            )
+                                            .font(.caption.bold())
+                                            .foregroundStyle(.white)
+                                            .padding(.horizontal, 14)
+                                            .padding(.vertical, 7)
+                                            .background(Color.green, in: Capsule())
+                                        }
+                                        .buttonStyle(.plain)
                                     }
                                 }
+                                .padding(12)
+                                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                                .padding(.top, 8)
                             }
                         }
-                        Spacer(minLength: 24)
-                        HStack {
-                            Color.clear.frame(width: keySize).frame(maxWidth: .infinity)
-                            callSurfaceButton("End", "phone.down.fill", size: keySize, red: true) { Task { await model.hangup() } }
-                            Button(dashboardText("Hide Keypad", "بستن صفحه‌کلید")) { showingKeypad = false }
-                                .font(.subheadline).frame(maxWidth: .infinity)
+                        .font(.title3).foregroundStyle(.white.opacity(0.55))
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, split ? 0 : (geometry.size.height < 630 ? 12 : 42))
+                        if !split { Spacer(minLength: 18) }
+                        VStack(spacing: split ? 8 : 16) {
+                            if showingKeypad {
+                                VStack(spacing: split ? 6 : 12) {
+                                    ForEach([["1","2","3"],["4","5","6"],["7","8","9"],["*","0","#"]], id: \.self) { row in
+                                        HStack {
+                                            ForEach(row, id: \.self) { digit in
+                                                Button {
+                                                    dtmfDigits = String((dtmfDigits + digit).suffix(24))
+                                                    Task { await model.sendDTMF(digit) }
+                                                } label: {
+                                                    VStack(spacing: -3) {
+                                                        Text(digit).font(.system(size: min(38, keySize * 0.52)))
+                                                        Text(["2":"ABC","3":"DEF","4":"GHI","5":"JKL","6":"MNO","7":"PQRS","8":"TUV","9":"WXYZ","0":"＋"][digit] ?? " ")
+                                                            .font(.system(size: 10, weight: .bold)).tracking(3)
+                                                    }.frame(width: keySize, height: keySize)
+                                                        .background(.white.opacity(0.16), in: Circle())
+                                                        .overlay(Circle().strokeBorder(.white.opacity(0.4), lineWidth: 0.6))
+                                                }.frame(maxWidth: .infinity)
+                                            }
+                                        }
+                                    }
+                                }
+                                HStack {
+                                    Color.clear.frame(width: keySize).frame(maxWidth: .infinity)
+                                    callSurfaceButton("End", "phone.down.fill", size: keySize, red: true) { Task { await model.hangup() } }
+                                    Button(dashboardText("Hide Keypad", "بستن صفحه‌کلید")) { showingKeypad = false }
+                                        .font(.subheadline).frame(maxWidth: .infinity)
+                                }
+                            } else {
+                                VStack(spacing: split ? 14 : 24) {
+                                    HStack {
+                                        callAudioRouteButton(size: keySize)
+                                        callSurfaceButton(
+                                            callRecorder.isRecording ? dashboardText("Stop Rec", "توقف ضبط") : dashboardText("Record", "ضبط"),
+                                            callRecorder.isRecording ? "stop.circle.fill" : "record.circle",
+                                            size: keySize,
+                                            red: callRecorder.isRecording
+                                        ) { Task { await model.toggleRecording() } }
+                                        callSurfaceButton("Mute", "mic.slash.fill", size: keySize, selected: model.isMuted) { Task { await model.toggleMute() } }
+                                    }
+                                    HStack {
+                                        Menu {
+                                            Button(model.isRecording ? L10n.t("Stop recording") : L10n.t("Record"), systemImage: "record.circle") { Task { await model.toggleRecording() } }
+                                        } label: { callSurfaceLabel("More", "ellipsis", size: keySize) }.frame(maxWidth: .infinity)
+                                        callSurfaceButton("End", "phone.down.fill", size: keySize, red: true) { Task { await model.hangup() } }
+                                        callSurfaceButton("Keypad", "circle.grid.3x3.fill", size: keySize) { showingKeypad = true }
+                                    }
+                                }.transition(reduceCallMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+                            }
                         }
-                    } else {
-                        VStack(spacing: 24) {
-                            HStack {
-                                callAudioRouteButton(size: keySize)
-                                callSurfaceButton(
-                                    callRecorder.isRecording ? dashboardText("Stop Rec", "توقف ضبط") : dashboardText("Record", "ضبط"),
-                                    callRecorder.isRecording ? "stop.circle.fill" : "record.circle",
-                                    size: keySize,
-                                    red: callRecorder.isRecording
-                                ) { Task { await model.toggleRecording() } }
-                                callSurfaceButton("Mute", "mic.slash.fill", size: keySize, selected: model.isMuted) { Task { await model.toggleMute() } }
-                            }
-                            HStack {
-                                Menu {
-                                    Button(model.isRecording ? L10n.t("Stop recording") : L10n.t("Record"), systemImage: "record.circle") { Task { await model.toggleRecording() } }
-                                } label: { callSurfaceLabel("More", "ellipsis", size: keySize) }.frame(maxWidth: .infinity)
-                                callSurfaceButton("End", "phone.down.fill", size: keySize, red: true) { Task { await model.hangup() } }
-                                callSurfaceButton("Keypad", "circle.grid.3x3.fill", size: keySize) { showingKeypad = true }
-                            }
-                        }.transition(reduceCallMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+                        .frame(maxWidth: 450)
                     }
-                }.padding(.horizontal, 28).padding(.bottom, 35)
+                    .frame(maxWidth: split ? 980 : 540)
+                    .padding(.horizontal, 20)
+                    .padding(.bottom, split ? 8 : 24)
+                    .frame(maxWidth: .infinity, minHeight: geometry.size.height)
+                }
             }.foregroundStyle(.white)
                 .environment(\.layoutDirection, .leftToRight)
                 .animation(reduceCallMotion ? nil : .spring(response: 0.35, dampingFraction: 0.88), value: showingKeypad)
@@ -8057,210 +8094,6 @@ private extension View {
             selectionDisabled(true)
         } else {
             self
-        }
-    }
-}
-
-private struct BottomBarAnchorMaxYKey: PreferenceKey {
-    static var defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        let next = nextValue()
-        if next > 0 { value = next }
-    }
-}
-
-private struct BottomBarAnchorProbe: View {
-    var body: some View {
-        Color.clear
-            .frame(height: 1)
-            .allowsHitTesting(false)
-            .background(
-                GeometryReader { geo in
-                    Color.clear.preference(key: BottomBarAnchorMaxYKey.self, value: geo.frame(in: .global).maxY)
-                }
-            )
-    }
-}
-
-/// Tracks the exact keyboard top Y in window coordinates so bottom floating search bars inside TabView
-/// always sit cleanly above the keyboard without going underneath it or double-offsetting.
-@MainActor
-private final class BottomBarKeyboardObserver: ObservableObject {
-    @Published private(set) var keyboardMinY: CGFloat? = nil
-    @Published private(set) var animationDuration: Double = 0.18
-    private var observers: [NSObjectProtocol] = []
-
-    var isVisible: Bool { keyboardMinY != nil }
-
-    init() {
-        let center = NotificationCenter.default
-        observers.append(center.addObserver(
-            forName: UIResponder.keyboardWillChangeFrameNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] note in
-            let endFrame = (note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect) ?? .zero
-            let duration = (note.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double) ?? 0.22
-            MainActor.assumeIsolated {
-                self?.update(endFrame: endFrame, duration: duration)
-            }
-        })
-        observers.append(center.addObserver(
-            forName: UIResponder.keyboardWillHideNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] note in
-            let duration = (note.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double) ?? 0.17
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                self.animationDuration = min(0.19, max(0.14, duration))
-                if self.keyboardMinY != nil {
-                    self.keyboardMinY = nil
-                }
-            }
-        })
-    }
-
-    deinit {
-        observers.forEach(NotificationCenter.default.removeObserver)
-    }
-
-    func dismissNow() {
-        animationDuration = 0.17
-        if keyboardMinY != nil {
-            keyboardMinY = nil
-        }
-    }
-
-    private func update(endFrame: CGRect, duration: Double) {
-        animationDuration = min(0.24, max(0.14, duration))
-        let activeWindow = UIApplication.shared.connectedScenes
-            .compactMap { $0 as? UIWindowScene }
-            .flatMap(\.windows)
-            .first(where: \.isKeyWindow)
-        let converted = activeWindow.map { $0.convert(endFrame, from: nil) } ?? endFrame
-        let windowHeight = activeWindow?.bounds.height ?? UIScreen.main.bounds.height
-        let nextMinY: CGFloat? = (converted.height <= 40 || converted.minY >= windowHeight - 2)
-            ? nil
-            : converted.minY
-        if keyboardMinY != nextMinY {
-            keyboardMinY = nextMinY
-        }
-    }
-
-    func lift(forAnchorBottomY anchorBottomY: CGFloat) -> CGFloat {
-        guard let keyboardMinY, anchorBottomY > 0 else { return 0 }
-        return max(0, anchorBottomY - keyboardMinY)
-    }
-}
-
-
-/// Measures the exact horizontal margin of the native floating bottom dock (UITabBar platter on iOS 26)
-/// so the floating search bars in Messages & Contacts and the Chat reply bar align cleanly with the dock edges.
-@MainActor
-private final class DockLayoutMetrics: ObservableObject {
-    static let shared = DockLayoutMetrics()
-
-    @Published private(set) var horizontalInset: CGFloat
-
-    private init() {
-        if #available(iOS 26.0, *) {
-            horizontalInset = 21
-        } else {
-            horizontalInset = 16
-        }
-    }
-
-    func measure(from tabBar: UITabBar) {
-        guard #available(iOS 26.0, *) else {
-            if horizontalInset != 16 { horizontalInset = 16 }
-            return
-        }
-        guard let window = tabBar.window, window.bounds.width > 200 else { return }
-        let windowWidth = window.bounds.width
-        let windowMidX = window.bounds.midX
-        let barInWindow = tabBar.convert(tabBar.bounds, to: window)
-        // Only match compact bottom dock (ignore regular-width iPad top floating tab bar).
-        guard tabBar.traitCollection.horizontalSizeClass == .compact,
-              barInWindow.minY > window.bounds.height * 0.5 else {
-            if horizontalInset != 16 { horizontalInset = 16 }
-            return
-        }
-
-        let barLeft = barInWindow.minX
-        let barRight = windowWidth - barInWindow.maxX
-        if abs(barInWindow.midX - windowMidX) <= 6,
-           abs(barLeft - barRight) <= 6,
-           barLeft >= 14 && barLeft <= 44 {
-            let resolved = round((barLeft + barRight) / 2)
-            if abs(horizontalInset - resolved) >= 0.5 { horizontalInset = resolved }
-            return
-        }
-
-        var bestInset: CGFloat? = nil
-        func scan(_ view: UIView, depth: Int) {
-            guard depth <= 5 else { return }
-            for sub in view.subviews where !sub.isHidden && sub.alpha > 0.01 {
-                let rect = sub.convert(sub.bounds, to: window)
-                let leftInset = rect.minX
-                let rightInset = windowWidth - rect.maxX
-                let isCentered = abs(rect.midX - windowMidX) <= 6
-                let isDockWidth = rect.width >= windowWidth * 0.65
-                let isPlatterHeight = rect.height >= 44 && rect.height <= 82
-                let isSymmetricInset = abs(leftInset - rightInset) <= 6
-                let isReasonableDockInset = leftInset >= 14 && leftInset <= 44
-                if isCentered && isDockWidth && isPlatterHeight && isSymmetricInset && isReasonableDockInset {
-                    let inset = round((leftInset + rightInset) / 2)
-                    if bestInset == nil || inset < bestInset! {
-                        bestInset = inset
-                    }
-                }
-                scan(sub, depth: depth + 1)
-            }
-        }
-        scan(tabBar, depth: 0)
-
-        let resolved = bestInset ?? 21
-        if abs(horizontalInset - resolved) >= 0.5 {
-            horizontalInset = resolved
-        }
-    }
-}
-
-private struct DockMetricsProbe: UIViewControllerRepresentable {
-    func makeUIViewController(context: Context) -> Controller { Controller() }
-    func updateUIViewController(_ uiViewController: Controller, context: Context) {}
-
-    final class Controller: UIViewController {
-        override func loadView() {
-            view = UIView()
-            view.backgroundColor = .clear
-            view.isUserInteractionEnabled = false
-        }
-
-        override func viewDidAppear(_ animated: Bool) {
-            super.viewDidAppear(animated)
-            measureTabBar()
-        }
-
-        override func viewDidLayoutSubviews() {
-            super.viewDidLayoutSubviews()
-            measureTabBar()
-        }
-
-        private func measureTabBar() {
-            if let tabBar = tabBarController?.tabBar {
-                DockLayoutMetrics.shared.measure(from: tabBar)
-                return
-            }
-            var ancestor = parent
-            while let current = ancestor {
-                if let tabs = current as? UITabBarController {
-                    DockLayoutMetrics.shared.measure(from: tabs.tabBar)
-                    return
-                }
-                ancestor = current.parent
-            }
         }
     }
 }

@@ -1231,6 +1231,7 @@ struct CallRecordingsAndVoicemailView: View {
                     : dashboardText("Saved Audio", "فایل‌های ذخیره‌شده"))
             }
         }
+        .phoneReadingColumn()
         .navigationTitle(scope == .voicemail
             ? dashboardText("Voicemail Inbox", "صندوق پیام‌های صوتی")
             : dashboardText("Recordings", "ضبط مکالمات"))
@@ -1554,6 +1555,7 @@ struct SmartVoicemailSettingsView: View {
                 }
             }
         }
+        .phoneReadingColumn()
         .navigationTitle(dashboardText("Voicemail", "منشی تلفنی"))
         .navigationBarTitleDisplayMode(.inline)
         .fileImporter(
