@@ -12,6 +12,11 @@ import java.util.Arrays;
 
 /** Authenticates the local/AVF PCM bridge before exposing either audio direction. */
 public final class VoBLEPCMBridgeSession implements Closeable {
+    private static final byte[] SCREEN_OUT = "AIRSIMSO01\n".getBytes(StandardCharsets.US_ASCII);
+    private static final byte[] SCREEN_IN = "AIRSIMSI01\n".getBytes(StandardCharsets.US_ASCII);
+    private static volatile int screeningMask;
+    public static void setAutomaticRoutes(int mask) { screeningMask = mask & 3; }
+
     private static final byte[] HELLO = "AIRSIMPCM1\n".getBytes(StandardCharsets.US_ASCII);
     private static final byte[] INCOMING_HELLO = "AIRSIMIN01\n".getBytes(StandardCharsets.US_ASCII);
     private static final byte[] RX_HELLO = "AIRSIMRX01\n".getBytes(StandardCharsets.US_ASCII);
@@ -56,7 +61,9 @@ public final class VoBLEPCMBridgeSession implements Closeable {
         try {
             InputStream input = duplex.input();
             OutputStream output = duplex.output();
-            output.write(receiveOnly ? RX_HELLO : (incomingCall ? INCOMING_HELLO : HELLO));
+            boolean alternate = (screeningMask & (incomingCall ? 1 : 2)) != 0 && endpoint.getAddress() != null && endpoint.getAddress().isLoopbackAddress();
+            output.write(receiveOnly ? RX_HELLO : alternate ? (incomingCall ? SCREEN_IN : SCREEN_OUT)
+                    : (incomingCall ? INCOMING_HELLO : HELLO));
             output.flush();
             byte[] response = readExactly(input, READY.length);
             if (!Arrays.equals(response, READY)) throw new IOException("Audio Bridge handshake failed");

@@ -13,6 +13,9 @@ public final class RemoteAudioSessionRegistry {
         iTamasInCallService.refreshAudioPolicy();
     }
 
+    // A BLE control owner reserves the single PCM endpoint even during a reconnect.
+    public static synchronized boolean bluetoothReserved() { return voble; }
+
     public static synchronized void setVoBLE(boolean active) {
         voble = active;
         iTamasInCallService.refreshAudioPolicy();

@@ -22,6 +22,8 @@ record AudioWatchdogSnapshot(boolean muted, int volume, int mode, boolean speake
             int minimum = Integer.parseInt(fields.getOrDefault("minimum_volume", "-1"));
             if (minimum < -1 || minimum > 1000) throw new IllegalArgumentException();
             String evidence = java.util.List.of("mic_muted", "virtual_hp", "pcm_event", "pcm_initialized", "pcm_capture", "pcm_route",
+                    "pcm_chip", "pcm_tx_progress", "pcm_rx_signal", "pcm_tx_signal", "pcm_rx_rms", "pcm_tx_rms",
+                    "pcm_failed_route", "pcm_auto_route", "pcm_open_to_write_ms", "pcm_handset_patch", "pcm_route_observed", "pcm_capture_route",
                     "pcm_profile", "pcm_pstn_interceptable", "pcm_audio_mode", "pcm_mode_redirect", "pcm_tx_rebound",
                     "pcm_down_bytes", "pcm_down_peak", "pcm_up_bytes", "pcm_up_peak", "output_policy",
                     "pcm_failure", "pcm_error_phase", "pcm_error_code", "pcm_error_class", "pcm_failure_count").stream()
@@ -50,7 +52,10 @@ record AudioWatchdogSnapshot(boolean muted, int volume, int mode, boolean speake
             return false;
         }
         boolean virtualHp = mediaEvidence != null && mediaEvidence.contains("virtual_hp=true");
-        boolean pstnRedirectActive = mode == 5 && mediaEvidence != null
+        if (mediaEvidence != null && (mediaEvidence.contains("pcm_handset_patch=mic")
+                || mediaEvidence.contains("pcm_handset_patch=output")
+                || mediaEvidence.contains("pcm_handset_patch=both"))) return false;
+        boolean pstnRedirectActive = (mode == 5 || mode == 4) && mediaEvidence != null
                 && mediaEvidence.contains("pcm_mode_redirect=yes")
                 && mediaEvidence.contains("pcm_initialized=true");
         return minimumVolumePolicy

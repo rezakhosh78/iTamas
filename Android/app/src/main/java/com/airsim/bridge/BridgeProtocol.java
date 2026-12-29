@@ -8,6 +8,8 @@ import java.util.Arrays;
 
 final class BridgeProtocol {
     static final int FRAME_BYTES = 320;
+    private static final byte[] SCREEN_OUT = "AIRSIMSO01\n".getBytes(StandardCharsets.US_ASCII);
+    private static final byte[] SCREEN_IN = "AIRSIMSI01\n".getBytes(StandardCharsets.US_ASCII);
     static final byte[] CLIENT_HELLO = "AIRSIMPCM1\n".getBytes(StandardCharsets.US_ASCII);
     static final byte[] INCOMING_HELLO = "AIRSIMIN01\n".getBytes(StandardCharsets.US_ASCII);
     static final byte[] RECEIVE_ONLY_HELLO = "AIRSIMRX01\n".getBytes(StandardCharsets.US_ASCII);
@@ -16,7 +18,7 @@ final class BridgeProtocol {
     static final byte[] PREWARM_STOP_HELLO = "AIRSIMPS01\n".getBytes(StandardCharsets.US_ASCII);
     static final byte[] SERVER_READY = "AIRSIMREADY".getBytes(StandardCharsets.US_ASCII);
 
-    enum MediaMode { FULL_DUPLEX, RECEIVE_ONLY, INCOMING_FULL_DUPLEX, PREWARM, PREWARM_LIGHT, PREWARM_STOP }
+    enum MediaMode { SCREEN_OUT, SCREEN_IN, FULL_DUPLEX, RECEIVE_ONLY, INCOMING_FULL_DUPLEX, PREWARM, PREWARM_LIGHT, PREWARM_STOP }
 
     private BridgeProtocol() {}
 
@@ -66,6 +68,8 @@ final class BridgeProtocol {
             if (count == 0) continue;
             offset += count;
         }
+        if (Arrays.equals(hello, SCREEN_IN)) return MediaMode.SCREEN_IN;
+        if (Arrays.equals(hello, SCREEN_OUT)) return MediaMode.SCREEN_OUT;
         if (Arrays.equals(hello, CLIENT_HELLO)) return MediaMode.FULL_DUPLEX;
         if (Arrays.equals(hello, INCOMING_HELLO)) return MediaMode.INCOMING_FULL_DUPLEX;
         if (Arrays.equals(hello, RECEIVE_ONLY_HELLO)) return MediaMode.RECEIVE_ONLY;

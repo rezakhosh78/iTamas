@@ -289,10 +289,13 @@ final class AgentVerboseTraceViewModel: ObservableObject {
 }
 
 struct AgentVerboseTraceView: View {
+    @AppStorage("voble.lastPlayback.v1") private var lastPlayback = ""
     @Environment(\.locale) private var presentationLocale
     @EnvironmentObject private var appModel: AppModel
     @State private var authorizationStatus: UNAuthorizationStatus?
     @State private var crashLog = ""
+    @State private var confirmCrashDeletion = false
+    @State private var deletingCrashReports = false
 
     private var notificationStatus: String {
         guard let status = authorizationStatus else { return dashboardText("Checking…", "در حال بررسی…") }
@@ -371,6 +374,33 @@ struct AgentVerboseTraceView: View {
                                    systemImage: "doc.on.doc") {
                                 UIPasteboard.general.string = crashLog
                             }
+                            Button(role: .destructive) {
+                                confirmCrashDeletion = true
+                            } label: {
+                                Label(dashboardText("Delete crash reports", "حذف گزارش‌های کرش"), systemImage: "trash")
+                            }
+                            .disabled(deletingCrashReports)
+                            .confirmationDialog(
+                                dashboardText("Delete all saved crash reports on this iPhone?",
+                                              "همهٔ گزارش‌های کرش ذخیره‌شده در این آیفون حذف شوند؟"),
+                                isPresented: $confirmCrashDeletion, titleVisibility: .visible
+                            ) {
+                                Button(dashboardText("Delete", "حذف"), role: .destructive) {
+                                    deletingCrashReports = true
+                                    Task {
+                                        defer { deletingCrashReports = false }
+                                        do {
+                                            try await Task.detached(priority: .utility) {
+                                                try CrashDiagnosticsStore.shared.deleteReports()
+                                            }.value
+                                            crashLog = ""
+                                        } catch {
+                                            model.errorMessage = error.localizedDescription
+                                        }
+                                    }
+                                }
+                                Button(dashboardText("Cancel", "لغو"), role: .cancel) {}
+                            }
                             ScrollView {
                                 Text(verbatim: crashLog)
                                     .font(.caption.monospaced())
@@ -399,6 +429,16 @@ struct AgentVerboseTraceView: View {
                     Text(L10n.t("Chain Debug"))
                 } footer: {
                     Text(L10n.t("Native logs support Bluetooth and offline recording, do not automatically request Relay or Android. Manual reading requires a verified VoWLAN connection. Logs may contain phone numbers, text messages and device identifiers; turn off Verbose after checking and check before sharing."))
+                }
+
+                if !lastPlayback.isEmpty {
+                    Section {
+                        Text(verbatim: lastPlayback).font(.footnote).monospacedDigit()
+                    } header: {
+                        Text("VoBLE · Last first-signal measurement")
+                    } footer: {
+                        Text("Active includes waiting for speech. Bridge timing is an estimate based on matching audio frames.")
+                    }
                 }
 
                 Section {

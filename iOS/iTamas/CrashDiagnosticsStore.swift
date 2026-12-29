@@ -8,13 +8,32 @@ final class CrashDiagnosticsStore: NSObject, MXMetricManagerSubscriber {
     static let shared = CrashDiagnosticsStore()
     private let lock = NSLock()
     private var started = false
-    private let fileURL: URL = {
+    private static let defaultURL: URL = {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
         return base.appendingPathComponent("airsim-crash-diagnostics.json")
     }()
 
-    private override init() { super.init() }
+    private let fileURL: URL
+    private override init() {
+        fileURL = CrashDiagnosticsStore.defaultURL
+        super.init()
+    }
+
+    init(fileURL: URL) {
+        self.fileURL = fileURL
+        super.init()
+    }
+
+    func deleteReports() throws {
+        lock.lock()
+        defer { lock.unlock() }
+        do {
+            try FileManager.default.removeItem(at: fileURL)
+        } catch let error as CocoaError where error.code == .fileNoSuchFile {
+            // Already removed.
+        }
+    }
 
     func start() {
         lock.lock()

@@ -1,5 +1,5 @@
 /**
- * iTamas Remote Relay — Cloudflare Worker (v1.1.5)
+ * iTamas Remote Relay — Cloudflare Worker (v1.1.6)
  * Zero-Import Single-File Dual-Mode Relay (Durable Object OR Copy-Paste Worker.js + KV)
  *
  * Works in TWO zero-terminal ways on the Cloudflare Free Plan:
@@ -583,7 +583,7 @@ export default {
         const info = {
           ok: true,
           service: "iTamas Remote Relay (Cloudflare Worker)",
-          version: "1.1.5",
+          version: "1.1.6",
           mode,
           durable_object_bound: hasDO,
           kv_bound: !!kv,

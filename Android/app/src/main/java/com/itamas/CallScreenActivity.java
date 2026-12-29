@@ -121,6 +121,7 @@ public final class CallScreenActivity extends Activity {
     private GlassActionButton speakerButton;
 
     private boolean keypadVisible = false;
+    private boolean keepAwakeForRing;
     private String dtmfTyped = "";
 
     @Override protected void onCreate(Bundle state) {
@@ -134,12 +135,6 @@ public final class CallScreenActivity extends Activity {
                 fa ? View.LAYOUT_DIRECTION_RTL : View.LAYOUT_DIRECTION_LTR);
         configureImmersiveWindow();
         setShowWhenLocked(true);
-        setTurnScreenOn(true);
-        getWindow().addFlags(
-                android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
-                        | android.view.WindowManager.LayoutParams.FLAG_ALLOW_LOCK_WHILE_SCREEN_ON
-                        | android.view.WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED
-                        | android.view.WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON);
         activeInstance = this;
         callId = getIntent().getStringExtra(EXTRA_CALL_ID);
         if (callId == null || callId.isEmpty()) { finish(); return; }
@@ -815,6 +810,12 @@ public final class CallScreenActivity extends Activity {
         }
         boolean fa = AppLocalization.isPersian();
         boolean ringing = "incoming".equals(TelecomStateMapper.toWireState(state));
+        if (ringing != keepAwakeForRing) {
+            keepAwakeForRing = ringing;
+            setTurnScreenOn(ringing);
+            if (ringing) getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            else getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        }
         boolean dialing = state == Call.STATE_DIALING || state == Call.STATE_CONNECTING;
         int callMode = ringing ? MODE_RINGING : (dialing ? MODE_DIALING : MODE_ACTIVE);
         String number = CallRepository.number(callId);

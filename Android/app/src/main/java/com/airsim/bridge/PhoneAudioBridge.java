@@ -37,6 +37,8 @@ public final class PhoneAudioBridge {
         UNSUPPORTED
     }
 
+    private static final CallChipset CHIP = CallChipset.detect(Build.MANUFACTURER, Build.HARDWARE,
+            Build.BOARD, Build.VERSION.SDK_INT >= 31 ? Build.SOC_MODEL : "");
     private static final int SAMPLE_RATE = 8000;
     private static final int CHANNEL_IN = AudioFormat.CHANNEL_IN_MONO;
     private static final int CHANNEL_OUT = AudioFormat.CHANNEL_OUT_MONO;
@@ -325,7 +327,9 @@ public final class PhoneAudioBridge {
             }
             gateAcquired = true;
             if (mediaMode == BridgeProtocol.MediaMode.RECEIVE_ONLY) streamEarlyAudio(client, started, stats, gate);
-            else streamCallAudio(client, started, stats, mediaMode == BridgeProtocol.MediaMode.INCOMING_FULL_DUPLEX, gate);
+            else streamCallAudio(client, started, stats, mediaMode == BridgeProtocol.MediaMode.INCOMING_FULL_DUPLEX
+                    || mediaMode == BridgeProtocol.MediaMode.SCREEN_IN, gate,
+                    mediaMode == BridgeProtocol.MediaMode.SCREEN_IN || mediaMode == BridgeProtocol.MediaMode.SCREEN_OUT);
         } catch (BridgeProtocol.ProbeClosed closed) {
             probe = true;
         } catch (Throwable error) {
@@ -401,7 +405,7 @@ public final class PhoneAudioBridge {
         } catch (Exception | LinkageError error) { throw new AudioStartupFailure(phase,error); }
     }
 
-    private static void streamCallAudio(Socket client, long started, BridgeStats stats, boolean incomingCall, BridgeSessionGate gate)
+    private static void streamCallAudio(Socket client, long started, BridgeStats stats, boolean incomingCall, BridgeSessionGate gate, boolean screening)
             throws Exception {
         // Prefer Android 13+ PSTN call audio redirection (iTell method) first so
         // AudioPolicyManager decouples the local speaker/earpiece in MODE_CALL_REDIRECT
@@ -411,17 +415,20 @@ public final class PhoneAudioBridge {
             Map<String, Object> probe = PstnAudioEndpoints.probeFields();
             emit(started, "pstn_probe", probe);
             pstnAttempted = true;
-            if (streamRedirectedAudio(client, started, stats, false, incomingCall, gate)) return;
+            if (streamRedirectedAudio(client, started, stats, false, incomingCall, gate, screening)) return;
             // Retry PSTN redirection up to 4 times when the device supports it:
             // carrier/VoLTE transitions or early-media teardown can briefly delay mode readiness,
             // and falling back to legacy VOICE_DOWNLINK on Android 13+ produces silent downlink.
             if (!"no".equals(probe.get("pstn_interceptable")) && !"unsupported".equals(probe.get("pstn_interceptable"))) {
-                long[] retryDelays = {60L, 120L, 200L, 300L};
+                // Spend the first existing retry on the other supported mode, without a timer.
+                boolean canSwitch = PstnAudioEndpoints.supportsAlternate();
+                long[] retryDelays = {canSwitch ? 0L : 60L, 120L, 200L, 300L};
                 for (long delayMs : retryDelays) {
                     if (client.isClosed() || client.isInputShutdown() || client.isOutputShutdown()) {
                         return;
                     }
-                    try { Thread.sleep(delayMs); }
+                    if (canSwitch) screening = !screening;
+                    try { if (delayMs > 0) Thread.sleep(delayMs); }
                     catch (InterruptedException interrupted) {
                         Thread.currentThread().interrupt();
                         throw interrupted;
@@ -430,7 +437,7 @@ public final class PhoneAudioBridge {
                         return;
                     }
                     emit(started, "pstn_retry", PstnAudioEndpoints.probeFields());
-                    if (streamRedirectedAudio(client, started, stats, false, incomingCall, gate)) return;
+                    if (streamRedirectedAudio(client, started, stats, false, incomingCall, gate, screening)) return;
                 }
             }
         }
@@ -447,7 +454,7 @@ public final class PhoneAudioBridge {
                 .setUsage(playbackUsage())
                 .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH);
             phase[0] = "select_uplink_route";
-            boolean samsungTagAvailable = tryAddSamsungVoiceTxTag(attributeBuilder);
+            boolean samsungTagAvailable = CHIP.samsung && tryAddSamsungVoiceTxTag(attributeBuilder);
             AudioDeviceInfo telephonyTx = samsungTagAvailable ? null : findTelephonyTxDevice();
             PlaybackRoute playbackRoute = playbackRoute(
                 samsungTagAvailable, telephonyTx != null);
@@ -503,7 +510,7 @@ public final class PhoneAudioBridge {
                 }
 
                 phase[0] = "select_playback_format";
-                LegacyPlaybackFormat playbackFmt = (redmi9 || legacyAdaptive)
+                LegacyPlaybackFormat playbackFmt = (redmi9 || legacyAdaptive || telephonyTx != null)
                         ? selectLegacyPlaybackFormat(telephonyTx, redmi9)
                         : new LegacyPlaybackFormat(SAMPLE_RATE, 1);
                 int playbackRate = playbackFmt.sampleRate;
@@ -586,6 +593,9 @@ public final class PhoneAudioBridge {
                     if (!awaitPlaying(track, ENDPOINT_START_TIMEOUT_MS)) {
                         throw new IOException("VOICE_TX AudioTrack did not start");
                     }
+                    phase[0] = "verify_local_routes";
+                    CallRouteGuard.checkCapture(recorder);
+                    CallRouteGuard.checkPlayback(track);
                     phase[0] = "send_ready";
                     BridgeProtocol.writeReady(client.getOutputStream());
                     emit(started, "client_ready", Map.of("result", "audio_initialized", "route_verified", false));
@@ -617,7 +627,7 @@ public final class PhoneAudioBridge {
                         "airsim-phone-uplink");
                     if (gate != null) gate.registerEvictAction(client, stop);
                     Thread reporter = new Thread(
-                        () -> reportStats(started, stats, running, stop),
+                        () -> reportStats(started, stats, running, stop, track, null),
                         "airsim-phone-stats");
                     downlink.start();
                     uplink.start();
@@ -640,7 +650,7 @@ public final class PhoneAudioBridge {
                 evidence.put("error_message", safeMessage(error));
                 emit(started, "direct_audio_fallback", evidence);
                 try {
-                    if (streamRedirectedAudio(client, started, stats, false, incomingCall, gate)) return;
+                    if (streamRedirectedAudio(client, started, stats, false, incomingCall, gate, screening)) return;
                 } catch (Exception | LinkageError fallbackError) {
                     error.addSuppressed(fallbackError);
                 }
@@ -650,12 +660,13 @@ public final class PhoneAudioBridge {
     }
 
     private static boolean streamRedirectedAudio(
-            Socket client, long started, BridgeStats stats, boolean receiveOnly, boolean incomingCall, BridgeSessionGate gate)
+            Socket client, long started, BridgeStats stats, boolean receiveOnly, boolean incomingCall, BridgeSessionGate gate, boolean screening)
             throws Exception {
+        long openStartedMs = SystemClock.elapsedRealtime();
         PstnAudioEndpoints opened = null;
         String phase = "open_pstn_endpoints";
         try {
-            opened = PstnAudioEndpoints.open(receiveOnly, incomingCall);
+            opened = PstnAudioEndpoints.open(receiveOnly, incomingCall, screening);
             phase = "start_capture";
             startRecordingCompat(opened.record, started);
             // Start playback in parallel with capture so AudioRecord & AudioTrack warm up simultaneously.
@@ -670,6 +681,10 @@ public final class PhoneAudioBridge {
                 phase = "verify_playback";
                 if (!awaitPlaying(opened.track, ENDPOINT_START_TIMEOUT_MS))
                     throw new IOException("PSTN uplink did not enter playback state");
+                phase = "verify_redirect";
+                opened.requireRedirect();
+                CallRouteGuard.checkCapture(opened.record);
+                CallRouteGuard.checkPlayback(opened.track);
             }
         } catch (Exception | LinkageError unavailable) {
             if (opened != null) {
@@ -696,6 +711,7 @@ public final class PhoneAudioBridge {
             stats.resetAudio();
             Map<String, Object> profile = new LinkedHashMap<>();
             profile.put("profile", "direct_pstn_redirection");
+            profile.put("call_direction", incomingCall ? "in" : "out");
             profile.put("wire_rate", SAMPLE_RATE);
             profile.put("capture_rate", SAMPLE_RATE);
             profile.put("playback_rate", SAMPLE_RATE);
@@ -706,43 +722,99 @@ public final class PhoneAudioBridge {
             profile.put("mode_redirect", endpoints.modeRedirectApplied ? "yes" : "no");
             profile.put("mode_redirect_error", endpoints.modeRedirectError);
             profile.put("pstn_api", endpoints.apiKind);
-            emit(started, "audio_profile", profile);
             BridgeProtocol.writeReady(client.getOutputStream());
-            emit(started, "client_ready", Map.of("result", "audio_initialized", "route_verified", false));
             AtomicBoolean running = new AtomicBoolean(true);
+            Thread modeGuard = null;
             if (!receiveOnly && endpoints.track != null) {
-                Thread modeGuard = new Thread(() -> {
+                modeGuard = new Thread(() -> {
                     try {
+                        long first = endpoints.awaitFirstWrite();
+                        if (!running.get()) return;
                         android.content.Context shellCtx = PstnAudioEndpoints.shellContextBestEffort();
                         AudioManager shellAm = shellCtx == null ? null : shellCtx.getSystemService(AudioManager.class);
                         if (shellAm == null) return;
                         // Wake the existing guard on route changes. Keep Binder callbacks nonblocking.
-                        java.util.concurrent.Semaphore changes = new java.util.concurrent.Semaphore(0);
+                        java.util.concurrent.Semaphore changes = endpoints.changes;
                         AudioManager.OnModeChangedListener listener = mode -> {
-                            if (running.get() && mode != 5 && changes.availablePermits() == 0) changes.release();
+                            if (running.get() && mode != endpoints.targetMode() && changes.availablePermits() == 0) changes.release();
                         };
-                        boolean registered = false;
+                        AudioManager.OnCommunicationDeviceChangedListener routeListener = device -> {
+                            if (running.get() && changes.availablePermits() == 0) changes.release();
+                        };
+                        boolean registered = false, routeRegistered = false;
                         try {
+                            try {
+                                shellAm.addOnCommunicationDeviceChangedListener(Runnable::run, routeListener);
+                                routeRegistered = true;
+                            } catch (RuntimeException ignored) { }
                             try {
                                 shellAm.addOnModeChangedListener(Runnable::run, listener);
                                 registered = true;
                             } catch (RuntimeException ignored) { }
+                            HandsetPatchProbe probe = HandsetPatchProbe.create();
+                            int previous = Integer.MIN_VALUE, lastMode = -1;
+                            boolean confirmed = false;
+                            long nextCheck = 750L;
                             while (running.get()) {
-                                try { endpoints.restoreRedirectIfOwned(shellAm); }
-                                catch (RuntimeException ignored) { }
-                                try { changes.tryAcquire(1500L, java.util.concurrent.TimeUnit.MILLISECONDS); }
+                                try {
+                                    endpoints.requireRedirect();
+                                    int mask = probe == null ? HandsetPatchProbe.UNKNOWN : probe.read();
+                                    if (!running.get()) break;
+                                    // A stale pre-answer patch can linger briefly. Confirm off
+                                    // the media threads before changing the call mode.
+                                    boolean pending = mask > 0 && (previous <= 0 || (previous & mask) == 0);
+                                    nextCheck = pending ? 90L : 750L;
+                                    if (pending && (mask & HandsetPatchProbe.OUTPUT) != 0)
+                                        endpoints.silenceLocalOutput();
+                                    if (!pending && mask > 0 && !confirmed) {
+                                        emit(started, "handset_fault", Map.of("audio_mode", endpoints.targetMode()));
+                                        confirmed = true;
+                                    }
+                                    if (mask == 0) confirmed = false;
+                                    int beforeRepair = endpoints.targetMode();
+                                    endpoints.repairHandsetPath(pending ? HandsetPatchProbe.UNKNOWN : mask);
+                                    int mode = endpoints.targetMode();
+                                    if (mode != beforeRepair) {
+                                        stats.resetRoutePeaks();
+                                        nextCheck = 150L;
+                                        confirmed = false;
+                                        mask = HandsetPatchProbe.UNKNOWN; // measured before switching
+                                    }
+                                    if (first == -1) first = endpoints.firstWriteTime();
+                                    if (first >= 0) {
+                                        emit(started, "first_pcm_write", Map.of("open_to_write_ms", first - openStartedMs));
+                                        first = Long.MIN_VALUE;
+                                    }
+                                    if (mask != previous || mode != lastMode) {
+                                        emit(started, "handset_patch", Map.of(
+                                                "result", HandsetPatchProbe.label(mask), "audio_mode", mode));
+                                        previous = mask;
+                                        lastMode = mode;
+                                    }
+                                } catch (RuntimeException lost) {
+                                    if (running.compareAndSet(true, false)) {
+                                        emit(started, "pstn_redirect_lost", Map.of("reason", "mode_changed"));
+                                        try { client.close(); } catch (IOException ignored) { }
+                                        try { endpoints.close(); } catch (RuntimeException ignored) { }
+                                    }
+                                    break;
+                                }
+                                try { changes.tryAcquire(nextCheck, java.util.concurrent.TimeUnit.MILLISECONDS); }
                                 catch (InterruptedException stopped) {
                                     Thread.currentThread().interrupt();
                                     break;
                                 }
                             }
                         } finally {
+                            if (routeRegistered) {
+                                try { shellAm.removeOnCommunicationDeviceChangedListener(routeListener); }
+                                catch (RuntimeException ignored) { }
+                            }
                             if (registered) shellAm.removeOnModeChangedListener(listener);
                         }
                     } catch (Throwable ignored) { }
                 }, "itamas-pstn-mode-guard");
                 modeGuard.setDaemon(true);
-                modeGuard.start();
             }
             Runnable stop = () -> {
                 if (!running.compareAndSet(true, false)) return;
@@ -770,12 +842,18 @@ public final class PhoneAudioBridge {
                                 false, false, client, started, stats, running, stop, endpoints);
                     }, "itamas-pstn-uplink");
             if (gate != null) gate.registerEvictAction(client, stop);
-            Thread reporter = new Thread(() -> reportStats(started, stats, running, stop), "itamas-pstn-stats");
+            Thread reporter = new Thread(() -> reportStats(started, stats, running, stop, endpoints.track, endpoints), "itamas-pstn-stats");
             try {
-                downlink.start(); uplink.start(); reporter.start();
+                downlink.start();
+                uplink.start();
+                emit(started, "audio_profile", profile);
+                emit(started, "client_ready", Map.of("result", "audio_initialized", "route_verified", false));
+                if (modeGuard != null) modeGuard.start();
+                reporter.start();
                 downlink.join(); uplink.join();
             } finally {
                 stop.run(); reporter.interrupt();
+                if (modeGuard != null) modeGuard.interrupt();
                 downlink.join(1_500L);
                 uplink.join(1_500L);
                 reporter.join(500L);
@@ -829,10 +907,11 @@ public final class PhoneAudioBridge {
         final int nativeScale = Math.max(1, captureRate / SAMPLE_RATE) * Math.max(1, captureChannels);
         byte[] rawFrame = downsampleCapture ? new byte[BridgeProtocol.FRAME_BYTES * nativeScale] : null;
         byte[] frame = new byte[BridgeProtocol.FRAME_BYTES];
-        // Avoid blocking the first incoming PCM frames on AudioService metadata
-        // during the route switch. Strict capture gates still validate frame zero.
-        long nextRouteProbe = incomingCall && pstnEndpoints != null && !strictTelephony
-                && !awaitAudibleFrame ? SystemClock.elapsedRealtime() + 400L : 0L;
+        // The startup safety check already ran before READY. Defer duplicate
+        // metadata on both call directions until the first frame has left.
+        boolean firstWrite = true;
+        long nextRouteProbe = pstnEndpoints != null && !strictTelephony
+                && !awaitAudibleFrame ? Long.MAX_VALUE : 0L;
         boolean everHeardDownlink = false;
         int inPlaceReopenAttempts = 0;
         int silentFramesAtStart = 0;
@@ -860,6 +939,7 @@ public final class PhoneAudioBridge {
                 }
                 if (observeRoute && SystemClock.elapsedRealtime() >= nextRouteProbe) {
                     nextRouteProbe = SystemClock.elapsedRealtime() + 1000;
+                    CallRouteGuard.checkCapture(recorder);
                     String route = "unknown", silenced = "unknown";
                     try {
                         AudioDeviceInfo device = recorder.getRoutedDevice();
@@ -872,7 +952,10 @@ public final class PhoneAudioBridge {
                     if (strictTelephony && (route.equals("other") || silenced.equals("yes"))) throw new IOException("capture is not routed to Telephony Rx");
                     if (fullDuplexCall && "yes".equals(silenced)) {
                         clientSilencedProbes++;
-                        if (clientSilencedProbes >= 2) {
+                        if (clientSilencedProbes >= 2 && pstnEndpoints != null && pstnEndpoints.requestCaptureRepair()) {
+                            // Let the independent mode guard change routing without stopping PCM.
+                            clientSilencedProbes = 0;
+                        } else if (clientSilencedProbes >= 2) {
                             emit(0, "downlink_client_silenced_reopen", Map.of("probes", clientSilencedProbes));
                             throw new IOException("Downlink capture clientSilenced — reopening PSTN endpoints");
                         }
@@ -900,18 +983,20 @@ public final class PhoneAudioBridge {
                                 && ((inPlaceReopenAttempts == 0 && silentFramesAtStart == 60)
                                     || (inPlaceReopenAttempts == 1 && silentFramesAtStart == 110)
                                     || (inPlaceReopenAttempts == 2 && silentFramesAtStart == 160))) {
-                            // Escalating 3-stage in-place downlink self-healing without dropping TCP/VoBLE:
-                            //   Attempt 1 (0.5s): brief track pause + MODE_IN_CALL -> 120ms -> MODE_CALL_REDIRECT + VOICE_DOWNLINK (PSTN)
-                            //   Attempt 2 (1.4s): direct VOICE_DOWNLINK (3) bound to TYPE_TELEPHONY (no CALL_REDIRECT_PSTN)
-                            //   Attempt 3 (2.3s): direct VOICE_CALL (4) capture via shell CAPTURE_AUDIO_OUTPUT
+                            // Reopen only RX. Never mix the local uplink into remote audio.
                             inPlaceReopenAttempts++;
-                            String strategy = inPlaceReopenAttempts == 1 ? "pstn_bounce"
-                                    : (inPlaceReopenAttempts == 2 ? "telephony_rx" : "voice_call");
+                            String strategy = "redirect_rx";
                             try {
+                                AudioDeviceInfo port = CHIP.tryExplicitRx(inPlaceReopenAttempts)
+                                        ? findTelephonyDeviceBestEffort(true) : null;
+                                if (port != null && !TelephonyDownlinkProfile.supports(
+                                        port.getSampleRates(), port.getChannelCounts(), port.getEncodings())) port = null;
+                                if (port != null) strategy = "telephony_rx";
                                 AudioRecord fresh = pstnEndpoints.reopenDownlinkRecord(
-                                        inPlaceReopenAttempts, findTelephonyDeviceBestEffort(true));
+                                        port == null ? 1 : 2, port);
                                 startRecordingCompat(fresh, SystemClock.elapsedRealtime());
                                 if (awaitRecording(fresh, ENDPOINT_START_TIMEOUT_MS)) {
+                                    CallRouteGuard.checkCapture(fresh);
                                     recorder = fresh;
                                     emit(0, "downlink_inplace_reopened", Map.of(
                                             "silent_frames", silentFramesAtStart,
@@ -932,6 +1017,12 @@ public final class PhoneAudioBridge {
                 }
                 if (!running.get()) break;
                 output.write(frame, 0, evenCount);
+                if (firstWrite && pstnEndpoints != null) {
+                    firstWrite = false;
+                    pstnEndpoints.noteFirstWrite();
+                    if (nextRouteProbe == Long.MAX_VALUE)
+                        nextRouteProbe = SystemClock.elapsedRealtime() + (incomingCall ? 400L : 100L);
+                }
                 stats.recordDownlink(frame, evenCount);
             }
         } catch (Throwable error) {
@@ -1087,6 +1178,7 @@ public final class PhoneAudioBridge {
                             if (!running.get()) return;
                             continue;
                         }
+                        if (checkRoute) CallRouteGuard.checkPlayback(cur);
                         AudioDeviceInfo beforeWrite = strictTelephony ? cur.getRoutedDevice() : null;
                         if (beforeWrite != null && beforeWrite.getType() != AudioDeviceInfo.TYPE_TELEPHONY)
                             throw new IOException("playback is not routed to Telephony Tx");
@@ -1099,6 +1191,7 @@ public final class PhoneAudioBridge {
                         if (checkRoute) routed = cur.getRoutedDevice();
                     }
                 } else {
+                    if (checkRoute) CallRouteGuard.checkPlayback(initialTrack);
                     AudioDeviceInfo beforeWrite = strictTelephony ? initialTrack.getRoutedDevice() : null;
                     if (beforeWrite != null && beforeWrite.getType() != AudioDeviceInfo.TYPE_TELEPHONY)
                         throw new IOException("playback is not routed to Telephony Tx");
@@ -1238,6 +1331,13 @@ public final class PhoneAudioBridge {
     }
 
     private static void reportStats(long started, BridgeStats stats, AtomicBoolean running, Runnable stop) {
+        reportStats(started, stats, running, stop, null, null);
+    }
+
+    private static void reportStats(long started, BridgeStats stats, AtomicBoolean running, Runnable stop,
+                                    AudioTrack track, PstnAudioEndpoints endpoints) {
+        CallSignal.Progress progress = new CallSignal.Progress();
+        int lastMode = -1;
         long lastDownBytes = -1L;
         long lastUpBytes = -1L;
         int idleSeconds = 0;
@@ -1249,8 +1349,31 @@ public final class PhoneAudioBridge {
                 return;
             }
             if (!running.get()) return;
-            BridgeStats.Snapshot snap = stats.snapshot();
-            emit(started, "pcm_stats", statsFields(snap));
+            BridgeStats.Window window = stats.finishWindow();
+            BridgeStats.Snapshot snap = window.totals();
+            long head = -1;
+            int mode = endpoints == null ? 0 : endpoints.targetMode();
+            if (endpoints != null && track != endpoints.currentTrack()) {
+                track = endpoints.currentTrack();
+                progress = new CallSignal.Progress();
+            }
+            if (mode != lastMode) { progress = new CallSignal.Progress(); lastMode = mode; }
+            if (track != null) {
+                try { head = Integer.toUnsignedLong(track.getPlaybackHeadPosition()); }
+                catch (RuntimeException ignored) { }
+            }
+            if (!running.get()) return;
+            String rendered = progress.sample(head, snap.uplinkBytes() > lastUpBytes, window.txActive());
+            if ("stalled".equals(rendered) && endpoints != null && window.txActive())
+                endpoints.requestCaptureRepair();
+            Map<String,Object> fields = statsFields(snap);
+            fields.put("chip", CHIP.family.name().toLowerCase(java.util.Locale.ROOT));
+            fields.put("rx_signal", window.rxActive() ? "active" : "quiet");
+            fields.put("tx_signal", window.txActive() ? "active" : "quiet");
+            fields.put("tx_progress", rendered);
+            fields.put("rx_rms", window.rxRms());
+            fields.put("tx_rms", window.txRms());
+            emit(started, "pcm_stats", fields);
             if (snap.downlinkBytes() == lastDownBytes && snap.uplinkBytes() == lastUpBytes) {
                 idleSeconds++;
                 if (idleSeconds >= 6) {
@@ -1394,7 +1517,7 @@ public final class PhoneAudioBridge {
         }
 
         String sourceName() {
-            return source == 4 ? "voice_call" : "voice_downlink";
+            return "voice_downlink";
         }
     }
 
@@ -1512,24 +1635,9 @@ public final class PhoneAudioBridge {
             int rate = Redmi9PCMProfile.playbackRate(rates, channels, encodings);
             return new LegacyPlaybackFormat(rate, rate == 48000 ? 2 : 1);
         }
-        if (deviceSupportsValue(encodings, ENCODING)) {
-            if (deviceSupportsValue(rates, 8000) && deviceSupportsValue(channels, 1)) {
-                return new LegacyPlaybackFormat(8000, 1);
-            }
-            if (deviceSupportsValue(rates, 48000) && deviceSupportsValue(channels, 2)) {
-                return new LegacyPlaybackFormat(48000, 2);
-            }
-            if (deviceSupportsValue(rates, 48000) && deviceSupportsValue(channels, 1)) {
-                return new LegacyPlaybackFormat(48000, 1);
-            }
-            if (deviceSupportsValue(rates, 16000) && deviceSupportsValue(channels, 1)) {
-                return new LegacyPlaybackFormat(16000, 1);
-            }
-            if (deviceSupportsValue(rates, 16000) && deviceSupportsValue(channels, 2)) {
-                return new LegacyPlaybackFormat(16000, 2);
-            }
-        }
-        return new LegacyPlaybackFormat(48000, 2);
+        CallChipset.Format selected = CHIP.choose(rates, channels, encodings);
+        if (selected == null) throw new IllegalStateException("No convertible PCM16 Telephony TX format");
+        return new LegacyPlaybackFormat(selected.rate(), selected.channels());
     }
 
     private static AudioRecord buildLegacyAudioRecord(int source, int sampleRate, int channelCount, int bufferBytes) {
@@ -1996,18 +2104,17 @@ public final class PhoneAudioBridge {
 
         java.util.List<int[]> candidates = new java.util.ArrayList<>();
         int[] cached = cachedLegacySpec;
-        if (cached != null && cached.length == 4) {
+        if (cached != null && cached.length == 4 && cached[0] == captureSource()) {
             addLegacyCandidate(candidates, cached[0], cached[1], cached[2], cached[3]);
         }
         int rxFlag = telephonyRx != null ? 1 : 0;
         addLegacyCandidate(candidates, 3, 8000, 1, 0);
-        addLegacyCandidate(candidates, 4, 8000, 1, 0);
+        // Downlink only. Prefer mono, then try vendor stereo modem formats.
         addLegacyCandidate(candidates, 3, 16000, 1, 0);
-        addLegacyCandidate(candidates, 4, 16000, 1, 0);
         addLegacyCandidate(candidates, 3, 48000, 1, 0);
-        addLegacyCandidate(candidates, 4, 48000, 2, 0);
+        addLegacyCandidate(candidates, 3, 48000, 2, 0);
         if (rxFlag == 1) addLegacyCandidate(candidates, 3, primaryRxRate, primaryRxCh, 1);
-        if (rxFlag == 1) addLegacyCandidate(candidates, 4, primaryRxRate, primaryRxCh, 1);
+        if (rxFlag == 1) addLegacyCandidate(candidates, 3, 16000, 1, 1);
 
         int[] primarySpec = candidates.get(0);
         StringBuilder attemptsLog = new StringBuilder();

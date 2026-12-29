@@ -1,13 +1,33 @@
 import AVFoundation
 import Foundation
 
+// Android reports elapsed time from reading the matched PCM frame to receiving
+// our query. Subtract the known iOS dispatch delay. The remaining return leg
+// is bounded by the query RTT. No comparison of absolute device clocks.
+struct VoBLEPlaybackTiming {
+    let lower: Int
+    let upper: Int
+    let rtt: Int
+    var estimate: Int { (lower + upper) / 2 }
+    init?(age: Int, sent: TimeInterval, rendered: TimeInterval, end: TimeInterval) {
+        guard (0...5000).contains(age), end >= sent, sent >= rendered,
+              end - sent <= 2, sent - rendered <= 5 else { return nil }
+        let bound = age - Int((sent - rendered) * 1000)
+        guard bound >= 0 else { return nil }
+        rtt = Int(ceil((end - sent) * 1000))
+        upper = bound + 1
+        lower = max(0, bound - rtt - 1)
+    }
+}
+
 enum VoBLEPlaybackScheduling {
     static func schedule(_ buffer: AVAudioPCMBuffer, on player: AVAudioPlayerNode,
+                         confirmPlayback: Bool = false,
                          completion: @escaping @Sendable () -> Void) {
         // Refill when the player consumes data, not after Voice Processing I/O
         // and the receiver have presented it. The latter includes sink latency
         // and can starve a bounded streaming queue every few buffers.
-        player.scheduleBuffer(buffer, completionCallbackType: .dataConsumed) { _ in completion() }
+        player.scheduleBuffer(buffer, completionCallbackType: confirmPlayback ? .dataPlayedBack : .dataConsumed) { _ in completion() }
     }
 }
 
@@ -35,10 +55,16 @@ final class VoBLEAudioEngine: ObservableObject {
     private var interruptionObserver: NSObjectProtocol?
     private var routeChangeObserver: NSObjectProtocol?
     private var lastPlaybackCompletionAt: TimeInterval = 0
+    private var playbackProbeAt: TimeInterval = 0
+    private var playbackProbeConfirmed = false
+    private var probeRenderSample: AVAudioFramePosition?
+    private var repairedFrozenPlayer = false
     private var engineStartedAt: TimeInterval = 0
     private var watchdogRestartCount = 0
     private var playbackGeneration = UUID()
     private var playbackQueue = PlaybackQueueTracker(maximumFrames: 1280)
+    private var lastOutputSample: Float = 0
+    private var previousConcealed = false
     private var lastRealDownlinkPCM: Data?
     private var hardwarePLCStreak = 0
     private var pendingCapture = Data()
@@ -48,6 +74,68 @@ final class VoBLEAudioEngine: ObservableObject {
     private var captureInstalled = false
     private var earlyMediaAudibleObserved = false
     private var pendingEarlyFrames: [VoBLEPlaybackFrame] = []
+    var onFirstRendered: ((UInt32, TimeInterval, Int, UUID) -> Void)?
+    private var timedCall: VoBLEMediaSessionIdentity?
+    private var activeAt: TimeInterval = 0
+    private var firstScheduled = false
+    private var firstRendered = false
+    private var profileKey: String?
+    private var gapCount = 0
+    private var stablePackets = 0
+    private var desiredQueue = 1280
+    private var fastCandidate = false
+
+    func beginTiming(_ call: VoBLEMediaSessionIdentity) {
+        guard timedCall != call else { return }
+        timedCall = call
+        activeAt = ProcessInfo.processInfo.systemUptime
+        firstScheduled = false
+        firstRendered = false
+        resetBufferPolicy()
+    }
+
+    func acceptsTiming(_ token: UUID) -> Bool {
+        running && !receiveOnly && playbackGeneration == token && timedCall != nil
+    }
+
+    private func resetBufferPolicy() {
+        profileKey = nil
+        gapCount = 0
+        stablePackets = 0
+        desiredQueue = 1280
+        fastCandidate = false
+    }
+
+    func applyTiming(_ timing: VoBLEPlaybackTiming, rom: UInt32) {
+        let output = AVAudioSession.sharedInstance().currentRoute.outputs.first?.portType.rawValue ?? "unknown"
+        let key = "voble.buffer.v1.\(rom).\(output)"
+        profileKey = key
+        let saved = UserDefaults.standard.integer(forKey: key)
+        if saved == 1600 || gapCount >= 2 { desiredQueue = 1600 }
+        if gapCount >= 2 && saved != 1600 { UserDefaults.standard.set(1600, forKey: key) }
+        // Only shrink on consistently clean playback and a tight timing bound.
+        fastCandidate = timing.rtt <= 100 && timing.lower > 120 && !lastObservedHFP
+        if saved == 960 && fastCandidate && gapCount == 0 { desiredQueue = 960 }
+    }
+
+    private func trackQuality(gap: Bool) {
+        guard timedCall != nil, !receiveOnly, !SmartVoicemailController.shouldMuteLocalPlayback else { return }
+        if gap {
+            gapCount = min(3, gapCount + 1)
+            stablePackets = 0
+            if gapCount >= 2 { desiredQueue = 1600 }
+        } else {
+            stablePackets += 1
+            guard stablePackets >= 250 else { return }
+            stablePackets = 0
+            gapCount = 0
+            desiredQueue = desiredQueue > 1280 ? 1280 : (fastCandidate ? 960 : 1280)
+        }
+        if let key = profileKey, UserDefaults.standard.integer(forKey: key) != desiredQueue {
+            UserDefaults.standard.set(desiredQueue, forKey: key)
+        }
+    }
+
     var onEarlyPlayback: (() -> Void)?
     var onBluetoothHFPChanged: ((Bool) -> Void)?
     private var lastObservedHFP = false
@@ -205,7 +293,10 @@ final class VoBLEAudioEngine: ObservableObject {
         Task { await AgentVerboseTraceRecorder.shared.recordEvent(source: "APP", category: "voble",
             phase: "audio_release", title: "VoBLE Release call audio", fields: fields) }
         gate = VoBLEAudioStartGate()
+        timedCall = nil
+        resetBufferPolicy()
         watchdogRestartCount = 0
+        repairedFrozenPlayer = false
         earlyMediaAudibleObserved = false
         pendingEarlyFrames.removeAll(keepingCapacity: false)
         stopEngine()
@@ -368,6 +459,7 @@ final class VoBLEAudioEngine: ObservableObject {
             startRetryTask?.cancel(); startRetryTask = nil
             startRetryCount = 0
             playbackGeneration = engineGeneration
+            if !firstRendered { firstScheduled = false }
             playbackQueue.reset()
             syntheticUplinkTask?.cancel()
             syntheticUplinkTask = nil
@@ -393,6 +485,8 @@ final class VoBLEAudioEngine: ObservableObject {
             syncRouteCoexistenceProfile(notify: true)
             let nowUptime = ProcessInfo.processInfo.systemUptime
             engineStartedAt = nowUptime
+            playbackProbeAt = 0
+            playbackProbeConfirmed = false
             lastPlaybackCompletionAt = nowUptime
             running = true; errorMessage = nil
             Task { await AgentVerboseTraceRecorder.shared.recordEvent(source: "ios", category: "voble",
@@ -412,6 +506,17 @@ final class VoBLEAudioEngine: ObservableObject {
                     // This task primes/restarts a starved player and watches for stuck playback/capture.
                     if let self, self.running {
                         let now = ProcessInfo.processInfo.systemUptime
+                        // A missing receipt alone can mean a slow sink. Only restart
+                        // once per call, with queued PCM and a frozen render clock.
+                        if !self.repairedFrozenPlayer, !self.playbackProbeConfirmed,
+                           self.playbackProbeAt > 0, now - self.playbackProbeAt > 2,
+                           self.playbackQueue.scheduledFrames > 0, self.gate.canStart,
+                           let sample = self.probeRenderSample, let player = self.player,
+                           player.isPlaying, player.lastRenderTime?.sampleTime == sample {
+                            self.repairedFrozenPlayer = true
+                            self.restartEngineIfNeeded(reason: "frozen_playback_clock")
+                            return
+                        }
                         // 1. Recover stalled playbackQueue (dropped completion callback on route switch)
                         if self.playbackQueue.scheduledFrames >= self.playbackQueue.maximumFrames,
                            (now - self.lastPlaybackCompletionAt) > 0.45 {
@@ -436,7 +541,10 @@ final class VoBLEAudioEngine: ObservableObject {
                     diagnosticTicks += 1
                     if diagnosticTicks % 200 == 0, let self {
                         defer { self.recentDownlinkPeak = 0 }
-                        let fields = ["engine_running": String(self.engine?.isRunning == true),
+                        let probeAge = ProcessInfo.processInfo.systemUptime - self.playbackProbeAt
+                        let probe = self.playbackProbeAt == 0 ? "unknown" :
+                            (self.playbackProbeConfirmed ? "confirmed" : (probeAge > 2 ? "timeout" : "pending"))
+                        let fields = ["played_back": probe, "engine_running": String(self.engine?.isRunning == true),
                             "player_playing": String(self.player?.isPlaying == true),
                             "capture_buffers": String(self.encoder?.capturedBuffers ?? 0),
                             "input_format": self.receiveOnly ? "recvonly" : (self.engine?.inputNode.outputFormat(forBus: 0).description ?? "none"),
@@ -447,6 +555,8 @@ final class VoBLEAudioEngine: ObservableObject {
                             "rx_peak": String(self.recentDownlinkPeak),
                             "queued_frames": String(self.transport.queuedFrameCount),
                             "dropped_frames": String(self.transport.droppedFrameCount),
+                            "queue_limit_samples": String(self.playbackQueue.maximumFrames),
+                            "buffer_gaps": String(self.gapCount),
                             "jitter_frames": String(self.transport.jitterTargetFrames),
                             "hfp_codec": self.transport.hfpCoexistenceMode ? "ima_adpcm_40ms" : "g711_20ms",
                             "media": self.transport.diagnosticSummary,
@@ -535,12 +645,18 @@ final class VoBLEAudioEngine: ObservableObject {
             restartEngineIfNeeded(reason: "engine_not_running")
             return
         }
+        // Drain excess queued frames naturally. Never discard a frame on shrink.
+        if !receiveOnly { playbackQueue.maximumFrames = desiredQueue }
         while running, playbackQueue.scheduledFrames < playbackQueue.maximumFrames {
             if !pendingEarlyFrames.isEmpty {
                 schedulePlayback(pendingEarlyFrames.removeFirst())
                 continue
             }
+            // During a 20/40 ms codec transition retain a full slot for the
+            // next packet instead of dequeuing and then rejecting it.
+            if !receiveOnly && playbackQueue.maximumFrames - playbackQueue.scheduledFrames < 320 { return }
             if let frame = transport.dequeuePlayback() {
+                trackQuality(gap: frame.concealed || frame.resumed)
                 if !frame.concealed {
                     lastRealDownlinkPCM = frame.pcm
                     hardwarePLCStreak = 0
@@ -550,7 +666,8 @@ final class VoBLEAudioEngine: ObservableObject {
             }
             // Genuine hardware underrun PLC ONLY when AVAudioPlayerNode has 0 frames left!
             if !receiveOnly, playbackQueue.scheduledFrames == 0,
-               let prev = lastRealDownlinkPCM, hardwarePLCStreak < 2 {
+               let prev = lastRealDownlinkPCM, hardwarePLCStreak < (prev.count >= 640 ? 1 : 2) {
+                if hardwarePLCStreak == 0 { trackQuality(gap: true) }
                 hardwarePLCStreak += 1
                 let factor: Float = hardwarePLCStreak == 1 ? 0.65 : 0.35
                 var faded = Data(capacity: prev.count)
@@ -593,6 +710,7 @@ final class VoBLEAudioEngine: ObservableObject {
         let isHFP = !receiveOnly && Self.isBluetoothHFPRouteActive()
         playbackQueue.maximumFrames = 1280
         if isHFP != lastObservedHFP {
+            resetBufferPolicy()
             lastObservedHFP = isHFP
             if notify {
                 onBluetoothHFPChanged?(isHFP)
@@ -618,26 +736,60 @@ final class VoBLEAudioEngine: ObservableObject {
             CallRecordingEngine.feedDownlinkPCM(frame.pcm)
         }
         let silentScreening = !receiveOnly && SmartVoicemailController.shouldMuteLocalPlayback
+        let blend = !silentScreening && (frame.concealed || frame.resumed || previousConcealed)
         var framePeak = 0
+        var low = Int16.max
+        var high = Int16.min
         frame.pcm.withUnsafeBytes { raw in
             let bytes = raw.bindMemory(to: UInt8.self)
             for index in 0..<samples {
                 let bits = UInt16(bytes[index * 2]) | UInt16(bytes[index * 2 + 1]) << 8
                 let sample = Int16(bitPattern: bits)
                 let amp = abs(Int(sample))
+                if !firstScheduled {
+                    low = min(low, sample)
+                    high = max(high, sample)
+                }
                 if amp > framePeak { framePeak = amp }
-                output[index] = silentScreening ? 0 : (Float(sample) / 32_768)
+                let value = silentScreening ? Float.zero : Float(sample) / 32_768
+                // Smooth the 2 ms boundary in place, without appending extra samples.
+                output[index] = blend && index < 16
+                    ? lastOutputSample + (value - lastOutputSample) * Float(index + 1) / 16 : value
             }
         }
         if framePeak > recentDownlinkPeak { recentDownlinkPeak = framePeak }
         guard playbackQueue.reserve(frames: samples) else { return }
         let generation = playbackGeneration
+        // All but the sampled frame use dataConsumed. At most one delayed receipt
+        // can occupy a queue slot, even if the output device disappears.
+        let now = ProcessInfo.processInfo.systemUptime
+        let first = timedCall != nil && !firstScheduled && !receiveOnly && !silentScreening
+            && (playbackProbeAt == 0 || playbackProbeConfirmed)
+            && !frame.concealed && framePeak > 64 && Int(high) - Int(low) > 64 && Self.hasAudibleEnergy(frame.pcm)
+        let sequence = frame.sequence
+        if first { firstScheduled = true }
+        let verify = first || (firstRendered && !receiveOnly && !silentScreening && !frame.concealed
+            && framePeak > 64 && player.isPlaying && playbackQueue.maximumFrames >= samples * 4
+            && now - engineStartedAt >= 1 && (playbackProbeAt == 0
+                || (playbackProbeConfirmed && now - playbackProbeAt >= 5)))
+        if verify {
+            playbackProbeAt = now
+            probeRenderSample = player.lastRenderTime?.sampleTime
+            playbackProbeConfirmed = false
+        }
         do {
             try ObjCExceptionBridge.run {
-                VoBLEPlaybackScheduling.schedule(buffer, on: player) {
+                VoBLEPlaybackScheduling.schedule(buffer, on: player, confirmPlayback: verify) {
                     [weak self] in
+                    let rendered = ProcessInfo.processInfo.systemUptime
                     Task { @MainActor [weak self] in
                         guard let self, self.running, self.playbackGeneration == generation else { return }
+                        if first && !self.firstRendered {
+                            self.firstRendered = true
+                            self.onFirstRendered?(sequence, rendered,
+                                max(0, Int((rendered - self.activeAt) * 1000)), generation)
+                        }
+                        if verify { self.playbackProbeConfirmed = true }
                         self.lastPlaybackCompletionAt = ProcessInfo.processInfo.systemUptime
                         self.playbackQueue.complete(frames: samples)
                         self.fillPlaybackQueue()
@@ -645,10 +797,14 @@ final class VoBLEAudioEngine: ObservableObject {
                 }
                 if !player.isPlaying { player.play() }
             }
+            lastOutputSample = samples > 0 ? output[samples - 1] : 0
+            previousConcealed = frame.concealed
 #if DEBUG
             playedFrames += 1
 #endif
         } catch {
+            if first { firstScheduled = false }
+            if verify { playbackProbeAt = 0; probeRenderSample = nil }
             playbackQueue.complete(frames: samples)
             Task { await AgentVerboseTraceRecorder.shared.recordFailure(category: "voble", phase: "schedule_playback", error: error) }
             scheduleDebouncedRestart(reason: "playback_exception")
@@ -668,6 +824,8 @@ final class VoBLEAudioEngine: ObservableObject {
             configChangeObserver = nil
         }
         playbackGeneration = UUID()
+        lastOutputSample = 0
+        previousConcealed = false
         lastObservedHFP = false
         playbackQueue.maximumFrames = 1280
         playbackQueue.reset()

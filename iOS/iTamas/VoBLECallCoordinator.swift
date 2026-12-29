@@ -14,12 +14,16 @@ protocol VoBLECallControlling: AnyObject {
               number: String, simAccount: String?) async throws -> VoBLEControlResponse
     func mediaKey(callID: String, generation: UInt64) throws -> Data
     func synchronizeCallGeneration() async throws -> UInt64
+    func playbackAge(callID: String, generation: UInt64, sequence: UInt32) async -> String?
+    func reportPlayback(callID: String, generation: UInt64, sequence: UInt32, milliseconds: Int) async
     func ensureAudioSubscribed()
     func sendAudioProfile(callID: String, generation: UInt64, bluetoothHFP: Bool) async
 }
 
 extension VoBLECallControlling {
     func synchronizeCallGeneration() async throws -> UInt64 { 0 }
+    func playbackAge(callID: String, generation: UInt64, sequence: UInt32) async -> String? { nil }
+    func reportPlayback(callID: String, generation: UInt64, sequence: UInt32, milliseconds: Int) async {}
     func ensureAudioSubscribed() {}
     func sendAudioProfile(callID: String, generation: UInt64, bluetoothHFP: Bool) async {}
     func send(command: String, callID: String, generation: UInt64,
@@ -195,6 +199,43 @@ final class VoBLECallCoordinator {
             self.earlyMediaAudible = true
             self.onEarlyPlayback?()
         }
+        audio.onFirstRendered = { [weak self] sequence, rendered, localMs, token in
+            guard let self, let call = self.reducer.current, self.reducer.mediaRequested,
+                  self.media.isArmed(for: call.mediaIdentity) else { return }
+            Task { @MainActor [weak self] in
+                guard let self, self.reducer.current == call, self.audio.acceptsTiming(token) else { return }
+                let local = "Active → playback  " + String(localMs) + " ms"
+                UserDefaults.standard.set(local, forKey: "voble.lastPlayback.v1")
+                let sent = ProcessInfo.processInfo.systemUptime
+                let reply = await self.central.playbackAge(callID: call.callID,
+                    generation: call.generation, sequence: sequence)
+                let end = ProcessInfo.processInfo.systemUptime
+                guard self.reducer.current == call, self.audio.acceptsTiming(token),
+                      self.media.isArmed(for: call.mediaIdentity) else { return }
+                var fields = ["active_event_to_playback_ms": String(localMs),
+                              "sequence": String(sequence)]
+                if let reply {
+                    let parts = reply.split(separator: ",")
+                    if parts.count == 2, let age = Int(parts[0]), let rom = UInt32(parts[1], radix: 16),
+                       let timing = VoBLEPlaybackTiming(age: age, sent: sent, rendered: rendered, end: end) {
+                        fields["bridge_to_playback_ms"] = String(timing.estimate)
+                        fields["lower_ms"] = String(timing.lower)
+                        fields["upper_ms"] = String(timing.upper)
+                        fields["rtt_ms"] = String(timing.rtt)
+                        let summary = local + "\nBridge → playback  ≈ " + String(timing.estimate)
+                            + " ms  (" + String(timing.lower) + "–" + String(timing.upper) + " ms)"
+                        UserDefaults.standard.set(summary, forKey: "voble.lastPlayback.v1")
+                        self.audio.applyTiming(timing, rom: rom)
+                        if timing.rtt <= 100 && timing.estimate > 0 {
+                            await self.central.reportPlayback(callID: call.callID, generation: call.generation,
+                                sequence: sequence, milliseconds: timing.estimate)
+                        }
+                    }
+                }
+                await self.traceRecorder.recordEvent(source: "APP", category: "voble",
+                    phase: "first_signal_played", title: "First downlink signal played", fields: fields)
+            }
+        }
         audio.onBluetoothHFPChanged = { [weak self] isHFP in
             self?.handleBluetoothHFPChanged(isHFP)
         }
@@ -277,6 +318,14 @@ final class VoBLECallCoordinator {
             }
             return current
         } catch {
+            // Telecom may confirm the dial before the control reply is lost.
+            // Keep the existing CallKit UUID and media. Never send another dial.
+            if !(error is CancellationError), !Task.isCancelled,
+               let attempted = identity, let live = reducer.current,
+               live.uuid == attempted.uuid, live.generation == attempted.generation,
+               live.direction == "outgoing", !live.isProvisional {
+                return live
+            }
             if let failedIdentity = identity {
                 cancelPrewarmIfNeeded(for: failedIdentity.generation, stopAudio: true)
             }
@@ -444,6 +493,7 @@ final class VoBLECallCoordinator {
                 scheduleFullDuplexAudioPrewarm(for: identity)
             }
         case let .active(identity, shouldStartMedia):
+            if event.state == "active" { audio.beginTiming(identity.mediaIdentity) }
             earlyMediaAudible = false
             onState?(identity, .active)
             if shouldStartMedia { Task { await startMedia(for: identity) } }

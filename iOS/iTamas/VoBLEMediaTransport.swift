@@ -236,6 +236,7 @@ struct VoBLEPlaybackFrame: Equatable, Sendable {
     let sequence: UInt32
     let pcm: Data
     let concealed: Bool
+    var resumed: Bool = false
 }
 
 struct VoBLEJitterBuffer: Sendable {
@@ -249,6 +250,7 @@ struct VoBLEJitterBuffer: Sendable {
     private var stableFrameCount = 0
     private var consecutiveConcealed = 0
     private(set) var skippedFrames = 0
+    private var recoveringGap = false
     private var hfpMode = false
 
     init(targetFrames: Int = 2) {
@@ -284,7 +286,12 @@ struct VoBLEJitterBuffer: Sendable {
         stableFrameCount = 0
     }
 
-    mutating func dequeue() -> VoBLEPlaybackFrame? {
+    mutating func dequeue(liveStart: Bool = false) -> VoBLEPlaybackFrame? {
+        // Only bypass initial buffering on a clean live stream. Keep the
+        // learned cushion after loss, reconnects and explicit discontinuities.
+        if liveStart && !hasDequeued && targetFrames == 2 && frames.count == 1 && skippedFrames == 0 {
+            started = true
+        }
         guard started, var sequence = expected else { return nil }
         // Never fabricate fake concealed frames or reset `started = false` while waiting for
         // the next real 20ms BLE packet: AVAudioPlayerNode already holds queued real audio!
@@ -301,8 +308,12 @@ struct VoBLEJitterBuffer: Sendable {
             sequence = sequence &+ 1
             expected = sequence
         }
-        if next > sequence, next - sequence > 12 {
+        // Avoid stretching old syllables across a burst loss. Conceal at most
+        // 40 ms, then resume at the next real packet without waiting.
+        let maxMissing: UInt32 = (lastPCM?.count == 640 || hfpMode) ? 1 : 2
+        if next > sequence, next - sequence > maxMissing {
             skippedFrames += Int(next - sequence)
+            recoveringGap = true
             sequence = next
             if hasDequeued { noteDiscontinuity() }
         }
@@ -316,7 +327,9 @@ struct VoBLEJitterBuffer: Sendable {
                 targetFrames -= 1
                 stableFrameCount = 0
             }
-            return VoBLEPlaybackFrame(sequence: sequence, pcm: pcm, concealed: false)
+            let frame = VoBLEPlaybackFrame(sequence: sequence, pcm: pcm, concealed: false, resumed: recoveringGap)
+            recoveringGap = false
+            return frame
         }
         guard let previous = lastPCM, frames.keys.contains(where: { $0 > sequence }) else { return nil }
         consecutiveConcealed += 1
@@ -398,6 +411,7 @@ private final class VoBLEMediaCodecWorker: @unchecked Sendable {
     private var timestamp: UInt32 = 0
     private var downlink = VoBLEAudioReassembler()
     private var jitter = VoBLEJitterBuffer()
+    private var lastBufferOwner: VoBLEMediaSessionIdentity?
     private var adpcmEncoder = VoBLEIMAADPCMEncoder()
     private var hfpMode = false
     private var receivedSequences: Set<UInt32> = []
@@ -415,7 +429,10 @@ private final class VoBLEMediaCodecWorker: @unchecked Sendable {
             self.identity = identity; self.epoch = epoch; self.mediaKey = mediaKey
             sequence = 0; timestamp = 0; downlink = VoBLEAudioReassembler()
             adpcmEncoder.reset(); hfpMode = false
-            jitter.reset(); jitter.setHfpMode(false); receivedSequences.removeAll(); dropped = 0
+            // Preserve adaptivity across a reconnect, not across unrelated calls.
+            if lastBufferOwner == identity { jitter.reset() }
+            else { jitter = VoBLEJitterBuffer(); lastBufferOwner = identity }
+            jitter.setHfpMode(false); receivedSequences.removeAll(); dropped = 0
             received = 0; replayDrops = 0; jitterDrops = 0; invalidDrops = 0; concealed = 0
         }
     }
@@ -505,14 +522,14 @@ private final class VoBLEMediaCodecWorker: @unchecked Sendable {
     }
 
     func dequeue(
-        maximumFrames: Int, identity candidate: VoBLEMediaSessionIdentity, epoch: UInt64,
+        maximumFrames: Int, liveStart: Bool, identity candidate: VoBLEMediaSessionIdentity, epoch: UInt64,
         completion: @escaping @Sendable ([VoBLEPlaybackFrame], Snapshot?) -> Void
     ) {
         queue.async { [self] in
             guard candidate == identity, self.epoch == epoch else { completion([], nil); return }
             var frames: [VoBLEPlaybackFrame] = []
             for _ in 0..<maximumFrames {
-                guard let frame = jitter.dequeue() else { break }
+                guard let frame = jitter.dequeue(liveStart: liveStart) else { break }
                 if frame.concealed { concealed += 1 }
                 frames.append(frame)
             }
@@ -564,6 +581,7 @@ final class VoBLEGATTMediaTransport {
     private var encoding = false
     private var receiving = false
     private var requestingPlayback = false
+    private var downlinkWhileRequesting = false
     private var encodingEpoch: UInt64?
     private var diagnostics = VoBLEMediaCodecWorker.Snapshot()
     private var localDroppedFrameCount = 0
@@ -755,6 +773,7 @@ final class VoBLEGATTMediaTransport {
                     if let snapshot {
                         self.diagnostics = snapshot
                         if snapshot.received > self.lastAcceptedCount {
+                            if self.requestingPlayback { self.downlinkWhileRequesting = true }
                             self.lastAcceptedCount = snapshot.received
                             self.lastValidDownlink = ProcessInfo.processInfo.systemUptime
                             self.confirmBridge(identity)
@@ -777,8 +796,9 @@ final class VoBLEGATTMediaTransport {
         let targetPrefetch = hfpCoexistenceMode ? 4 : 4
         guard !requestingPlayback, let identity, playback.count < targetPrefetch else { return }
         let epoch = epoch
+        downlinkWhileRequesting = false
         requestingPlayback = true
-        codec.dequeue(maximumFrames: targetPrefetch - playback.count, identity: identity, epoch: epoch) {
+        codec.dequeue(maximumFrames: targetPrefetch - playback.count, liveStart: !receiveOnly, identity: identity, epoch: epoch) {
             [weak self] frames, snapshot in
             Task { @MainActor in
                 guard let self else { return }
@@ -788,6 +808,9 @@ final class VoBLEGATTMediaTransport {
                     if !frames.isEmpty {
                         self.playback.append(contentsOf: frames)
                         self.onPlaybackReady?()
+                    } else if self.downlinkWhileRequesting {
+                        // A receive completed while an older empty dequeue was in flight.
+                        self.requestPlayback()
                     }
                 } else if self.identity != nil {
                     self.requestPlayback()

@@ -21,6 +21,7 @@ import java.util.concurrent.Executors;
 public final class RemoteRelayBridge {
     private static final Object MEDIA_LOCK = new Object();
     private static volatile VoBLEPCMBridgeSession activePcm;
+    private static long mediaEpoch; // guarded by MEDIA_LOCK
     private static volatile String activeCallId = "";
     private static volatile long pendingRemoteDialAtMs = 0L;
     private static volatile boolean mediaRunning;
@@ -148,6 +149,7 @@ public final class RemoteRelayBridge {
                         app, "relay-" + System.currentTimeMillis(), normalized,
                         effectiveCallId == null ? "" : effectiveCallId,
                         body.optString("number", ""), body.optString("sim_account", ""));
+                if (!res.success && "dial".equals(normalized)) pendingRemoteDialAtMs = 0L;
                 BridgeLog.info("remote_relay_cmd action=" + normalized + " ok=" + res.success
                         + (res.success ? "" : (" err=" + (res.error == null ? "failed" : res.error))));
                 if (res.success && "answer".equals(normalized)) {
@@ -295,9 +297,9 @@ public final class RemoteRelayBridge {
         boolean recentRemoteDial = "outgoing".equals(direction)
                 && pendingRemoteDialAtMs > 0L
                 && (android.os.SystemClock.elapsedRealtime() - pendingRemoteDialAtMs) < 10_000L;
-        boolean alreadyRemoteOwned = CallRepository.isRemoteOwned(callId)
-                || callId.equals(activeCallId);
-        if (recentRemoteDial || alreadyRemoteOwned || (mediaRunning && callId.equals(activeCallId))) {
+        // Remote ownership also includes BLE. Only a relay command can claim relay audio.
+        if (RemoteAudioSessionRegistry.bluetoothReserved()) return;
+        if (recentRemoteDial || callId.equals(activeCallId)) {
             if (recentRemoteDial) {
                 pendingRemoteDialAtMs = 0L;
                 CallRepository.markRemoteOwned(callId);
@@ -316,7 +318,11 @@ public final class RemoteRelayBridge {
                     final String cid = callId;
                     new Thread(() -> {
                         try {
-                            String res = startMedia(app, cid, true);
+                            String res;
+                            synchronized (MEDIA_LOCK) {
+                                if (!cid.equals(activeCallId) || CallRepository.state(cid) != android.telecom.Call.STATE_ACTIVE) return;
+                                res = startMedia(app, cid, false);
+                            }
                             BridgeLog.info("remote_relay_active_media_ensure call_id=" + cid + " res=" + res);
                         } catch (Throwable ignored) { }
                     }, "itamas-remote-active-media").start();
@@ -373,12 +379,13 @@ public final class RemoteRelayBridge {
         if (CallRepository.isLocallyOwnedOnAndroid(callId)
                 || CallRepository.resolvesToLocalCall(callId)) return "answered_on_android";
         synchronized (MEDIA_LOCK) {
+            if (RemoteAudioSessionRegistry.bluetoothReserved()) return "bluetooth_in_use";
             String resolvedCheckId = (callId != null && CallRepository.callIDs().contains(callId))
                     ? callId : CallRepository.firstId();
             String effectiveOwnId = (resolvedCheckId != null && !resolvedCheckId.isEmpty()) ? resolvedCheckId : callId;
             boolean callIsNowActive = effectiveOwnId != null
                     && CallRepository.state(effectiveOwnId) == android.telecom.Call.STATE_ACTIVE;
-            boolean staleDialingSession = callIsNowActive && (!mediaStartedWhileActive || DOWNLINK_FRAMES_SENT.get() == 0L);
+            boolean staleDialingSession = callIsNowActive && !mediaStartedWhileActive;
             if (mediaRunning && activePcm != null && activePcm.ready() && !forceRestart && !staleDialingSession) {
                 activeCallId = effectiveOwnId;
                 RemoteAudioSessionRegistry.setCloud(MEDIA_LOCK, true, effectiveOwnId);
@@ -439,6 +446,10 @@ public final class RemoteRelayBridge {
                     if (retried == null) throw lastIo;
                     opened = retried;
                 }
+                if (RemoteAudioSessionRegistry.bluetoothReserved()) {
+                    opened.close();
+                    return "bluetooth_in_use";
+                }
                 if (CallRepository.resolvesToLocalCall(callId)) {
                     opened.close();
                     return "answered_on_android";
@@ -475,7 +486,7 @@ public final class RemoteRelayBridge {
                     byte[] frame = new byte[320];
                     try {
                         java.io.InputStream in = bound.input();
-                        while (mediaRunning && bound.ready()) {
+                        while (mediaRunning && activePcm == bound && bound.ready()) {
                             int off = 0;
                             while (off < frame.length) {
                                 int n = in.read(frame, off, frame.length - off);
@@ -486,17 +497,25 @@ public final class RemoteRelayBridge {
                             relay.sendAudioPcm(frame.clone());
                         }
                     } catch (Exception err) {
-                        if (mediaRunning) {
+                        synchronized (MEDIA_LOCK) {
+                            if (!mediaRunning || activePcm != bound) return;
                             final String recoverId = activeCallId;
                             BridgeLog.info("remote_relay_downlink_stopped reason=" + err.getClass().getSimpleName());
-                            stopMedia(app);
+                            stopMediaLocked(app);
+                            final long failedEpoch = mediaEpoch;
                             if (recoverId != null && !recoverId.isEmpty()
                                     && CallRepository.state(recoverId) == android.telecom.Call.STATE_ACTIVE
                                     && RECOVER_COUNT.incrementAndGet() <= 3) {
                                 BridgeLog.info("remote_relay_bridge_auto_recovering call_id=" + recoverId);
                                 new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
                                     if (!mediaRunning && CallRepository.state(recoverId) == android.telecom.Call.STATE_ACTIVE) {
-                                        new Thread(() -> startMedia(app, recoverId, true), "itamas-remote-recover").start();
+                                        new Thread(() -> {
+                                            synchronized (MEDIA_LOCK) {
+                                                if (mediaEpoch != failedEpoch || mediaRunning
+                                                        || CallRepository.state(recoverId) != android.telecom.Call.STATE_ACTIVE) return;
+                                                startMedia(app, recoverId, false);
+                                            }
+                                        }, "itamas-remote-recover").start();
                                     }
                                 }, 300L);
                             }
@@ -507,7 +526,7 @@ public final class RemoteRelayBridge {
                     try { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO); } catch (Throwable ignored) { }
                     try {
                         java.io.OutputStream out = bound.output();
-                        while (mediaRunning && bound.ready()) {
+                        while (mediaRunning && activePcm == bound && bound.ready()) {
                             byte[] pcm = UPLINK_QUEUE.take();
                             out.write(pcm);
                             out.flush();
@@ -515,7 +534,8 @@ public final class RemoteRelayBridge {
                     } catch (InterruptedException ignored) {
                         Thread.currentThread().interrupt();
                     } catch (Exception err) {
-                        if (mediaRunning) {
+                        synchronized (MEDIA_LOCK) {
+                            if (!mediaRunning || activePcm != bound) return;
                             BridgeLog.info("remote_relay_uplink_stopped reason=" + err.getClass().getSimpleName());
                             stopMedia(app);
                         }
@@ -538,6 +558,7 @@ public final class RemoteRelayBridge {
     }
 
     private static void stopMediaLocked(Context app) {
+        mediaEpoch++;
         mediaRunning = false;
         mediaStartedWhileActive = false;
         DOWNLINK_FRAMES_SENT.set(0L);

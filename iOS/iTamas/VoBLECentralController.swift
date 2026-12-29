@@ -221,11 +221,12 @@ actor VoBLEPairingWorker {
 final class VoBLECommandMailbox {
     private struct Pending {
         let generation: UInt64
+        let command: String
         let continuation: CheckedContinuation<VoBLEControlResponse, Error>
         let timeout: Task<Void, Never>
     }
     private var pending: [String: Pending] = [:]
-    func perform(requestID: String, generation: UInt64,
+    func perform(requestID: String, generation: UInt64, command: String = "",
                  timeout: Duration = .seconds(8),
                  write: () throws -> Void) async throws -> VoBLEControlResponse {
         try await withTaskCancellationHandler {
@@ -235,12 +236,17 @@ final class VoBLECommandMailbox {
                     do { try await Task.sleep(for: timeout) } catch { return }
                     self?.fail(requestID, with: VoBLECentralError.commandTimedOut)
                 }
-                pending[requestID] = Pending(generation: generation, continuation: continuation, timeout: timeout)
+                pending[requestID] = Pending(generation: generation, command: command, continuation: continuation, timeout: timeout)
                 do { try write() } catch { fail(requestID, with: error) }
             }
         } onCancel: {
             Task { @MainActor [weak self] in self?.fail(requestID, with: CancellationError()) }
         }
+    }
+    func confirmDial(requestID: String, generation: UInt64) {
+        guard pending[requestID]?.command == "dial" else { return }
+        resolve(VoBLEControlResponse(requestID: requestID, generation: generation,
+            success: true, code: "ok", detail: "telecom_confirmed"))
     }
     func resolve(_ response: VoBLEControlResponse) {
         guard let entry = pending[response.requestID], entry.generation == response.generation else { return }
@@ -804,6 +810,19 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
     }
 
 
+    func playbackAge(callID: String, generation: UInt64, sequence: UInt32) async -> String? {
+        guard isControlChannelReady, let reply = try? await send(command: "playback_age",
+            callID: callID, generation: generation, fields: ["sequence": Int64(sequence)],
+            timeout: .seconds(2)), reply.success else { return nil }
+        return reply.detail
+    }
+
+    func reportPlayback(callID: String, generation: UInt64, sequence: UInt32, milliseconds: Int) async {
+        guard isControlChannelReady else { return }
+        _ = try? await send(command: "playback_result", callID: callID, generation: generation,
+            fields: ["sequence": Int64(sequence), "elapsed": milliseconds], timeout: .seconds(2))
+    }
+
     func sendAudioProfile(callID: String, generation: UInt64, bluetoothHFP: Bool) async {
         _ = try? await send(
             command: "audio_profile",
@@ -938,7 +957,7 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
         let sendingSession = sessionID
         do {
             let reply = try await commandMailbox.perform(
-                requestID: requestID, generation: generation, timeout: timeout
+                requestID: requestID, generation: generation, command: command, timeout: timeout
             ) {
                 try enqueueMessage(encoded, type: .control, characteristic: controlRX)
             }
@@ -1741,6 +1760,11 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
             } else if envelope.command == "call_state" {
                 radio.extendBackgroundWake(seconds: 6.0)
                 let stateStr = body["state"] as? String ?? ""
+                if let requestID = body["dial_request_id"] as? String, !requestID.isEmpty,
+                   !envelope.callID.isEmpty, body["direction"] as? String == "outgoing",
+                   ["dialing", "connecting", "active"].contains(stateStr) {
+                    commandMailbox.confirmDial(requestID: requestID, generation: envelope.generation)
+                }
                 if stateStr == "ended" {
                     var fields: [String: String] = [
                         "generation": String(envelope.generation),

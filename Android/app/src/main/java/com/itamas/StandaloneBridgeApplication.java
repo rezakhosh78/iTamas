@@ -13,6 +13,7 @@ public final class StandaloneBridgeApplication extends Application {
         CrashReportStore.clearIfDifferentVersion(getFilesDir(), AppInformation.version(this));
         CrashReporter.install(this);
         BridgeLog.info("standalone_application_started sdk=" + android.os.Build.VERSION.SDK_INT);
+        AutomaticCallRoute.initialize(this);
         ItamasBridgeManager.initialize(this);
         StandaloneAgentService.start(this);
         com.itamas.voble.VoBLEGatewayService.start(this);

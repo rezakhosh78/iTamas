@@ -18,6 +18,13 @@ public final class ItamasBridgeManager {
 
     private final Context app;
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    // A contacts refresh or an SMS query must never hold up call setup or mute release.
+    private final ExecutorService micWorker = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "itamas-call-mic");
+        t.setDaemon(true);
+        return t;
+    });
+    private final java.util.concurrent.atomic.AtomicLong micRevision = new java.util.concurrent.atomic.AtomicLong();
     private final ExecutorService rootWorker = Executors.newSingleThreadExecutor();
     private final java.util.concurrent.atomic.AtomicLong privilegeGeneration = new java.util.concurrent.atomic.AtomicLong();
     private final PrivilegedBridgeCoordinator coordinator = new PrivilegedBridgeCoordinator();
@@ -1200,7 +1207,9 @@ public final class ItamasBridgeManager {
     }
 
     void setLocalMicMuted(boolean muted) {
-        worker.execute(() -> {
+        long revision = micRevision.incrementAndGet();
+        micWorker.execute(() -> {
+            if (micRevision.get() != revision) return;
             String result = "local_only";
             try {
                 RootBridgeTransport root = rootTransport;
@@ -1210,6 +1219,7 @@ public final class ItamasBridgeManager {
             } catch (Throwable error) {
                 result = "privileged_error:" + error.getClass().getSimpleName();
             }
+            if (micRevision.get() != revision) return;
             try {
                 android.media.AudioManager am = app.getSystemService(android.media.AudioManager.class);
                 if (am != null) am.setMicrophoneMute(muted);
@@ -1248,6 +1258,7 @@ public final class ItamasBridgeManager {
         if (audioWatchdogActive == active && audioWatchdogKey.equals(key)) return;
         audioWatchdogActive = active;
         audioWatchdogKey = key;
+        AutomaticCallRoute.watch(active ? key : "");
         long generation = audioWatchdogGeneration.incrementAndGet();
         if (!active) {
             worker.execute(() -> BridgeLog.watchdog("audio_watchdog phase=stop generation=" + generation));
@@ -1259,7 +1270,14 @@ public final class ItamasBridgeManager {
                     + " app=" + AppInformation.version(app) + " sdk=" + android.os.Build.VERSION.SDK_INT
                     + " manufacturer=" + android.os.Build.MANUFACTURER + " model=" + android.os.Build.MODEL);
             RemoteAudioWatchdog monitor = new RemoteAudioWatchdog(new RemoteAudioWatchdog.Backend() {
-                public AudioWatchdogSnapshot probe() throws Exception { return boundedAudioProbe(); }
+                public AudioWatchdogSnapshot probe() throws Exception {
+                    AudioWatchdogSnapshot sample = boundedAudioProbe();
+                    if (watchdogCurrent(generation) && coordinator.desiredMuted()) {
+                        try { AutomaticCallRoute.learn(sample); }
+                        catch (RuntimeException ignored) { /* Preference failures must not trigger transport repair. */ }
+                    }
+                    return sample;
+                }
                 public void repair(int step) throws Exception {
                     if (!watchdogCurrent(generation)) return;
                     if (step >= 2) iTamasInCallService.refreshAudioPolicy();

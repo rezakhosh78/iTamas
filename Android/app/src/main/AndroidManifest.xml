@@ -66,8 +66,7 @@
             android:name="com.itamas.CallScreenActivity"
             android:exported="false"
             android:excludeFromRecents="true"
-            android:showWhenLocked="true"
-            android:turnScreenOn="true" />
+            android:showWhenLocked="true" />
         <receiver
             android:name="com.itamas.CallNotificationActionReceiver"
             android:exported="false" />

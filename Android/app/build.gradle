@@ -7,8 +7,8 @@ android {
         applicationId 'com.itamas'
         minSdk 29
         targetSdk 35
-        versionCode 432
-        versionName '1.1.5'
+        versionCode 441
+        versionName '1.1.6'
     }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17

@@ -29,6 +29,9 @@ public final class VoBLECallController {
     private final Gateway gateway;
     private final LinkedHashMap<String, Result> results = new LinkedHashMap<>();
     private final Set<String> terminalEvents = new HashSet<>();
+    private volatile long dialDeadlineNanos;
+    private long pendingDialGeneration;
+    private String acceptedDialRequest = "";
     private String currentCallId = "";
     private long currentGeneration;
     private long currentCallAssignedAtMs;
@@ -90,6 +93,9 @@ public final class VoBLECallController {
         if (!"dial".equals(request.action) && !currentCallId.equals(request.callId)) {
             return remember(request.requestId, Result.failure("call_mismatch"));
         }
+        // Telecom invokes onCallAdded on main while this monitor can be held by
+        // executeRemote waiting for main. Give that callback a lock-free reservation.
+        if (nextDial) dialDeadlineNanos = System.nanoTime() + 15_000_000_000L;
         Result result;
         try {
             result = gateway.execute(request);
@@ -97,10 +103,13 @@ public final class VoBLECallController {
         } catch (RuntimeException error) {
             result = Result.failure("gateway_failed", error.getClass().getSimpleName());
         }
+        if (nextDial && !result.success) dialDeadlineNanos = 0L;
         if (nextDial && result.success) {
             // Own the provisional iOS call immediately. The first Telecom event
             // will replace this ID with Android's authoritative call ID while
             // retaining the same generation.
+            pendingDialGeneration = request.generation;
+            acceptedDialRequest = request.requestId;
             currentCallId = request.callId;
             currentGeneration = request.generation;
             currentCallAssignedAtMs = System.currentTimeMillis();
@@ -126,11 +135,30 @@ public final class VoBLECallController {
         return remember(request.requestId, result);
     }
 
+    public synchronized String dialRequestFor(String id, long generation) {
+        return pendingDialGeneration == 0L && ownsCall(id, generation) ? acceptedDialRequest : "";
+    }
+
+    // The BLE session also carries unrelated or delayed control packets. Bind
+    // Telecom to the accepted dial once, independently of the last envelope.
+    public boolean hasPendingDial() {
+        long deadline = dialDeadlineNanos;
+        return deadline != 0L && deadline - System.nanoTime() > 0L;
+    }
+
+    public synchronized long pendingDialGeneration() {
+        return hasPendingDial() ? pendingDialGeneration : 0L;
+    }
+
     /** Returns true only for the first matching terminal event. */
     public synchronized boolean observeCall(String callId, long generation, String state) {
         if (callId == null || callId.isBlank() || generation <= 0) return false;
         if (!"ended".equals(state)) {
             if (generation >= currentGeneration) {
+                if (generation != pendingDialGeneration &&
+                        (generation != currentGeneration || !callId.equals(currentCallId))) acceptedDialRequest = "";
+                dialDeadlineNanos = 0L;
+                pendingDialGeneration = 0L;
                 currentCallId = callId;
                 currentGeneration = generation;
                 currentCallAssignedAtMs = System.currentTimeMillis();
@@ -141,6 +169,9 @@ public final class VoBLECallController {
         String key = callId + ":" + generation;
         if (!terminalEvents.add(key)) return false;
         currentCallId = "";
+        dialDeadlineNanos = 0L;
+        acceptedDialRequest = "";
+        pendingDialGeneration = 0L;
         currentCallAssignedAtMs = 0L;
         return true;
     }
@@ -151,6 +182,9 @@ public final class VoBLECallController {
         if (currentCallAssignedAtMs > 0L && nowMs - currentCallAssignedAtMs < 4_000L) return false;
         terminalEvents.add(currentCallId + ":" + currentGeneration);
         currentCallId = "";
+        dialDeadlineNanos = 0L;
+        acceptedDialRequest = "";
+        pendingDialGeneration = 0L;
         currentCallAssignedAtMs = 0L;
         return true;
     }

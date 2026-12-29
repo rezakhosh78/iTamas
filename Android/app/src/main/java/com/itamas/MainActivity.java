@@ -4199,8 +4199,8 @@ public final class MainActivity extends Activity {
         micIcon.setActiveState(true, Color.rgb(99, 102, 241));
         micMuteRow.addView(micIcon, new LinearLayout.LayoutParams(dp(40), dp(40)));
         TextView micDesc = label(fa
-                ? "در تماسی که با آیفون انجام می‌دهید، میکروفن گوشی اندروید ساکت شود تا صدای محیط به طرف مقابل نرود"
-                : "Mute this Android device's microphone during iPhone calls so pocket or room noise is not heard.",
+                ? "هنگام اتصال صدای آیفون، میکروفون اندروید را بی‌صدا کن. در اندروید ۱۳ به بالا پس از اتصال، جداسازی صدا به پشتیبانی گوشی بستگی دارد."
+                : "Mute the Android microphone while iPhone audio connects. On Android 13 and later, isolation after connection depends on device support.",
                 12, TEXT, Gravity.START);
         micDesc.setLineSpacing(dp(3), 1f);
         LinearLayout.LayoutParams mdLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
@@ -4218,6 +4218,11 @@ public final class MainActivity extends Activity {
         });
         micMuteRow.addView(micSwitch);
         volumeCard.addView(micMuteRow);
+        if (Build.VERSION.SDK_INT >= 33 && RuntimeMode.isStandalone(this)) {
+            volumeCard.addView(description(fa
+                    ? "انتخاب خودکار مسیر صدا فعال است. برنامه مسیر مناسب تماس‌های ورودی و خروجی را برای این گوشی و نسخهٔ سیستم‌عامل جداگانه به خاطر می‌سپارد. در صورت نیاز و پشتیبانی گوشی، مسیر جایگزین را امتحان می‌کند."
+                    : "Automatic audio routing is on. The app remembers working routes separately for incoming and outgoing calls on this system build and tries the alternate route when supported."), matchWithTop(12));
+        }
         root.addView(volumeCard, matchWithTop(8));
 
         // Card 4: Incoming Call Full-Screen Display Mode on Android

@@ -73,6 +73,18 @@ final class AgentAudioCompatibility {
             points.add("Wait for carrier calls to connect; no audio or one-way reception is not rated as faulty.");
             return new Result(Level.PENDING, "Waiting for call audio verification", List.copyOf(points));
         }
+        if ("stalled".equals(fields.get("pcm_tx_progress"))) {
+            points.add("Audio reaches Android but its playback counter stopped. The route has not been validated.");
+            return new Result(Level.ATTENTION, "Android call playback stalled", List.copyOf(points));
+        }
+        String handset = fields.getOrDefault("pcm_handset_patch", "unknown");
+        if ("mic".equals(handset) || "output".equals(handset) || "both".equals(handset)) {
+            points.add("Android still reports a direct call path to the handset. Test both directions before a private call.");
+            return new Result(Level.ATTENTION, "Check Android microphone and earpiece", List.copyOf(points));
+        }
+        if ("unknown".equals(handset)) {
+            points.add("This device does not expose the modem audio path. Verify handset isolation with another caller.");
+        }
         if ("yes".equals(fields.get("pcm_capture_silenced"))) {
             points.add("The system is muted call acquisition: check call recording occupancy, privilege acquisition permissions and ROM Audio policy; network transmission normal may also receive only muted data.");
             return new Result(Level.ATTENTION, "Call Downline Is Muted By System", List.copyOf(points));

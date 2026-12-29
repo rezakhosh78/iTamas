@@ -1,8 +1,22 @@
 package com.airsim.bridge;
 
 final class BridgeStats {
+    private final CallSignal rx = new CallSignal(), tx = new CallSignal();
+    record Window(Snapshot totals, boolean rxActive, boolean txActive, int rxRms, int txRms) {}
+    synchronized Window finishWindow() {
+        Window result = new Window(snapshot(), rx.active(), tx.active(), rx.rms(), tx.rms());
+        rx.reset(); tx.reset();
+        return result;
+    }
     synchronized void resetAudio() {
+        rx.reset(); tx.reset();
         downlinkBytes = 0; downlinkPeak = 0; uplinkBytes = 0; uplinkPeak = 0;
+    }
+    // A previous route's peaks cannot qualify its replacement for future calls.
+    synchronized void resetRoutePeaks() {
+        rx.reset(); tx.reset();
+        downlinkPeak = 0;
+        uplinkPeak = 0;
     }
     private long downlinkBytes;
     private int downlinkPeak;
@@ -13,13 +27,13 @@ final class BridgeStats {
     synchronized void recordDownlink(byte[] pcm, int length) {
         validatePCM(pcm, length);
         downlinkBytes += length;
-        downlinkPeak = Math.max(downlinkPeak, pcm16LEPeak(pcm, length));
+        downlinkPeak = Math.max(downlinkPeak, rx.accept(pcm, length));
     }
 
     synchronized void recordUplink(byte[] pcm, int length) {
         validatePCM(pcm, length);
         uplinkBytes += length;
-        uplinkPeak = Math.max(uplinkPeak, pcm16LEPeak(pcm, length));
+        uplinkPeak = Math.max(uplinkPeak, tx.accept(pcm, length));
     }
 
     synchronized void recordRejectedClient() {
@@ -43,15 +57,6 @@ final class BridgeStats {
         }
     }
 
-    private static int pcm16LEPeak(byte[] pcm, int length) {
-        int peak = 0;
-        for (int offset = 0; offset < length; offset += 2) {
-            int sample = (short) ((pcm[offset] & 0xff) | (pcm[offset + 1] << 8));
-            int magnitude = sample == Short.MIN_VALUE ? 32768 : Math.abs(sample);
-            peak = Math.max(peak, magnitude);
-        }
-        return peak;
-    }
 
     record Snapshot(
         long downlinkBytes,

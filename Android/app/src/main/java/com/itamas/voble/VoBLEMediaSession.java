@@ -61,6 +61,10 @@ public final class VoBLEMediaSession implements Closeable {
     private volatile byte[] mediaKey;
     private volatile boolean running;
     private volatile boolean downlinkDiscontinuity;
+    private final FrameTimes frameTimes = new FrameTimes();
+    long frameAgeMs(long seq) {
+        return frameTimes.age(seq, System.nanoTime());
+    }
     private volatile String failurePhase = "none";
     private volatile String failureClass = "none";
     private java.util.function.BooleanSupplier captureAllowed = () -> true;
@@ -106,6 +110,7 @@ public final class VoBLEMediaSession implements Closeable {
         if (key == null || key.length != 32) throw new IOException("media key is invalid");
         nextDownlinkSequence.set(initialSequence & 0xffff_ffffL);
         nextDownlinkTimestamp.set(initialTimestamp & 0xffff_ffffL);
+        frameTimes.clear();
         downlinkDiscontinuity = initialSequence > 0L;
         VoBLEPCMBridgeSession opened = bridgeFactory.open(endpoint);
         if (!opened.ready()) {
@@ -226,6 +231,7 @@ public final class VoBLEMediaSession implements Closeable {
                 long sampleStep = useHfp ? 320L : 160L;
                 int codec = useHfp ? VoBLEProtocol.CODEC_IMA_ADPCM : VoBLEProtocol.CODEC_G711_MULAW;
                 byte[] pcm = readFrame(bridge.input(), pcmBytes);
+                long readAt = System.nanoTime();
                 if (!captureAllowed.getAsBoolean()) {
                     recordFailure("capture_gate", null);
                     if (receiveOnly()) {
@@ -236,6 +242,7 @@ public final class VoBLEMediaSession implements Closeable {
                 }
                 byte[] encoded = useHfp ? downlinkAdpcm.encode(pcm) : encodeMuLaw(pcm);
                 long current = sequence & 0xffff_ffffL;
+                if (!receiveOnly()) frameTimes.record(current, readAt);
                 sequence = (sequence + 1L) & 0xffff_ffffL;
                 nextDownlinkSequence.set(sequence);
                 byte[] key = keySnapshot();
@@ -291,10 +298,12 @@ public final class VoBLEMediaSession implements Closeable {
                 if (entry == null) continue;
                 // Keep uplink real-time: if a transient stall queued > 5 frames (>100ms),
                 // fast-forward to the 2 freshest frames so iPhone->caller voice stays live.
-                while (uplinkQueue.size() > 5) {
+                int stale = uplinkQueue.size();
+                if (stale > 5) for (int n = 0; n < stale - 1; n++) {
                     VoBLEAudioQueue.Frame newer = uplinkQueue.poll();
                     if (newer == null) break;
                     entry = newer;
+                    droppedFrames.incrementAndGet();
                 }
                 bridge.output().write(entry.payload());
                 uplinkFrames.incrementAndGet();

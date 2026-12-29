@@ -3,10 +3,25 @@ package com.itamas;
 /** Whitelisted, non-audio evidence from the privileged helper for local TXT diagnostics. */
 final class PCMHealthEvidence {
     private static final java.util.regex.Pattern FIELD = java.util.regex.Pattern.compile(
-        "\"(event|result|error_phase|error_code|error_class|downlink_bytes|downlink_peak|uplink_bytes|uplink_peak|capability_query|tx_route|rx_route|tx_format|route_kind|capture_route|capture_silenced|profile|pstn_interceptable|audio_mode|mode_redirect|legacy_diag)\"\\s*:\\s*(?:\"([A-Za-z0-9_.,:;/$=-]{1,180})\"|(-?\\d{1,18}))");
-    private static final java.util.Set<String> EVENTS = java.util.Set.of("bridge_listening", "bridge_error", "audio_initializing", "audio_initialized",
+        "\"(event|result|chip|rx_signal|tx_signal|rx_rms|tx_rms|tx_progress|call_direction|open_to_write_ms|error_phase|error_code|error_class|downlink_bytes|downlink_peak|uplink_bytes|uplink_peak|capability_query|tx_route|rx_route|tx_format|route_kind|capture_route|capture_silenced|profile|pstn_interceptable|audio_mode|mode_redirect|legacy_diag)\"\\s*:\\s*(?:\"([A-Za-z0-9_.,:;/$=-]{1,180})\"|(-?\\d{1,18}))");
+    private static final java.util.Set<String> EVENTS = java.util.Set.of("first_pcm_write", "handset_fault", "handset_patch", "bridge_listening", "bridge_error", "audio_initializing", "audio_initialized",
         "client_ready", "pcm_stats", "voice_tx_route_verified", "voice_tx_route_unverified",
         "session_error", "uplink_error", "downlink_error", "client_closed", "audio_capabilities", "voice_tx_route_observed", "capture_route_observed", "audio_profile", "direct_audio_fallback", "pstn_probe", "incoming_tx_rebound", "legacy_audio_probe", "legacy_capture_selected", "legacy_capture_exhausted");
+    private long openToWriteMs = -1;
+    private String direction = "unknown";
+    private String failedRoute = "none";
+    private int advancingSamples;
+    private String chip = "unknown", rxSignal = "unknown", txSignal = "unknown", txProgress = "unknown";
+    private long rxRms, txRms, lastRx = -1, lastTx = -1;
+    private void resetSignals() {
+        rxSignal = txSignal = txProgress = "unknown";
+        rxRms = txRms = 0;
+        lastRx = lastTx = -1;
+        advancingSamples = 0;
+        learned = "pending";
+    }
+    private String learned = "pending";
+    private String handsetPatch = "unknown";
     private String event = "waiting";
     private boolean initialized, routeVerified;
     private long downBytes, downPeak, upBytes, upPeak;
@@ -34,6 +49,11 @@ final class PCMHealthEvidence {
         legacyDiag = "none";
     }
     private void clearAudio() {
+        handsetPatch = "unknown";
+        direction = "unknown";
+        failedRoute = "none";
+        resetSignals();
+        openToWriteMs = -1;
         initialized = false; routeVerified = false;
         downBytes = 0; downPeak = 0; upBytes = 0; upPeak = 0;
         observedRoute = "unknown"; hasStats = false;
@@ -52,6 +72,28 @@ final class PCMHealthEvidence {
         while (matcher.find()) fields.put(matcher.group(1), matcher.group(2) != null ? matcher.group(2) : matcher.group(3));
         String next = fields.get("event");
         if (!EVENTS.contains(next == null ? "" : next)) return;
+        if (next.equals("first_pcm_write")) {
+            openToWriteMs = number(fields, "open_to_write_ms", -1);
+            return;
+        }
+        if (next.equals("handset_fault")) {
+            String failed = choice(fields.get("audio_mode"), "4", "5");
+            if (!direction.equals("unknown") && !failed.equals("unknown")) {
+                String route = direction + failed;
+                if (failedRoute.equals("none")) failedRoute = route;
+                else if (!failedRoute.equals(route)) failedRoute = "both";
+            }
+            resetSignals();
+            return;
+        }
+        if (next.equals("handset_patch")) {
+            if (!audioMode.equals(fields.get("audio_mode"))) {
+                resetSignals();
+            }
+            handsetPatch = choice(fields.get("result"), "mic", "output", "both", "none_seen", "unknown");
+            audioMode = choice(fields.get("audio_mode"), "4", "5");
+            return;
+        }
         if (next.equals("audio_capabilities")) {
             capabilityQuery = choice(fields.get("capability_query"), "ok", "unavailable");
             txRoute = choice(fields.get("tx_route"), "samsung_tag", "telephony", "missing");
@@ -75,6 +117,8 @@ final class PCMHealthEvidence {
             return;
         }
         if (next.equals("audio_profile")) {
+            direction = choice(fields.get("call_direction"), "in", "out");
+            resetSignals();
             profile = choice(fields.get("profile"), "standard", "redmi9_mtk_experimental",
                     "direct_pstn_redirection",
                     "legacy_api30_voice_downlink", "legacy_api30_voice_call",
@@ -142,6 +186,29 @@ final class PCMHealthEvidence {
             statsAt = clock.getAsLong(); hasStats = true;
             if (newDown > downBytes) downAdvancedAt = statsAt;
             if (newUp > upBytes) upAdvancedAt = statsAt;
+            chip = choice(fields.get("chip"), "mtk", "qualcomm", "exynos", "kirin", "generic");
+            rxSignal = choice(fields.get("rx_signal"), "active", "quiet");
+            txSignal = choice(fields.get("tx_signal"), "active", "quiet");
+            txProgress = choice(fields.get("tx_progress"), "advancing", "stalled");
+            rxRms = number(fields, "rx_rms", 0);
+            txRms = number(fields, "tx_rms", 0);
+            boolean usable = "direct_pstn_redirection".equals(profile)
+                    && !"unknown".equals(direction) && ("4".equals(audioMode) || "5".equals(audioMode))
+                    && ("none_seen".equals(handsetPatch) || "unknown".equals(handsetPatch))
+                    && !"yes".equals(captureSilenced) && newDown > downBytes && newUp > upBytes
+                    && "advancing".equals(txProgress);
+            if (!usable) {
+                lastRx = lastTx = -1;
+                advancingSamples = 0;
+            } else {
+                // A conversation alternates speakers. Neither side has to talk over the other.
+                if ("active".equals(rxSignal)) lastRx = statsAt;
+                if ("active".equals(txSignal)) lastTx = statsAt;
+                if ("active".equals(rxSignal) || "active".equals(txSignal))
+                    advancingSamples = Math.min(2, advancingSamples + 1);
+            }
+            learned = advancingSamples >= 2 && lastRx >= 0 && lastTx >= 0
+                    && statsAt - lastRx <= 6000 && statsAt - lastTx <= 6000 ? direction + audioMode : "pending";
         }
         downBytes = newDown;
         downPeak = number(fields, "downlink_peak", downPeak);
@@ -170,6 +237,14 @@ final class PCMHealthEvidence {
         String capture = downBytes == 0 ? "not_observed" : downPeak == 0 ? "all_zero"
             : downPeak == 1 ? "near_zero" : "observed";
         return "pcm_event=" + event + " pcm_initialized=" + initialized + " pcm_capture=" + capture
+            + " pcm_auto_route=" + (initialized && !"yes".equals(captureSilenced)
+                    && ("none_seen".equals(handsetPatch) || "unknown".equals(handsetPatch)) ? learned : "pending")
+            + " pcm_chip=" + chip + " pcm_tx_progress=" + txProgress
+            + " pcm_rx_signal=" + rxSignal + " pcm_tx_signal=" + txSignal
+            + " pcm_rx_rms=" + rxRms + " pcm_tx_rms=" + txRms
+            + " pcm_open_to_write_ms=" + openToWriteMs
+            + " pcm_failed_route=" + failedRoute
+            + " pcm_handset_patch=" + handsetPatch
             + " pcm_route=" + (routeVerified ? "verified" : "unverified")
             + " pcm_down_bytes=" + downBytes + " pcm_down_peak=" + downPeak
             + " pcm_up_bytes=" + upBytes + " pcm_up_peak=" + upPeak

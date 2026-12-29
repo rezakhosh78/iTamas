@@ -5496,18 +5496,15 @@ struct ContactsView: View {
     @State private var contactPendingDelete: ContactStore.Contact?
     @State private var contactToShare: ContactStore.Contact?
     @State private var didInitialSync = false
-    @State private var bottomAnchorY: CGFloat = 0
-    @StateObject private var keyboard = BottomBarKeyboardObserver()
-    @ObservedObject private var dockMetrics = DockLayoutMetrics.shared
     @FocusState private var searchFocused: Bool
 
     private func dismissSearchKeyboard() {
         searchFocused = false
-        keyboard.dismissNow()
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     }
 
     private var filtered: [ContactStore.Contact] {
+        let search = self.search.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !search.isEmpty else { return contacts.contacts }
         return contacts.contacts.filter {
             $0.name.localizedStandardContains(search)
@@ -5541,7 +5538,6 @@ struct ContactsView: View {
 
     var body: some View {
         let _ = presentationLocale
-        let keyboardLift = keyboard.lift(forAnchorBottomY: bottomAnchorY)
         let displayedSections = contacts.isAuthorized ? sections : []
 
         NavigationStack {
@@ -5667,7 +5663,6 @@ struct ContactsView: View {
                                                 .id(section.title)
                                         }
                                     }
-                                    Color.clear.frame(height: keyboardLift > 0 ? keyboardLift + 76 : 84).listRowSeparator(.hidden).listRowBackground(Color.clear)
                                 }
                                 .listStyle(.plain)
                                 .scrollDismissesKeyboard(.interactively)
@@ -5675,45 +5670,31 @@ struct ContactsView: View {
                                 .environment(\.defaultMinListRowHeight, 56)
 
                                 // A-Z quick index rail
-                                VStack(spacing: 1.5) {
-                                    ForEach(displayedSections.map(\.title), id: \.self) { letter in
-                                        Button {
-                                            withAnimation(.easeOut(duration: 0.15)) {
-                                                proxy.scrollTo(letter, anchor: .top)
+                                ScrollView(.vertical, showsIndicators: false) {
+                                    VStack(spacing: 1.5) {
+                                        ForEach(displayedSections.map(\.title), id: \.self) { letter in
+                                            Button {
+                                                withAnimation(.easeOut(duration: 0.15)) {
+                                                    proxy.scrollTo(letter, anchor: .top)
+                                                }
+                                            } label: {
+                                                Text(letter)
+                                                    .font(.system(size: 10, weight: .semibold))
+                                                    .foregroundStyle(.blue)
+                                                    .frame(width: 18, height: 14)
                                             }
-                                        } label: {
-                                            Text(letter)
-                                                .font(.system(size: 10, weight: .semibold))
-                                                .foregroundStyle(.blue)
-                                                .frame(width: 18, height: 14)
+                                            .buttonStyle(.plain)
                                         }
-                                        .buttonStyle(.plain)
                                     }
                                 }
+                                .frame(width: 24)
+                                .frame(maxHeight: CGFloat(displayedSections.count) * 15.5)
                                 .padding(.trailing, 3)
                             }
                         }
                     }
                 }
 
-                BottomBarAnchorProbe()
-
-                contactsSearchAndAddBar
-                    .padding(.horizontal, dockMetrics.horizontalInset)
-                    .padding(.bottom, keyboardLift > 0 ? keyboardLift + 10 : 10)
-                    .animation(
-                        keyboardLift > 0
-                            ? .spring(response: 0.24, dampingFraction: 0.92)
-                            : .spring(response: 0.17, dampingFraction: 0.96),
-                        value: keyboardLift
-                    )
-                    .animation(.spring(response: 0.16, dampingFraction: 0.94), value: searchFocused || keyboard.isVisible)
-                    .zIndex(30)
-            }
-            .background(DockMetricsProbe())
-            .ignoresSafeArea(.keyboard, edges: .bottom)
-            .onPreferenceChange(BottomBarAnchorMaxYKey.self) { value in
-                if value > 0 { bottomAnchorY = value }
             }
             .background(Color(uiColor: .systemBackground).ignoresSafeArea())
             .navigationTitle(L10n.t("Contacts"))
@@ -5767,6 +5748,16 @@ struct ContactsView: View {
                 Button(L10n.t("Cancel"), role: .cancel) { contactPendingDelete = nil }
             }
             .safeAreaInset(edge: .top, spacing: 0) {
+                VStack(spacing: 0) {
+                    contactsSearchAndAddBar
+                        .frame(maxWidth: 720)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                }
+                .frame(maxWidth: .infinity)
+                .background(Color(uiColor: .systemBackground))
+            }
+            .safeAreaInset(edge: .top, spacing: 0) {
                 if contacts.isLimitedAccess {
                     Button {
                         if let url = URL(string: UIApplication.openSettingsURLString) {
@@ -5791,7 +5782,9 @@ struct ContactsView: View {
             HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass")
                     .foregroundStyle(.secondary)
-                TextField(L10n.t("Search"), text: $search)
+                TextField(L10n.t("Search name or number"), text: $search)
+                    .frame(minWidth: 44, maxWidth: .infinity)
+                    .accessibilityLabel(L10n.t("Search name or number"))
                     .textFieldStyle(.plain)
                     .focused($searchFocused)
                     .submitLabel(.search)
@@ -5815,10 +5808,10 @@ struct ContactsView: View {
             }
             .padding(.leading, 15)
             .padding(.trailing, search.isEmpty ? 15 : 6)
-            .frame(height: 48)
+            .frame(minHeight: 48)
             .phoneGlassSurface(cornerRadius: 24, interactive: false)
 
-            if searchFocused || keyboard.isVisible {
+            if searchFocused {
                 Button {
                     dismissSearchKeyboard()
                 } label: {

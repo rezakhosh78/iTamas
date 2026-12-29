@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * iTamas Remote Relay Server (v1.1.5)
+ * iTamas Remote Relay Server (v1.1.6)
  * Zero-dependency Node.js RFC 6455 WebSocket + HTTP Health Relay.
  *
  * Bridges an Android host ("android") and an iPhone client ("ios") inside a shared room.
@@ -378,7 +378,7 @@ const server = http.createServer((req, res) => {
     const body = JSON.stringify({
       ok: true,
       service: 'iTamas Remote Relay',
-      version: '1.1.5',
+      version: '1.1.6',
       active_rooms: rooms.size,
       total_connections: totalConnections,
       forwarded_frames: totalForwardedFrames,
@@ -488,5 +488,5 @@ setInterval(() => {
 }, PING_INTERVAL_MS).unref();
 
 server.listen(PORT, HOST, () => {
-  log(`iTamas Remote Relay Server v1.1.5 listening on http://${HOST}:${PORT} (ws://<host>:${PORT}/ws?room=<ROOM>&role=android|ios)`);
+  log(`iTamas Remote Relay Server v1.1.6 listening on http://${HOST}:${PORT} (ws://<host>:${PORT}/ws?room=<ROOM>&role=android|ios)`);
 });

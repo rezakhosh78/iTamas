@@ -3720,6 +3720,37 @@ final class iTamasTests: XCTestCase {
             sequence: 7, timestamp: 160))
     }
 
+    func testFirstFrameTimingBounds() throws {
+        let t = try XCTUnwrap(VoBLEPlaybackTiming(age: 200, sent: 10.125, rendered: 10, end: 10.1875))
+        XCTAssertEqual(t.upper, 76)
+        XCTAssertEqual(t.lower, 11)
+        XCTAssertEqual(t.estimate, 43)
+        XCTAssertNil(VoBLEPlaybackTiming(age: 10, sent: 12, rendered: 10, end: 12))
+        XCTAssertNil(VoBLEPlaybackTiming(age: 150, sent: 12, rendered: 12, end: 11))
+        XCTAssertNil(VoBLEPlaybackTiming(age: 5001, sent: 12, rendered: 12, end: 13))
+    }
+
+    func testLiveFirstFrameAndGuardedStartup() {
+        for size in [320, 640] {
+            let pcm = Data(repeating: 42, count: size)
+            var live = VoBLEJitterBuffer()
+            live.setHfpMode(size == 640)
+            XCTAssertNil(live.dequeue(liveStart: true))
+            XCTAssertTrue(live.insert(sequence: 0, pcm: pcm))
+            XCTAssertNil(live.dequeue())
+            XCTAssertEqual(live.dequeue(liveStart: true)?.pcm, pcm)
+            XCTAssertNil(live.dequeue(liveStart: true))
+            XCTAssertFalse(live.insert(sequence: 0, pcm: pcm))
+            var gap = VoBLEJitterBuffer()
+            gap.noteDiscontinuity()
+            XCTAssertTrue(gap.insert(sequence: 8, pcm: pcm))
+            XCTAssertNil(gap.dequeue(liveStart: true))
+            XCTAssertTrue(gap.insert(sequence: 9, pcm: pcm))
+            XCTAssertTrue(gap.insert(sequence: 10, pcm: pcm))
+            XCTAssertEqual(gap.dequeue(liveStart: true)?.sequence, 8)
+        }
+    }
+
     func testVoBLEJitterRejectsReplayAndConcealsGap() {
         var jitter = VoBLEJitterBuffer(targetFrames: 3)
         for sequence in [UInt32(10), 11, 13] {
@@ -3811,10 +3842,18 @@ final class iTamasTests: XCTestCase {
     func testVoBLEJitterOverflowRetainsRecentAudioInsteadOfGrowingLatency() {
         var jitter = VoBLEJitterBuffer(targetFrames: 3)
         let pcm = Data(repeating: 1, count: 320)
-        for sequence in UInt32(0)...8 { XCTAssertTrue(jitter.insert(sequence: sequence, pcm: pcm)) }
+        // The prewarm queue holds 24 G.711 packets. Long backlogs are trimmed
+        // during playback, so check both endpoints and monotonic progress.
+        for sequence in UInt32(0)...24 { XCTAssertTrue(jitter.insert(sequence: sequence, pcm: pcm)) }
+        XCTAssertEqual(jitter.skippedFrames, 1)
         XCTAssertEqual(jitter.dequeue()?.sequence, 1)
-        for sequence in UInt32(2)...8 { XCTAssertEqual(jitter.dequeue()?.sequence, sequence) }
-        XCTAssertNil(jitter.dequeue())
+        var last: UInt32 = 1
+        while let frame = jitter.dequeue() {
+            XCTAssertGreaterThan(frame.sequence, last)
+            XCTAssertFalse(frame.concealed)
+            last = frame.sequence
+        }
+        XCTAssertEqual(last, 24)
         XCTAssertFalse(jitter.insert(sequence: 0, pcm: pcm))
     }
 
@@ -3829,16 +3868,33 @@ final class iTamasTests: XCTestCase {
         XCTAssertEqual(recovered?.concealed, false)
     }
 
-    func testVoBLEJitterAdaptsWithinThreeToEightFrames() {
+    func testBurstGapRecoversAtNextRealPacket() {
+        for size in [320, 640] {
+            var jitter = VoBLEJitterBuffer()
+            let pcm = Data(repeating: 3, count: size)
+            let next: UInt32 = size == 640 ? 3 : 4
+            XCTAssertTrue(jitter.insert(sequence: 0, pcm: pcm))
+            XCTAssertTrue(jitter.insert(sequence: next, pcm: pcm))
+            XCTAssertEqual(jitter.dequeue()?.sequence, 0)
+            let resumed = jitter.dequeue()
+            XCTAssertEqual(resumed?.sequence, next)
+            XCTAssertEqual(resumed?.resumed, true)
+            XCTAssertEqual(resumed?.concealed, false)
+            XCTAssertNil(jitter.dequeue())
+        }
+    }
+
+    func testVoBLEJitterAdaptsWithinTwoToFiveFrames() {
         var jitter = VoBLEJitterBuffer(targetFrames: 4)
         for _ in 0..<10 { jitter.noteDiscontinuity() }
-        XCTAssertEqual(jitter.targetFrames, 8)
+        XCTAssertEqual(jitter.targetFrames, 5)
 
-        for sequence in 0..<60 {
+        // Four packets prime the queue, then 200 real frames lower the target.
+        for sequence in 0..<204 {
             XCTAssertTrue(jitter.insert(sequence: UInt32(sequence), pcm: Data(repeating: 0, count: 320)))
             _ = jitter.dequeue()
         }
-        XCTAssertEqual(jitter.targetFrames, 7)
+        XCTAssertEqual(jitter.targetFrames, 4)
     }
 
     @MainActor
@@ -6397,5 +6453,43 @@ final class AndroidHistoryImportTests: XCTestCase {
         let utf8 = Data(persian.utf8)
         var blob = Data([0x04, 0x0b]) + Data("streamtyped".utf8) + Data("NSString".utf8) + Data([0x01, 0x94, 0x84, 0x01, 0x2b, UInt8(utf8.count)]) + utf8
         XCTAssertEqual(IPhoneMessagesFileParser.extractTextFromAttributedBody(blob), persian)
+    }
+}
+
+final class DialReceiptTests: XCTestCase {
+    @MainActor
+    func testDialConfirmationRequiresMatchingRequestAndGeneration() async throws {
+        let mailbox = VoBLECommandMailbox()
+        let result = try await mailbox.perform(requestID: "req", generation: 48, command: "dial", timeout: .seconds(1)) {
+            mailbox.confirmDial(requestID: "old", generation: 48)
+            mailbox.confirmDial(requestID: "req", generation: 47)
+            mailbox.resolve(VoBLEControlResponse(requestID: "req", generation: 48,
+                success: false, code: "rejected", detail: ""))
+        }
+        XCTAssertFalse(result.success)
+        let accepted = try await mailbox.perform(requestID: "next", generation: 49, command: "dial", timeout: .seconds(1)) {
+            mailbox.confirmDial(requestID: "next", generation: 49)
+            mailbox.confirmDial(requestID: "next", generation: 49)
+        }
+        XCTAssertTrue(accepted.success)
+    }
+}
+
+final class CrashReportDeletionTests: XCTestCase {
+    func testDeletesOnlyStoredReportsAndAllowsAnotherDelete() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("reports.json")
+        let log = directory.appendingPathComponent("other.log")
+        try Data("log".utf8).write(to: log)
+        try JSONEncoder().encode([Data("test crash".utf8).base64EncodedString()]).write(to: url)
+        let store = CrashDiagnosticsStore(fileURL: url)
+        XCTAssertEqual(store.recent(), "test crash")
+        try store.deleteReports()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+        XCTAssertEqual(CrashDiagnosticsStore(fileURL: url).recent(), "")
+        XCTAssertEqual(try Data(contentsOf: log), Data("log".utf8))
+        try store.deleteReports()
     }
 }

@@ -23,9 +23,38 @@ import java.util.concurrent.atomic.AtomicLong;
 /** System call-redirection endpoints, created with the shell attribution used by iTell. */
 final class PstnAudioEndpoints implements AutoCloseable {
     private static final int CALL_REDIRECT_PSTN = 1;
+    private static final int SCREEN = 4;
     private static final int MODE_CALL_REDIRECT = 5;
+    private static volatile boolean supportsScreening;
+    private volatile int selectedMode = MODE_CALL_REDIRECT;
+    private volatile boolean alternateTried;
+    private long cleanSinceNanos;
+    private int liveSwitches;
+    static boolean supportsAlternate() { return supportsScreening; }
+    final java.util.concurrent.Semaphore changes = new java.util.concurrent.Semaphore(0);
+    private final java.util.concurrent.atomic.AtomicBoolean captureFault = new java.util.concurrent.atomic.AtomicBoolean();
+
+    boolean requestCaptureRepair() {
+        if (!supportsScreening || alternateTried || !captureFault.compareAndSet(false, true)) return false;
+        changes.release();
+        return true;
+    }
+
+    int targetMode() { return selectedMode; }
+
+    private final java.util.concurrent.CountDownLatch firstWrite = new java.util.concurrent.CountDownLatch(1);
+    private volatile long firstWriteMs = -1;
+    void noteFirstWrite() {
+        firstWriteMs = android.os.SystemClock.elapsedRealtime();
+        firstWrite.countDown();
+    }
+    long awaitFirstWrite() throws InterruptedException {
+        // Only the diagnostic worker waits. A blocked recorder must not disable mode recovery.
+        firstWrite.await(100, TimeUnit.MILLISECONDS);
+        return firstWriteMs;
+    }
+    long firstWriteTime() { return firstWriteMs; }
     private static final int VOICE_DOWNLINK = 3;
-    private static final int VOICE_CALL = 4;
     private static final int USAGE_CALL_ASSISTANT = 17;
     private static final long EARLY_HANDOFF_POLL_MS = 500L;
     private static final long EARLY_HANDOFF_MAX_WAIT_MS = 90_000L;
@@ -82,6 +111,9 @@ final class PstnAudioEndpoints implements AutoCloseable {
         this.deferModeRelease = deferModeRelease;
         this.initialMode = initialMode;
         this.effectiveMode = effectiveMode;
+        if (modeRedirectApplied && effectiveMode == SCREEN) {
+            selectedMode = SCREEN;
+        }
         this.modeRedirectApplied = modeRedirectApplied;
         this.modeRedirectError = modeRedirectError == null ? "none" : modeRedirectError;
         this.apiKind = apiKind == null ? "builder" : apiKind;
@@ -118,6 +150,10 @@ final class PstnAudioEndpoints implements AutoCloseable {
     }
 
     static PstnAudioEndpoints open(boolean receiveOnly, boolean incomingCall) throws Exception {
+        return open(receiveOnly, incomingCall, false);
+    }
+
+    static PstnAudioEndpoints open(boolean receiveOnly, boolean incomingCall, boolean screening) throws Exception {
         if (Build.VERSION.SDK_INT < 33 || Process.myUid() != 2000)
             throw new UnsupportedOperationException("PSTN redirection requires Android 13+ shell");
         AudioManager manager = shellManager;
@@ -125,7 +161,7 @@ final class PstnAudioEndpoints implements AutoCloseable {
         if (manager == null || context == null)
             throw new IllegalStateException("Shell audio context unavailable");
         synchronized (PSTN_LIFECYCLE_LOCK) {
-            return openWithShellAttribution(manager, context, receiveOnly, incomingCall);
+            return openWithShellAttribution(manager, context, receiveOnly, incomingCall, screening);
         }
     }
 
@@ -140,6 +176,9 @@ final class PstnAudioEndpoints implements AutoCloseable {
         Constructor<AudioManager> constructor = AudioManager.class.getDeclaredConstructor(Context.class);
         constructor.setAccessible(true);
         AudioManager manager = constructor.newInstance(shell);
+        // Probe once while starting the helper, never wait on this in answer().
+        try { supportsScreening = Boolean.TRUE.equals(invoke(manager, "isCallScreeningModeSupported")); }
+        catch (Exception | LinkageError unavailable) { supportsScreening = false; }
         shellContext = shell;
         shellManager = manager;
     }
@@ -149,7 +188,7 @@ final class PstnAudioEndpoints implements AutoCloseable {
      * methods create AudioRecord.Builder internally without this shell Context in app_process.
      */
     private static PstnAudioEndpoints openWithShellAttribution(
-            AudioManager manager, Context context, boolean receiveOnly, boolean incomingCall) throws Exception {
+            AudioManager manager, Context context, boolean receiveOnly, boolean incomingCall, boolean screening) throws Exception {
         // Cancel any pending delayed MODE_NORMAL release from a just-ended early-media session.
         long myGeneration = MODE_GENERATION.incrementAndGet();
         if (!Boolean.TRUE.equals(invoke(manager, "isPstnCallAudioInterceptable")))
@@ -183,30 +222,20 @@ final class PstnAudioEndpoints implements AutoCloseable {
         boolean ownsModeLock = false;
         boolean modeRedirectApplied = false;
         String modeRedirectError = "none";
-        if (!receiveOnly) {
+        // The InCallService owns the temporary microphone mute until READY.
+        // Never bounce through MODE_IN_CALL during an early-media handoff.
+        int preferred = screening && supportsScreening && !receiveOnly ? SCREEN : MODE_CALL_REDIRECT;
+        for (int attempt = 0; attempt < 2; attempt++) {
+            int requested = attempt == 0 ? preferred : (preferred == SCREEN ? MODE_CALL_REDIRECT : SCREEN);
+            if (requested == SCREEN && (!supportsScreening || receiveOnly)) break;
             try {
-                if (manager.isMicrophoneMute()) manager.setMicrophoneMute(false);
-            } catch (Exception | LinkageError ignored) { }
-        }
-        try {
-            // If early_media already left AudioManager in MODE_CALL_REDIRECT (5) while the outgoing
-            // call was still dialing, MediaTek SDK 35 HALs do NOT re-bind PSTN downlink capture
-            // when the call transitions to ACTIVE unless mode bounces through MODE_IN_CALL (2) -> 5!
-            if (!receiveOnly && manager.getMode() == MODE_CALL_REDIRECT) {
-                try {
-                    manager.setMode(AudioManager.MODE_IN_CALL);
-                    Thread.sleep(25L);
-                } catch (InterruptedException ie) {
-                    Thread.currentThread().interrupt();
-                } catch (Throwable ignored) { }
+                manager.setMode(requested);
+                ownsModeLock = true;
+                modeRedirectApplied = manager.getMode() == requested;
+                if (modeRedirectApplied) break;
+            } catch (RuntimeException | LinkageError denied) {
+                modeRedirectError = denied.getClass().getSimpleName();
             }
-            manager.setMode(MODE_CALL_REDIRECT);
-            ownsModeLock = true;
-            modeRedirectApplied = manager.getMode() == MODE_CALL_REDIRECT;
-        } catch (Exception | LinkageError modeErr) {
-            modeRedirectError = modeErr.getClass().getSimpleName();
-            modeRedirectApplied = manager.getMode() == MODE_CALL_REDIRECT;
-            if (modeRedirectApplied) ownsModeLock = true;
         }
         // For an answered full-duplex call, even if initialMode was momentarily 0 (MODE_NORMAL)
         // during a carrier/VoLTE handover or after an early-media stop, forcing MODE_CALL_REDIRECT
@@ -223,21 +252,11 @@ final class PstnAudioEndpoints implements AutoCloseable {
         try { effectiveMode = manager.getMode(); }
         catch (Exception | LinkageError ignored) { }
         if (modeRedirectApplied) {
-            // Guarantee STREAM_VOICE_CALL is unmuted & nonzero for capture-coupled MediaTek HALs
-            // while keeping speakerphone OFF and built-in earpiece/speaker per-device indices zeroed.
+            // LocalOutputMuteController owns capture gain and restoration. Reopening
+            // PCM must never raise the global call volume on the active handset.
             try {
                 if (manager.isSpeakerphoneOn()) manager.setSpeakerphoneOn(false);
-                if (manager.isStreamMute(AudioManager.STREAM_VOICE_CALL)) {
-                    manager.adjustStreamVolume(AudioManager.STREAM_VOICE_CALL, AudioManager.ADJUST_UNMUTE, 0);
-                }
-                int curVol = manager.getStreamVolume(AudioManager.STREAM_VOICE_CALL);
-                int minVol = Math.max(1, manager.getStreamMinVolume(AudioManager.STREAM_VOICE_CALL));
-                int maxVol = Math.max(minVol, manager.getStreamMaxVolume(AudioManager.STREAM_VOICE_CALL));
-                int safeVol = Math.min(maxVol, Math.max(2, minVol));
-                if (curVol < safeVol) {
-                    manager.setStreamVolume(AudioManager.STREAM_VOICE_CALL, safeVol, 0);
-                }
-            } catch (Throwable ignored) { }
+            } catch (RuntimeException ignored) { }
             zeroBuiltInVoiceOutputsCached();
         }
 
@@ -491,52 +510,15 @@ final class PstnAudioEndpoints implements AutoCloseable {
                 } catch (RuntimeException ignored) { }
                 try { previous.release(); } catch (RuntimeException ignored) { }
             }
-            if (attempt <= 1) {
-                // Bouncing MODE_CALL_REDIRECT -> MODE_IN_CALL -> MODE_CALL_REDIRECT tears down
-                // the CALL_REDIRECT_PSTN TX patch in MediaTek HALs. Always release and rebuild
-                // the uplink AudioTrack atomically under trackLock so iPhone uplink stays routed
-                // to Modem TX and Android's physical microphone stays decoupled!
-                AudioTrack oldTrack = this.track;
-                if (oldTrack != null) {
-                    try { if (oldTrack.getPlayState() == AudioTrack.PLAYSTATE_PLAYING) oldTrack.stop(); }
-                    catch (Throwable ignored) { }
-                }
-                synchronized (trackLock) {
-                    AudioTrack toRelease = this.track;
-                    this.track = null;
-                    if (toRelease != null) {
-                        try { if (toRelease.getPlayState() == AudioTrack.PLAYSTATE_PLAYING) toRelease.stop(); }
-                        catch (Throwable ignored) { }
-                        try { toRelease.release(); } catch (Throwable ignored) { }
-                    }
-                    try {
-                        if (manager.getMode() == MODE_CALL_REDIRECT) {
-                            manager.setMode(AudioManager.MODE_IN_CALL);
-                            try { Thread.sleep(80L); }
-                            catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
-                        }
-                        manager.setMode(MODE_CALL_REDIRECT);
-                    } catch (Throwable ignored) { }
-                    if (!deferModeRelease) {
-                        AudioFormat outputFormat = format(AudioFormat.CHANNEL_OUT_MONO);
-                        int trackBuffer = recommendedTrackBuffer(
-                                AudioTrack.getMinBufferSize(SAMPLE_RATE, AudioFormat.CHANNEL_OUT_MONO,
-                                        AudioFormat.ENCODING_PCM_16BIT));
-                        AudioTrack freshTrack = buildUplinkTrack(context, outputFormat, trackBuffer);
-                        freshTrack.play();
-                        this.track = freshTrack;
-                        try {
-                            if (manager.isMicrophoneMute()) manager.setMicrophoneMute(false);
-                        } catch (Throwable ignored) { }
-                    }
-                }
-            }
+            // Silence on RX is not evidence that TX has failed. Keep the live
+            // injection track, microphone policy and modem connection intact.
+            requireRedirect();
             AudioFormat inputFormat = format(AudioFormat.CHANNEL_IN_MONO);
             int recordBuffer = recommendedRecordBuffer(
                     AudioRecord.getMinBufferSize(SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO,
                             AudioFormat.ENCODING_PCM_16BIT));
             AudioAttributes.Builder captureAttributes = new AudioAttributes.Builder();
-            int preset = (attempt >= 3) ? VOICE_CALL : VOICE_DOWNLINK;
+            int preset = VOICE_DOWNLINK;
             invoke(captureAttributes, "setInternalCapturePreset",
                     new Class<?>[] {int.class}, preset);
             AudioRecord.Builder recordBuilder = new AudioRecord.Builder();
@@ -544,7 +526,7 @@ final class PstnAudioEndpoints implements AutoCloseable {
                     new Class<?>[] {AudioAttributes.class}, captureAttributes.build());
             recordBuilder.setAudioFormat(inputFormat).setBufferSizeInBytes(recordBuffer);
             setBuilderContext(recordBuilder, context);
-            if (attempt <= 1) {
+            if (attempt != 2 || telephonyRx == null) {
                 invoke(recordBuilder, "setCallRedirectionMode",
                         new Class<?>[] {int.class}, CALL_REDIRECT_PSTN);
             }
@@ -563,15 +545,69 @@ final class PstnAudioEndpoints implements AutoCloseable {
         }
     }
 
+    // Called only by the existing mode guard after the bridge has sent READY.
+    // A missing patch list never proves that a handset is isolated.
+    void silenceLocalOutput() {
+        synchronized (PSTN_LIFECYCLE_LOCK) {
+            if (!closed && track != null && MODE_GENERATION.get() == modeGeneration)
+                zeroBuiltInVoiceOutputsCached();
+        }
+    }
+
+    void repairHandsetPath(int mask) {
+        synchronized (PSTN_LIFECYCLE_LOCK) {
+            boolean captureBlocked = captureFault.getAndSet(false);
+            if (closed || track == null || modeManager == null
+                    || MODE_GENERATION.get() != modeGeneration) return;
+            if (mask <= 0 && !captureBlocked) {
+                if (mask < 0) cleanSinceNanos = 0;
+                else if (cleanSinceNanos == 0) cleanSinceNanos = System.nanoTime();
+                else if (alternateTried && liveSwitches < 3 &&
+                        System.nanoTime() - cleanSinceNanos >= 15_000_000_000L) alternateTried = false;
+                return;
+            }
+            cleanSinceNanos = 0;
+            if (mask > 0 && (mask & HandsetPatchProbe.OUTPUT) != 0) zeroBuiltInVoiceOutputsCached();
+            if (alternateTried || !supportsScreening) return;
+            int previous = selectedMode;
+            int candidate = previous == SCREEN ? MODE_CALL_REDIRECT : SCREEN;
+            try {
+                if (modeManager.getMode() != previous) return;
+                alternateTried = true;
+                liveSwitches++;
+                modeManager.setMode(candidate);
+                if (modeManager.getMode() == candidate) {
+                    selectedMode = candidate;
+                    zeroBuiltInVoiceOutputsCached();
+                } else {
+                    modeManager.setMode(previous);
+                }
+            } catch (RuntimeException ignored) { /* requireRedirect checks ownership on the next event. */ }
+        }
+    }
+
+    void requireRedirect() {
+        synchronized (PSTN_LIFECYCLE_LOCK) {
+            AudioManager manager = modeManager != null ? modeManager : shellManager;
+            if (manager == null || closed || MODE_GENERATION.get() != modeGeneration)
+                throw new IllegalStateException("PSTN owner changed");
+            if (manager.getMode() == selectedMode) return;
+            restoreRedirectIfOwned(manager);
+            if (manager.getMode() != selectedMode)
+                throw new IllegalStateException("PSTN redirect lost");
+        }
+    }
+
     void restoreRedirectIfOwned(AudioManager manager) {
         synchronized (PSTN_LIFECYCLE_LOCK) {
             if (closed || track == null || MODE_GENERATION.get() != modeGeneration) return;
             if (modeManager != null) manager = modeManager;
             int mode = manager.getMode();
-            if (mode == MODE_CALL_REDIRECT) return;
+            if (mode == selectedMode) return;
             if (mode != AudioManager.MODE_IN_CALL && !Boolean.TRUE.equals(isCallStillActive(shellContext))) return;
-            manager.setMode(MODE_CALL_REDIRECT);
+            manager.setMode(selectedMode);
             modeManager = manager;
+            zeroBuiltInVoiceOutputsCached();
         }
     }
 
@@ -608,27 +644,20 @@ final class PstnAudioEndpoints implements AutoCloseable {
         } finally {
             if (modeManager != null && modeGeneration > 0L) {
                 if (deferModeRelease) {
-                    // Early media is closing; step back to MODE_IN_CALL (never MODE_NORMAL!) if a call
-                    // is still active so the upcoming full-duplex session gets a fresh 2 -> 5 HAL transition.
-                    if (MODE_GENERATION.get() == modeGeneration && Boolean.TRUE.equals(isCallStillActive(shellContext))) {
-                        try {
-                            if (modeManager.getMode() == MODE_CALL_REDIRECT) {
-                                modeManager.setMode(AudioManager.MODE_IN_CALL);
-                            }
-                        } catch (Throwable ignored) { }
-                    }
+                    // Keep the redirect through the handoff. The next owner supersedes
+                    // this generation; the existing release timer handles abandoned calls.
                     scheduleCallAwareModeRelease(
-                            modeManager, modeGeneration, EARLY_HANDOFF_POLL_MS,
+                            modeManager, modeGeneration, selectedMode, EARLY_HANDOFF_POLL_MS,
                             EARLY_HANDOFF_MAX_WAIT_MS, EARLY_HANDOFF_UNKNOWN_GRACE_MS);
                 } else if (MODE_GENERATION.get() == modeGeneration) {
                     Boolean inCall = isCallStillActive(shellContext);
                     if (Boolean.TRUE.equals(inCall)) {
                         scheduleCallAwareModeRelease(
-                                modeManager, modeGeneration, ACTIVE_CALL_RELEASE_POLL_MS,
+                                modeManager, modeGeneration, selectedMode, ACTIVE_CALL_RELEASE_POLL_MS,
                                 ACTIVE_CALL_RELEASE_MAX_WAIT_MS, ACTIVE_CALL_RELEASE_POLL_MS);
                     } else {
                         try {
-                            if (modeManager.getMode() == MODE_CALL_REDIRECT) {
+                            if (modeManager.getMode() == selectedMode) {
                                 modeManager.setMode(AudioManager.MODE_NORMAL);
                             }
                         } catch (RuntimeException ignored) { }
@@ -640,7 +669,7 @@ final class PstnAudioEndpoints implements AutoCloseable {
 
     private static void scheduleCallAwareModeRelease(
             AudioManager targetManager,
-            long expectedGeneration,
+            long expectedGeneration, int expectedMode,
             long pollMs,
             long maxWaitMs,
             long unknownGraceMs) {
@@ -654,7 +683,7 @@ final class PstnAudioEndpoints implements AutoCloseable {
             Boolean inCall = isCallStillActive(shellContext);
             if (Boolean.FALSE.equals(inCall)) {
                 try {
-                    if (targetManager.getMode() == MODE_CALL_REDIRECT) {
+                    if (targetManager.getMode() == expectedMode) {
                         targetManager.setMode(AudioManager.MODE_NORMAL);
                     }
                 } catch (RuntimeException ignored) { }
@@ -664,7 +693,7 @@ final class PstnAudioEndpoints implements AutoCloseable {
                 if (elapsed >= unknownGraceNanos) {
                     try {
                         // Never overwrite Telecom's MODE_IN_CALL if call state could not be read.
-                        if (targetManager.getMode() == MODE_CALL_REDIRECT) {
+                        if (targetManager.getMode() == expectedMode) {
                             targetManager.setMode(AudioManager.MODE_NORMAL);
                         }
                     } catch (RuntimeException ignored) { }
@@ -673,7 +702,7 @@ final class PstnAudioEndpoints implements AutoCloseable {
             } else if (elapsed >= maxWaitNanos) {
                 // Safety bound so MODE_CALL_REDIRECT cannot leak indefinitely if Telecom sticks.
                 try {
-                    if (targetManager.getMode() == MODE_CALL_REDIRECT) {
+                    if (targetManager.getMode() == expectedMode) {
                         targetManager.setMode(AudioManager.MODE_NORMAL);
                     }
                 } catch (RuntimeException ignored) { }
@@ -687,7 +716,7 @@ final class PstnAudioEndpoints implements AutoCloseable {
             MODE_RELEASER.schedule(step[0], pollMs, TimeUnit.MILLISECONDS);
         } catch (RuntimeException rejected) {
             if (MODE_GENERATION.get() == expectedGeneration && Boolean.FALSE.equals(isCallStillActive(shellContext))) {
-                try { targetManager.setMode(AudioManager.MODE_NORMAL); }
+                try { if (targetManager.getMode() == expectedMode) targetManager.setMode(AudioManager.MODE_NORMAL); }
                 catch (RuntimeException ignored) { }
             }
         }

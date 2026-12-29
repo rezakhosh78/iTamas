@@ -53,7 +53,7 @@ public final class ItamasBridgeUserService extends Binder {
     private volatile LocalOutputMuteController outputMute;
     private volatile String outputStrategy = "vowlan";
     private volatile CallOutputPolicyMute callOutputPolicyMute;
-    static final int SERVICE_REVISION = Build.VERSION.SDK_INT >= 33 ? 46 : 44;
+    static final int SERVICE_REVISION = Build.VERSION.SDK_INT >= 33 ? 51 : 45;
     private final StandbyCallOutput standby = new StandbyCallOutput();
     private Object standbyClient;
     private boolean standbyLocal;
@@ -1207,7 +1207,7 @@ public final class ItamasBridgeUserService extends Binder {
             return;
         }
         try {
-            if (Build.VERSION.SDK_INT >= 33 && audio.getMode() == 5 /* MODE_CALL_REDIRECT */) {
+            if (Build.VERSION.SDK_INT >= 33 && (audio.getMode() == 5 || audio.getMode() == 4)) {
                 return;
             }
         } catch (Throwable ignored) { }
