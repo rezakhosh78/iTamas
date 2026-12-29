@@ -5,6 +5,18 @@ func dashboardText(_ english: String, _ persian: String) -> String {
     L10n.effectiveLanguage == .fa ? PresentationLocalizer.formatPersianBiDi(persian) : english
 }
 
+enum DashboardHistory {
+    static func latestVoicemail(_ entries: [CallRecordingEntry]) -> CallRecordingEntry? {
+        entries.lazy.filter { $0.kind == .voicemail && $0.isUnread }.max { $0.startedAt < $1.startedAt }
+    }
+
+    static func missedCalls(_ records: [CallRecord], unseenIDs: Set<String>) -> [CallRecord] {
+        records.filter { $0.missed && $0.direction == "incoming" && unseenIDs.contains($0.id) }.sorted {
+            $0.startedAt == $1.startedAt ? $0.id > $1.id : $0.startedAt > $1.startedAt
+        }
+    }
+}
+
 struct BridgeDashboardView: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.dismiss) private var dismiss
@@ -12,8 +24,8 @@ struct BridgeDashboardView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
-    @AppStorage(SMSVerificationCodeClipboard.enabledKey) private var autoCopySMSCode = true
-    @State private var copiedMessageID: String?
+    @ScaledMetric(relativeTo: .footnote) private var summaryHeight: CGFloat = 102
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var cachedSIMSlots: [AndroidSIMSlot] = []
     @AppStorage("itamas.cached_android_name") private var cachedAndroidName = ""
     @AppStorage("itamas.cached_android_battery_percent") private var cachedBatteryPercent = -1
@@ -21,7 +33,6 @@ struct BridgeDashboardView: View {
 
 
     let onCall: (String) -> Void
-    let onMessage: (String) -> Void
     let onBluetoothPairing: () -> Void
     let onRecentCall: (RecentCallNotificationDestination) -> Void
 
@@ -64,14 +75,6 @@ struct BridgeDashboardView: View {
         }
         return Self.hardwareModelName() ?? (raw.isEmpty ? "iPhone" : raw)
     }
-    private var latestSMS: SMSMessage? {
-        model.messages.lazy.filter { !$0.isOutgoing && model.unreadMessageIDs.contains($0.id) }
-            .max { $0.timestamp < $1.timestamp }
-    }
-    private var missed: [CallRecord] {
-        model.callHistory.filter { $0.missed && model.unseenMissedCallIDs.contains($0.id) }
-            .sorted { $0.startedAt > $1.startedAt }
-    }
     var body: some View {
         VStack(spacing: 12) {
             bridgeCard
@@ -98,8 +101,12 @@ struct BridgeDashboardView: View {
                         await model.refreshLiveSIMManagerNow()
                     }
                 }
-            Grid(horizontalSpacing: 8) {
-                GridRow { smsCard; missedCard }
+            let layout = typeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(spacing: 8))
+                : AnyLayout(HStackLayout(alignment: .top, spacing: 8))
+            layout {
+                voicemailCard
+                missedCard
             }
 
         }
@@ -610,104 +617,147 @@ struct BridgeDashboardView: View {
         .bridgeCard()
     }
 
-    private var smsCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                dashboardLabel("Latest SMS", "آخرین پیامک", icon: "message", color: .blue)
-            }
-            if let message = latestSMS {
-                Button { onMessage(message.sender) } label: {
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text(model.contacts.displayName(for: message.sender)).font(.subheadline.bold())
-                        Text([message.simSlot, relativeDate(message.timestamp)].compactMap { $0 }.joined(separator: " · "))
-                            .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
-                        Text(message.content).font(.footnote).foregroundStyle(.secondary).lineLimit(3)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(Rectangle())
+    private var voicemailCard: some View {
+        NavigationLink {
+            CallRecordingsAndVoicemailView(scope: .voicemail)
+        } label: {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 4) {
+                    dashboardLabel("Voicemail", "پیام صوتی", icon: "recordingtape", color: .purple)
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.forward").font(.caption2.bold()).foregroundStyle(.secondary)
                 }
-                .buttonStyle(.plain)
-                if autoCopySMSCode, let code = SMSVerificationCodeExtractor.preferred(body: message.content, hint: message.code) {
-                    let copied = copiedMessageID == message.id
-                    Button {
-                        UIPasteboard.general.string = code
-                        model.markMessagesRead([message])
-                        copiedMessageID = message.id
-                    } label: {
-                        Label(copied ? dashboardText("Code copied", "کد کپی شد") :
-                            dashboardText("Copy verification code", "کپی سریع کد تأیید") + " · " + code,
-                            systemImage: copied ? "checkmark" : "doc.on.doc")
-                            .font(.caption.bold()).foregroundStyle(.blue)
-                            .frame(maxWidth: .infinity).padding(9)
-                            .background(Color.blue.opacity(0.11), in: RoundedRectangle(cornerRadius: 12))
-                    }
-                    .buttonStyle(.plain)
-                }
-            } else {
-                Text(dashboardText("No unread Messages", "پیام خوانده‌نشده‌ای نیست"))
-                    .font(.footnote).foregroundStyle(.secondary)
+                .frame(minHeight: 36)
+                Divider()
+                VoicemailSummary(timeLabel: relativeDate)
+                    .frame(maxWidth: .infinity, minHeight: summaryHeight, maxHeight: summaryHeight, alignment: .topLeading)
             }
+            .frame(maxWidth: .infinity, alignment: .topLeading)
+            .bridgeCard()
+            .contentShape(Rectangle())
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .bridgeCard()
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("dashboard.voicemail")
     }
 
     private var missedCard: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            HStack {
+        let calls = DashboardHistory.missedCalls(model.callHistory, unseenIDs: model.unseenMissedCallIDs)
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 3) {
                 dashboardLabel("Missed", "بی‌پاسخ", icon: "phone.down", color: .red)
-                Spacer(minLength: 4)
-                if !missed.isEmpty {
-                    Button {
-                        model.markMissedCallsSeen(missed)
-                    } label: {
-                        Text(dashboardText("Clear", "پاک کردن") + " (\(missed.count.formatted(.number.locale(locale))))")
-                            .font(.caption.bold()).foregroundStyle(.red)
-                            .padding(6).background(Color.red.opacity(0.10), in: Capsule())
+                    .layoutPriority(1)
+                Spacer(minLength: 0)
+                if !calls.isEmpty {
+                    Button { model.markMissedCallsSeen(calls) } label: {
+                        HStack(spacing: 2) {
+                            Image(systemName: "checkmark")
+                            Text(calls.count.formatted(.number.locale(locale)))
+                        }
+                        .font(.caption2.bold()).foregroundStyle(.red)
+                        .lineLimit(1).minimumScaleFactor(0.7)
+                        .padding(5).background(Color.red.opacity(0.10), in: Capsule())
+                        .frame(minWidth: 36, minHeight: 36)
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel(dashboardText("Mark missed calls as seen", "علامت‌گذاری تماس‌های بی‌پاسخ به‌عنوان دیده‌شده"))
+                    .accessibilityValue(Text(calls.count.formatted(.number.locale(locale))))
                 }
             }
-            if missed.isEmpty {
-                Text(dashboardText("No new missed calls", "تماس بی‌پاسخ تازه‌ای نیست"))
-                    .font(.footnote).foregroundStyle(.secondary)
-            }
-            ForEach(missed.prefix(2)) { call in
-                Divider()
-                HStack {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Button {
-                            onRecentCall(RecentCallNotificationDestination(CallNotificationTruth.info(call)))
-                        } label: {
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(model.contacts.displayName(for: call.number)).font(.footnote.bold())
-                                let line = call.slotIndex.map { L10n.t("SIM \($0 + 1)") }
-                                Text([call.number, line, relativeDate(call.startedAt)].compactMap { $0 }.joined(separator: " · "))
-                                    .font(.caption2).foregroundStyle(.secondary)
+            .frame(minHeight: 36)
+            Divider()
+            Group {
+                if calls.isEmpty {
+                    Text(dashboardText("No new missed calls", "تماس بی‌پاسخ تازه‌ای نیست"))
+                        .font(.footnote).foregroundStyle(.secondary)
+                } else if let only = calls.first, calls.count == 1 {
+                    missedRow(only)
+                } else {
+                    ScrollView(.vertical, showsIndicators: true) {
+                        LazyVStack(spacing: 4) {
+                            ForEach(calls) { call in
+                                missedRow(call)
+                                if call.id != calls.last?.id { Divider() }
                             }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
                     }
-                    Spacer()
-                    if let number = call.number, !number.isEmpty {
-                        Button {
-                            model.markMissedCallsSeen([call])
-                            onCall(number)
-                        } label: {
-                            Image(systemName: "phone.fill")
-                                .font(.footnote.bold()).frame(width: 44, height: 44)
-                                .foregroundStyle(.green).background(Color.green.opacity(0.13), in: Circle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(L10n.t("Call"))
-                    }
+                    .id(calls.first?.id)
+                    .accessibilityIdentifier("dashboard.missed.scroll")
                 }
+            }
+            .frame(maxWidth: .infinity, minHeight: summaryHeight, maxHeight: summaryHeight, alignment: .topLeading)
+        }
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .bridgeCard()
+    }
+
+    private func missedRow(_ call: CallRecord) -> some View {
+        HStack(spacing: 2) {
+            Button {
+                onRecentCall(RecentCallNotificationDestination(CallNotificationTruth.info(call)))
+            } label: {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(model.contacts.displayName(for: call.number))
+                        .font(.footnote.bold()).lineLimit(1).truncationMode(.middle)
+                        .foregroundStyle(.red)
+                    if let number = call.number, !number.isEmpty,
+                       model.contacts.contact(for: number) != nil {
+                        Text(number).font(.caption2).foregroundStyle(.secondary)
+                            .lineLimit(1).minimumScaleFactor(0.72).truncationMode(.middle)
+                    }
+                    Text([call.physicalSIMIndex.map { L10n.t("SIM \($0 + 1)") }, relativeDate(call.startedAt)]
+                        .compactMap { $0 }.joined(separator: " · "))
+                        .font(.caption2).foregroundStyle(.secondary).lineLimit(2)
+                }
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            if let number = call.number, !number.isEmpty {
+                Button {
+                    model.markMissedCallsSeen([call])
+                    onCall(number)
+                } label: {
+                    Image(systemName: "phone.fill").font(.footnote.bold())
+                        .foregroundStyle(.green).frame(width: 32, height: 32)
+                        .background(Color.green.opacity(0.13), in: Circle())
+                        .frame(width: 44, height: 44).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(L10n.t("Call"))
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .bridgeCard()
+        .frame(minHeight: summaryHeight * 0.72)
+    }
+
+    private struct VoicemailSummary: View {
+        @EnvironmentObject private var model: AppModel
+        @ObservedObject private var engine = CallRecordingEngine.shared
+        let timeLabel: (Date) -> String
+
+        var body: some View {
+            if let entry = DashboardHistory.latestVoicemail(engine.entries) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(entry.callerTitle(contacts: model.contacts))
+                        .font(.subheadline.bold()).lineLimit(2).truncationMode(.middle)
+                    Text(timeLabel(entry.startedAt))
+                        .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                    HStack(spacing: 5) {
+                        Image(systemName: "waveform").foregroundStyle(.purple)
+                        Text(entry.durationLabel).monospacedDigit()
+                        if entry.isUnread {
+                            Circle().fill(Color.blue).frame(width: 7, height: 7)
+                                .accessibilityLabel(dashboardText("New", "جدید"))
+                        }
+                    }
+                    .font(.caption.bold())
+                }
+                .padding(.top, 5)
+            } else {
+                Text(dashboardText("No new voicemail", "پیام صوتی تازه‌ای ندارید"))
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+        }
     }
 
     private func relativeDate(_ date: Date) -> String {

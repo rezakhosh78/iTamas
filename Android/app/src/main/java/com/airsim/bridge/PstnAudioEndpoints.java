@@ -496,6 +496,11 @@ final class PstnAudioEndpoints implements AutoCloseable {
     }
 
     AudioRecord reopenDownlinkRecord(int attempt, android.media.AudioDeviceInfo telephonyRx) throws Exception {
+        return reopenDownlinkRecord(attempt, telephonyRx, SAMPLE_RATE, 1);
+    }
+
+    AudioRecord reopenDownlinkRecord(int attempt, android.media.AudioDeviceInfo telephonyRx,
+                                     int rate, int channels) throws Exception {
         synchronized (PSTN_LIFECYCLE_LOCK) {
             if (closed) throw new IllegalStateException("PSTN endpoints already closed");
             AudioManager manager = shellManager;
@@ -513,10 +518,12 @@ final class PstnAudioEndpoints implements AutoCloseable {
             // Silence on RX is not evidence that TX has failed. Keep the live
             // injection track, microphone policy and modem connection intact.
             requireRedirect();
-            AudioFormat inputFormat = format(AudioFormat.CHANNEL_IN_MONO);
-            int recordBuffer = recommendedRecordBuffer(
-                    AudioRecord.getMinBufferSize(SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO,
-                            AudioFormat.ENCODING_PCM_16BIT));
+            int mask = channels == 2 ? AudioFormat.CHANNEL_IN_STEREO : AudioFormat.CHANNEL_IN_MONO;
+            AudioFormat inputFormat = new AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                    .setSampleRate(rate).setChannelMask(mask).build();
+            int recordBuffer = Math.max(recommendedRecordBuffer(
+                    AudioRecord.getMinBufferSize(rate, mask, AudioFormat.ENCODING_PCM_16BIT)),
+                    BridgeProtocol.FRAME_BYTES * (rate / SAMPLE_RATE) * channels * 2);
             AudioAttributes.Builder captureAttributes = new AudioAttributes.Builder();
             int preset = VOICE_DOWNLINK;
             invoke(captureAttributes, "setInternalCapturePreset",

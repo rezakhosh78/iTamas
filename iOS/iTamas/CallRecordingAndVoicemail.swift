@@ -117,6 +117,24 @@ struct CallRecordingEntry: Identifiable, Codable, Equatable {
     let fileSizeBytes: Int64
     let simLabel: String?
     var isUnread: Bool
+
+    @MainActor func callerTitle(contacts: ContactStore) -> String {
+        guard kind == .voicemail else { return callerName }
+        let number = phoneNumber.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !number.isEmpty, let name = contacts.contact(for: number)?.name, !name.isEmpty {
+            return name
+        }
+        let saved = callerName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if ["", "unknown", "unknown number", "ناشناس"].contains(saved.lowercased()) {
+            return number.isEmpty ? dashboardText("Unknown", "ناشناس") : number
+        }
+        return saved
+    }
+
+    var durationLabel: String -> String {
+        let total = max(0, Int(round(durationSeconds)))
+        return String(format: "%d:%02d", total / 60, total % 60)
+    }
 }
 
 // MARK: - Lock-Protected Real-Time Two-Way WAV Recorder Core
@@ -1255,19 +1273,6 @@ struct CallRecordingsAndVoicemailView: View {
         .onDisappear { stopPlayback() }
     }
 
-    private func callerTitle(for entry: CallRecordingEntry) -> String {
-        guard entry.kind == .voicemail else { return entry.callerName }
-        let number = entry.phoneNumber.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !number.isEmpty, let name = model.contacts.contact(for: number)?.name, !name.isEmpty {
-            return name
-        }
-        let saved = entry.callerName.trimmingCharacters(in: .whitespacesAndNewlines)
-        if ["", "unknown", "unknown number", "ناشناس"].contains(saved.lowercased()) {
-            return number.isEmpty ? dashboardText("Unknown", "ناشناس") : number
-        }
-        return saved
-    }
-
     @ViewBuilder
     private func recordingRow(_ entry: CallRecordingEntry) -> some View {
         let isPlaying = (playingID == entry.id)
@@ -1288,7 +1293,7 @@ struct CallRecordingsAndVoicemailView: View {
                         if entry.isUnread {
                             Circle().fill(.blue).frame(width: 8, height: 8)
                         }
-                        Text(callerTitle(for: entry))
+                        Text(entry.callerTitle(contacts: model.contacts))
                             .font(.body.weight(.semibold))
                             .lineLimit(1)
                         Text(entry.kind == .voicemail
@@ -1303,7 +1308,7 @@ struct CallRecordingsAndVoicemailView: View {
                     HStack(spacing: 6) {
                         Text(Self.formatDate(entry.startedAt))
                         Text("·")
-                        Text(Self.formatDuration(entry.durationSeconds)).monospacedDigit()
+                        Text(entry.durationLabel).monospacedDigit()
                         if let sim = entry.simLabel, !sim.isEmpty {
                             Text("·")
                             Text(sim)
@@ -1339,15 +1344,14 @@ struct CallRecordingsAndVoicemailView: View {
             return
         }
         stopPlayback()
-        engine.markRead(entry)
         let url = engine.fileURL(for: entry)
         do {
             try AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, options: [.mixWithOthers])
             try AVAudioSession.sharedInstance().setActive(true)
             let p = try AVAudioPlayer(contentsOf: url)
             p.volume = 1.0
-            p.prepareToPlay()
-            p.play()
+            guard p.prepareToPlay(), p.play() else { return }
+            if entry.kind == .voicemail { engine.markRead(entry) }
             player = p
             playingID = entry.id
             playbackProgress = 0
@@ -1373,11 +1377,6 @@ struct CallRecordingsAndVoicemailView: View {
         player = nil
         playingID = nil
         playbackProgress = 0
-    }
-
-    private static func formatDuration(_ sec: Double) -> String {
-        let total = max(0, Int(round(sec)))
-        return String(format: "%d:%02d", total / 60, total % 60)
     }
 
     private static func formatDate(_ date: Date) -> String {

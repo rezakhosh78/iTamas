@@ -580,6 +580,18 @@ public final class ItamasBridgeManager {
         registerDirectWifiCallback();
     }
 
+    void requestBackgroundAccess(java.util.function.Consumer<String> done) {
+        rootWorker.execute(() -> {
+            String result = "unavailable";
+            try {
+                RootBridgeTransport current = rootTransport;
+                if (current != null) result = current.allowOwnBackgroundUsage();
+            } catch (Exception error) { BridgeLog.error("background_access_failed", error); }
+            String outcome = result;
+            mainHandler.postDelayed(() -> done.accept(outcome), 800L);
+        });
+    }
+
     private void registerDirectWifiCallback() {
         try {
             android.net.ConnectivityManager cm =

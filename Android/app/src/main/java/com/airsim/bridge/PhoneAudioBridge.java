@@ -903,7 +903,9 @@ public final class PhoneAudioBridge {
             BridgeStats stats, AtomicBoolean running, Runnable stop, boolean awaitAudibleFrame,
             boolean observeRoute, PstnAudioEndpoints pstnEndpoints, boolean incomingCall,
             int captureRate, int captureChannels) {
-        final boolean downsampleCapture = captureRate > SAMPLE_RATE || captureChannels > 1;
+        final boolean pocoSession = pstnEndpoints != null && !awaitAudibleFrame
+                && CHIP.affectedPoco(Build.MODEL, Build.VERSION.SDK_INT);
+        boolean downsampleCapture = captureRate > SAMPLE_RATE || captureChannels > 1;
         final int nativeScale = Math.max(1, captureRate / SAMPLE_RATE) * Math.max(1, captureChannels);
         byte[] rawFrame = downsampleCapture ? new byte[BridgeProtocol.FRAME_BYTES * nativeScale] : null;
         byte[] frame = new byte[BridgeProtocol.FRAME_BYTES];
@@ -977,6 +979,13 @@ public final class PhoneAudioBridge {
                         silentFramesAtStart = 0;
                     } else {
                         silentFramesAtStart++;
+                        // This modem can report a healthy route and advancing TX with digital-zero RX.
+                        // Ask the existing guarded mode worker once, only after two RX retries.
+                        if (pocoSession && silentFramesAtStart == 135 && inPlaceReopenAttempts == 2
+                                && CallChipset.silentReturn(stats.snapshot())) {
+                            boolean requested = pstnEndpoints.requestCaptureRepair();
+                            emit(0, "poco_mode_retry", Map.of("result", requested ? "requested" : "unavailable"));
+                        }
                         // Silence is also normal during connection. Never override the
                         // local mute/volume policy to recover a capture endpoint.
                         if (pstnEndpoints != null
@@ -989,28 +998,54 @@ public final class PhoneAudioBridge {
                             try {
                                 AudioDeviceInfo port = CHIP.tryExplicitRx(inPlaceReopenAttempts)
                                         ? findTelephonyDeviceBestEffort(true) : null;
-                                if (port != null && !TelephonyDownlinkProfile.supports(
-                                        port.getSampleRates(), port.getChannelCounts(), port.getEncodings())) port = null;
-                                if (port != null) strategy = "telephony_rx";
-                                AudioRecord fresh = pstnEndpoints.reopenDownlinkRecord(
-                                        port == null ? 1 : 2, port);
-                                startRecordingCompat(fresh, SystemClock.elapsedRealtime());
-                                if (awaitRecording(fresh, ENDPOINT_START_TIMEOUT_MS)) {
-                                    CallRouteGuard.checkCapture(fresh);
-                                    recorder = fresh;
-                                    emit(0, "downlink_inplace_reopened", Map.of(
-                                            "silent_frames", silentFramesAtStart,
-                                            "attempt", inPlaceReopenAttempts,
-                                            "strategy", strategy));
+                                boolean pocoRetry = pocoSession && inPlaceReopenAttempts == 2
+                                        && CallChipset.silentReturn(stats.snapshot());
+                                if (pocoRetry || (pocoSession && downsampleCapture)) {
+                                    // Keep Android's PSTN redirection. Never use MIC or a mixed voice source.
+                                    CallChipset.Format nativeRx = null;
+                                    if (pocoRetry && port != null) {
+                                        nativeRx = CHIP.recoveryRx(port.getSampleRates(), port.getChannelCounts(), port.getEncodings());
+                                    }
+                                    int rate = nativeRx == null ? SAMPLE_RATE : nativeRx.rate();
+                                    int channels = nativeRx == null ? 1 : nativeRx.channels();
+                                    try {
+                                        recorder = openPocoReceiver(pstnEndpoints, rate, channels);
+                                    } catch (Exception | LinkageError rejected) {
+                                        emit(0, "poco_rx_retry", Map.of("result", "rejected"));
+                                        // The previous AudioRecord was retired. Never read a released recorder.
+                                        recorder = openPocoReceiver(pstnEndpoints, SAMPLE_RATE, 1);
+                                    }
+                                    captureRate = recorder.getSampleRate();
+                                    captureChannels = recorder.getChannelCount();
+                                    downsampleCapture = captureRate != SAMPLE_RATE || captureChannels != 1;
+                                    rawFrame = downsampleCapture ? new byte[BridgeProtocol.FRAME_BYTES
+                                            * (captureRate / SAMPLE_RATE) * captureChannels] : null;
+                                    emit(0, "poco_rx_retry", Map.of("result", "rx_" + captureRate + "_" + captureChannels));
                                 } else {
-                                    emit(0, "downlink_inplace_reopen_failed", Map.of(
-                                            "error_class", "NotRecording",
-                                            "strategy", strategy));
+                                    if (port != null && !TelephonyDownlinkProfile.supports(
+                                            port.getSampleRates(), port.getChannelCounts(), port.getEncodings())) port = null;
+                                    if (port != null) strategy = "telephony_rx";
+                                    AudioRecord fresh = pstnEndpoints.reopenDownlinkRecord(
+                                            port == null ? 1 : 2, port);
+                                    startRecordingCompat(fresh, SystemClock.elapsedRealtime());
+                                    if (awaitRecording(fresh, ENDPOINT_START_TIMEOUT_MS)) {
+                                        CallRouteGuard.checkCapture(fresh);
+                                        recorder = fresh;
+                                        emit(0, "downlink_inplace_reopened", Map.of(
+                                                "silent_frames", silentFramesAtStart,
+                                                "attempt", inPlaceReopenAttempts,
+                                                "strategy", strategy));
+                                    } else {
+                                        emit(0, "downlink_inplace_reopen_failed", Map.of(
+                                                "error_class", "NotRecording",
+                                                "strategy", strategy));
+                                    }
                                 }
                             } catch (Throwable reopenErr) {
                                 emit(0, "downlink_inplace_reopen_failed", Map.of(
                                         "error_class", reopenErr.getClass().getSimpleName(),
                                         "strategy", strategy));
+                                if (pocoSession) throw new IOException("PSTN RX recovery failed", reopenErr);
                             }
                         }
                     }
@@ -1046,6 +1081,17 @@ public final class PhoneAudioBridge {
             }
         }
         return false;
+    }
+
+    private static AudioRecord openPocoReceiver(PstnAudioEndpoints endpoints, int rate, int channels)
+            throws Exception {
+        AudioRecord record = endpoints.reopenDownlinkRecord(1, null, rate, channels);
+        startRecordingCompat(record, SystemClock.elapsedRealtime());
+        if (!awaitRecording(record, ENDPOINT_START_TIMEOUT_MS)
+                || record.getSampleRate() != rate || record.getChannelCount() != channels)
+            throw new IOException("Unexpected PSTN RX format or state");
+        CallRouteGuard.checkCapture(record);
+        return record;
     }
 
     static boolean hasNonZeroPcm(byte[] frame, int count) {

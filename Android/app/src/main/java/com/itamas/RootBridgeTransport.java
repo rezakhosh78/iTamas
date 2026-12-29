@@ -211,6 +211,10 @@ final class RootBridgeTransport implements PrivilegedBridgeCoordinator.Transport
         }
     }
 
+    String allowOwnBackgroundUsage() throws Exception {
+        return request("allow_own_background", new JSONObject());
+    }
+
     @Override public String status() throws Exception {
         return request("status", new JSONObject());
     }
@@ -338,7 +342,8 @@ final class RootBridgeTransport implements PrivilegedBridgeCoordinator.Transport
         JSONObject request = new JSONObject(args.toString()).put("op", op).put("token", token);
         try (Socket socket = new Socket()) {
             socket.connect(new InetSocketAddress(InetAddress.getByAddress(new byte[]{127, 0, 0, 1}), port), 1_500);
-            int soTimeout = "hotspot_set".equals(op) ? 22_000
+            int soTimeout = "allow_own_background".equals(op) ? 18_000
+                    : "hotspot_set".equals(op) ? 22_000
                     : "apn".equals(op) ? 22_000
                     : ("ussd".equals(op) || "ussd_reply".equals(op) || "ussd_wait_dialog".equals(op)) ? 38_000
                     : "wifi_connect".equals(op) ? 36_000

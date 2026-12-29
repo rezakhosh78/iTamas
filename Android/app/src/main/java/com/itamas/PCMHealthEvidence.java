@@ -5,7 +5,7 @@ final class PCMHealthEvidence {
     private static final java.util.regex.Pattern FIELD = java.util.regex.Pattern.compile(
         "\"(event|result|chip|rx_signal|tx_signal|rx_rms|tx_rms|tx_progress|call_direction|open_to_write_ms|error_phase|error_code|error_class|downlink_bytes|downlink_peak|uplink_bytes|uplink_peak|capability_query|tx_route|rx_route|tx_format|route_kind|capture_route|capture_silenced|profile|pstn_interceptable|audio_mode|mode_redirect|legacy_diag)\"\\s*:\\s*(?:\"([A-Za-z0-9_.,:;/$=-]{1,180})\"|(-?\\d{1,18}))");
     private static final java.util.Set<String> EVENTS = java.util.Set.of("first_pcm_write", "handset_fault", "handset_patch", "bridge_listening", "bridge_error", "audio_initializing", "audio_initialized",
-        "client_ready", "pcm_stats", "voice_tx_route_verified", "voice_tx_route_unverified",
+        "poco_rx_retry", "poco_mode_retry", "client_ready", "pcm_stats", "voice_tx_route_verified", "voice_tx_route_unverified",
         "session_error", "uplink_error", "downlink_error", "client_closed", "audio_capabilities", "voice_tx_route_observed", "capture_route_observed", "audio_profile", "direct_audio_fallback", "pstn_probe", "incoming_tx_rebound", "legacy_audio_probe", "legacy_capture_selected", "legacy_capture_exhausted");
     private long openToWriteMs = -1;
     private String direction = "unknown";
@@ -32,6 +32,7 @@ final class PCMHealthEvidence {
     private String capabilityQuery = "unknown", txRoute = "unknown", rxRoute = "unknown", txFormat = "unknown";
     private String observedRoute = "unknown";
     private String captureRoute = "unknown", captureSilenced = "unknown", profile = "unknown";
+    private String pocoRx = "none", pocoMode = "none";
     private String pstnInterceptable = "unknown", modeRedirect = "unknown", audioMode = "unknown", txRebound = "none";
     private String legacyDiag = "none";
     private final java.util.function.LongSupplier clock;
@@ -59,6 +60,7 @@ final class PCMHealthEvidence {
         observedRoute = "unknown"; hasStats = false;
         captureRoute = captureSilenced = profile = "unknown";
         modeRedirect = "unknown"; txRebound = "none";
+        pocoRx = pocoMode = "none";
         readyAt = statsAt = downAdvancedAt = upAdvancedAt = 0;
     }
     private void clearFailure() {
@@ -148,6 +150,14 @@ final class PCMHealthEvidence {
         if (next.equals("capture_route_observed")) {
             captureRoute = choice(fields.get("capture_route"), "telephony", "other");
             captureSilenced = choice(fields.get("capture_silenced"), "yes", "no");
+            return;
+        }
+        if (next.equals("poco_rx_retry")) {
+            pocoRx = fields.getOrDefault("result", "unknown");
+            return;
+        }
+        if (next.equals("poco_mode_retry")) {
+            pocoMode = fields.getOrDefault("result", "unknown");
             return;
         }
         if (next.equals("incoming_tx_rebound")) {
@@ -257,7 +267,7 @@ final class PCMHealthEvidence {
             + " pcm_cap_query=" + capabilityQuery + " pcm_cap_tx=" + txRoute
             + " pcm_cap_rx=" + rxRoute + " pcm_cap_format=" + txFormat
             + " pcm_route_observed=" + observedRoute
-            + " pcm_profile=" + profile + " pcm_pstn_interceptable=" + pstnInterceptable + " pcm_audio_mode=" + audioMode + " pcm_mode_redirect=" + modeRedirect + " pcm_tx_rebound=" + txRebound + " pcm_capture_route=" + captureRoute + " pcm_capture_silenced=" + captureSilenced
+            + " pcm_profile=" + profile + " pcm_pstn_interceptable=" + pstnInterceptable + " pcm_audio_mode=" + audioMode + " pcm_mode_redirect=" + modeRedirect + " pcm_poco_rx=" + pocoRx + " pcm_poco_mode=" + pocoMode + " pcm_tx_rebound=" + txRebound + " pcm_capture_route=" + captureRoute + " pcm_capture_silenced=" + captureSilenced
             + ("none".equals(legacyDiag) ? "" : " pcm_legacy=" + legacyDiag)
             + " pcm_session_age_ms=" + (initialized ? Math.max(0, now - readyAt) : 0)
             + " pcm_stats_age_ms=" + (hasStats ? Math.max(0, now - statsAt) : -1)

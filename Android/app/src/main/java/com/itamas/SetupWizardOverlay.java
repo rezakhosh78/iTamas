@@ -31,6 +31,9 @@ final class SetupWizardOverlay extends FrameLayout {
         boolean isDarkMode();
         Typeface regularFont();
         Typeface boldFont();
+        String batteryGuide(boolean fa);
+        boolean hasVendorSettings();
+        void openVendorSettings();
         boolean isStepDone(int stepIndex);
         void performStepAction(int stepIndex);
         void onLanguageToggled();
@@ -39,7 +42,8 @@ final class SetupWizardOverlay extends FrameLayout {
     }
 
     private static final int INTRO_COUNT = 4;
-    private static final int STEP_COUNT = 5;
+    static final int BATTERY_STEP = 5;
+    private static final int STEP_COUNT = BATTERY_STEP + 1;
 
     private final Host host;
     private final boolean dark;
@@ -88,6 +92,14 @@ final class SetupWizardOverlay extends FrameLayout {
         }
         buildLayout();
         renderCurrent(false, 1);
+    }
+
+    boolean isBatteryStep() { return mode == 1 && index == BATTERY_STEP; }
+
+    void restoreBatteryStep() {
+        mode = 1;
+        index = BATTERY_STEP;
+        refreshLiveState();
     }
 
     void refreshLiveState() {
@@ -254,6 +266,7 @@ final class SetupWizardOverlay extends FrameLayout {
         box.setPadding(dp(4), dp(10), dp(4), dp(12));
 
         int artKind = mode == 0 ? (index == 0 ? 9 : index - 1) : (mode == 1 ? (index == 0 ? 10 : (index == 1 ? 4 : (index == 2 ? 6 : (index == 3 ? 5 : 7)))) : 8);
+        if (isBatteryStep()) artKind = 11;
         WizardHeroArtView art = new WizardHeroArtView(getContext(), artKind, accent, accentAlt, success, dark);
         LinearLayout.LayoutParams artLp = new LinearLayout.LayoutParams(dp(220), dp(176));
         artLp.topMargin = dp(4);
@@ -281,13 +294,13 @@ final class SetupWizardOverlay extends FrameLayout {
                     "زبان دلخواه خود را برای ادامهٔ راه‌اندازی و استفاده از آی‌تماس انتخاب کنید.",
                     "تماس‌ها و پیامک‌های سیم‌کارت این گوشی بدون نیاز به اینترنت و از طریق بلوتوث روی آیفون شما می‌آیند.",
                     "هیچ تماس، پیامک یا مخاطبی به سرور ارسال نمی‌شود. همه‌چیز رمزنگاری‌شده و مستقیم بین دو گوشی شماست.",
-                    "در ۵ مرحله کوتاه و خودکار، گزینه‌های توسعه‌دهنده، مجوزها، پل صوتی، برنامه پیش‌فرض تماس و پیامک را آماده می‌کنیم."
+                    "در ۶ مرحله، گزینه‌های توسعه‌دهنده، مجوزها، پل صوتی، تلفن پیش‌فرض، پیامک و تنظیمات باتری را بررسی می‌کنیم."
             };
             String[] bodiesEn = {
                     "Select your preferred language to continue setting up and using iTamas.",
                     "Calls and texts from this Android SIM ring right on your iPhone over local Bluetooth, with no internet required.",
                     "No calls, texts, or contacts ever leave your devices. Everything flows directly over an encrypted local link.",
-                    "In 5 quick steps we configure Developer Options, permissions, call audio bridge, default phone app, and SMS access."
+                    "In 6 steps, review Developer Options, permissions, call audio, default phone app, SMS and battery settings."
             };
             title = fa ? titlesFa[index] : titlesEn[index];
             body = fa ? bodiesFa[index] : bodiesEn[index];
@@ -298,31 +311,35 @@ final class SetupWizardOverlay extends FrameLayout {
                     "۲. مجوزهای تلفن، اعلان‌ها و بلوتوث",
                     "۳. راه‌اندازی پل صوتی تماس",
                     "۴. برنامه پیش‌فرض تماس",
-                    "۵. مجوز پیامک (SMS)"
+                    "۵. مجوز پیامک (SMS)",
+                    "۶. رفع محدودیت باتری"
             };
             String[] titlesEn = {
                     "1. Enable Developer Options",
                     "2. Phone, Notifications & Bluetooth",
                     "3. Call Audio Bridge",
                     "4. Default Phone App",
-                    "5. SMS Permissions"
+                    "5. SMS Permissions",
+                    "6. Allow Background Activity"
             };
             String[] bodiesFa = {
                     "برای فعال‌سازی پل صوتی لازم است Developer Options روشن باشد. با زدن دکمه زیر وارد «درباره تلفن» شوید، سپس روی «شماره ساخت» (Build Number) ۷ بار پشت‌سرهم ضربه بزنید تا پیام توسعه‌دهنده شدن نمایش داده شود و به برنامه برگردید.",
                     "ابتدا مجوزهای تلفن، وضعیت سیم‌کارت، مخاطبین، اعلان‌ها و بلوتوث را تأیید کنید.",
                     "با زدن دکمه زیر، سرویس Wireless Debugging شروع شده و تنظیمات توسعه‌دهنده باز می‌شود. پس از وارد کردن کد ۶ رقمی در اعلان و اتصال، به‌صورت خودکار به همین مرحله برمی‌گردید.",
                     "آی‌تماس را به‌عنوان برنامه پیش‌فرض تلفن انتخاب کنید تا پاسخ‌گویی و مدیریت تماس‌ها بدون اختلال انجام شود.",
-                    "در آخرین مرحله، مجوز ارسال و دریافت پیامک (SMS) را تأیید کنید تا پیامک‌های این سیم‌کارت روی آیفون شما همگام‌سازی شوند."
+                    "مجوز ارسال و دریافت پیامک (SMS) را تأیید کنید تا پیامک‌های این سیم‌کارت روی آیفون شما همگام‌سازی شوند.",
+                    ""
             };
             String[] bodiesEn = {
                     "Developer Options is required for the Call Audio Bridge. Tap below to open About Phone, then tap Build Number 7 times in a row until Developer Options is enabled, and return here.",
                     "Allow Phone, SIM status, Contacts, Notifications, and Nearby Bluetooth permissions.",
                     "Tapping below starts Wireless Debugging pairing and opens Developer Options. Once connected, you return right here automatically.",
                     "Set iTamas as the default phone app for seamless incoming and outgoing call control.",
-                    "Finally, allow SMS permissions so texts on this SIM sync seamlessly with your iPhone."
+                    "Allow SMS permissions so texts on this SIM sync seamlessly with your iPhone.",
+                    ""
             };
             title = fa ? titlesFa[index] : titlesEn[index];
-            body = fa ? bodiesFa[index] : bodiesEn[index];
+            body = isBatteryStep() ? host.batteryGuide(fa) : (fa ? bodiesFa[index] : bodiesEn[index]);
         } else {
             title = fa ? "همه‌چیز آماده است!" : "You're All Set!";
             body = fa
@@ -383,6 +400,13 @@ final class SetupWizardOverlay extends FrameLayout {
             bodyView.setBackground(cardBg);
         }
         box.addView(bodyView, bodyLp);
+        if (isBatteryStep() && host.hasVendorSettings()) {
+            LinearLayout.LayoutParams link = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            link.topMargin = dp(12);
+            box.addView(languageOptionCard(fa ? "تنظیمات اختصاصی گوشی" : "Device-specific settings",
+                    null, false, host::openVendorSettings), link);
+        }
 
         if (mode == 0 && index == 0) {
             LinearLayout langRow = new LinearLayout(getContext());
@@ -406,6 +430,10 @@ final class SetupWizardOverlay extends FrameLayout {
             badge.setText(stepDone
                     ? (fa ? "✓  این مرحله انجام شده است" : "✓  Completed")
                     : (fa ? "○  نیاز به انجام" : "○  Action Needed"));
+            if (isBatteryStep()) {
+                badge.setText(stepDone ? (fa ? "✓  بررسی اندروید موفق بود" : "✓  Android checks passed")
+                        : (fa ? "تنظیمات باتری را بررسی کنید" : "Review battery settings"));
+            }
             badge.setTextSize(13);
             badge.setTypeface(host.boldFont());
             badge.setTextColor(stepDone ? success : accent);
@@ -509,6 +537,15 @@ final class SetupWizardOverlay extends FrameLayout {
         } else if (mode == 1) {
             boolean done = host.isStepDone(index);
             progressRing.setProgress(index + 1, STEP_COUNT, toDigits(index + 1, fa) + "/" + toDigits(STEP_COUNT, fa), done);
+            if (isBatteryStep()) {
+                // A Doze exemption alone cannot confirm the manufacturer's settings.
+                primaryBtn.setText(fa ? "باز کردن اطلاعات برنامه" : "Open App Info");
+                primaryBtn.setOnClickListener(v -> host.performStepAction(BATTERY_STEP));
+                secondaryBtn.setVisibility(View.VISIBLE);
+                secondaryBtn.setText(fa ? "پایان راه‌اندازی" : "Finish Setup");
+                secondaryBtn.setOnClickListener(v -> advanceStep());
+                return;
+            }
             if (done) {
                 primaryBtn.setText(index < STEP_COUNT - 1
                         ? (fa ? "مرحله بعدی" : "Next Step")
@@ -822,6 +859,28 @@ final class SetupWizardOverlay extends FrameLayout {
                 paint.setStyle(Paint.Style.FILL);
                 paint.setColor(success);
                 canvas.drawCircle(cx + pw * 0.10f, tapY, unit * 0.12f, paint);
+            } else if (kind == 11) {
+                paint.setColor(primaryColor);
+                paint.setStrokeWidth(unit * .085f);
+                paint.setStyle(Paint.Style.STROKE);
+                canvas.drawRoundRect(cx-unit, cy-.56f*unit, cx+.85f*unit, cy+.56f*unit,
+                        .18f*unit, .18f*unit, paint);
+                paint.setStyle(Paint.Style.FILL);
+                canvas.drawRoundRect(cx+.94f*unit, cy-.2f*unit, cx+1.08f*unit, cy+.2f*unit,
+                        .06f*unit, .06f*unit, paint);
+                paint.setColor(success);
+                canvas.drawRoundRect(cx-.86f*unit, cy-.42f*unit, cx+(.34f+.36f*phase)*unit,
+                        cy+.42f*unit, .1f*unit, .1f*unit, paint);
+                Path bolt = new Path();
+                bolt.moveTo(cx+.05f*unit, cy-.36f*unit);
+                bolt.lineTo(cx-.36f*unit, cy+.05f*unit);
+                bolt.lineTo(cx-.10f*unit, cy+.05f*unit);
+                bolt.lineTo(cx-.20f*unit, cy+.36f*unit);
+                bolt.lineTo(cx+.22f*unit, cy-.05f*unit);
+                bolt.lineTo(cx-.02f*unit, cy-.05f*unit);
+                bolt.close();
+                paint.setColor(Color.WHITE);
+                canvas.drawPath(bolt, paint);
             } else {
                 // Done Celebration: Mint Green Checkmark
                 paint.setStyle(Paint.Style.FILL);

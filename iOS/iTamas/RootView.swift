@@ -178,7 +178,7 @@ struct RootView: View {
                         }.environment(\.symbolVariants, .none) }
 
 
-                    iTamasSettingsView(dashboard: BridgeDashboardView(onCall: dial, onMessage: openSMSConversation, onBluetoothPairing: { showingBluetoothPairing = true }, onRecentCall: openRecentCall))
+                    iTamasSettingsView(dashboard: BridgeDashboardView(onCall: dial, onBluetoothPairing: { showingBluetoothPairing = true }, onRecentCall: openRecentCall))
                         .environment(\.horizontalSizeClass, windowClass)
                         .tag(PhoneTab.settings)
                         .tabItem { Label { Text(L10n.t(PhoneTab.settings.tabTitle)) } icon: {

@@ -355,7 +355,10 @@ public final class MainActivity extends Activity {
         setContentView(buildShell());
         showPage(Page.STATUS);
         handleDonateDeepLink(getIntent());
-        if (!getSharedPreferences("setup_guide", MODE_PRIVATE).getBoolean("onboarding_v35_done", false)) {
+        if (state != null && state.getBoolean("wizard_battery", false)) {
+            showSetupWizard(true);
+            wizardOverlay.restoreBatteryStep();
+        } else if (!getSharedPreferences("setup_guide", MODE_PRIVATE).getBoolean("onboarding_v35_done", false)) {
             showSetupWizard(false);
         }
         Uri data = getIntent().getData();
@@ -4258,29 +4261,29 @@ public final class MainActivity extends Activity {
         keepScreenOffCard.addView(keepScreenOffRow);
         root.addView(keepScreenOffCard, matchWithTop(8));
 
-        // Card 5: Battery Optimization Warning (when not Unrestricted)
-        boolean batteryUnrestricted = true;
-        try {
-            android.os.PowerManager pm = getSystemService(android.os.PowerManager.class);
-            if (pm != null) {
-                batteryUnrestricted = pm.isIgnoringBatteryOptimizations(getPackageName());
-            }
-        } catch (Throwable ignored) { }
-        if (!batteryUnrestricted) {
+        // A Doze exemption and the per-UID background restriction are independent.
+        if (!backgroundReady() || powerFamily() != BackgroundAccessPolicy.Family.OTHER) {
             LinearLayout batteryWarnCard = card(SURFACE, 22);
             batteryWarnCard.setOrientation(LinearLayout.VERTICAL);
             batteryWarnCard.setPadding(dp(16), dp(16), dp(16), dp(16));
-            int warnAccent = Color.rgb(239, 68, 68);
+            int warnAccent = backgroundReady() ? PRIMARY : Color.rgb(239, 68, 68);
             TextView warnTitle = label(fa
-                    ? "هشدار: بهینه‌سازی باتری روی Unrestricted نیست"
-                    : "Warning: Battery optimization is not Unrestricted",
+                    ? "وضعیت فعالیت پس‌زمینه"
+                    : "Background activity status",
                     14, warnAccent, Gravity.START);
             warnTitle.setTypeface(uiTypeface(true));
             batteryWarnCard.addView(warnTitle);
-            batteryWarnCard.addView(description(fa
-                    ? "اگر iTamas روی Unrestricted نباشد، اندروید ممکن است هنگام بسته شدن از ریسنت اپ یا در پس‌زمینه، انتقال پیامک و سرویس بلوتوث را محدود کند."
-                    : "If iTamas is not set to Unrestricted, Android may throttle SMS forwarding and Bluetooth services after swiping from Recents or in the background."),
-                    matchWithTop(6));
+            batteryWarnCard.addView(description(backgroundSummary()), matchWithTop(6));
+            TextView allowBackground = primaryButton(fa ? "رفع محدودیت با ADB" : "Allow via ADB", PRIMARY);
+            allowBackground.setOnClickListener(v -> offerBackgroundAccess());
+            if (!backgroundReady() || powerFamily() == BackgroundAccessPolicy.Family.XIAOMI)
+                batteryWarnCard.addView(allowBackground, matchWithTop(10));
+            if (powerFamily() != BackgroundAccessPolicy.Family.OTHER) {
+                batteryWarnCard.addView(description(vendorGuide(fa)), matchWithTop(8));
+                TextView vendor = primaryButton(fa ? "تنظیمات اختصاصی گوشی" : "Device-specific settings", PRIMARY);
+                vendor.setOnClickListener(v -> openDevicePowerSettings());
+                batteryWarnCard.addView(vendor, matchWithTop(10));
+            }
             TextView openBatteryBtn = primaryButton(
                     fa ? "باز کردن تنظیمات باتری" : "Open Battery Settings",
                     warnAccent);
@@ -5269,6 +5272,17 @@ public final class MainActivity extends Activity {
             @Override public boolean isDarkMode() { return darkMode; }
             @Override public Typeface regularFont() { return uiTypeface(false); }
             @Override public Typeface boldFont() { return uiTypeface(true); }
+            @Override public boolean hasVendorSettings() {
+                return powerFamily() != BackgroundAccessPolicy.Family.OTHER;
+            }
+            @Override public void openVendorSettings() { openDevicePowerSettings(); }
+            @Override public String batteryGuide(boolean fa) {
+                String general = fa
+                        ? "برای دریافت تماس و پیامک با صفحهٔ خاموش، در اطلاعات iTamas روی «باتری» بزنید. «اجازهٔ فعالیت در پس‌زمینه» را روشن کنید و در صورت وجود «بدون محدودیت» را انتخاب کنید. سپس به برنامه برگردید. مصرف باتری ممکن است بیشتر شود."
+                        : "For calls and texts while the screen is off, open Battery in App info. Enable Allow background usage and select Unrestricted if available. Then return here. Battery use may increase.";
+                String vendor = vendorGuide(fa);
+                return general + (vendor.isEmpty() ? "" : "\n\n" + vendor) + "\n\n" + backgroundSummary();
+            }
             @Override public boolean isStepDone(int stepIndex) {
                 switch (stepIndex) {
                     case 0:
@@ -5290,6 +5304,8 @@ public final class MainActivity extends Activity {
                         return checkSelfPermission(Manifest.permission.SEND_SMS) == PackageManager.PERMISSION_GRANTED
                                 && checkSelfPermission(Manifest.permission.RECEIVE_SMS) == PackageManager.PERMISSION_GRANTED
                                 && checkSelfPermission(Manifest.permission.READ_SMS) == PackageManager.PERMISSION_GRANTED;
+                    case SetupWizardOverlay.BATTERY_STEP:
+                        return backgroundReady() && standbyBucket() >= 0;
                     default:
                         return false;
                 }
@@ -5360,6 +5376,12 @@ public final class MainActivity extends Activity {
                         }
                         break;
                     }
+                    case SetupWizardOverlay.BATTERY_STEP:
+                        if (!tryPowerPage(new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                Uri.parse("package:" + getPackageName())))) {
+                            tryPowerPage(new Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
+                        }
+                        break;
                 }
             }
             @Override public void onLanguageToggled() {
@@ -6394,6 +6416,129 @@ public final class MainActivity extends Activity {
         handler.postDelayed(startupSetup, 500);
     }
 
+    private boolean backgroundRestricted() {
+        android.app.ActivityManager am = getSystemService(android.app.ActivityManager.class);
+        return am == null || am.isBackgroundRestricted();
+    }
+
+    private boolean dozeExempt() {
+        android.os.PowerManager pm = getSystemService(android.os.PowerManager.class);
+        return pm != null && pm.isIgnoringBatteryOptimizations(getPackageName());
+    }
+
+    private static BackgroundAccessPolicy.Family powerFamily() {
+        return BackgroundAccessPolicy.family(Build.MANUFACTURER, Build.BRAND);
+    }
+
+    private String vendorGuide(boolean fa) {
+        return switch (powerFamily()) {
+            case XIAOMI -> fa ? "شیائومی، ردمی یا پوکو · اگر اعلان‌ها دیر می‌رسند، در برنامه‌ها ← مجوزها ← اجرای خودکار در پس‌زمینه، iTamas را بررسی کنید."
+                    : "Xiaomi / Redmi / POCO · If alerts are delayed, check Apps → Permissions → Background autostart for iTamas.";
+            case SAMSUNG -> fa ? "سامسونگ · اگر اعلان‌ها دیر می‌رسند، در محدودیت‌های استفاده در پس‌زمینه، iTamas را به Never sleeping apps اضافه کنید."
+                    : "Samsung · If alerts are delayed, add iTamas under Background usage limits → Never sleeping apps.";
+            case HUAWEI -> fa ? "هواوی یا آنر · در App launch برای iTamas مدیریت دستی، اجرای خودکار، اجرای ثانویه و اجرا در پس‌زمینه را بررسی کنید."
+                    : "Huawei / Honor · App launch → iTamas → Manage manually. Check Auto-launch, Secondary launch and Run in background.";
+            default -> "";
+        };
+    }
+
+    private boolean tryPowerPage(Intent intent) {
+        try { startActivity(intent); return true; }
+        catch (RuntimeException unavailable) { return false; }
+    }
+
+    private void openDevicePowerSettings() {
+        switch (powerFamily()) {
+            case SAMSUNG:
+                if (tryPowerPage(new Intent("com.samsung.android.sm.ACTION_OPEN_CHECKABLE_LISTACTIVITY")
+                        .setPackage("com.samsung.android.lool").putExtra("activity_type", 2))) return;
+                break;
+            case XIAOMI:
+                if (tryPowerPage(new Intent("miui.intent.action.OP_AUTO_START").setPackage("com.miui.securitycenter"))
+                        || tryPowerPage(new Intent().setClassName("com.miui.securitycenter",
+                            "com.miui.permcenter.autostart.AutoStartManagementActivity"))) return;
+                break;
+            case HUAWEI:
+                for (String pkg : new String[]{"com.huawei.systemmanager", "com.hihonor.systemmanager"}) {
+                    if (tryPowerPage(new Intent().setClassName(pkg, pkg + ".startupmgr.ui.StartupNormalAppListActivity"))
+                            || tryPowerPage(new Intent().setClassName(pkg, pkg + ".appcontrol.activity.StartupAppControlActivity"))) return;
+                }
+                break;
+            default: break;
+        }
+        toast(vendorGuide(AppLocalization.isPersian()));
+        tryPowerPage(new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.parse("package:" + getPackageName())));
+    }
+
+    private int standbyBucket() {
+        try {
+            android.app.usage.UsageStatsManager usage = getSystemService(android.app.usage.UsageStatsManager.class);
+            return usage == null ? -1 : usage.getAppStandbyBucket();
+        } catch (RuntimeException unavailable) { return -1; }
+    }
+
+    private boolean backgroundReady() {
+        return !backgroundRestricted() && dozeExempt() && standbyBucket() < android.app.usage.UsageStatsManager.STANDBY_BUCKET_RARE;
+    }
+
+    private String backgroundSummary() {
+        boolean fa = AppLocalization.isPersian();
+        int bucket = standbyBucket();
+        String standby = bucket < 0 ? (fa ? "وضعیت آماده‌به‌کار نامشخص است." : "Standby unknown.")
+                : bucket >= android.app.usage.UsageStatsManager.STANDBY_BUCKET_RARE
+                ? (fa ? "محدودیت آماده‌به‌کار فعال است." : "Standby limited.")
+                : (fa ? "محدودیت شدید آماده‌به‌کار گزارش نشده." : "No rare or restricted standby bucket reported.");
+        return (backgroundRestricted() ? (fa ? "فعالیت پس‌زمینه محدود است." : "Background activity restricted.")
+                : (fa ? "فعالیت پس‌زمینه مجاز است." : "Background activity allowed."))
+                + " " + (dozeExempt() ? (fa ? "معافیت Doze فعال است." : "Doze exemption active.")
+                : (fa ? "معافیت Doze فعال نیست." : "No Doze exemption.")) + " " + standby;
+    }
+
+    private void offerBackgroundAccess() {
+        if (!resumed || isFinishing() || isDestroyed()) return;
+        boolean xiaomi = powerFamily() == BackgroundAccessPolicy.Family.XIAOMI;
+        if (backgroundReady() && !xiaomi) {
+            toast(backgroundSummary());
+            return;
+        }
+        boolean fa = AppLocalization.isPersian();
+        ItamasBridgeManager manager = ItamasBridgeManager.get(this);
+        if (!manager.privilegeConnected()) {
+            toast(fa ? "ابتدا پل صوتی را متصل کنید." : "Connect the audio bridge first.");
+            return;
+        }
+        String extra = xiaomi ? (fa ? " در صورت پشتیبانی رام، اجرای خودکار iTamas هم درخواست می‌شود."
+                : " Also request iTamas autostart if supported by this ROM.") : "";
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle(fa ? "فعالیت iTamas در پس‌زمینه" : "Background access for iTamas")
+                .setMessage(backgroundSummary() + "\n\n" + (fa
+                    ? "برای دریافت تماس و پیامک با صفحهٔ خاموش، با ADB محدودیت پس‌زمینهٔ iTamas را برداریم و آن را از Doze معاف کنیم؟ مصرف باتری ممکن است بیشتر شود."
+                    : "Use ADB to allow background activity and exempt iTamas from Doze for calls and SMS while the screen is off? Battery use may increase.") + extra)
+                .setPositiveButton(fa ? "اجازه می‌دهم" : "Allow", (d, w) -> {
+                    manager.requestBackgroundAccess(result -> {
+                        if (!resumed || isFinishing() || isDestroyed()) return;
+                        if (currentPage == Page.SETTINGS) showPage(Page.SETTINGS);
+                        boolean verified = xiaomi && "allowed".equals(result);
+                        String detail = "unavailable".equals(result)
+                                ? (fa ? "ارتباط ADB برقرار نشد." : "ADB request unavailable.")
+                                : verified ? (fa ? "رام برای AUTO_START وضعیت مجاز گزارش کرد." : "ROM reports AUTO_START allowed.")
+                                : powerFamily() == BackgroundAccessPolicy.Family.OTHER ? ""
+                                : (fa ? "وضعیت تنظیمات اختصاصی سازنده تأیید نشد." : "Manufacturer settings not verified.");
+                        AlertDialog.Builder report = new AlertDialog.Builder(this)
+                                .setTitle(fa ? "نتیجهٔ بررسی پس‌زمینه" : "Background access check")
+                                .setMessage(backgroundSummary() + "\n" + detail + "\n" + vendorGuide(fa))
+                                .setPositiveButton(android.R.string.ok, null);
+                        if (!verified && powerFamily() != BackgroundAccessPolicy.Family.OTHER)
+                            report.setNeutralButton(fa ? "تنظیمات گوشی" : "Device settings", (dlg, which) -> openDevicePowerSettings());
+                        showPersianDialog(report.create());
+                    });
+                })
+                .setNegativeButton(android.R.string.cancel, null)
+                .create();
+        showPersianDialog(dialog);
+    }
+
     private void completeStartupSetup() {
         startupSetupInFlight = false;
         startupSetupPending = false;
@@ -7397,9 +7542,15 @@ public final class MainActivity extends Activity {
         }
     }
 
+    @Override protected void onSaveInstanceState(Bundle out) {
+        super.onSaveInstanceState(out);
+        out.putBoolean("wizard_battery", wizardOverlay != null && wizardOverlay.isBatteryStep());
+    }
+
     @Override protected void onResume() {
         super.onResume();
         resumed = true;
+        if (wizardOverlay != null && wizardOverlay.isBatteryStep()) wizardOverlay.refreshLiveState();
         handler.removeCallbacks(connectionRefresh);
         handler.post(connectionRefresh);
         if (hasVoBLEPermissions() && bluetoothEnabled()) {

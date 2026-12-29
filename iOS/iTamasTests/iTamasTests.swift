@@ -9,6 +9,39 @@ import SwiftUI
 import WidgetKit
 @testable import iTamas
 
+final class DashboardHistoryTests: XCTestCase {
+    func testUnseenOnlyNewestFirstAndAllRowsReachable() {
+        let calls = (1...5).map { n -> CallRecord in
+            let time = Date(timeIntervalSince1970: Double(n))
+            return CallRecord(id: String(n), index: n, direction: "incoming", state: "ended",
+                              number: nil, startedAt: time, updatedAt: time, endedAt: time, missed: true)
+        }
+        let unseen: Set<String> = ["1", "3", "4", "5"]
+        XCTAssertEqual(DashboardHistory.missedCalls(calls, unseenIDs: unseen).map(\.id), ["5", "4", "3", "1"])
+        XCTAssertEqual(DashboardHistory.missedCalls(calls, unseenIDs: ["1"]).map(\.id), ["1"])
+        XCTAssertTrue(DashboardHistory.missedCalls(calls, unseenIDs: []).isEmpty)
+        XCTAssertEqual(calls.count, 5)
+    }
+
+    func testLatestVoicemailAdvancesAfterPlaybackAndExcludesRecordings() {
+        func entry(_ id: String, _ kind: CallRecordingEntry.Kind, _ time: Double) -> CallRecordingEntry {
+            CallRecordingEntry(id: id, kind: kind, fileName: id, callerName: "Caller", phoneNumber: "",
+                direction: "incoming", startedAt: Date(timeIntervalSince1970: time),
+                durationSeconds: 83, fileSizeBytes: 240, simLabel: nil, isUnread: true)
+        }
+        let recording = entry("call", .callRecording, 3)
+        var latest = entry("new", .voicemail, 2)
+        var older = entry("old", .voicemail, 1)
+        XCTAssertNil(DashboardHistory.latestVoicemail([recording]))
+        XCTAssertEqual(DashboardHistory.latestVoicemail([older, recording, latest]), latest)
+        latest.isUnread = false
+        XCTAssertEqual(DashboardHistory.latestVoicemail([latest, recording, older]), older)
+        older.isUnread = false
+        XCTAssertNil(DashboardHistory.latestVoicemail([latest, recording, older]))
+        XCTAssertEqual(latest.durationLabel, "1:23")
+    }
+}
+
 final class PhoneNavigationPolicyTests: XCTestCase {
     func testMessageSearchMatchesContactNumberAndOlderBody() {
         let contents = ["Old news: Meeting changed to Friday", "Latest News: Received"]

@@ -28,6 +28,26 @@ final class CallChipset {
         return retry == ((family == Family.QUALCOMM || family == Family.KIRIN) ? 1 : 2);
     }
 
+    boolean affectedPoco(String model, int sdk) {
+        return family == Family.MTK && sdk == 36 && "2409FPCC4G".equalsIgnoreCase(model);
+    }
+
+    Format recoveryRx(int[] rates, int[] channels, int[] encodings) {
+        if (rates == null || channels == null || encodings == null || !offers(encodings, 2)) return null;
+        for (int rate : new int[]{16000, 48000}) {
+            if (rates.length == 0 || !offers(rates, rate)) continue;
+            if (offers(channels, 1)) return new Format(rate, 1);
+            if (offers(channels, 2)) return new Format(rate, 2);
+        }
+        return null;
+    }
+
+    static boolean silentReturn(BridgeStats.Snapshot sample) {
+        // Count actual PCM, not Bluetooth packets or the reported routing device.
+        return sample.downlinkFrames() >= 100 && sample.downlinkPeak() == 0
+                && sample.uplinkFrames() >= 50 && sample.uplinkPeak() >= 256;
+    }
+
     record Format(int rate, int channels) {}
     private static boolean offers(int[] values, int n) {
         if (values == null || values.length == 0) return true;

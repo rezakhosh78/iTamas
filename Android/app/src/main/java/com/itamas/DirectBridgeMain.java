@@ -146,7 +146,19 @@ public final class DirectBridgeMain {
         org.json.JSONObject response = new org.json.JSONObject();
         boolean shutdown = "shutdown".equals(request.optString("op", ""));
         try {
-            if (shutdown) {
+            if ("allow_own_background".equals(request.optString("op"))) {
+                // Authenticated, user-initiated, fixed package. No shell text from the request.
+                runShellQuiet("cmd", "appops", "set", "--user", "current",
+                        "com.itamas", "RUN_ANY_IN_BACKGROUND", "allow");
+                runShellQuiet("cmd", "appops", "set", "--user", "current", "--uid",
+                        "com.itamas", "RUN_ANY_IN_BACKGROUND", "allow");
+                runShellQuiet("cmd", "appops", "set", "--user", "current",
+                        "com.itamas", "RUN_IN_BACKGROUND", "allow");
+                runShellQuiet("dumpsys", "deviceidle", "whitelist", "+com.itamas");
+                response.put("result", BackgroundAccessPolicy.apply(
+                        BackgroundAccessPolicy.family(android.os.Build.MANUFACTURER, android.os.Build.BRAND),
+                        DirectBridgeMain::readCommand));
+            } else if (shutdown) {
                 service.shutdown();
                 response.put("result", "stopped");
             } else {
@@ -167,6 +179,29 @@ public final class DirectBridgeMain {
         if (thread == null) thread = activityThread.getMethod("systemMain").invoke(null);
         android.content.Context system = (android.content.Context) activityThread.getMethod("getSystemContext").invoke(thread);
         return system.createPackageContext(packageName, 0);
+    }
+
+    private static String readCommand(String... args) {
+        Process process = null;
+        try {
+            process = new ProcessBuilder(args).redirectErrorStream(true).start();
+            if (!process.waitFor(1500, java.util.concurrent.TimeUnit.MILLISECONDS)
+                    || process.exitValue() != 0) return null;
+            try (java.io.InputStream input = process.getInputStream()) {
+                byte[] data = new byte[4096];
+                int offset = 0;
+                while (offset < data.length) {
+                    int n = input.read(data, offset, data.length - offset);
+                    if (n < 0) return new String(data, 0, offset, StandardCharsets.UTF_8);
+                    offset += n;
+                }
+            }
+        } catch (Exception ignored) {
+            return null;
+        } finally {
+            if (process != null && process.isAlive()) process.destroyForcibly();
+        }
+        return null;
     }
 
     private static void runShellQuiet(String... command) {
