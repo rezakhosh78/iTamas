@@ -15,7 +15,9 @@ workflows:
         script: |
           set -euo pipefail
           rm -rf /tmp/iTamas.xcarchive build/ipa
-          xcodebuild \
+          mkdir -p build/logs
+          log=build/logs/ios-archive.log
+          if xcodebuild \
             -project iOS/iTamas.xcodeproj \
             -scheme iTamas \
             -configuration Release \
@@ -23,7 +25,15 @@ workflows:
             -archivePath /tmp/iTamas.xcarchive \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
-            archive
+            archive 2>&1 | tee "$log"; then
+            echo "Archive succeeded"
+          else
+            status=$?
+            echo "=== FIRST XCODE ERRORS (exit $status) ==="
+            grep -iE -m 15 '(^|[[:space:]])(fatal )?error:|failed to build module|compiler crash|unable to find module|no such module|signal [0-9]+' "$log" | cut -c1-1200 ||
+              echo "No matching diagnostic. Inspect build/logs/ios-archive.log"
+            exit "$status"
+          fi
 
       - name: Package Unsigned IPAs (Full & Sideload)
         script: |
@@ -38,4 +48,5 @@ workflows:
             "$CM_BUILD_DIR/build/ipa/iTamas-iOS-sideload.ipa" \
             sideload
     artifacts:
+      - build/logs/*.log
       - build/ipa/*.ipa

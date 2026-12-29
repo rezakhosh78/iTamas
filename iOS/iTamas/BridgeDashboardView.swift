@@ -101,14 +101,22 @@ struct BridgeDashboardView: View {
                         await model.refreshLiveSIMManagerNow()
                     }
                 }
-            let layout = typeSize.isAccessibilitySize
-                ? AnyLayout(VStackLayout(spacing: 8))
-                : AnyLayout(HStackLayout(alignment: .top, spacing: 8))
-            layout {
+            historyCards
+        }
+    }
+
+    @ViewBuilder
+    private var historyCards: some View {
+        if typeSize.isAccessibilitySize {
+            VStack(spacing: 8) {
                 voicemailCard
                 missedCard
             }
-
+        } else {
+            HStack(alignment: .top, spacing: 8) {
+                voicemailCard
+                missedCard
+            }
         }
     }
 
@@ -629,7 +637,7 @@ struct BridgeDashboardView: View {
                 }
                 .frame(minHeight: 36)
                 Divider()
-                VoicemailSummary(timeLabel: relativeDate)
+                VoicemailSummary(engine: CallRecordingEngine.shared, timeLabel: relativeDate)
                     .frame(maxWidth: .infinity, minHeight: summaryHeight, maxHeight: summaryHeight, alignment: .topLeading)
             }
             .frame(maxWidth: .infinity, alignment: .topLeading)
@@ -691,6 +699,12 @@ struct BridgeDashboardView: View {
         .bridgeCard()
     }
 
+    private func missedCallSubtitle(_ call: CallRecord) -> String {
+        let date = relativeDate(call.startedAt)
+        guard let index = call.physicalSIMIndex else { return date }
+        return L10n.t("SIM \(index + 1)") + " · " + date
+    }
+
     private func missedRow(_ call: CallRecord) -> some View {
         HStack(spacing: 2) {
             Button {
@@ -705,8 +719,7 @@ struct BridgeDashboardView: View {
                         Text(number).font(.caption2).foregroundStyle(.secondary)
                             .lineLimit(1).minimumScaleFactor(0.72).truncationMode(.middle)
                     }
-                    Text([call.physicalSIMIndex.map { L10n.t("SIM \($0 + 1)") }, relativeDate(call.startedAt)]
-                        .compactMap { $0 }.joined(separator: " · "))
+                    Text(missedCallSubtitle(call))
                         .font(.caption2).foregroundStyle(.secondary).lineLimit(2)
                 }
                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
@@ -732,7 +745,7 @@ struct BridgeDashboardView: View {
 
     private struct VoicemailSummary: View {
         @EnvironmentObject private var model: AppModel
-        @ObservedObject private var engine = CallRecordingEngine.shared
+        @ObservedObject var engine: CallRecordingEngine
         let timeLabel: (Date) -> String
 
         var body: some View {
