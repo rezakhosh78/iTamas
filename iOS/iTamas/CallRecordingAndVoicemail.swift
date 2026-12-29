@@ -131,7 +131,7 @@ struct CallRecordingEntry: Identifiable, Codable, Equatable {
         return saved
     }
 
-    var durationLabel: String -> String {
+    var durationLabel: String {
         let total = max(0, Int(round(durationSeconds)))
         return String(format: "%d:%02d", total / 60, total % 60)
     }
