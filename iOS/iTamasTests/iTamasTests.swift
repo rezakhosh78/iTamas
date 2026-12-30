@@ -5821,13 +5821,44 @@ final class LiveActivityConnectionMarkTests: XCTestCase {
         XCTAssertNil(SystemLiveActivityStore.staleDate(for: expired, from: now))
     }
 
-    func testDualMarkRequiresBothLocalLinksAndStalenessDoesNotMeanOffline() {
+    @MainActor
+    func testVoWLANAndDualStandbyExpireToOfflineAndClearAgents() {
+        let now = Date()
+        let agents: [State.AgentSummary] = [
+            .init(id: "a", name: "Phone A", phoneNumber: nil, batteryPercent: 80, batteryCharging: false,
+                  bluetoothSignalLevel: 4, agentKind: "standalone", vowlanOnline: true, bluetoothOnline: true,
+                  cloudOnline: true, isCurrent: true),
+            .init(id: "b", name: "Phone B", phoneNumber: nil, batteryPercent: 60, batteryCharging: false,
+                  bluetoothSignalLevel: 3, agentKind: "standalone", vowlanOnline: false, bluetoothOnline: true,
+                  cloudOnline: false, isCurrent: false)
+        ]
         let dual = State(callID: "", number: "", displayName: "", phase: .standby,
-            startedAt: .distantPast, transport: .vowlan, vowlanOnline: true, bluetoothOnline: true)
-        XCTAssertEqual(LiveActivityConnectionMark.resolve(dual.liveActivityDisplayState(isStale: true)), .dualLocal)
+            startedAt: now, transport: .vowlan, bluetoothSignalLevel: 4, bluetoothRSSI: -54,
+            vowlanOnline: true, bluetoothOnline: true, agents: agents,
+            cellLevels: [4, 3], cellularSIMs: [
+                .init(name: "SIM 1", mode: "LTE", dbm: -72, level: 4),
+                .init(name: "SIM 2", mode: "5G", dbm: -88, level: 3)
+            ])
+        XCTAssertEqual(SystemLiveActivityStore.staleDate(for: dual, from: now), now.addingTimeInterval(45))
+        XCTAssertEqual(LiveActivityConnectionMark.resolve(dual.liveActivityDisplayState(isStale: false)), .dualLocal)
+        let expiredDual = dual.liveActivityDisplayState(isStale: true)
+        XCTAssertEqual(LiveActivityConnectionMark.resolve(expiredDual), .offline)
+        XCTAssertEqual(expiredDual.vowlanOnline, false)
+        XCTAssertEqual(expiredDual.bluetoothOnline, false)
+        XCTAssertEqual(expiredDual.cloudOnline, false)
+        XCTAssertEqual(expiredDual.cellLevels, [0, 0])
+        XCTAssertTrue(expiredDual.agents?.allSatisfy {
+            !$0.vowlanOnline && !$0.bluetoothOnline && !$0.cloudOnline && $0.bluetoothSignalLevel == nil
+        } == true)
+        XCTAssertNil(SystemLiveActivityStore.staleDate(for: expiredDual, from: now))
+
         let single = State(callID: "", number: "", displayName: "", phase: .standby,
-            startedAt: .distantPast, transport: .vowlan, vowlanOnline: true, bluetoothOnline: false)
-        XCTAssertEqual(LiveActivityConnectionMark.resolve(single), .vowlan)
+            startedAt: now, transport: .vowlan, vowlanOnline: true, bluetoothOnline: false, agents: agents)
+        XCTAssertEqual(SystemLiveActivityStore.staleDate(for: single, from: now), now.addingTimeInterval(45))
+        XCTAssertEqual(LiveActivityConnectionMark.resolve(single.liveActivityDisplayState(isStale: false)), .vowlan)
+        let expiredSingle = single.liveActivityDisplayState(isStale: true)
+        XCTAssertEqual(LiveActivityConnectionMark.resolve(expiredSingle), .offline)
+        XCTAssertEqual(single.offlineSnapshot(), expiredSingle)
     }
 
     func testLegacyPayloadWithoutAvailabilityStillUsesTransport() throws {

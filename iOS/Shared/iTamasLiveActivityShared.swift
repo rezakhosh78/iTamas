@@ -198,49 +198,69 @@ struct iTamasCallActivityAttributes: ActivityAttributes {
 }
 
 extension iTamasCallActivityAttributes.ContentState {
-    func liveActivityDisplayState(isStale: Bool) -> Self {
-        let expiredBLE = phase == .standby && bluetoothOnline == true
-        let expiredRelay = phase == .cloudStandby && bluetoothOnline != true
-        if isStale, vowlanOnline != true, expiredBLE || expiredRelay {
-            let zeroedCellLevels = cellLevels?.map { _ in 0 }
-            let zeroedSIMs = cellularSIMs?.map { sim in
-                CellularSIM(name: sim.name, mode: "", dbm: nil, level: 0)
-            }
-            return Self(
-                callID: "",
-                number: "",
-                displayName: "Agent is offline",
-                phase: .offline,
-                startedAt: startedAt,
-                transport: transport,
+    /// Produces a clean offline snapshot preserving device identity and unread badges
+    /// while clearing all live channel flags, SIM bars, BLE RSSI, and every agent row's
+    /// online indicators. Shared by `liveActivityDisplayState(isStale:)` and
+    /// `LiveActivityController.prepareForTermination(bluetoothReady:)`.
+    func offlineSnapshot() -> Self {
+        let zeroedCellLevels = cellLevels?.map { _ in 0 }
+        let zeroedSIMs = cellularSIMs?.map { sim in
+            CellularSIM(name: sim.name, mode: "", dbm: nil, level: 0)
+        }
+        let offlineAgents = agents?.map { agent in
+            AgentSummary(
+                id: agent.id,
+                name: agent.name,
+                phoneNumber: agent.phoneNumber,
+                batteryPercent: agent.batteryPercent,
+                batteryCharging: agent.batteryCharging,
                 bluetoothSignalLevel: nil,
-                bluetoothRSSI: nil,
-                agentDeviceName: agentDeviceName,
-                agentPhoneNumber: agentPhoneNumber,
-                agentBatteryPercent: agentBatteryPercent,
-                agentBatteryCharging: agentBatteryCharging,
-                agentKind: agentKind,
-                pairedAgentCount: pairedAgentCount,
+                agentKind: agent.agentKind,
                 vowlanOnline: false,
                 bluetoothOnline: false,
                 cloudOnline: false,
-                agents: agents?.map { agent in
-                    guard agent.isCurrent else { return agent }
-                    return AgentSummary(id: agent.id, name: agent.name, phoneNumber: agent.phoneNumber,
-                        batteryPercent: agent.batteryPercent, batteryCharging: agent.batteryCharging,
-                        agentKind: agent.agentKind, vowlanOnline: false, bluetoothOnline: false,
-                        cloudOnline: false, isCurrent: true)
-                },
-                agentPage: agentPage,
-                cellLevels: zeroedCellLevels,
-                cellularSIMs: zeroedSIMs,
-                missedCallCount: missedCallCount,
-                latestSMSName: latestSMSName,
-                latestSMSSnippet: latestSMSSnippet,
-                missedCallNames: missedCallNames,
-                lastEvent: lastEvent,
-                languageCode: languageCode
+                isCurrent: agent.isCurrent
             )
+        }
+        return Self(
+            callID: "",
+            number: "",
+            displayName: "Agent is offline",
+            phase: .offline,
+            startedAt: startedAt,
+            transport: transport,
+            bluetoothSignalLevel: nil,
+            bluetoothRSSI: nil,
+            agentDeviceName: agentDeviceName,
+            agentPhoneNumber: agentPhoneNumber,
+            agentBatteryPercent: agentBatteryPercent,
+            agentBatteryCharging: agentBatteryCharging,
+            agentKind: agentKind,
+            pairedAgentCount: pairedAgentCount,
+            vowlanOnline: false,
+            bluetoothOnline: false,
+            cloudOnline: false,
+            agents: offlineAgents,
+            agentPage: agentPage,
+            cellLevels: zeroedCellLevels,
+            cellularSIMs: zeroedSIMs,
+            missedCallCount: missedCallCount,
+            latestSMSName: latestSMSName,
+            latestSMSSnippet: latestSMSSnippet,
+            missedCallNames: missedCallNames,
+            lastEvent: lastEvent,
+            languageCode: languageCode
+        )
+    }
+
+    func liveActivityDisplayState(isStale: Bool) -> Self {
+        let expiredLocal = phase == .standby
+            && (bluetoothOnline == true || vowlanOnline == true
+                || transport == .bluetooth || transport == .vowlan)
+        let expiredRelay = phase == .cloudStandby
+            && (cloudOnline == true || transport == .cloud || bluetoothOnline != true)
+        if isStale, expiredLocal || expiredRelay {
+            return offlineSnapshot()
         }
         // CallKit exclusively owns in-call UI. Even an activity created by an older
         // build must never render a call phase, timer or hangup button.

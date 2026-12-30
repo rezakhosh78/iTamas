@@ -26,22 +26,6 @@ final class CallSignal {
     int rms() { return samples == 0 ? 0 : (int)Math.sqrt((double)energy/samples); }
     boolean active() { return frames >= 2 && rms() >= 8; }
 
-    // Hardware-side evidence only. A hidden sink or a quiet caller alone is not a failure.
-    static final class TxHealth {
-        private int dropped, stopped, lostRoute;
-        private boolean telephonySeen;
-        boolean incomplete(boolean complete) {
-            dropped=complete ? 0 : dropped+1;
-            return dropped>=3;
-        }
-        boolean broken(boolean speech, boolean playing, boolean stalled, int route) {
-            if(route==1)telephonySeen=true;
-            stopped=speech && !playing ? stopped+1 : 0;
-            lostRoute=speech && telephonySeen && route==0 ? lostRoute+1 : 0;
-            return speech && (stalled || stopped>=2 || lostRoute>=2);
-        }
-    }
-
     static final class Progress {
         private long previous = -1;
         private int stalls;

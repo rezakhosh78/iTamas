@@ -3776,7 +3776,7 @@ public final class MainActivity extends Activity {
                     ? new String[]{"اتصالات", "بیشتر"}
                     : new String[]{"Connections", "More"};
             int[][] groupItems = {
-                    Build.VERSION.SDK_INT>=33 && RuntimeMode.isStandalone(this) ? new int[]{1,0,4} : new int[]{1,4},
+                    {1, 4},
                     {5, 7, 6, 8, 10, 11}
             };
             int animOrder = 0;
@@ -3808,8 +3808,7 @@ public final class MainActivity extends Activity {
                             new LinearLayout.LayoutParams(dp(44), dp(44)));
 
                     LinearLayout copy = column(0);
-                    TextView name = label(section == 0 ? (fa ? "انتخاب مسیر صدا" : "Choose audio route")
-                            : section == 4 ? (fa ? "سرور از راه دور" : "Remote Server")
+                    TextView name = label(section == 4 ? (fa ? "سرور از راه دور" : "Remote Server")
                             : section == 7 && fa ? "راهنمای راه‌اندازی"
                             : section == 8 && fa ? "بروزرسانی برنامه"
                             : section == 9 && fa ? "حمایت مالی"
@@ -3819,8 +3818,7 @@ public final class MainActivity extends Activity {
                     name.setTypeface(uiTypeface(true));
                     copy.addView(name);
                     boolean updAvail = (section == 8 && appUpdates != null && appUpdates.hasUpdate());
-                    TextView sub = label(section == 0 ? (fa ? "تست صدا و انتخاب مسیر دستی یا خودکار" : "Test audio and choose manual or automatic routing")
-                            : section == 1 ? (fa ? "تماس، صدا، پل صوتی و پیامک" : "Calling, audio bridge & SMS")
+                    TextView sub = label(section == 1 ? (fa ? "تماس، صدا، پل صوتی و پیامک" : "Calling, audio bridge & SMS")
                             : section == 4 ? (RemoteRelayClient.get(this).isEnabled()
                                 ? (RemoteRelayClient.get(this).isPartnerOnline() ? (fa ? "متصل · آیفون آنلاین" : "Connected · iPhone online")
                                     : (RemoteRelayClient.get(this).isConnected() ? (fa ? "متصل به سرور" : "Connected to server") : (fa ? "در حال اتصال…" : "Connecting…")))
@@ -3880,9 +3878,7 @@ public final class MainActivity extends Activity {
                     entry.setFocusable(true);
                     animateButton(entry);
                     entry.setOnClickListener(v -> {
-                        if (section == 0) {
-                            startActivity(new Intent(this,AudioRouteActivity.class));
-                        } else if (section == 6) {
+                        if (section == 6) {
                             settingsSection = -1;
                             showPage(Page.DEBUG);
                         } else {

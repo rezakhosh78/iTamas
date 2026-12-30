@@ -115,9 +115,6 @@ public final class RemoteRelayBridge {
             if ("dial".equals(action) || "answer".equals(action) || "reject".equals(action)
                     || "hangup".equals(action) || "end".equals(action) || "dtmf".equals(action)) {
                 String normalized = "hangup".equals(action) ? "end" : action;
-                if (("dial".equals(normalized) || "answer".equals(normalized))
-                        && com.itamas.voble.VerifiedCallAudio.missing(app))
-                    return new JSONObject().put("ok",false).put("code","audio_route_test_required");
                 String effectiveCallId = (callId != null && !callId.isEmpty()) ? callId : CallRepository.firstId();
                 if ("end".equals(normalized) || "reject".equals(normalized) || "dtmf".equals(normalized)) {
                     if ("end".equals(normalized) || "reject".equals(normalized)) {
@@ -414,7 +411,7 @@ public final class RemoteRelayBridge {
                 boolean incomingCall = CallRepository.isIncoming(callId);
                 VoBLEPCMBridgeSession opened;
                 try {
-                    opened = com.itamas.voble.VerifiedCallAudio.open(app,endpoint,incomingCall);
+                    opened = VoBLEPCMBridgeSession.open(endpoint, VoBLEPCMBridgeSession.socketConnector(), false, incomingCall);
                 } catch (java.net.ConnectException pcmDown) {
                     BridgeLog.info("remote_relay_media_reviving_pcm_bridge");
                     ItamasBridgeManager.ensureAudioBridgeReady(app);
@@ -424,7 +421,7 @@ public final class RemoteRelayBridge {
                         try { Thread.sleep(350L); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); throw pcmDown; }
                         if (attempt == 4) ItamasBridgeManager.ensureAudioBridgeReady(app);
                         try {
-                            revived = com.itamas.voble.VerifiedCallAudio.open(app,endpoint,incomingCall);
+                            revived = VoBLEPCMBridgeSession.open(endpoint, VoBLEPCMBridgeSession.socketConnector(), false, incomingCall);
                             break;
                         } catch (java.net.ConnectException retryErr) {
                             lastErr = retryErr;
@@ -440,7 +437,7 @@ public final class RemoteRelayBridge {
                         try { Thread.sleep(delayMs); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); throw handoffBusy; }
                         if (CallRepository.resolvesToLocalCall(callId)) return "answered_on_android";
                         try {
-                            retried = com.itamas.voble.VerifiedCallAudio.open(app,endpoint,incomingCall);
+                            retried = VoBLEPCMBridgeSession.open(endpoint, VoBLEPCMBridgeSession.socketConnector(), false, incomingCall);
                             break;
                         } catch (java.io.IOException retryErr) {
                             lastIo = retryErr;

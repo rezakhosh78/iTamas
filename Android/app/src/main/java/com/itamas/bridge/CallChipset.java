@@ -28,42 +28,6 @@ final class CallChipset {
         return retry == ((family == Family.QUALCOMM || family == Family.KIRIN) ? 1 : 2);
     }
 
-    boolean affectedPoco(String model, int sdk) {
-        return family == Family.MTK && sdk == 36 && "2409FPCC4G".equalsIgnoreCase(model);
-    }
-
-    Format recoveryRx(int[] rates, int[] channels, int[] encodings) {
-        if (rates == null || channels == null || encodings == null || !offers(encodings, 2)) return null;
-        for (int rate : new int[]{16000, 48000}) {
-            if (rates.length == 0 || !offers(rates, rate)) continue;
-            if (offers(channels, 1)) return new Format(rate, 1);
-            if (offers(channels, 2)) return new Format(rate, 2);
-        }
-        return null;
-    }
-
-    Format recoveryTx(int[] rates, int[] channels, int[] encodings) {
-        if (encodings != null && encodings.length > 0 && !offers(encodings, 2)) return null;
-        boolean monoFirst = family == Family.KIRIN || family == Family.EXYNOS;
-        for (int rate : new int[]{16000, 48000}) {
-            if (rates != null && rates.length > 0 && !offers(rates, rate)) continue;
-            int first = (!monoFirst && rate == 48000 && channels != null && channels.length > 0 && offers(channels, 2)) ? 2 : 1;
-            if (offers(channels, first)) return new Format(rate, first);
-            if (offers(channels, 3 - first)) return new Format(rate, 3 - first);
-        }
-        return null;
-    }
-
-    static boolean silentReturn(BridgeStats.Snapshot sample) {
-        // Count actual PCM, not Bluetooth packets or the reported routing device.
-        return silentReturnSince(sample, 100, 50);
-    }
-
-    static boolean silentReturnSince(BridgeStats.Snapshot sample, long minDownFrames, long minUpFrames) {
-        return sample.downlinkFrames() >= minDownFrames && sample.downlinkPeak() == 0
-                && sample.uplinkFrames() >= minUpFrames && sample.uplinkPeak() >= 256;
-    }
-
     record Format(int rate, int channels) {}
     private static boolean offers(int[] values, int n) {
         if (values == null || values.length == 0) return true;

@@ -57,10 +57,6 @@ final class HandsetPatchProbe {
         }
     }
 
-    static boolean permitsForwarding(int mask) {
-        return mask == NONE_SEEN;
-    }
-
     static String label(int mask) {
         return switch (mask) {
             case MIC -> "mic";

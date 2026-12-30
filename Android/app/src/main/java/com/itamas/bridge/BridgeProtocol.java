@@ -60,16 +60,6 @@ final class BridgeProtocol {
     }
 
     static MediaMode readMediaMode(InputStream input) throws IOException {
-        return readMediaMode(input, null);
-    }
-
-    static final class ProfileRequest {
-        int profile;
-        boolean test, reinforced;
-        int muteMethod;
-    }
-
-    static MediaMode readMediaMode(InputStream input, ProfileRequest request) throws IOException {
         byte[] hello = new byte[CLIENT_HELLO.length];
         int offset = 0;
         while (offset < hello.length) {
@@ -77,17 +67,6 @@ final class BridgeProtocol {
             if (count < 0) throw new ProbeClosed();
             if (count == 0) continue;
             offset += count;
-        }
-        String header = new String(hello, StandardCharsets.US_ASCII);
-        if (request != null && header.matches("ITAMAS[XVI][0-5][0-9]{2}\n")) {
-            int value = Integer.parseInt(header.substring(8, 10));
-            if (value < 1 || value > 73) throw new IOException("Unknown audio profile");
-            int options=header.charAt(7)-'0';
-            request.reinforced = (options&1)!=0;
-            request.muteMethod = options>>1;
-            request.profile = value;
-            request.test = header.charAt(6) == 'X';
-            return header.charAt(6) == 'I' ? MediaMode.INCOMING_FULL_DUPLEX : MediaMode.FULL_DUPLEX;
         }
         if (Arrays.equals(hello, SCREEN_IN)) return MediaMode.SCREEN_IN;
         if (Arrays.equals(hello, SCREEN_OUT)) return MediaMode.SCREEN_OUT;

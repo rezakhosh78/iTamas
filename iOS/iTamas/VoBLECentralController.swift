@@ -153,8 +153,6 @@ enum VoBLECentralError: LocalizedError, Equatable {
         case .authenticationFailed: L10n.t("Bluetooth Message Authentication Failed")
         case .commandTimedOut: L10n.t("Bluetooth Command Response Timeout")
         case .disconnected: L10n.t("Bluetooth connection is disconnected")
-        case .bluetooth("audio_route_test_required"):
-            dashboardText("Test and save a call audio route in iTamas on Android first.", "ابتدا در تنظیمات iTamas اندروید یک مسیر صوتی را تست و ذخیره کنید.")
         case let .bluetooth(message): message
         }
     }

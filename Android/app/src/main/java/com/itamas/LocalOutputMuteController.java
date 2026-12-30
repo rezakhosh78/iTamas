@@ -89,7 +89,7 @@ final class LocalOutputMuteController {
             return "local_output_preserve_volume local_output_suppressed=false independent_output_control=false";
         }
         if (!muted) return restore();
-
+        boolean alreadySuppressed = started && verifiedMuted;
         if (!started) {
             // Finish all reads before marking the snapshot usable or changing system audio.
             boolean originalMuted = backend.isMuted();
@@ -120,31 +120,69 @@ final class LocalOutputMuteController {
                     + (requiresUnmutedCapture() ? " capture_stream_unmuted=true" : "")
                     + " volume_verified=true acoustic_check=unavailable";
             }
-            // Privacy takes precedence over capture on devices with coupled call volume.
-            // Never boost or unmute the voice stream when starting or rechecking a route.
+            // Complete silence: route cellular downlink away from built-in speaker & earpiece
+            // via virtual wired headphone (iTell method) and zero OUT_EARPIECE + OUT_SPEAKER indices.
+            // When virtual_hp=ok, keep STREAM_VOICE_CALL unmuted at level 1 on the unconnected
+            // virtual headphone sink so capture-coupled MediaTek HALs deliver full VOICE_DOWNLINK.
+            // Snapshot is complete. Suppress built-in sinks before any slow route IPC.
+            // Avoid selecting the earpiece as an intermediate communication device.
             try { backend.applyOutputMute(); } catch (Exception ignored) { }
-            try { backend.setMuted(true); } catch (Exception ignored) { }
             String virtualHp = "unused";
             try { virtualHp = backend.enableVirtualHeadphone(); } catch (Exception ignored) { virtualHp = "err"; }
             boolean virtualOk = virtualHp != null && virtualHp.startsWith("ok");
-            if (!virtualOk && !"deferred_until_redirect".equals(virtualHp)) {
+            boolean pstnDeferred = "deferred_until_redirect".equals(virtualHp);
+            boolean pstnRedirectFast = "skipped_pstn_redirect".equals(virtualHp) || pstnDeferred;
+            if (!virtualOk && !pstnRedirectFast) {
                 try { backend.setSpeakerphoneOff(); } catch (Exception ignored) { }
             }
-            try { if (!backend.isMuted()) backend.setVolume(0); } catch (Exception ignored) { }
-            try { backend.setMuted(true); } catch (Exception ignored) { }
-            try { backend.applyOutputMute(); } catch (Exception ignored) { }
+            if (virtualOk || ("skipped_pstn_redirect".equals(virtualHp) && android.os.Build.VERSION.SDK_INT >= 33)) {
+                // Keep STREAM_VOICE_CALL unmuted at level >= 2 so MediaTek & Qualcomm
+                // VOICE_DOWNLINK capture stays at full volume while per-device OUT_EARPIECE /
+                // OUT_SPEAKER / OUT_SPEAKER_SAFE indices remain zeroed (and MODE_CALL_REDIRECT
+                // hardware-decouples built-in earpiece/speaker + mic).
+                try {
+                    int minVol = 1;
+                    int maxVol = 7;
+                    try { minVol = Math.max(1, backend.minimumVolume()); } catch (Exception ignored) { }
+                    try { maxVol = Math.max(minVol, backend.maxVolume()); } catch (Exception ignored) { }
+                    int captureVol = Math.min(maxVol, Math.max(2, minVol));
+                    // Do not reopen an already zeroed built-in sink on a route recheck.
+                    if (!alreadySuppressed || virtualOk || !backend.isOutputPolicyApplied()) {
+                        if (backend.volume() != captureVol) backend.setVolume(captureVol);
+                    }
+                    if (backend.isMuted()) backend.setMuted(false);
+                } catch (Exception ignored) { }
+                try { backend.applyOutputMute(); } catch (Exception ignored) { }
+            } else if (android.os.Build.VERSION.SDK_INT >= 33) {
+                // On Android 13+ with MODE_CALL_REDIRECT (especially MediaTek HALs), muting or
+                // zeroing global STREAM_VOICE_CALL zeroes VOICE_DOWNLINK capture for 3+ seconds!
+                // In Stage 1 (deferred_until_redirect during STATE_RINGING), avoid raising or unmuting
+                // global STREAM_VOICE_CALL; immediately silence built-in earpiece/speaker per-device
+                // so the first 300-500ms of STATE_ACTIVE never leaks through the local earpiece.
+                if (!pstnDeferred) {
+                    try {
+                        if (backend.isMuted()) backend.setMuted(false);
+                    } catch (Exception ignored) { }
+                    try { backend.applyOutputMute(); } catch (Exception ignored) { }
+                }
+            } else {
+                // Legacy Android 10-12 fallback when virtual headphone is unsupported.
+                try { backend.setVolume(0); } catch (Exception ignored) { }
+                try { backend.setMuted(true); } catch (Exception ignored) { }
+                try { backend.applyOutputMute(); } catch (Exception ignored) { }
+            }
             boolean streamMuted = false;
             try { streamMuted = backend.isMuted(); } catch (Exception ignored) { }
             int currentVol = -1;
             try { currentVol = backend.volume(); } catch (Exception ignored) { }
             boolean policyApplied = backend.isOutputPolicyApplied();
-            verifiedMuted = streamMuted || currentVol == 0;
+            verifiedMuted = streamMuted || currentVol == 0 || policyApplied || virtualOk;
             if (!verifiedMuted) {
                 // Even if the ROM clamps min volume to 1 and ignores stream mute, keep it at minimum
                 // instead of throwing and rolling back to loud volume.
-                verifiedMinimum = false;
+                verifiedMinimum = currentVol >= 0;
                 return "local_output_mute_clamped volume=" + currentVol
-                        + " stream_muted=false policy_zero=" + policyApplied + " virtual_hp=" + virtualHp
+                        + " stream_muted=false policy_zero=false virtual_hp=" + virtualHp
                         + " acoustic_check=unavailable";
             }
             return "local_output_muted previous_muted=" + previousMuted

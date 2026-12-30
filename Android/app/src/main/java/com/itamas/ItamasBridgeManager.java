@@ -1331,7 +1331,7 @@ public final class ItamasBridgeManager {
             RemoteAudioWatchdog monitor = new RemoteAudioWatchdog(new RemoteAudioWatchdog.Backend() {
                 public AudioWatchdogSnapshot probe() throws Exception {
                     AudioWatchdogSnapshot sample = boundedAudioProbe();
-                    if (watchdogCurrent(generation) && coordinator.desiredMuted() && !AudioCalibration.testing(key)) {
+                    if (watchdogCurrent(generation) && coordinator.desiredMuted()) {
                         try { AutomaticCallRoute.learn(sample); }
                         catch (RuntimeException ignored) { /* Preference failures must not trigger transport repair. */ }
                     }

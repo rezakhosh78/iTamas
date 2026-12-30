@@ -662,10 +662,6 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
         pairingManager = new VoBLEPairingManager(credentials);
         calls = new VoBLECallController(request -> {
             // Run only after authentication, replay, generation and call ID checks.
-            if (("dial".equals(request.action()) || "answer".equals(request.action()))
-                    && VerifiedCallAudio.missing(this)
-                    && !("dial".equals(request.action()) && com.itamas.AudioCalibration.armedFor(request.number())))
-                return VoBLECallController.Result.failure("audio_route_test_required");
             if ("answer".equals(request.action())) {
                 String id = request.callId();
                 if (destroyed || CallRepository.isLocallyOwnedOnAndroid(id))
@@ -1434,9 +1430,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
             if (!localEndedNotifiedToPhone.add(callId)) return;
             state = "ended";
         }
-        if (callId.equals(outgoingOwnedCallId) && !"ended".equals(state)) com.itamas.AudioCalibration.bind(callId);
         boolean terminal = calls.observeCall(callId, generation, state);
-        if (terminal || "ended".equals(state)) com.itamas.AudioCalibration.end(callId);
         if (terminal && callId.equals(outgoingOwnedCallId)) {
             releaseOutgoingControlOwner();
         }
@@ -2372,9 +2366,6 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
             if ("dial".equals(action) || "answer".equals(action) || "reject".equals(action)
                     || "hangup".equals(action) || "end".equals(action) || "dtmf".equals(action)) {
                 String normalized = "hangup".equals(action) ? "end" : action;
-                if (("dial".equals(normalized) || "answer".equals(normalized))
-                        && com.itamas.voble.VerifiedCallAudio.missing(this))
-                    return new JSONObject().put("ok",false).put("code","audio_route_test_required");
                 String effectiveCallId = (callId != null && !callId.isEmpty()) ? callId : CallRepository.firstId();
                 if ("end".equals(normalized) || "reject".equals(normalized)) {
                     stopRemoteRelayMedia();
@@ -2448,7 +2439,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                 boolean incomingRelayCall = CallRepository.isIncoming(callId);
                 VoBLEPCMBridgeSession opened;
                 try {
-                    opened = com.itamas.voble.VerifiedCallAudio.open(this,endpoint,incomingRelayCall);
+                    opened = VoBLEPCMBridgeSession.open(endpoint, VoBLEPCMBridgeSession.socketConnector(), false, incomingRelayCall);
                 } catch (java.net.ConnectException pcmDown) {
                     BridgeLog.info("remote_relay_media_reviving_pcm_bridge");
                     com.itamas.ItamasBridgeManager.ensureAudioBridgeReady(this);
@@ -2458,7 +2449,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                         try { Thread.sleep(350L); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); throw pcmDown; }
                         if (attempt == 4) com.itamas.ItamasBridgeManager.ensureAudioBridgeReady(this);
                         try {
-                            revived = com.itamas.voble.VerifiedCallAudio.open(this,endpoint,incomingRelayCall);
+                            revived = VoBLEPCMBridgeSession.open(endpoint, VoBLEPCMBridgeSession.socketConnector(), false, incomingRelayCall);
                             break;
                         } catch (java.net.ConnectException retryErr) {
                             lastErr = retryErr;
@@ -2685,23 +2676,10 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                         + " notification_batch=" + batchAudio
                         + " early_keepalive=" + earlyKeepalive
                         + " mtu=" + gatt.negotiatedMtu(deviceId));
-                boolean localDuplex = !early && RuntimeMode.isStandalone(this);
-                // Telecom may provide the normalized number after the initial call event.
-                if(localDuplex && !incomingCall && envelope.callId().equals(outgoingOwnedCallId))
-                    com.itamas.AudioCalibration.bind(envelope.callId());
-                com.itamas.AudioCalibration test = localDuplex && !incomingCall
-                        ? com.itamas.AudioCalibration.forCall(envelope.callId()) : null;
-                int profile = localDuplex ? com.itamas.AudioCalibration.saved(this) : 0;
-                if (localDuplex) BridgeLog.info("voble_audio_route saved=" + profile
-                        + " incoming=" + incomingCall + " testing=" + (test!=null && !test.failed));
                 VoBLEMediaSession next = new VoBLEMediaSession(
                         endpoint,
-                        address -> {
-                            if (test != null && !test.failed)
-                                return CalibrationBridge.open(address, test, () -> VerifiedCallAudio.missing(this)?null:VerifiedCallAudio.open(this,address,false));
-                            if (!early) return VerifiedCallAudio.open(this,address,incomingCall);
-                            return VoBLEPCMBridgeSession.open(address,VoBLEPCMBridgeSession.socketConnector(true),true,false);
-                        },
+                        address -> VoBLEPCMBridgeSession.open(
+                                address, VoBLEPCMBridgeSession.socketConnector(early), early, incomingCall),
                         packet -> gatt.notifyAudioPacket(deviceId, packet),
                         failed -> {
                             if (early && "capture_gate".equals(failed.failurePhase())) {

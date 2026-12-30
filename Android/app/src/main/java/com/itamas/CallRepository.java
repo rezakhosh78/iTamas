@@ -224,8 +224,6 @@ public final class CallRepository {
         return call == null ? -1 : call.getState();
     }
 
-    static boolean isOnlyCall(String id) { return CALLS.size() == 1 && CALLS.containsKey(id); }
-
     public static boolean isOutgoing(String callId) {
         Call call = CALLS.get(callId);
         Call.Details details = call == null ? null : call.getDetails();

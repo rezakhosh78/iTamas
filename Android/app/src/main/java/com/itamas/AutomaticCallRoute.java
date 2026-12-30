@@ -11,19 +11,7 @@ public final class AutomaticCallRoute {
     private static int playbackMs, initialMode;
     private static String scoreKey = "";
     private static boolean invalidated, scored;
-    private static int trialBit;
     static synchronized void watch(String key) {
-        if (!key.isEmpty() && key.startsWith("[") && key.indexOf(']') > 1
-                && watchKey.startsWith(key.substring(0, key.indexOf(']') + 1))) {
-            watchKey = key;
-            return;
-        }
-        if (key.isEmpty() && trialBit != 0 && !invalidated) {
-            // A trial expires at the first full local handshake, even if opening fails.
-            VoBLEPCMBridgeSession.scheduleTrial(trialBit);
-            BridgeLog.info("audio_start_trial direction=" + (trialBit == 1 ? "in" : "out"));
-        }
-        trialBit = 0;
         watchKey = key;
         playbackMs = initialMode = 0;
         invalidated = scored = false;
@@ -32,7 +20,7 @@ public final class AutomaticCallRoute {
 
     public static synchronized void receipt(String id, int ms) {
         if (id != null && !id.isEmpty() && watchKey.startsWith("[" + id + "]")
-                && ms > 0 && ms <= 5000 && playbackMs == 0) playbackMs = ms;
+                && ms > 0 && ms <= 2000 && playbackMs == 0) playbackMs = ms;
     }
 
     private static int opening(String evidence) {
@@ -48,18 +36,12 @@ public final class AutomaticCallRoute {
     private static int mask;
     private AutomaticCallRoute() {}
 
-    static synchronized boolean prefersOutgoingScreening() {
-        return (mask & 2) != 0;
-    }
-
     static synchronized void initialize(Context app) {
         if (Build.VERSION.SDK_INT < 33 || !RuntimeMode.isStandalone(app)) return;
         String firmware = Build.MANUFACTURER + "/" + Build.MODEL + "/" + Build.HARDWARE
                 + "/" + Build.FINGERPRINT + "/" + Build.VERSION.INCREMENTAL;
         prefs = app.getSharedPreferences("adaptive_pstn_v1", Context.MODE_PRIVATE);
         if (!firmware.equals(prefs.getString("firmware", ""))) {
-            VoBLEPCMBridgeSession.clearTrials();
-            trialBit = 0;
             prefs.edit().clear().putString("firmware", firmware).apply();
         }
         mask = prefs.getInt("screening", 0) & 3;
@@ -106,42 +88,24 @@ public final class AutomaticCallRoute {
                 default -> next;
             };
         }
+        // Never experiment during a call. Compare only modes previously observed
+        // to work for this direction, with no handset patch and real playback.
         String dir = e.contains("pcm_auto_route=in" + mode) ? "in"
                 : e.contains("pcm_auto_route=out" + mode) ? "out" : "";
         int open = opening(e);
-        // A trial must beat a known route before replacing it permanently.
-        if (!dir.isEmpty() && !invalidated && prefs.getInt("trial." + dir, 0) != 0
-                && prefs.getInt("start." + dir + (9 - mode), 0) > 0) {
-            next = mask;
-        }
         if (!dir.isEmpty() && !invalidated && sample.muted() && e.contains("pcm_handset_patch=none_seen")
-                && playbackMs > 0 && open >= 0 && open <= 15000) {
-            int bit = dir.equals("in") ? 1 : 2;
+                && playbackMs > 0 && open >= 0 && open <= 3000) {
             String key = "start." + dir + mode;
             int average = prefs.getInt(key, 0);
-            int other = prefs.getInt("start." + dir + (9 - mode), 0);
             if (!scored) {
                 int cost = open + playbackMs;
                 average = average == 0 ? cost : (3 * average + cost) / 4;
-                var update = prefs.edit().putInt(key, average);
-                // Only explore when the bridge itself was slow. A delayed Bluetooth
-                // frame alone should never trigger a change of Android audio mode.
-                String tried = "trial." + dir;
-                if (open >= 800 && other == 0 && e.contains("pcm_alternate=yes")
-                        && prefs.getInt(tried, 0) == 0) {
-                    trialBit = bit;
-                    update.putInt(tried, 1);
-                }
-                update.apply();
+                prefs.edit().putInt(key, average).apply();
                 scoreKey = key;
                 scored = true;
-                BridgeLog.info("audio_start_learning route=" + dir + mode + " open_ms=" + open
-                        + " playback_ms=" + playbackMs + " average_ms=" + average);
             }
-            int current = mode == 4 ? mask | bit : mask & ~bit;
-            if (other == 0 || average + 120 < other) next = current;
-            else if (other + 120 < average) next = current ^ bit;
-            else next = mask;
+            int other = prefs.getInt("start." + dir + (9 - mode), 0);
+            if (other > 0 && other + 120 < average) next ^= dir.equals("in") ? 1 : 2;
         }
         if (mask == next) return;
         mask = next;

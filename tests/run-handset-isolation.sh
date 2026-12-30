@@ -48,7 +48,6 @@ public class HandsetTest {
    }
  }
  public static void main(String[] args) throws Exception {
-   for(int mask=-1;mask<=3;mask++) assert HandsetPatchProbe.permitsForwarding(mask)==(mask==0);
    var p=HandsetPatchProbe.create();
    assert p!=null && p.read()==-1;
    var routes=AudioManager.patches;

@@ -428,13 +428,22 @@ final class SystemLiveActivityStore: LiveActivityStore {
     }
 
     static func staleDate(for state: iTamasCallActivityAttributes.ContentState, from now: Date = Date()) -> Date? {
-        if state.phase == .standby, state.bluetoothOnline == true, state.vowlanOnline != true {
-            return now.addingTimeInterval(40)
+        if state.phase == .standby {
+            if state.vowlanOnline == true {
+                return now.addingTimeInterval(45)
+            }
+            if state.bluetoothOnline == true {
+                return now.addingTimeInterval(40)
+            }
+            if state.transport == .vowlan {
+                return now.addingTimeInterval(45)
+            }
+            if state.transport == .bluetooth {
+                return now.addingTimeInterval(40)
+            }
         }
         if state.phase == .cloudStandby,
-           state.cloudOnline == true,
-           state.bluetoothOnline != true,
-           state.vowlanOnline != true {
+           state.cloudOnline == true || state.transport == .cloud {
             return now.addingTimeInterval(65)
         }
         return nil
@@ -598,12 +607,15 @@ final class LiveActivityController {
         )
     }
 
-    /// Best-effort synchronous-bounded update when the process is about to terminate.
-    /// With AccessorySetupKit + CoreBluetooth state restoration, iOS keeps the BLE link
-    /// alive and relaunches the app in the background even after swiping away from Recent Apps.
-    /// Preserve the live standby state and refresh staleDate when BLE is ready; only mark
-    /// offline if BLE was already disconnected.
+    /// Best-effort synchronous-bounded update when the process is about to terminate
+    /// (e.g. swiped away from Recent Apps). After a user force-quit, iOS stops CoreBluetooth
+    /// background relaunches until the app is opened again and immediately closes all VoWLAN
+    /// and Remote Server sockets. Flip every non-offline Live Activity to `.offline` right away
+    /// (clearing SIM bars and every agent row's online indicators) so Dynamic Island never
+    /// remains stuck showing Connected; if iOS later relaunches the app in the background,
+    /// the live transport update immediately restores standby.
     nonisolated static func prepareForTermination(bluetoothReady: Bool) {
+        _ = bluetoothReady
         let active = Activity<iTamasCallActivityAttributes>.activities.filter {
             $0.activityState == .active || $0.activityState == .stale
         }
@@ -612,66 +624,16 @@ final class LiveActivityController {
         Task.detached(priority: .userInitiated) {
             for activity in active {
                 let current = activity.content.state
-                guard current.vowlanOnline != true else { continue }
-                // Only preserve live standby across termination when Bluetooth (AccessorySetupKit +
-                // CoreBluetooth state restoration) is actually connected. Remote Server WebSockets
-                // terminate with the process, so cloud-only activities MUST flip to `.offline`!
-                let keepLiveOverBLE = bluetoothReady && current.bluetoothOnline == true
-                if keepLiveOverBLE {
-                    if current.phase == .standby {
-                        await activity.update(ActivityContent(
-                            state: current,
-                            staleDate: min(activity.content.staleDate ?? .distantFuture,
-                                           Date().addingTimeInterval(40)),
-                            relevanceScore: -100.0
-                        ))
-                    }
-                } else if current.phase != .offline {
-                    let zeroedCellLevels = current.cellLevels?.map { _ in 0 }
-                    let zeroedSIMs = current.cellularSIMs?.map { sim in
-                        iTamasCallActivityAttributes.ContentState.CellularSIM(
-                            name: sim.name, mode: "", dbm: nil, level: 0
-                        )
-                    }
-                    let offline = iTamasCallActivityAttributes.ContentState(
-                        callID: "",
-                        number: "",
-                        displayName: "Agent is offline",
-                        phase: .offline,
-                        startedAt: current.startedAt,
-                        transport: current.transport,
-                        bluetoothSignalLevel: nil,
-                        bluetoothRSSI: nil,
-                        agentDeviceName: current.agentDeviceName,
-                        agentPhoneNumber: current.agentPhoneNumber,
-                        agentBatteryPercent: current.agentBatteryPercent,
-                        agentBatteryCharging: current.agentBatteryCharging,
-                        agentKind: current.agentKind,
-                        pairedAgentCount: current.pairedAgentCount,
-                        vowlanOnline: false,
-                        bluetoothOnline: false,
-                        cloudOnline: false,
-                        agents: current.agents,
-                        agentPage: current.agentPage,
-                        cellLevels: zeroedCellLevels,
-                        cellularSIMs: zeroedSIMs,
-                        missedCallCount: current.missedCallCount,
-                        latestSMSName: current.latestSMSName,
-                        latestSMSSnippet: current.latestSMSSnippet,
-                        missedCallNames: current.missedCallNames,
-                        lastEvent: current.lastEvent,
-                        languageCode: current.languageCode
-                    )
-                    await activity.update(ActivityContent(
-                        state: offline,
-                        staleDate: nil,
-                        relevanceScore: -100.0
-                    ))
-                }
+                guard current.phase != .offline else { continue }
+                await activity.update(ActivityContent(
+                    state: current.offlineSnapshot(),
+                    staleDate: nil,
+                    relevanceScore: -100.0
+                ))
             }
             sem.signal()
         }
-        _ = sem.wait(timeout: .now() + .milliseconds(450))
+        _ = sem.wait(timeout: .now() + .milliseconds(800))
     }
 
     func stop() async {
@@ -744,12 +706,16 @@ final class LiveActivityController {
                 // does not bump its recency above Music / Timer / other Dynamic Island apps.
                 let stateChanged = selected.state != request.state
                 // Renew from the latest snapshot, never replay a previous connected request.
-                let renewBLE = coalesceUpdates && request.state.phase == .standby
-                    && request.state.bluetoothOnline == true && request.state.vowlanOnline != true
-                    && Date().timeIntervalSince(lastUpdateAt) >= 10
+                let renewLocalInterval: TimeInterval = request.state.vowlanOnline == true ? 15 : 10
+                let renewLocal = coalesceUpdates && request.state.phase == .standby
+                    && (request.state.bluetoothOnline == true
+                        || request.state.vowlanOnline == true
+                        || request.state.transport == .bluetooth
+                        || request.state.transport == .vowlan)
+                    && Date().timeIntervalSince(lastUpdateAt) >= renewLocalInterval
                 let renewRemote = coalesceUpdates && request.state.phase == .cloudStandby
                     && request.state.cloudOnline == true && Date().timeIntervalSince(lastUpdateAt) >= 25
-                let keepaliveRefresh = renewRemote || renewBLE
+                let keepaliveRefresh = renewRemote || renewLocal
                 if selected.isStale || stateChanged || keepaliveRefresh {
                     if coalesceUpdates, !selected.isStale, !keepaliveRefresh {
                         let now = Date()
