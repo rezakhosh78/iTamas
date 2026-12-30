@@ -2,7 +2,7 @@ import SwiftUI
 
 @main
 struct iTamasWatchApp: App {
-    @AppStorage("airsim.language") private var language = "en"
+    @AppStorage("itamas.language") private var language = "en"
     @StateObject private var callSession = WatchCallSession()
 
     var body: some Scene {

@@ -469,7 +469,7 @@ struct iTamasAPI: Sendable {
             )
             : nil
         if let trace {
-            request.setValue(trace.id, forHTTPHeaderField: "X-AirSIM-Trace-ID")
+            request.setValue(trace.id, forHTTPHeaderField: "X-iTamas-Trace-ID")
             await AgentVerboseTraceRecorder.shared.recordRoute(
                 trace,
                 route: route.traceDescription,
@@ -497,7 +497,7 @@ struct iTamasAPI: Sendable {
                let credential = route.credential {
                 var retry = originalRequest
                 if let trace {
-                    retry.setValue(trace.id, forHTTPHeaderField: "X-AirSIM-Trace-ID")
+                    retry.setValue(trace.id, forHTTPHeaderField: "X-iTamas-Trace-ID")
                 }
                 let signed = try VoWLANRequestSigner(credential: credential).sign(
                     method: method,

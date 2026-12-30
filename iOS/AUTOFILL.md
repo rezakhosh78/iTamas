@@ -5,7 +5,7 @@ The iOS 18+ credential provider is embedded in the iPhone app as iTamasAutoFill.
 ## Signing and activation
 
 - Register the host and its child identifier com.itamas.autofill under the same team. If the host bundle identifier changes, adjust the extension prefix too.
-- Enable AutoFill Credential Provider for both identifiers and regenerate their provisioning profiles. Use a registered App Group in AIRSIM_WIDGET_APP_GROUP for the host and all sharing extensions. The existing group.com.example.airsim.widgets value is a placeholder.
+- Enable AutoFill Credential Provider for both identifiers and regenerate their provisioning profiles. Use a registered App Group in ITAMAS_WIDGET_APP_GROUP for the host and all sharing extensions. The existing group.com.example.itamas.widgets value is a placeholder.
 - The GitHub archive is unsigned. Preserve the embedded extension and the application-groups and autofill-credential-provider entitlements when signing. A sideload tool that removes extensions or strips either capability cannot provide this integration.
 - In Settings → General → AutoFill & Passwords, enable AutoFill and iTamas. Reopen iTamas once. Clipboard copying is independent and can be turned off in iTamas.
 - Focus an OTP field. iOS controls inline suggestions. A final line such as @shop.example #012345 associates an SMS with its domain. For an SMS without a domain use the iTamas code list in AutoFill. Check the recipient service before selecting a code.

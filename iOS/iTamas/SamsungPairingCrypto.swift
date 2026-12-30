@@ -26,7 +26,7 @@ enum SamsungPairingCrypto {
         let key = shared.hkdfDerivedSymmetricKey(
             using: SHA256.self,
             salt: Data(sessionID.utf8),
-            sharedInfo: Data("AirSIMPair/v1:\(code)".utf8),
+            sharedInfo: Data("iTamasPair/v1:\(code)".utf8),
             outputByteCount: 32
         )
         let box: AES.GCM.SealedBox

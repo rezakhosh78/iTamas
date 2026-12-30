@@ -318,7 +318,7 @@ enum LiveActivityVisualPolicy {
 }
 
 enum LiveActivityVisibilityPreference {
-    static let key = "airsim.live-activity-enabled"
+    static let key = "itamas.live-activity-enabled"
 
     static func isEnabled(defaults: UserDefaults = .standard) -> Bool {
         defaults.object(forKey: key) as? Bool ?? true
@@ -362,7 +362,7 @@ enum iTamasLiveActivityActionURL {
     static func make(action: iTamasLiveActivityAction, callID: String) -> URL? {
         guard !callID.isEmpty else { return nil }
         var components = URLComponents()
-        components.scheme = "airsim"
+        components.scheme = "itamas"
         components.host = "call"
         components.path = "/\(action.rawValue)"
         components.queryItems = [URLQueryItem(name: "call_id", value: callID)]
@@ -370,7 +370,7 @@ enum iTamasLiveActivityActionURL {
     }
 
     static func parse(_ url: URL) -> (action: iTamasLiveActivityAction, callID: String)? {
-        guard url.scheme?.lowercased() == "airsim",
+        guard url.scheme?.lowercased() == "itamas",
               url.host?.lowercased() == "call",
               let action = iTamasLiveActivityAction(
                 rawValue: url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased()

@@ -1,4 +1,4 @@
-package com.airsim.bridge;
+package com.itamas.bridge;
 
 /** Streaming PCM16 LE interpolation. Wire stays 8k mono; HAL receives 48k stereo.
  * One source-sample delay, no packet queue; phase/history continue across frames. */

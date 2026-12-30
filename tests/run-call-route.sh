@@ -23,7 +23,7 @@ public interface AudioRouting {
 }
 JAVA
 cat > "$out/RouteTest.java" <<'JAVA'
-package com.airsim.bridge;
+package com.itamas.bridge;
 import android.media.*;
 import java.util.List;
 import java.io.IOException;
@@ -52,5 +52,5 @@ public class RouteTest {
  }
 }
 JAVA
-javac -source 17 -target 17 -d "$out" "$out"/*.java ../Android/app/src/main/java/com/airsim/bridge/CallRouteGuard.java
-for api in 29 33 35 36; do java -Dsdk=$api -cp "$out" com.airsim.bridge.RouteTest; done
+javac -source 17 -target 17 -d "$out" "$out"/*.java ../Android/app/src/main/java/com/itamas/bridge/CallRouteGuard.java
+for api in 29 33 35 36; do java -Dsdk=$api -cp "$out" com.itamas.bridge.RouteTest; done

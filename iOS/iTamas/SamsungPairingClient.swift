@@ -36,7 +36,7 @@ enum SamsungDirectRouteProof {
     static func verify(_ proof: String, secret: Data, sessionID: String, clientKey: String,
                        agentID: String, controlPort: UInt16, pcmPort: UInt16) -> Bool {
         guard secret.count >= 32, let mac = Data(base64URL: proof) else { return false }
-        let canonical = "AIRSIM-DIRECT1\n\(sessionID)\n\(clientKey)\n\(agentID)\n\(controlPort)\n\(pcmPort)"
+        let canonical = "ITAMAS-DIRECT1\n\(sessionID)\n\(clientKey)\n\(agentID)\n\(controlPort)\n\(pcmPort)"
         return HMAC<SHA256>.isValidAuthenticationCode(mac, authenticating: Data(canonical.utf8),
                                                      using: SymmetricKey(data: secret))
     }
@@ -71,13 +71,13 @@ final class SamsungPairingBrowser: ObservableObject {
     @Published private(set) var services: [SamsungPairingService] = []
     @Published private(set) var stateText = "Scanning the VoWLAN LAN..."
 
-    private let queue = DispatchQueue(label: "com.airsim.samsung-pair.browser")
+    private let queue = DispatchQueue(label: "com.itamas.samsung-pair.browser")
     private var browser: SamsungPairingBrowsing?
     private let makeBrowser: (NWParameters) -> SamsungPairingBrowsing
     private var scanID: UUID?
 
     init(makeBrowser: @escaping (NWParameters) -> SamsungPairingBrowsing = {
-        NWBrowser(for: .bonjourWithTXTRecord(type: "_airsim-pair._tcp", domain: nil), using: $0)
+        NWBrowser(for: .bonjourWithTXTRecord(type: "_itamas-pair._tcp", domain: nil), using: $0)
     }) {
         self.makeBrowser = makeBrowser
     }
@@ -328,7 +328,7 @@ enum SamsungPairingClient {
         let info: SessionInfo
         do { info = try JSONDecoder().decode(SessionInfo.self, from: data) }
         catch { throw SamsungPairingClientError.manualUnsupported }
-        guard info.product == "airsim-pair", info.version == 1, !info.sessionID.isEmpty,
+        guard info.product == "itamas-pair", info.version == 1, !info.sessionID.isEmpty,
               info.sessionID.count <= 128, let publicKey = Data(base64URL: info.serverPublicKey), publicKey.count == 32,
               info.expiresAt.isFinite else { throw SamsungPairingClientError.manualUnsupported }
         let service = SamsungPairingService(endpoint: address.endpoint, sessionID: info.sessionID,
@@ -403,7 +403,7 @@ enum SamsungPairingClient {
                 default: break
                 }
             }
-            connection.start(queue: DispatchQueue(label: "com.airsim.samsung-pair.claim"))
+            connection.start(queue: DispatchQueue(label: "com.itamas.samsung-pair.claim"))
             DispatchQueue.global().asyncAfter(deadline: .now() + timeout) { [weak state] in
                 state?.finish(.failure(SamsungPairingClientError.timedOut))
             }
@@ -460,7 +460,7 @@ private final class PairingExchangeState: @unchecked Sendable {
 
     func send(body: Data, method: String, path: String) {
         metadata = method == "GET" && path == "/pair/v1/info"
-        var request = Data("\(method) \(path) HTTP/1.1\r\nHost: airsim-pair.local\r\nContent-Type: application/json\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n".utf8)
+        var request = Data("\(method) \(path) HTTP/1.1\r\nHost: itamas-pair.local\r\nContent-Type: application/json\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n".utf8)
         request.append(body)
         connection.send(content: request, completion: .contentProcessed { [weak self] error in
             if let error { self?.finish(.failure(error)); return }

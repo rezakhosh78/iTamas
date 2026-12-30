@@ -1,4 +1,4 @@
-package com.airsim.bridge;
+package com.itamas.bridge;
 
 /** Stops then releases one OS endpoint; a failed stop must never skip release. */
 final class AudioEndpointLease implements AutoCloseable {

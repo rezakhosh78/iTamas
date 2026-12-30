@@ -58,10 +58,10 @@ public class AutoTest {
  static boolean screen(boolean incoming)throws Exception{
    var out=new ByteArrayOutputStream();
    try(var session=VoBLEPCMBridgeSession.open(new InetSocketAddress("127.0.0.1",17580),addr->new VoBLEPCMBridgeSession.Duplex(){
-     public InputStream input(){return new ByteArrayInputStream("AIRSIMREADY".getBytes());}
+     public InputStream input(){return new ByteArrayInputStream("ITAMASREADY".getBytes());}
      public OutputStream output(){return out;}
      public void close(){}
-   },false,incoming)){return out.toString().startsWith("AIRSIMS");}
+   },false,incoming)){return out.toString().startsWith("ITAMASS");}
  }
  public static void main(String[] args)throws Exception{
    AutomaticCallRoute.initialize(app);

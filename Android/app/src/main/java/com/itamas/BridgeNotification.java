@@ -17,10 +17,10 @@ import android.os.SystemClock;
 import android.widget.RemoteViews;
 
 public final class BridgeNotification {
-    public static final String CHANNEL = "airsim_bridge_status";
+    public static final String CHANNEL = "itamas_bridge_status";
     public static final String CHANNEL_PINNED_WIDGET = "itamas_pinned_status_widget_v1";
-    public static final String GROUP = "airsim_services";
-    private static final String CALL_CHANNEL = "airsim_incoming_calls_v2";
+    public static final String GROUP = "itamas_services";
+    private static final String CALL_CHANNEL = "itamas_incoming_calls_v2";
     public static final int WATCHDOG_ID = 5071;
     public static final int RECOVERY_ID = 5074;
     private static final int CALL_ID = 5072;
@@ -369,7 +369,7 @@ public final class BridgeNotification {
         if (incoming) createCallChannel(context);
         else createChannel(context);
         Intent screenIntent = new Intent(context, CallScreenActivity.class)
-                .setData(Uri.parse("airsim-call://screen/" + Uri.encode(callId)))
+                .setData(Uri.parse("itamas-call://screen/" + Uri.encode(callId)))
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP
                         | Intent.FLAG_ACTIVITY_SINGLE_TOP)
                 .putExtra(CallScreenActivity.EXTRA_CALL_ID, callId);

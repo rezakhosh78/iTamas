@@ -17,7 +17,7 @@ struct PureLocalCommand: Codable, Equatable, Sendable {
         case version, enabled, signature
         case agentID = "agent_id", operationID = "operation_id", expectedRevision = "expected_revision", ownerPublicKey = "owner_public_key"
     }
-    var canonical: Data { Data("airsim-pure-local-v1\n\(agentID)\n\(operationID)\n\(enabled ? 1 : 0)\n\(expectedRevision)".utf8) }
+    var canonical: Data { Data("itamas-pure-local-v1\n\(agentID)\n\(operationID)\n\(enabled ? 1 : 0)\n\(expectedRevision)".utf8) }
     var ownerFingerprint: String { Data(SHA256.hash(data: Data(base64Encoded: ownerPublicKey) ?? Data())).map { String(format: "%02x", $0) }.joined() }
     static func validID(_ value: String) -> Bool { value.range(of: "^[A-Za-z0-9._:-]{1,128}$", options: .regularExpression) != nil }
     static func validOperation(_ value: String) -> Bool { value.range(of: "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", options: .regularExpression) != nil }
@@ -64,7 +64,7 @@ struct PureLocalStatus: Codable, Equatable, Sendable {
     // Fixed-order encoding avoids JSON key-order differences across Java/Swift/Go.
     func proof(nonce: String, secret: Data) throws -> String {
         guard valid, !nonce.isEmpty, nonce.utf8.count <= 256, !nonce.contains("\n"), secret.count >= 16 else { throw PureLocalProtocolError.invalidStatus }
-        let text = "airsim-pure-local-status-v1\n\(nonce)\n\(version)\n\(agentID)\n\(enabled ? 1 : 0)\n\(revision)\n\(lastOperationID)\n\(ownerFingerprint)\n\(source)\n\(drained ? 1 : 0)\n\(avfRequired ? 1 : 0)\n\(avfConfirmed ? 1 : 0)"
+        let text = "itamas-pure-local-status-v1\n\(nonce)\n\(version)\n\(agentID)\n\(enabled ? 1 : 0)\n\(revision)\n\(lastOperationID)\n\(ownerFingerprint)\n\(source)\n\(drained ? 1 : 0)\n\(avfRequired ? 1 : 0)\n\(avfConfirmed ? 1 : 0)"
         return Data(HMAC<SHA256>.authenticationCode(for: Data(text.utf8), using: SymmetricKey(data: secret))).base64EncodedString()
     }
     func verifyProof(_ proof: String, nonce: String, secret: Data) -> Bool {

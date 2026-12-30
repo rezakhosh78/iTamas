@@ -56,7 +56,7 @@ struct VoBLESessionKeys: Equatable, Sendable {
 }
 
 enum VoBLESessionAuthenticator {
-    private static let prefix = "AirSIM/VoBLE/v1/"
+    private static let prefix = "iTamas/VoBLE/v1/"
 
     static func derivePairing(
         privateKey: Data,
@@ -207,7 +207,7 @@ protocol VoBLEPairingStoring: Sendable {
 final class VoBLEPairingStore: VoBLEPairingStoring, @unchecked Sendable {
     private let service: String
 
-    init(service: String = "com.eric3u.airsim.voble") {
+    init(service: String = "com.eric3u.itamas.voble") {
         self.service = service
     }
 

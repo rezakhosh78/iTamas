@@ -35,9 +35,9 @@ protocol E2EKeyStoring: Sendable {
 /// after the first unlock, never synced and never restored to another device.
 struct KeychainE2EKeyStore: E2EKeyStoring {
     static let shared = KeychainE2EKeyStore()
-    private static let service = "airsim.e2e-sms"
+    private static let service = "itamas.e2e-sms"
 
-    /// Expands from `$(AppIdentifierPrefix)airsim.e2e-sms` in Info.plist.
+    /// Expands from `$(AppIdentifierPrefix)itamas.e2e-sms` in Info.plist.
     let accessGroup: String?
 
     init(accessGroup: String? = Bundle.main.object(forInfoDictionaryKey: "iTamasE2EKeychainGroup") as? String) {

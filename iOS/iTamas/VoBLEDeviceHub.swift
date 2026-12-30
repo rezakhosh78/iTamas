@@ -437,7 +437,7 @@ final class VoBLEDeviceHub: ObservableObject, VoBLECentralControlling {
         if let store = pairingStore as? VoBLEPairingStore {
             store.revokeAll()
         }
-        UserDefaults.standard.removeObject(forKey: "airsim.voble.peripheral")
+        UserDefaults.standard.removeObject(forKey: "itamas.voble.peripheral")
         syncMediaScanPolicy()
         objectWillChange.send()
     }

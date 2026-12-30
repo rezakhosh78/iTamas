@@ -104,7 +104,7 @@ struct WiredHTTPResponse: Sendable {
 /// Fixed network path for VoWLAN requests using Network.framework: local Wi-Fi subnets force Wi-Fi,
 /// Remote LAN with 100.64/10 system routing (Tailscale/VPN).
 final class WiredHTTPTransport: @unchecked Sendable {
-    private let queue = DispatchQueue(label: "com.jieden.airsim.wired-http", qos: .userInitiated)
+    private let queue = DispatchQueue(label: "com.jieden.itamas.wired-http", qos: .userInitiated)
 
     init() {}
 

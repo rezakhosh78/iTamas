@@ -1,4 +1,4 @@
-package com.airsim.bridge;
+package com.itamas.bridge;
 
 /** Narrow, experimental profile for the inspected Redmi 9 / MT6768 ROM family. */
 final class Redmi9PCMProfile {

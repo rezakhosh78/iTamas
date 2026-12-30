@@ -18,7 +18,7 @@ public final class PureLocalModeProof {
             this.enabled = enabled; this.expectedRevision = revision; this.ownerPublicKey = key; this.signature = signature;
         }
         byte[] canonical() {
-            return ("airsim-pure-local-v1\n" + agentID + "\n" + operationID + "\n" + (enabled ? "1" : "0") + "\n" + expectedRevision).getBytes(StandardCharsets.UTF_8);
+            return ("itamas-pure-local-v1\n" + agentID + "\n" + operationID + "\n" + (enabled ? "1" : "0") + "\n" + expectedRevision).getBytes(StandardCharsets.UTF_8);
         }
     }
     static boolean validID(String id) { return id != null && id.matches("[A-Za-z0-9._:-]{1,128}"); }

@@ -36,7 +36,7 @@ final class NotificationService: UNNotificationServiceExtension {
             UNUserNotificationCenter.current().getDeliveredNotifications { delivered in
                 let stale = delivered.filter {
                     let old = $0.request.content.userInfo
-                    guard ["AIRSIM_INCOMING_CALL", "AIRSIM_INCOMING_CALL_MIRROR", "AIRSIM_MISSED_CALL"]
+                    guard ["ITAMAS_INCOMING_CALL", "ITAMAS_INCOMING_CALL_MIRROR", "ITAMAS_MISSED_CALL"]
                         .contains($0.request.content.categoryIdentifier),
                         old["agent_id"] as? String == agent, old["call_id"] as? String == call else { return false }
                     if let a = info["generation"] as? NSNumber, let b = old["generation"] as? NSNumber, a != b { return false }
@@ -82,8 +82,8 @@ final class NotificationService: UNNotificationServiceExtension {
             if case .decrypted = outcome {
                 content.subtitle = ""
                 content.body = notification.body
-                let senderForSpam = (notification.threadIdentifier?.hasPrefix("airsim-sms-") == true)
-                    ? String(notification.threadIdentifier!.dropFirst("airsim-sms-".count))
+                let senderForSpam = (notification.threadIdentifier?.hasPrefix("itamas-sms-") == true)
+                    ? String(notification.threadIdentifier!.dropFirst("itamas-sms-".count))
                     : notification.title
                 detectedSpam = SMSNotificationReadBridge.isSpamPayload(
                     content: notification.body,

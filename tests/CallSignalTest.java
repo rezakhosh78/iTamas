@@ -1,6 +1,19 @@
-package com.airsim.bridge;
+package com.itamas.bridge;
 public class CallSignalTest {
     public static void main(String[] args) {
+        var health=new CallSignal.TxHealth();
+        assert !health.incomplete(false) && !health.incomplete(false);
+        assert !health.incomplete(true);
+        assert !health.incomplete(false) && !health.incomplete(false) && health.incomplete(false);
+        assert !health.broken(false,false,true,0);
+        for(int i=0;i<8;i++) assert !health.broken(true,true,false,-1);
+        assert !health.broken(true,true,false,1);
+        assert !health.broken(true,true,false,0);
+        assert health.broken(true,true,false,0);
+        assert !health.broken(true,false,false,1);
+        assert health.broken(true,false,false,1);
+        assert health.broken(true,true,true,1);
+        System.out.println("PASS TX repeated write loss, stopped playback, route loss, hidden sinks, silence");
         BridgeStats s = new BridgeStats();
         byte[] pcm = new byte[320];
         for(int i=0;i<320;i+=2) pcm[i]=80;

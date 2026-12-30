@@ -45,7 +45,7 @@ final class VoBLESystemRadioIO: VoBLERadioIO {
     func start(delegate: any CBCentralManagerDelegate) {
         guard manager == nil else { return }
         manager = CBCentralManager(delegate: delegate, queue: .main, options: [
-            CBCentralManagerOptionRestoreIdentifierKey: "com.eric3u.airsim.voble.central",
+            CBCentralManagerOptionRestoreIdentifierKey: "com.eric3u.itamas.voble.central",
             CBCentralManagerOptionShowPowerAlertKey: true,
         ])
     }

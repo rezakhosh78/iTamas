@@ -55,7 +55,7 @@ import android.widget.TextView;
  */
 public final class CallScreenActivity extends Activity {
     static final String EXTRA_CALL_ID = "com.itamas.SCREEN_CALL_ID";
-    private static final String THEME_PREFS = "airsim_appearance";
+    private static final String THEME_PREFS = "itamas_appearance";
     private static final int MODE_RINGING = 0;
     private static final int MODE_DIALING = 1;
     private static final int MODE_ACTIVE = 2;

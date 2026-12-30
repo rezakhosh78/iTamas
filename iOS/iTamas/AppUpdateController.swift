@@ -36,29 +36,29 @@ final class AppUpdateController: ObservableObject {
         self.defaults = defaults; self.installed = installed; self.build = build
         self.now = now; self.fetch = fetch
         needsNotes = AppReleasePolicy.needsNotes(installed: "\(installed)#\(build)",
-            seen: defaults.string(forKey: "airsim.app-update.notes-seen"))
+            seen: defaults.string(forKey: "itamas.app-update.notes-seen"))
     }
 
     func acknowledgeNotes() {
-        defaults.set("\(installed)#\(build)", forKey: "airsim.app-update.notes-seen")
+        defaults.set("\(installed)#\(build)", forKey: "itamas.app-update.notes-seen")
         needsNotes = false
     }
     func acknowledgeUpdate(_ candidate: AppUpdateCandidate) {
-        defaults.set(candidate.identity, forKey: "airsim.app-update.notified")
+        defaults.set(candidate.identity, forKey: "itamas.app-update.notified")
         if pendingUpdate == candidate { pendingUpdate = nil }
     }
     func check(manual: Bool) async -> AppUpdateResult? {
-        guard AppReleasePolicy.checkDue(lastAttempt: defaults.object(forKey: "airsim.app-update.attempt") as? Date,
+        guard AppReleasePolicy.checkDue(lastAttempt: defaults.object(forKey: "itamas.app-update.attempt") as? Date,
             now: now(), manual: manual, checking: checking) else { return nil }
         checking = true
-        defaults.set(now(), forKey: "airsim.app-update.attempt") // Failures are throttled too.
+        defaults.set(now(), forKey: "itamas.app-update.attempt") // Failures are throttled too.
         defer { checking = false }
         do {
             let releases = try await fetch()
             try Task.checkCancellation()
             let candidate = AppReleasePolicy.select(releases, installed: installed, build: build)
             pendingUpdate = candidate.flatMap {
-                defaults.string(forKey: "airsim.app-update.notified") == $0.identity ? nil : $0
+                defaults.string(forKey: "itamas.app-update.notified") == $0.identity ? nil : $0
             }
             status = candidate.map { "Discover the app new  \($0.version)(\($0.build))" }
                 ?? "No newer public release was found"

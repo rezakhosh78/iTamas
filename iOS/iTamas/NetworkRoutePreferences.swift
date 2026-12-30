@@ -3,7 +3,7 @@ import Foundation
 /// Private segment appended by the user to the settings page. Built-in RFC1918 / Link Local / Tailscale CGNAT
 /// It is still in effect by default; only supplement here, will not make the public address into a trusted address.
 enum NetworkRoutePreferences {
-    static let prefixesKey = "airsim.private-prefixes"
+    static let prefixesKey = "itamas.private-prefixes"
 
     struct Prefix: Equatable, Hashable, Sendable {
         let network: UInt32

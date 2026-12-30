@@ -55,7 +55,7 @@ public final class PureLocalModeWire {
     private static String proof(PureLocalModeCoordinator.Status s, String nonce, byte[] secret) throws Exception {
         if (nonce == null || nonce.isEmpty() || nonce.getBytes(StandardCharsets.UTF_8).length > 256
                 || nonce.contains("\n") || secret == null || secret.length < 16) throw new IllegalArgumentException("invalid_proof_input");
-        String canonical = "airsim-pure-local-status-v1\n" + nonce + "\n1\n" + s.agentID + "\n"
+        String canonical = "itamas-pure-local-status-v1\n" + nonce + "\n1\n" + s.agentID + "\n"
                 + bit(s.enabled) + "\n" + s.revision + "\n" + s.lastOperationID + "\n" + s.ownerFingerprint
                 + "\n" + s.source + "\n" + bit(s.drained) + "\n" + bit(s.avfRequired) + "\n" + bit(s.avfConfirmed);
         Mac mac = Mac.getInstance("HmacSHA256"); mac.init(new SecretKeySpec(secret, "HmacSHA256"));

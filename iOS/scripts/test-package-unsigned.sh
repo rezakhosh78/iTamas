@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-task_tmp=$(mktemp -d /tmp/airsim-package-test.XXXXXX)
+task_tmp=$(mktemp -d /tmp/itamas-package-test.XXXXXX)
 trap 'rm -rf "$task_tmp"' EXIT HUP INT TERM
 app="$task_tmp/Fixture.xcarchive/Products/Applications/Fixture.app"
 mkdir -p "$app/Watch/FixtureWatch.app" "$app/PlugIns/FixtureActivity.appex"

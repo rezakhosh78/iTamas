@@ -44,6 +44,6 @@
 		<string>$(PRODUCT_MODULE_NAME).NotificationViewController</string>
 	</dict>
 	<key>iTamasWidgetAppGroup</key>
-	<string>$(AIRSIM_WIDGET_APP_GROUP)</string>
+	<string>$(ITAMAS_WIDGET_APP_GROUP)</string>
 </dict>
 </plist>

@@ -147,7 +147,7 @@ final class SMSCodeHighlightTests: XCTestCase {
         let range = try XCTUnwrap(SMSCodeHighlight.match(in: original)?.range)
         XCTAssertEqual(result.text.string, original)
         XCTAssertNotNil(result.text.attribute(.backgroundColor, at: range.location, effectiveRange: nil))
-        XCTAssertEqual((result.text.attribute(.link, at: range.location, effectiveRange: nil) as? URL)?.absoluteString, "airsim-code://copy/123456")
+        XCTAssertEqual((result.text.attribute(.link, at: range.location, effectiveRange: nil) as? URL)?.absoluteString, "itamas-code://copy/123456")
         XCTAssertNil(SMSCodeHighlight.renderedBody(in: "Order No.123456", outgoing: false))
     }
     func testUnicodeRangePointsToOnlyTheCode() {

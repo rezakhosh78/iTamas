@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
 	<key>iTamasE2EKeychainGroup</key>
-	<string>$(AppIdentifierPrefix)airsim.e2e-sms</string>
+	<string>$(AppIdentifierPrefix)itamas.e2e-sms</string>
 	<key>CFBundleDisplayName</key>
 	<string>iTamas Text messages</string>
 	<key>CFBundleExecutable</key>
@@ -28,7 +28,7 @@
 		<string>$(PRODUCT_MODULE_NAME).NotificationService</string>
 	</dict>
 	<key>iTamasWidgetAppGroup</key>
-	<string>$(AIRSIM_WIDGET_APP_GROUP)</string>
+	<string>$(ITAMAS_WIDGET_APP_GROUP)</string>
 	<key>CFBundleLocalizations</key>
 	<array>
 		<string>en</string>

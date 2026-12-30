@@ -1,4 +1,4 @@
-package com.airsim.bridge;
+package com.itamas.bridge;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -8,15 +8,15 @@ import java.util.Arrays;
 
 final class BridgeProtocol {
     static final int FRAME_BYTES = 320;
-    private static final byte[] SCREEN_OUT = "AIRSIMSO01\n".getBytes(StandardCharsets.US_ASCII);
-    private static final byte[] SCREEN_IN = "AIRSIMSI01\n".getBytes(StandardCharsets.US_ASCII);
-    static final byte[] CLIENT_HELLO = "AIRSIMPCM1\n".getBytes(StandardCharsets.US_ASCII);
-    static final byte[] INCOMING_HELLO = "AIRSIMIN01\n".getBytes(StandardCharsets.US_ASCII);
-    static final byte[] RECEIVE_ONLY_HELLO = "AIRSIMRX01\n".getBytes(StandardCharsets.US_ASCII);
-    static final byte[] PREWARM_HELLO = "AIRSIMPW01\n".getBytes(StandardCharsets.US_ASCII);
-    static final byte[] PREWARM_LIGHT_HELLO = "AIRSIMPL01\n".getBytes(StandardCharsets.US_ASCII);
-    static final byte[] PREWARM_STOP_HELLO = "AIRSIMPS01\n".getBytes(StandardCharsets.US_ASCII);
-    static final byte[] SERVER_READY = "AIRSIMREADY".getBytes(StandardCharsets.US_ASCII);
+    private static final byte[] SCREEN_OUT = "ITAMASSO01\n".getBytes(StandardCharsets.US_ASCII);
+    private static final byte[] SCREEN_IN = "ITAMASSI01\n".getBytes(StandardCharsets.US_ASCII);
+    static final byte[] CLIENT_HELLO = "ITAMASPCM1\n".getBytes(StandardCharsets.US_ASCII);
+    static final byte[] INCOMING_HELLO = "ITAMASIN01\n".getBytes(StandardCharsets.US_ASCII);
+    static final byte[] RECEIVE_ONLY_HELLO = "ITAMASRX01\n".getBytes(StandardCharsets.US_ASCII);
+    static final byte[] PREWARM_HELLO = "ITAMASPW01\n".getBytes(StandardCharsets.US_ASCII);
+    static final byte[] PREWARM_LIGHT_HELLO = "ITAMASPL01\n".getBytes(StandardCharsets.US_ASCII);
+    static final byte[] PREWARM_STOP_HELLO = "ITAMASPS01\n".getBytes(StandardCharsets.US_ASCII);
+    static final byte[] SERVER_READY = "ITAMASREADY".getBytes(StandardCharsets.US_ASCII);
 
     enum MediaMode { SCREEN_OUT, SCREEN_IN, FULL_DUPLEX, RECEIVE_ONLY, INCOMING_FULL_DUPLEX, PREWARM, PREWARM_LIGHT, PREWARM_STOP }
 
@@ -78,9 +78,9 @@ final class BridgeProtocol {
             offset += count;
         }
         String header = new String(hello, StandardCharsets.US_ASCII);
-        if (request != null && header.matches("AIRSIM[XVI]0[0-9]{2}\n")) {
+        if (request != null && header.matches("ITAMAS[XVI]0[0-9]{2}\n")) {
             int value = Integer.parseInt(header.substring(8, 10));
-            if (value < 1 || value > 37) throw new IOException("Unknown audio profile");
+            if (value < 1 || value > 73) throw new IOException("Unknown audio profile");
             request.profile = value;
             request.test = header.charAt(6) == 'X';
             return header.charAt(6) == 'I' ? MediaMode.INCOMING_FULL_DUPLEX : MediaMode.FULL_DUPLEX;

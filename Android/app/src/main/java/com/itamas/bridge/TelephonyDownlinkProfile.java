@@ -1,4 +1,4 @@
-package com.airsim.bridge;
+package com.itamas.bridge;
 
 /** Format admission only. AudioRecord initialization and Telephony Rx routing are still mandatory. */
 final class TelephonyDownlinkProfile {

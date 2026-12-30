@@ -547,7 +547,7 @@ final class VoWLANController: ObservableObject {
     }
     var onDiscoveredAgentsChange: (() -> Void)?
 
-    private let queue = DispatchQueue(label: "com.example.airsim.vowlan.discovery")
+    private let queue = DispatchQueue(label: "com.example.itamas.vowlan.discovery")
     private var browser: NWBrowser?
     private var browserLifecycle = VoWLANBrowserLifecycle()
     private var recoveryGate = VoWLANRecoveryGate()
@@ -726,7 +726,7 @@ final class VoWLANController: ObservableObject {
         let parameters = NWParameters.tcp
         parameters.includePeerToPeer = true
         let active = NWBrowser(
-            for: .bonjourWithTXTRecord(type: "_airsim-vowlan._tcp", domain: nil),
+            for: .bonjourWithTXTRecord(type: "_itamas-vowlan._tcp", domain: nil),
             using: parameters
         )
         active.browseResultsChangedHandler = { [weak self] results, _ in
@@ -1306,10 +1306,10 @@ final class VoWLANController: ObservableObject {
     }
 
     nonisolated static func apply(_ signed: VoWLANSignedRequest, to request: inout URLRequest) {
-        request.setValue("1", forHTTPHeaderField: "X-AirSIM-VoWLAN-Version")
-        request.setValue(String(signed.timestamp), forHTTPHeaderField: "X-AirSIM-VoWLAN-Timestamp")
-        request.setValue(signed.nonce, forHTTPHeaderField: "X-AirSIM-VoWLAN-Nonce")
-        request.setValue(signed.signature, forHTTPHeaderField: "X-AirSIM-VoWLAN-Signature")
+        request.setValue("1", forHTTPHeaderField: "X-iTamas-VoWLAN-Version")
+        request.setValue(String(signed.timestamp), forHTTPHeaderField: "X-iTamas-VoWLAN-Timestamp")
+        request.setValue(signed.nonce, forHTTPHeaderField: "X-iTamas-VoWLAN-Nonce")
+        request.setValue(signed.signature, forHTTPHeaderField: "X-iTamas-VoWLAN-Signature")
     }
 
     private nonisolated static func parseAgent(_ result: NWBrowser.Result) -> VoWLANDiscoveredAgent? {

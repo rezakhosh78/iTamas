@@ -22,8 +22,8 @@ final class NotificationViewController: UIViewController, UNNotificationContentE
                 return s
             }
             let thread = content.threadIdentifier
-            if thread.hasPrefix("airsim-sms-") {
-                return String(thread.dropFirst("airsim-sms-".count))
+            if thread.hasPrefix("itamas-sms-") {
+                return String(thread.dropFirst("itamas-sms-".count))
             }
             return content.title
         }()
@@ -55,8 +55,8 @@ final class NotificationViewController: UIViewController, UNNotificationContentE
                 guard itemContent.categoryIdentifier == "itamas.incoming_sms" else { return nil }
                 let itemSender: String = {
                     if let s = itemContent.userInfo["sender"] as? String, !s.isEmpty { return s }
-                    if itemContent.threadIdentifier.hasPrefix("airsim-sms-") {
-                        return String(itemContent.threadIdentifier.dropFirst("airsim-sms-".count))
+                    if itemContent.threadIdentifier.hasPrefix("itamas-sms-") {
+                        return String(itemContent.threadIdentifier.dropFirst("itamas-sms-".count))
                     }
                     return itemContent.title
                 }()

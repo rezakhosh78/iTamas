@@ -10,8 +10,8 @@ import java.nio.file.StandardCopyOption;
 
 /** Persists only the most recent crash report in the app-private files directory. */
 public final class CrashReportStore {
-    private static final String FILE_NAME = "airsim-last-crash.txt";
-    private static final String TEMP_FILE_NAME = "airsim-last-crash.tmp";
+    private static final String FILE_NAME = "itamas-last-crash.txt";
+    private static final String TEMP_FILE_NAME = "itamas-last-crash.tmp";
 
     private CrashReportStore() {}
 

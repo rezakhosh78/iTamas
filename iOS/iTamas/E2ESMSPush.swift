@@ -89,12 +89,12 @@ enum E2ESMSPush {
         return slot
     }
 
-    /// The Relay's thread rule for plaintext pushes ("airsim-sms-<sender>", at most 64 UTF-16
+    /// The Relay's thread rule for plaintext pushes ("itamas-sms-<sender>", at most 64 UTF-16
     /// units), so decrypted and plaintext SMS from one sender share a thread.
     private static func thread(for sender: String) -> String {
         var thread = String.UnicodeScalarView()
         var units = 0
-        for scalar in "airsim-sms-\(sender)".unicodeScalars {
+        for scalar in "itamas-sms-\(sender)".unicodeScalars {
             units += scalar.utf16.count
             guard units <= 64 else { break }
             thread.append(scalar)

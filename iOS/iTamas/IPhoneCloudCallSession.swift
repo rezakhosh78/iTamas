@@ -181,8 +181,8 @@ enum CloudMediaTransportNegotiator {
 }
 
 enum CloudMediaTransportPreference {
-    static let requestedKey = "airsim.cloud-media-requested-transport"
-    static let forceLegacyKey = "airsim.cloud-media-force-legacy-pcm"
+    static let requestedKey = "itamas.cloud-media-requested-transport"
+    static let forceLegacyKey = "itamas.cloud-media-force-legacy-pcm"
 
     static func requested(defaults: UserDefaults = .standard) -> CloudMediaTransport {
         guard let rawValue = defaults.string(forKey: requestedKey) else { return .legacyPCM }
@@ -247,8 +247,8 @@ enum CloudAudioBufferMode: String, CaseIterable {
 }
 
 struct CloudAudioBufferPolicy: Equatable {
-    static let modeKey = "airsim.cloud-audio-buffer-mode"
-    static let millisecondsKey = "airsim.cloud-audio-buffer-ms"
+    static let modeKey = "itamas.cloud-audio-buffer-mode"
+    static let millisecondsKey = "itamas.cloud-audio-buffer-ms"
     static let manualChoices = [240, 480, 720, 960]
     let mode: CloudAudioBufferMode
     let milliseconds: Int
@@ -719,7 +719,7 @@ enum CloudCallControlClient {
         request.timeoutInterval = 8
         request.cachePolicy = .reloadIgnoringLocalCacheData
         request.setValue("Bearer \(credentials.deviceSecret)", forHTTPHeaderField: "Authorization")
-        request.setValue(credentials.deviceID, forHTTPHeaderField: "X-AirSIM-Device-ID")
+        request.setValue(credentials.deviceID, forHTTPHeaderField: "X-iTamas-Device-ID")
         return request
     }
 
@@ -1577,7 +1577,7 @@ private final class IPhoneCloudCallMediaBridge: @unchecked Sendable {
     var onDownlinkFrame: ((_ bytes: Int, _ peak: Int, _ jitterBufferFrames: Int, _ droppedFrames: Int, _ connection: UUID) -> Void)?
     var onUplinkFrame: ((_ bytes: Int, _ peak: Int, _ connection: UUID) -> Void)?
 
-    private let queue = DispatchQueue(label: "com.example.airsim.iphone-cloud-media", qos: .userInteractive)
+    private let queue = DispatchQueue(label: "com.example.itamas.iphone-cloud-media", qos: .userInteractive)
     private var webSocket: URLSessionWebSocketTask?
     private var relayLease: RelayEgressGate.Lease?
     private var connectionID = UUID()

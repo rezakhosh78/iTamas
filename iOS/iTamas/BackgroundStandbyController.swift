@@ -25,15 +25,15 @@ enum BackgroundStandbySuspensionPolicy {
 }
 
 extension Notification.Name {
-    static let airsimRemoteSMSReceived = Notification.Name("iTamasRemoteSMSReceived")
-    static let airsimOpenRecentCall = Notification.Name("iTamasOpenRecentCall")
-    static let airsimOpenSMSConversation = Notification.Name("iTamasOpenSMSConversation")
-    static let airsimOpenIncomingCall = Notification.Name("iTamasOpenIncomingCall")
-    static let airsimOpenOtherAndroidCall = Notification.Name("iTamasOpenOtherAndroidCall")
+    static let itamasRemoteSMSReceived = Notification.Name("iTamasRemoteSMSReceived")
+    static let itamasOpenRecentCall = Notification.Name("iTamasOpenRecentCall")
+    static let itamasOpenSMSConversation = Notification.Name("iTamasOpenSMSConversation")
+    static let itamasOpenIncomingCall = Notification.Name("iTamasOpenIncomingCall")
+    static let itamasOpenOtherAndroidCall = Notification.Name("iTamasOpenOtherAndroidCall")
 }
 
 enum OtherAndroidCallPresentationRequest {
-    private static let key = "airsim.pending-other-android-call"
+    private static let key = "itamas.pending-other-android-call"
     static func mark(_ info: [AnyHashable: Any], defaults: UserDefaults = .standard) {
         guard let identity = OtherDeviceCallReminder.key(from: info) else { return }
         defaults.set(["event": "other_android_incoming", "agent_id": identity.agentID,
@@ -47,10 +47,10 @@ enum OtherAndroidCallPresentationRequest {
 
 /// Lock screen caller notifications use a stable identity; actions do not require device unlocking or force open the App interface.
 enum IncomingCallNotification {
-    static let categoryIdentifier = "AIRSIM_INCOMING_CALL"
-    static let mirrorCategoryIdentifier = "AIRSIM_INCOMING_CALL_MIRROR"
-    static let answerActionIdentifier = "AIRSIM_ANSWER_CALL"
-    static let rejectActionIdentifier = "AIRSIM_REJECT_CALL"
+    static let categoryIdentifier = "ITAMAS_INCOMING_CALL"
+    static let mirrorCategoryIdentifier = "ITAMAS_INCOMING_CALL_MIRROR"
+    static let answerActionIdentifier = "ITAMAS_ANSWER_CALL"
+    static let rejectActionIdentifier = "ITAMAS_REJECT_CALL"
     static let callIDKey = "call_id"
 
     static func registerCategory() {
@@ -99,7 +99,7 @@ enum IncomingCallNotification {
 }
 
 enum IncomingCallPresentationRequest {
-    static let key = "airsim.pending-in-app-call-presentation"
+    static let key = "itamas.pending-in-app-call-presentation"
 
     static func markPending(defaults: UserDefaults = .standard) {
         defaults.set(true, forKey: key)
@@ -119,7 +119,7 @@ enum IncomingCallPresentationRequest {
 
 /// SwiftUI first screen may not have subscribed to events after notification point open; only sender is saved, not persistent text message body.
 enum IncomingSMSPresentationRequest {
-    static let key = "airsim.pending-sms-sender"
+    static let key = "itamas.pending-sms-sender"
 
     static func markPending(sender: String, defaults: UserDefaults = .standard) {
         defaults.set(sender, forKey: key)
@@ -175,7 +175,7 @@ struct RecentCallNotificationDestination: Codable, Hashable {
         return []
     }
 
-    private static let pendingKey = "airsim.pending-recent-call"
+    private static let pendingKey = "itamas.pending-recent-call"
 
     func markPending() {
         UserDefaults.standard.set(try? JSONEncoder().encode(self), forKey: Self.pendingKey)
@@ -385,7 +385,7 @@ final class iTamasNotificationDelegate: NSObject, UIApplicationDelegate, @precon
                                                         deliveryID: pushed.deliveryID)
             let saved = persistRemoteSMS(pushed)
             if saved {
-                NotificationCenter.default.post(name: .airsimRemoteSMSReceived, object: nil)
+                NotificationCenter.default.post(name: .itamasRemoteSMSReceived, object: nil)
             }
             completionHandler(saved ? .newData : .noData)
         } catch RemoteSMSPushError.unsupportedEvent {
@@ -512,7 +512,7 @@ final class iTamasNotificationDelegate: NSObject, UIApplicationDelegate, @precon
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             if let sender, !sender.isEmpty { IncomingSMSPresentationRequest.markPending(sender: sender) }
             NotificationCenter.default.post(
-                name: .airsimOpenSMSConversation,
+                name: .itamasOpenSMSConversation,
                 object: nil,
                 userInfo: sender.flatMap { $0.isEmpty ? nil : ["sender": $0] }
             )
@@ -524,7 +524,7 @@ final class iTamasNotificationDelegate: NSObject, UIApplicationDelegate, @precon
                || event == "other_android_incoming" || CallNotificationTruth.isMissedPush(info)
                || response.notification.request.content.categoryIdentifier == IncomingCallNotification.categoryIdentifier {
             RecentCallNotificationDestination(info).markPending()
-            NotificationCenter.default.post(name: .airsimOpenRecentCall, object: nil)
+            NotificationCenter.default.post(name: .itamasOpenRecentCall, object: nil)
             completionHandler()
             return
         }
@@ -577,7 +577,7 @@ final class iTamasNotificationDelegate: NSObject, UIApplicationDelegate, @precon
         content.sound = .default
         UNUserNotificationCenter.current().add(
             UNNotificationRequest(
-                identifier: "airsim.call-action-failed.\(UUID().uuidString)",
+                identifier: "itamas.call-action-failed.\(UUID().uuidString)",
                 content: content,
                 trigger: nil
             )
@@ -626,8 +626,8 @@ final class iTamasNotificationDelegate: NSObject, UIApplicationDelegate, @precon
         let pushed = event == "incoming_sms" ? (try? IncomingRemoteSMS(userInfo: info)) : nil
         let sender = (pushed?.sender ?? info["sender"] as? String)?
             .trimmingCharacters(in: .whitespacesAndNewlines)
-            ?? (content.threadIdentifier.hasPrefix("airsim-sms-")
-                ? String(content.threadIdentifier.dropFirst("airsim-sms-".count))
+            ?? (content.threadIdentifier.hasPrefix("itamas-sms-")
+                ? String(content.threadIdentifier.dropFirst("itamas-sms-".count))
                 : nil)
         let deliveryID = pushed?.deliveryID ?? (info["delivery_id"] as? String)
         let agentID = pushed?.agentID ?? (info["agent_id"] as? String)
@@ -659,7 +659,7 @@ final class iTamasNotificationDelegate: NSObject, UIApplicationDelegate, @precon
         } else {
             syncApplicationIconBadgeFromHistory()
         }
-        NotificationCenter.default.post(name: .airsimRemoteSMSReceived, object: nil)
+        NotificationCenter.default.post(name: .itamasRemoteSMSReceived, object: nil)
     }
 
     private func syncApplicationIconBadgeFromHistory(records: [SMSMessage]? = nil, unread: Set<String>? = nil) {
@@ -833,7 +833,7 @@ enum VoBLEStandbyPolicy {
 }
 
 enum BackgroundStandbyPreference {
-    static let key = "airsim.background-standby-enabled"
+    static let key = "itamas.background-standby-enabled"
 
     /// Off by default: silent audio keeps the process alive but is expensive.
     static func isEnabled(defaults: UserDefaults = .standard) -> Bool {
@@ -1194,7 +1194,7 @@ final class IncomingCallNotifier {
     static let shared = IncomingCallNotifier()
     private let launchedAt = Date()
     private var missedTasks: [String: Task<Void, Never>] = [:]
-    private var missedIDs = Set(UserDefaults.standard.stringArray(forKey: "airsim.missed-notification.ids.v1") ?? [])
+    private var missedIDs = Set(UserDefaults.standard.stringArray(forKey: "itamas.missed-notification.ids.v1") ?? [])
     private(set) var currentCallID: String?
     private var notifiedCallIDs: [String] = []
 
@@ -1229,12 +1229,12 @@ final class IncomingCallNotifier {
     }
 
     private func localMissedID(_ key: String) -> String {
-        "airsim.missed." + SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined()
+        "itamas.missed." + SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined()
     }
     private func remember(_ key: String) {
         missedIDs.insert(key)
         if missedIDs.count > 512 { missedIDs = [key] }
-        UserDefaults.standard.set(Array(missedIDs), forKey: "airsim.missed-notification.ids.v1")
+        UserDefaults.standard.set(Array(missedIDs), forKey: "itamas.missed-notification.ids.v1")
     }
     private func removeStaleIncoming(info: [AnyHashable: Any]) {
         let center = UNUserNotificationCenter.current()
@@ -1288,7 +1288,7 @@ final class IncomingCallNotifier {
                 content.title = L10n.t("Missed Call")
                 content.body = body
                 content.userInfo = info.merging(["event": "missed_call"]) { _, new in new }
-                content.categoryIdentifier = "AIRSIM_MISSED_CALL"
+                content.categoryIdentifier = "ITAMAS_MISSED_CALL"
                 if let count = badgeCount?() {
                     content.badge = NSNumber(value: max(0, count))
                 }
@@ -1313,8 +1313,8 @@ final class IncomingCallNotifier {
         let nextID = call.flatMap { ["incoming", "waiting"].contains($0.state) ? $0.id : nil }
         if let old = currentCallID, old != nextID {
             let center = UNUserNotificationCenter.current()
-            center.removeDeliveredNotifications(withIdentifiers: ["airsim.incoming.\(old)"])
-            center.removePendingNotificationRequests(withIdentifiers: ["airsim.incoming.\(old)"])
+            center.removeDeliveredNotifications(withIdentifiers: ["itamas.incoming.\(old)"])
+            center.removePendingNotificationRequests(withIdentifiers: ["itamas.incoming.\(old)"])
         }
         currentCallID = nextID
         guard presentIncoming, !appIsActive,
@@ -1336,7 +1336,7 @@ final class IncomingCallNotifier {
         content.userInfo = CallNotificationTruth.info(call)
         content.userInfo["action_call_id"] = call.id
         let request = UNNotificationRequest(
-            identifier: "airsim.incoming.\(call.id)",
+            identifier: "itamas.incoming.\(call.id)",
             content: content,
             trigger: nil
         )
@@ -1365,7 +1365,7 @@ final class SMSNotificationCoordinator {
         var localIdentifier: String? = nil
         var touchedAt: Date
     }
-    private let keyName = "airsim.sms.notification-ledger.v1"
+    private let keyName = "itamas.sms.notification-ledger.v1"
     private let defaults: UserDefaults
     private var entries: [String: Entry]
 
@@ -1387,7 +1387,7 @@ final class SMSNotificationCoordinator {
     }
 
     func identifier(for key: String) -> String {
-        "airsim.sms.\(key.prefix(40))"
+        "itamas.sms.\(key.prefix(40))"
     }
 
     func markPush(agentID: String?, deliveryID: String?) {
@@ -1482,7 +1482,7 @@ final class IncomingSMSNotifier {
         content.subtitle = ""
         content.body = message.content
         content.categoryIdentifier = "itamas.incoming_sms"
-        content.threadIdentifier = "airsim-sms-\(SMSConversationPresentation.conversationKey(message.sender))"
+        content.threadIdentifier = "itamas-sms-\(SMSConversationPresentation.conversationKey(message.sender))"
         if let badgeCount {
             content.badge = NSNumber(value: max(0, badgeCount))
         }

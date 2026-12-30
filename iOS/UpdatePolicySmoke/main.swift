@@ -22,7 +22,7 @@ check(!AppReleasePolicy.checkDue(lastAttempt: nil, now: now, manual: true, check
 check(!AppReleasePolicy.checkDue(lastAttempt: now.addingTimeInterval(1), now: now, manual: false, checking: false), "clock rollback")
 let stable = release("v0.10.0", "iTamas-iOS-0.10.0-build100-sideload-unsigned.ipa")
 let old = release("v0.9.8", "iTamas-iOS-0.9.8-build92-unsigned.ipa")
-let agent = release("v9.0.0", "airsim-avf-agent_9.0.0-1_arm64.deb")
+let agent = release("v9.0.0", "itamas-avf-agent_9.0.0-1_arm64.deb")
 let android = release("v8.0.0", "iTamas-Android-Standalone-8.0.0.apk")
 let draft = release("v7.0.0", "iTamas-iOS-7.0.0-build105-unsigned.ipa", draft: true)
 let beta = release("v6.0.0", "iTamas-iOS-6.0.0-build106-unsigned.ipa", beta: true)

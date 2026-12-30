@@ -44,7 +44,7 @@ enum CloudRelayStatusCopy {
 }
 
 enum CloudSignalingPreference {
-    static let key = "airsim.cloud-signaling-enabled"
+    static let key = "itamas.cloud-signaling-enabled"
 
     /// Relay/APNs is a notification channel, independent from call media.
     /// It defaults off for a fresh install and is enabled when cloud pairing is
@@ -63,7 +63,7 @@ enum CloudSignalingPreference {
 }
 
 enum ConnectionModePreference {
-    static let key = "airsim.connection-mode"
+    static let key = "itamas.connection-mode"
 
     /// Kept for source compatibility with older call sites. Local/cloud
     /// notification is now an independent preference and never rewrites the
@@ -119,7 +119,7 @@ enum WidgetConnectionModeCycle {
 /// Keeping it independent from the connection mode lets automatic mode choose
 /// VoWLAN/VoBLE/cloud for one phone without silently jumping to another phone.
 enum AndroidAgentBindingPreference {
-    static let key = "airsim.bound-android-agent-id"
+    static let key = "itamas.bound-android-agent-id"
 
     static func selected(defaults: UserDefaults = .standard) -> String? {
         guard let value = defaults.string(forKey: key)?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -146,12 +146,12 @@ struct PairedAndroidDeviceRecord: Codable, Equatable, Identifiable, Sendable {
 }
 
 enum PairedAndroidDeviceStore {
-    private static let recordsKey = "airsim.paired-android-devices.v1"
-    private static let forgottenKey = "airsim.forgotten-android-devices.v1"
-    private static let peripheralsKey = "airsim.android-device-peripherals.v1"
+    private static let recordsKey = "itamas.paired-android-devices.v1"
+    private static let forgottenKey = "itamas.forgotten-android-devices.v1"
+    private static let peripheralsKey = "itamas.android-device-peripherals.v1"
 
     private static let identityLock = NSRecursiveLock()
-    private static let identityRevisionKey = "airsim.sms-pairing-revision.v1"
+    private static let identityRevisionKey = "itamas.sms-pairing-revision.v1"
     static func withSMSIdentitySnapshot<T>(localAgentIDs: [String] = [], defaults: UserDefaults = .standard,
                                           _ body: (SMSIdentitySnapshot) -> T) -> T {
         identityLock.lock(); defer { identityLock.unlock() }
@@ -263,7 +263,7 @@ enum DialRouteSelector {
 /// Explicit disconnect survives foreground recovery and app relaunch.
 enum BridgeUserConnection {
     static var paused: Bool {
-        get { UserDefaults.standard.bool(forKey: "airsim.bridge-user-disconnected") }
-        set { UserDefaults.standard.set(newValue, forKey: "airsim.bridge-user-disconnected") }
+        get { UserDefaults.standard.bool(forKey: "itamas.bridge-user-disconnected") }
+        set { UserDefaults.standard.set(newValue, forKey: "itamas.bridge-user-disconnected") }
     }
 }

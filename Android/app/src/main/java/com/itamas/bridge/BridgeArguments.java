@@ -1,4 +1,4 @@
-package com.airsim.bridge;
+package com.itamas.bridge;
 
 record BridgeArguments(String listenHost, String listenInterface, int listenPort) {
     static BridgeArguments parse(String[] argv) {

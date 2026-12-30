@@ -530,7 +530,7 @@ enum PCMRoute: Equatable, Sendable {
         let signed = try VoWLANRequestSigner(credential: credential).sign(
             method: "PCM", path: "/v1/pcm/early-media", body: Data(binding.utf8))
         let payload = Data(binding.utf8).base64EncodedString()
-        return Data("AIRSIMEM1 \(signed.timestamp) \(signed.nonce) \(signed.signature) \(payload)\n".utf8)
+        return Data("ITAMASEM1 \(signed.timestamp) \(signed.nonce) \(signed.signature) \(payload)\n".utf8)
     }
 
     func handshake() throws -> Data {
@@ -549,7 +549,7 @@ enum VoWLANPCMHandshake {
         let signed = try VoWLANRequestSigner(credential: credential).sign(
             method: "PCM", path: "/v1/pcm", body: Data(), timestamp: timestamp, nonce: nonce
         )
-        return Data("AIRSIMVWL1 \(signed.timestamp) \(signed.nonce) \(signed.signature)\n".utf8)
+        return Data("ITAMASVWL1 \(signed.timestamp) \(signed.nonce) \(signed.signature)\n".utf8)
     }
 }
 
@@ -993,7 +993,7 @@ final class AudioSessionController: ObservableObject {
 
         if call.direction == "incoming", ["incoming", "waiting"].contains(call.state) {
             let ringtone = CallRingtonePreference.callKitRingtoneFileName(forSlot: call.physicalSIMIndex)
-                ?? (UserDefaults.standard.string(forKey: "airsim.ringtone") ?? "Hero")
+                ?? (UserDefaults.standard.string(forKey: "itamas.ringtone") ?? "Hero")
             playCallTone(.incoming(ringtone), looping: true)
         } else if call.direction != "incoming", ["dialing", "alerting"].contains(call.state) {
             playCallTone(.outgoingWaiting, looping: true)
@@ -1906,7 +1906,7 @@ final class NetworkPCMTransport: @unchecked Sendable {
     private let usesTLS: Bool
     private let receiveOnly: Bool
     private let isOverlayHost: Bool
-    private let queue = DispatchQueue(label: "com.jieden.airsim.network-pcm")
+    private let queue = DispatchQueue(label: "com.jieden.itamas.network-pcm")
     private let onPCM: @Sendable (Data) -> Void
     private let onEvent: @Sendable (Event) -> Void
     private var connection: NWConnection?
@@ -1923,7 +1923,7 @@ final class NetworkPCMTransport: @unchecked Sendable {
     private var fallbackAttempted = false
     private var lastFailureMessage = ""
 
-    private static let acknowledgement = Data("AIRSIMREADY".utf8)
+    private static let acknowledgement = Data("ITAMASREADY".utf8)
     // The first time the module loads the voice driver, ACDB calibration and D4 route session takes about 35 seconds at worst.
     private static let coldStartRetryWindowNanoseconds: UInt64 = 45_000_000_000
 

@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-OUT=$(mktemp -d "${TMPDIR:-/tmp}/airsim-cloud-sim.XXXXXX")
+OUT=$(mktemp -d "${TMPDIR:-/tmp}/itamas-cloud-sim.XXXXXX")
 trap 'rm -rf "$OUT"' EXIT
 python3 - "$ROOT" "$OUT" <<'PY'
 from pathlib import Path

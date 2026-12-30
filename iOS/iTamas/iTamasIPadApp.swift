@@ -1,19 +1,51 @@
 import SwiftUI
+import Security
+
+private enum PreviousSettings {
+    static let migrate: Void = {
+        let defaults = UserDefaults.standard
+        let old = ["air", "sim"].joined()
+        if !defaults.bool(forKey: "itamas.migration.466") {
+            for (key, value) in defaults.dictionaryRepresentation() where key.hasPrefix(old + ".") {
+                let destination = "itamas." + String(key.dropFirst(old.count + 1))
+                if defaults.object(forKey: destination) == nil { defaults.set(value, forKey: destination) }
+            }
+            defaults.set(true, forKey: "itamas.migration.466")
+        }
+        // Rename in place. Never export credential data or overwrite a newer record.
+        for service in ["com.eric3u.itamas.voble","com.example.itamas.vowlan","com.example.itamas.push","itamas.e2e-sms"] {
+            let marker = "itamas.migrated." + service
+            if defaults.bool(forKey: marker) { continue }
+            let query: [String: Any] = [
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: service.replacingOccurrences(of: "itamas", with: old)
+            ]
+            let status = SecItemUpdate(query as CFDictionary, [kSecAttrService as String: service] as CFDictionary)
+            if status == errSecSuccess || status == errSecItemNotFound { defaults.set(true, forKey: marker) }
+        }
+    }()
+}
+
 
 /// iTamas iPhone/iPad Entry: Samsung VoWLAN with Independent Cloud Relay.
 @main
 struct iTamasIPadApp: App {
     // One lazy instance for both scene presentation and background widget intents.
     // Do not wait for onAppear, or create a second transport/CallKit owner.
-    static let productionModel = AppModel()
+    static let productionModel: AppModel = {
+        _ = PreviousSettings.migrate
+        return AppModel()
+    }()
     @UIApplicationDelegateAdaptor(iTamasNotificationDelegate.self) private var appDelegate
     @StateObject private var model: AppModel
-    @StateObject private var settings = AppSettings()
+    @StateObject private var settings: AppSettings
     @StateObject private var appUpdates: AppUpdateController
     @Environment(\.scenePhase) private var scenePhase
     private let uiTestDefaults: UserDefaults?
 
     init() {
+        _ = PreviousSettings.migrate
+        _settings = StateObject(wrappedValue: AppSettings())
         AgentVerboseTraceRecorder.installUncaughtExceptionLogger()
 #if DEBUG && targetEnvironment(simulator)
         let fixture = SMSNavigationFixture.fromLaunchEnvironment()

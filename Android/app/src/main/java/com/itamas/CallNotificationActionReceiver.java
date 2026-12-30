@@ -16,7 +16,7 @@ public final class CallNotificationActionReceiver extends BroadcastReceiver {
     static PendingIntent pendingIntent(Context context, String callId, String action) {
         Intent intent = new Intent(context, CallNotificationActionReceiver.class)
                 .setAction(ACTION_PREFIX + action)
-                .setData(Uri.parse("airsim-call://action/" + Uri.encode(callId) + "/" + action))
+                .setData(Uri.parse("itamas-call://action/" + Uri.encode(callId) + "/" + action))
                 .putExtra(EXTRA_CALL_ID, callId);
         return PendingIntent.getBroadcast(context, 0, intent,
                 PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
@@ -25,7 +25,7 @@ public final class CallNotificationActionReceiver extends BroadcastReceiver {
     static PendingIntent switchSimIntent(Context context) {
         Intent intent = new Intent(context, CallNotificationActionReceiver.class)
                 .setAction(ACTION_PREFIX + "switch_sim")
-                .setData(Uri.parse("airsim-call://action/switch_sim"));
+                .setData(Uri.parse("itamas-call://action/switch_sim"));
         return PendingIntent.getBroadcast(context, 2, intent,
                 PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
     }
@@ -33,7 +33,7 @@ public final class CallNotificationActionReceiver extends BroadcastReceiver {
     static PendingIntent refreshWidgetIntent(Context context) {
         Intent intent = new Intent(context, CallNotificationActionReceiver.class)
                 .setAction(ACTION_PREFIX + "refresh_widget")
-                .setData(Uri.parse("airsim-call://action/refresh_widget"));
+                .setData(Uri.parse("itamas-call://action/refresh_widget"));
         return PendingIntent.getBroadcast(context, 3, intent,
                 PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
     }
@@ -79,7 +79,7 @@ public final class CallNotificationActionReceiver extends BroadcastReceiver {
             } finally {
                 pending.finish();
             }
-        }, "airsim-call-action").start();
+        }, "itamas-call-action").start();
     }
 
     private static void switchDefaultAccount(Context context) {

@@ -34,7 +34,7 @@ final class Probe {
 }
 final class Gateway {
     enum Mode { case normal, rejectFirst, delayed, fragmented, timeoutFirst, hold }
-    private let queue = DispatchQueue(label: "airsim.watch.mock-gateway")
+    private let queue = DispatchQueue(label: "itamas.watch.mock-gateway")
     private let listener: NWListener
     private var connections: [NWConnection] = []
     private var count = 0
@@ -68,9 +68,9 @@ final class Gateway {
             let bytes = buffer + data
             guard bytes.contains(10) else { self.receivePreface(connection, buffer: bytes); return }
             let fields = String(decoding: bytes, as: UTF8.self).trimmingCharacters(in: .newlines).split(separator: " ").map(String.init)
-            precondition((fields.count == 4 && fields[0] == "AIRSIMVWL1") || (fields.count == 5 && fields[0] == "AIRSIMWATCH2"))
+            precondition((fields.count == 4 && fields[0] == "ITAMASVWL1") || (fields.count == 5 && fields[0] == "ITAMASWATCH2"))
             let digest = SHA256.hash(data: Data()).map { String(format: "%02x", $0) }.joined()
-            let canonical = fields[0] == "AIRSIMWATCH2"
+            let canonical = fields[0] == "ITAMASWATCH2"
                 ? "watch-pcm-v2\n\(fields[1])\n\(fields[2])\n\(fields[3])"
                 : "PCM\n/v1/pcm\n\(digest)\n\(fields[1])\n\(fields[2])"
             let signature = Data(HMAC<SHA256>.authenticationCode(for: Data(canonical.utf8), using: SymmetricKey(data: fixtureSecret)))
@@ -92,7 +92,7 @@ final class Gateway {
                         connection.send(content: Data(fixtureFrame.dropFirst(100)), completion: .contentProcessed { _ in })
                     }
                 } else {
-                    connection.send(content: Data("AIRSIMREADY".utf8) + fixtureFrame, completion: .contentProcessed { _ in })
+                    connection.send(content: Data("ITAMASREADY".utf8) + fixtureFrame, completion: .contentProcessed { _ in })
                 }
                 connection.receive(minimumIncompleteLength: 320, maximumLength: 320) { data, _, _, _ in
                     if let data, data == fixtureFrame { self.uplink.signal() }

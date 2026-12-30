@@ -19,7 +19,7 @@ final class RemoteCallHangupGuard {
     private static final long GRACE_SECONDS = 45;
     private static final ScheduledExecutorService scheduler =
             Executors.newSingleThreadScheduledExecutor(r -> {
-                Thread thread = new Thread(r, "airsim-remote-call-hangup");
+                Thread thread = new Thread(r, "itamas-remote-call-hangup");
                 thread.setDaemon(true);
                 return thread;
             });

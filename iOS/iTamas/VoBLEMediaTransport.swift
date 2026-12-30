@@ -591,7 +591,7 @@ final class VoBLEGATTMediaTransport {
     var onPlaybackReady: (() -> Void)?
 
     init(writer: any VoBLEMediaWriting,
-         codecQueue: DispatchQueue = DispatchQueue(label: "com.example.airsim.voble.media-codec", qos: .userInteractive)) {
+         codecQueue: DispatchQueue = DispatchQueue(label: "com.example.itamas.voble.media-codec", qos: .userInteractive)) {
         self.writer = writer
         codec = VoBLEMediaCodecWorker(queue: codecQueue)
     }
@@ -604,7 +604,7 @@ final class VoBLEGATTMediaTransport {
     var jitterTargetFrames: Int { diagnostics.jitterTarget }
 
     static func earlyMediaKey(_ key: Data, nonce: String) -> Data {
-        Data(HMAC<SHA256>.authenticationCode(for: Data(("airsim-early-media-v1:" + nonce).utf8), using: SymmetricKey(data: key)))
+        Data(HMAC<SHA256>.authenticationCode(for: Data(("itamas-early-media-v1:" + nonce).utf8), using: SymmetricKey(data: key)))
     }
 
     func start(identity: VoBLEMediaSessionIdentity, mediaKey: Data, receiveOnly: Bool = false, earlyKeepalive: Bool = false, waitForBridge: Bool = false) throws {

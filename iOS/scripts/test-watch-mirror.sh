@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-OUT=$(mktemp -d "${TMPDIR:-/tmp}/airsim-watch-mirror.XXXXXX")
+OUT=$(mktemp -d "${TMPDIR:-/tmp}/itamas-watch-mirror.XXXXXX")
 trap 'rm -rf "$OUT"' EXIT
 python3 - "$ROOT" "$OUT" <<'PY'
 import sys

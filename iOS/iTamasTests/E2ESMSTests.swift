@@ -102,7 +102,7 @@ final class E2ESMSTests: XCTestCase {
         // The vector predates sim_slot, so the subtitle is the Relay's "SIM Unknown".
         XCTAssertEqual(E2ESMSPush.notification(for: outcome),
                        E2ESMSPush.Notification(title: "95588", subtitle: "SIM Unknown", body: "\u{3010}\u{94f6}\u{884c}\u{3011}\u{9a8c}\u{8bc1}\u{7801} 123456",
-                                               threadIdentifier: "airsim-sms-95588"))
+                                               threadIdentifier: "itamas-sms-95588"))
     }
 
     func testEmptySenderShowsUnknown() throws {
@@ -110,7 +110,7 @@ final class E2ESMSTests: XCTestCase {
             let push = try E2ESMSFixture.sealedPush(#"{"sender":"\#(sender)","content":"Body","timestamp":"2026-11-03T08:00:00Z","truncated":false}"#)
             XCTAssertEqual(E2ESMSPush.notification(for: E2ESMSPush.open(push, store: E2ESMSFixture.store())),
                            E2ESMSPush.Notification(title: "Unknown number", subtitle: "SIM Unknown", body: "Body",
-                                                   threadIdentifier: "airsim-sms-Unknown number"))
+                                                   threadIdentifier: "itamas-sms-Unknown number"))
         }
     }
 
@@ -132,9 +132,9 @@ final class E2ESMSTests: XCTestCase {
     }
 
     func testThreadIdentifierCutsAt64UTF16Units() throws {
-        // The Relay cuts "airsim-sms-<sender>" to 64 UTF-16 units for plaintext pushes.
-        let cases = [(String(repeating: "9", count: 60), "airsim-sms-" + String(repeating: "9", count: 53)),
-                     (String(repeating: "\u{4e2d}", count: 60), "airsim-sms-" + String(repeating: "\u{4e2d}", count: 53))]
+        // The Relay cuts "itamas-sms-<sender>" to 64 UTF-16 units for plaintext pushes.
+        let cases = [(String(repeating: "9", count: 60), "itamas-sms-" + String(repeating: "9", count: 53)),
+                     (String(repeating: "\u{4e2d}", count: 60), "itamas-sms-" + String(repeating: "\u{4e2d}", count: 53))]
         for (sender, thread) in cases {
             let push = try E2ESMSFixture.sealedPush(#"{"sender":"\#(sender)","content":"x","timestamp":"2026-11-03T08:00:00Z","truncated":false}"#)
             let notification = E2ESMSPush.notification(for: E2ESMSPush.open(push, store: E2ESMSFixture.store()))
@@ -279,7 +279,7 @@ enum E2ESMSFixture {
     static func push() throws -> [AnyHashable: Any] {
         [
             "aps": ["alert": ["title": "iTamas", "body": "\u{65b0}\u{77ed}\u{4fe1}"], "sound": "default",
-                    "thread-id": "airsim-sms-agent-android-A", "content-available": 1, "mutable-content": 1],
+                    "thread-id": "itamas-sms-agent-android-A", "content-available": 1, "mutable-content": 1],
             "event": "incoming_sms", "delivery_id": delivery, "agent_id": "android-A",
             "timestamp": "2026-11-03T08:00:00Z", "e2e": try json(envelopeJSON()),
         ]
@@ -297,7 +297,7 @@ enum E2ESMSFixture {
     static func plaintextPush(agentID: String?) -> [AnyHashable: Any] {
         var push: [AnyHashable: Any] = [
             "aps": ["alert": ["title": "95588", "body": "\u{3010}\u{94f6}\u{884c}\u{3011}\u{9a8c}\u{8bc1}\u{7801} 123456"], "sound": "default",
-                    "thread-id": "airsim-sms-95588", "content-available": 1],
+                    "thread-id": "itamas-sms-95588", "content-available": 1],
             "event": "incoming_sms", "delivery_id": "android-sms-plain", "sender": "95588",
             "content": "\u{3010}\u{94f6}\u{884c}\u{3011}\u{9a8c}\u{8bc1}\u{7801} 123456", "content_truncated": false, "code": "",
             "timestamp": "2026-11-03T08:00:00Z",

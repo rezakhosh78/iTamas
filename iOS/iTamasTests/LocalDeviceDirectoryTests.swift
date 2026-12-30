@@ -1356,15 +1356,15 @@ private final class AuthenticatedHealthPeer: @unchecked Sendable {
             guard let colon = line.firstIndex(of: ":") else { return }
             result[String(line[..<colon]).lowercased()] = String(line[line.index(after: colon)...]).trimmingCharacters(in: .whitespaces)
         }
-        let nonce = headers["x-airsim-vowlan-nonce"] ?? ""
-        let timestamp = headers["x-airsim-vowlan-timestamp"] ?? ""
+        let nonce = headers["x-itamas-vowlan-nonce"] ?? ""
+        let timestamp = headers["x-itamas-vowlan-timestamp"] ?? ""
         let rawBody = request.components(separatedBy: "\r\n\r\n").dropFirst().joined(separator: "\r\n\r\n")
         let digest = SHA256.hash(data: Data(rawBody.utf8)).map { String(format: "%02x", $0) }.joined()
         let target = request.components(separatedBy: "\r\n").first?.split(separator: " ").dropFirst().first.map(String.init) ?? ""
         let path = target.split(separator: "?").first.map(String.init) ?? ""
         let method = request.components(separatedBy: "\r\n").first?.split(separator: " ").first.map(String.init) ?? "GET"
         let expected = mac("\(method)\n\(target)\n\(digest)\n\(timestamp)\n\(nonce)")
-        let valid = headers["x-airsim-vowlan-signature"] == expected && !nonce.isEmpty
+        let valid = headers["x-itamas-vowlan-signature"] == expected && !nonce.isEmpty
             && lock.withLock { nonces.insert(nonce).inserted }
         var responseStatus = valid ? 200 : 401
         if valid, method == "POST" {
@@ -1375,12 +1375,12 @@ private final class AuthenticatedHealthPeer: @unchecked Sendable {
         }
         var json: [String: Any] = ["ok": valid, "agent_id": agentID, "canonical_call_ids": true]
         json["device_name"] = deviceName
-        if includeProof { json["identity_proof"] = mac("AIRSIM-HEALTH1\n\(nonce)\n\(agentID)") }
+        if includeProof { json["identity_proof"] = mac("ITAMAS-HEALTH1\n\(nonce)\n\(agentID)") }
         if path == "/api/calls/dial" {
             let input = (try? JSONSerialization.jsonObject(with: Data(rawBody.utf8))) as? [String: String] ?? [:]
             let operation = input["operation_id"] ?? ""
             json = ["operation_id": operation, "android_id": "telecom-\(agentID)\(dialSuffix)", "backend_id": "backend-\(agentID)\(dialSuffix)",
-                "operation_proof": mac("AIRSIM-DIAL1\n\(nonce)\n\(includeProof ? operation : "other-operation")\ntelecom-\(agentID)\(dialSuffix)\nbackend-\(agentID)\(dialSuffix)")]
+                "operation_proof": mac("ITAMAS-DIAL1\n\(nonce)\n\(includeProof ? operation : "other-operation")\ntelecom-\(agentID)\(dialSuffix)\nbackend-\(agentID)\(dialSuffix)")]
         }
         if path == "/api/sms/send" { json = ["sent": true, "segments": 1] }
         if path == "/api/calls/events" || path == "/api/calls/status" || path == "/api/calls/resolve" {

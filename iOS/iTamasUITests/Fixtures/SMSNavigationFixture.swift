@@ -12,16 +12,16 @@ struct SMSNavigationFixture {
     private static let previewStartedAt = Date()
 
     static var previewCall: CallRecord? {
-        guard let phase = ProcessInfo.processInfo.environment["AIRSIM_UI_CALL"],
+        guard let phase = ProcessInfo.processInfo.environment["ITAMAS_UI_CALL"],
               ["incoming", "active"].contains(phase) else { return nil }
         return CallRecord(id: "layout-preview", index: 0, direction: "incoming", state: phase,
-            number: ProcessInfo.processInfo.environment["AIRSIM_UI_REGION_NUMBER"] ?? (ProcessInfo.processInfo.environment["AIRSIM_UI_REGION"] == "1" ? "+86 138 0013 8000" : "+86 138 0000 0000"),
+            number: ProcessInfo.processInfo.environment["ITAMAS_UI_REGION_NUMBER"] ?? (ProcessInfo.processInfo.environment["ITAMAS_UI_REGION"] == "1" ? "+86 138 0013 8000" : "+86 138 0000 0000"),
             startedAt: previewStartedAt, updatedAt: previewStartedAt, endedAt: nil, missed: false,
-            slotIndex: ProcessInfo.processInfo.environment["AIRSIM_UI_REGION"] == "1" ? 1 : nil)
+            slotIndex: ProcessInfo.processInfo.environment["ITAMAS_UI_REGION"] == "1" ? 1 : nil)
     }
 
     static func fromLaunchEnvironment() -> Self? {
-        guard ProcessInfo.processInfo.environment["AIRSIM_UI_FIXTURE"] == "sms-navigation" else { return nil }
+        guard ProcessInfo.processInfo.environment["ITAMAS_UI_FIXTURE"] == "sms-navigation" else { return nil }
         var arguments = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
         // The unit-test host also uses this inert root view. Its routing tests
         // must be able to write preferences; reserve UI overrides for UI runners.
@@ -29,7 +29,7 @@ struct SMSNavigationFixture {
             arguments[ConnectionModePreference.key] = iTamasConnectionMode.bluetooth.rawValue
             arguments[CloudSignalingPreference.key] = false
         }
-        if ProcessInfo.processInfo.environment["AIRSIM_UI_SMS_SIM"] == "1" {
+        if ProcessInfo.processInfo.environment["ITAMAS_UI_SMS_SIM"] == "1" {
             let agentID = "sms-sim-fixture"
             arguments[AndroidAgentBindingPreference.key] = agentID
             let slots = try! JSONDecoder().decode([AndroidSIMSlot].self, from: Data("""
@@ -41,15 +41,15 @@ struct SMSNavigationFixture {
         }
         UserDefaults.standard.setVolatileDomain(arguments, forName: UserDefaults.argumentDomain)
         let defaults = UserDefaults(suiteName: "iTamas.UITest.\(UUID().uuidString)")!
-        defaults.set(true, forKey: "airsim.first-connection-complete")
-        defaults.set(PhoneTab.messages.rawValue, forKey: "airsim.selected-tab")
+        defaults.set(true, forKey: "itamas.first-connection-complete")
+        defaults.set(PhoneTab.messages.rawValue, forKey: "itamas.selected-tab")
         let history = LocalHistoryStore(directoryURL: FileManager.default.temporaryDirectory
             .appendingPathComponent("iTamas-UI-\(UUID().uuidString)", isDirectory: true))
-        let content = ProcessInfo.processInfo.environment["AIRSIM_UI_CODE_SMS"] == "1"
+        let content = ProcessInfo.processInfo.environment["ITAMAS_UI_CODE_SMS"] == "1"
             ? "theiTamasTest Code:123456, 5Valid for minutes. Do not disclose." : "test message"
         history.saveMessages([SMSMessage(sender: "sms-navigation-fixture", content: content,
             code: nil, timestamp: Date(timeIntervalSince1970: 1_790_000_000), deliveryID: "navigation-fixture")])
-        if ProcessInfo.processInfo.environment["AIRSIM_UI_SEARCH"] == "1" {
+        if ProcessInfo.processInfo.environment["ITAMAS_UI_SEARCH"] == "1" {
             history.saveMessages([
                 SMSMessage(sender: "2025550100", content: "pickup-token 123456", code: nil, timestamp: Date(timeIntervalSince1970: 100)),
                 SMSMessage(sender: "2025550100", content: "latest-only", code: nil, timestamp: Date(timeIntervalSince1970: 200)),
@@ -60,11 +60,11 @@ struct SMSNavigationFixture {
         let model = AppModel(contactStore: ContactStore(fetcher: NavigationContactFetcher(), cache: contactCache),
                              historyStore: history)
         model.messages = history.loadMessages()
-        if ProcessInfo.processInfo.environment["AIRSIM_UI_RECENTS"] == "1" {
+        if ProcessInfo.processInfo.environment["ITAMAS_UI_RECENTS"] == "1" {
             let now = Date()
             var calls = [CallRecord(id: "recent-a", index: 0, direction: "incoming", state: "ended", number: "13800138000", startedAt: now, updatedAt: now, endedAt: now, missed: true),
                 CallRecord(id: "recent-b", index: 0, direction: "outgoing", state: "ended", number: "+86 138 0013 8000", startedAt: now.addingTimeInterval(-600), updatedAt: now, endedAt: now, missed: false)]
-            if ProcessInfo.processInfo.environment["AIRSIM_UI_RECENTS_LONG_REGION"] == "1" {
+            if ProcessInfo.processInfo.environment["ITAMAS_UI_RECENTS_LONG_REGION"] == "1" {
                 calls.append(CallRecord(id: "recent-long", index: 0, direction: "incoming", state: "ended",
                     number: "18844737195", startedAt: now.addingTimeInterval(-300), updatedAt: now,
                     endedAt: now, missed: false))

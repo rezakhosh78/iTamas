@@ -268,7 +268,7 @@ public final class DirectBridgeMain {
                         String command = new String(Files.readAllBytes(new File(entry, "cmdline").toPath()),
                                 StandardCharsets.UTF_8);
                         if (command.contains("com.itamas.DirectBridgeMain")
-                                || command.contains("com.airsim.bridge.PhoneAudioBridge")) {
+                                || command.contains("com.itamas.bridge.PhoneAudioBridge")) {
                             matched = true;
                         }
                     } catch (Exception ignored) { }

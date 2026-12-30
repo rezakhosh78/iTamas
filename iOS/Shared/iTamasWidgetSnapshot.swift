@@ -190,12 +190,12 @@ enum iTamasWidgetDestination: String, CaseIterable {
     case status, dial, messages, contacts, recents
     func url(agentID: String? = nil) -> URL {
         var c = URLComponents()
-        c.scheme = "airsim"; c.host = "widget"; c.path = "/" + rawValue
+        c.scheme = "itamas"; c.host = "widget"; c.path = "/" + rawValue
         if let agentID { c.queryItems = [.init(name: "agent", value: agentID)] }
         return c.url!
     }
     static func parse(_ url: URL) -> (destination: Self, agentID: String?)? {
-        guard url.scheme?.lowercased() == "airsim", url.host == "widget",
+        guard url.scheme?.lowercased() == "itamas", url.host == "widget",
               url.user == nil, url.password == nil, url.port == nil,
               let destination = Self(rawValue: String(url.path.dropFirst())),
               let c = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
@@ -523,7 +523,7 @@ enum iTamasSharedGroupContainer {
             candidates.append("group.\(hostID).widgets")
             candidates.append("group.\(hostID)")
         }
-        candidates.append("group.com.example.airsim.widgets")
+        candidates.append("group.com.example.itamas.widgets")
         var seen = Set<String>()
         for group in candidates where seen.insert(group).inserted {
             if let url = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group) {

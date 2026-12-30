@@ -6,16 +6,16 @@
 
 -dontobfuscate
 -keepattributes SourceFile,LineNumberTable
--keeppackagenames com.itamas,com.itamas.voble,com.airsim.bridge
+-keeppackagenames com.itamas,com.itamas.voble,com.itamas.bridge
 
 # Keep app_process entry points launched over Direct ADB
 -keep public class com.itamas.DirectBridgeMain {
     public static void main(java.lang.String[]);
 }
--keep public class com.airsim.bridge.PhoneAudioBridge {
+-keep public class com.itamas.bridge.PhoneAudioBridge {
     public static void main(java.lang.String[]);
 }
--keep class com.airsim.bridge.** { *; }
+-keep class com.itamas.bridge.** { *; }
 
 # Keep privileged service and reflection-backed audio/SMS/telephony helpers
 -keep class com.itamas.ItamasBridgeUserService { *; }

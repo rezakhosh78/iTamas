@@ -1,4 +1,4 @@
-package com.airsim.bridge;
+package com.itamas.bridge;
 
 import java.io.IOException;
 import java.util.LinkedHashMap;

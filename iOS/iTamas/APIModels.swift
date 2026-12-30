@@ -1489,7 +1489,7 @@ struct EarlyMediaGrant: Codable, Equatable, Sendable {
             && expiresAt > now && expiresAt <= now + 30
     }
     func proofMessage(nonce: String) -> Data {
-        Data("AIRSIM-EARLY-MEDIA1\n\(nonce)\n\(agentID)\n\(callID)\n\(sessionID)\n\(expiresAt)\n\(state)\n\(direction)\n\(format)".utf8)
+        Data("ITAMAS-EARLY-MEDIA1\n\(nonce)\n\(agentID)\n\(callID)\n\(sessionID)\n\(expiresAt)\n\(state)\n\(direction)\n\(format)".utf8)
     }
 }
 
@@ -1611,7 +1611,7 @@ struct DialOperationStatus: Codable, Equatable, Sendable {
             && (operationProof ?? "").isEmpty && callState == "unknown" && ended.isEmpty
     }
     func proofMessage(nonce: String) -> Data {
-        Data(["AIRSIM-OPERATION1", nonce, agentID, operationID, status,
+        Data(["ITAMAS-OPERATION1", nonce, agentID, operationID, status,
               androidID ?? "", backendID ?? "", callState, endedAt ?? ""].joined(separator: "\n").utf8)
     }
     var lifecycleState: CallLifecycleState? {
@@ -1641,14 +1641,14 @@ enum SIMSelectionMode {
 }
 
 enum SMSSIMPreference {
-    static func key(_ agentID: String) -> String { "airsim.sms-sim-account.\(agentID)" }
+    static func key(_ agentID: String) -> String { "itamas.sms-sim-account.\(agentID)" }
     static func isAskEveryTime(agentID: String, defaults: UserDefaults = .standard) -> Bool {
         defaults.string(forKey: key(agentID)) == SIMSelectionMode.askEveryTimeID
     }
     static func selectAskEveryTime(agentID: String, defaults: UserDefaults = .standard) {
         defaults.set(SIMSelectionMode.askEveryTimeID, forKey: key(agentID))
     }
-    private static func conversationsKey(_ agentID: String) -> String { "airsim.sms-conversation-lines.\(agentID)" }
+    private static func conversationsKey(_ agentID: String) -> String { "itamas.sms-conversation-lines.\(agentID)" }
     private static func recipientKey(_ recipient: String) -> String {
         let normalized = recipient.filter { !$0.isWhitespace && !"()-".contains($0) }
         return SHA256.hash(data: Data(normalized.utf8)).map { String(format: "%02x", $0) }.joined()
@@ -1672,18 +1672,18 @@ enum SMSSIMPreference {
                 isEmbedded: slot.isEmbedded, isDefaultVoice: slot.isDefaultVoice, isDefaultSMS: slot.isDefaultSMS)
         }
         let encoder = JSONEncoder(); encoder.outputFormatting = .sortedKeys
-        if let data = try? encoder.encode(sanitized), data != defaults.data(forKey: "airsim.sms-sim-slots.\(agentID)") {
-            defaults.set(data, forKey: "airsim.sms-sim-slots.\(agentID)")
+        if let data = try? encoder.encode(sanitized), data != defaults.data(forKey: "itamas.sms-sim-slots.\(agentID)") {
+            defaults.set(data, forKey: "itamas.sms-sim-slots.\(agentID)")
         }
     }
     static func rememberedSlots(agentID: String, defaults: UserDefaults = .standard) -> [AndroidSIMSlot] {
-        guard let data = defaults.data(forKey: "airsim.sms-sim-slots.\(agentID)"),
+        guard let data = defaults.data(forKey: "itamas.sms-sim-slots.\(agentID)"),
               let slots = try? JSONDecoder().decode([AndroidSIMSlot].self, from: data) else { return [] }
         return slots
     }
     static func forget(agentID: String, defaults: UserDefaults = .standard) {
         defaults.removeObject(forKey: key(agentID))
-        defaults.removeObject(forKey: "airsim.sms-sim-slots.\(agentID)")
+        defaults.removeObject(forKey: "itamas.sms-sim-slots.\(agentID)")
         defaults.removeObject(forKey: conversationsKey(agentID))
     }
     static func selectedID(agentID: String, slots: [AndroidSIMSlot], recipient: String? = nil,

@@ -10,7 +10,8 @@ final class CalibrationBridge implements VoBLEPCMBridgeSession.Duplex {
     interface Opener { VoBLEPCMBridgeSession open(int profile, boolean trial) throws IOException; }
     private final Opener opener;
     private final AudioCalibration test;
-    private final int previous;
+    interface Restore { VoBLEPCMBridgeSession open() throws IOException; }
+    private final Restore restore;
     private volatile VoBLEPCMBridgeSession route;
     private volatile boolean closed, restoring;
     private final Thread worker;
@@ -38,15 +39,14 @@ final class CalibrationBridge implements VoBLEPCMBridgeSession.Duplex {
         }
     }
 
-    static VoBLEPCMBridgeSession open(InetSocketAddress address, AudioCalibration test, int previous) throws IOException {
-        return VoBLEPCMBridgeSession.wrap(new CalibrationBridge(test, previous, (profile, trial) ->
-                VoBLEPCMBridgeSession.open(address, VoBLEPCMBridgeSession.socketConnector(),
-                        false, false, profile, trial)));
+    static VoBLEPCMBridgeSession open(InetSocketAddress address, AudioCalibration test, Restore restore) throws IOException {
+        return VoBLEPCMBridgeSession.wrap(new CalibrationBridge(test,restore,(profile,trial)->
+                VoBLEPCMBridgeSession.open(address,VoBLEPCMBridgeSession.socketConnector(),false,false,profile,trial)));
     }
 
-    CalibrationBridge(AudioCalibration test, int previous, Opener opener) {
+    CalibrationBridge(AudioCalibration test, Restore restore, Opener opener) {
         this.test = test;
-        this.previous = previous;
+        this.restore = restore;
         this.opener = opener;
         test.opening();
         worker = new Thread(this::run, "call-audio-calibration");
@@ -82,16 +82,15 @@ final class CalibrationBridge implements VoBLEPCMBridgeSession.Duplex {
                     if (test.changeTx()) continue;
                     if (!test.advance()) break;
                     replace(null);
-                    Thread.sleep(120);
-                } else Thread.sleep(100);
+                    Thread.sleep(65);
+                } else Thread.sleep(45);
             }
-            if (closed || test.accepted || test.ended) return;
+            if (closed || test.ended) return;
             replace(null);
             restoring = true;
-            Thread.sleep(120);
+            Thread.sleep(65);
             if (closed || test.ended) return;
-            if(previous==0)throw new IOException("No verified route to restore");
-            replace(opener.open(previous,false));
+            replace(restore.open());
         } catch (InterruptedException stopped) {
             Thread.currentThread().interrupt();
         } catch (IOException | RuntimeException error) {
@@ -102,7 +101,8 @@ final class CalibrationBridge implements VoBLEPCMBridgeSession.Duplex {
 
     private void broken(VoBLEPCMBridgeSession source, IOException failure) throws IOException {
         if (source != route) return;
-        if (restoring || !test.active()) throw failure;
+        if (restoring) throw failure;
+        if (!test.active()) return;
         test.lostStream();
     }
 

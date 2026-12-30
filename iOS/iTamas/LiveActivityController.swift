@@ -17,8 +17,8 @@ enum LiveActivityCreationPolicy {
 }
 
 enum LiveActivityAgentOrder {
-    static let orderKey = "airsim.live-activity-agent-order"
-    static let pinnedKey = "airsim.live-activity-pinned-agents"
+    static let orderKey = "itamas.live-activity-agent-order"
+    static let pinnedKey = "itamas.live-activity-pinned-agents"
 
     static func ordered(
         _ agents: [AndroidAgentPresentation],

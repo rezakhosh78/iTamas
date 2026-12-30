@@ -359,7 +359,7 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
     private var queuedPairingMessages = 0
     private var connectionRevision: UInt64 = 0
     var transportEpoch: UInt64 { connectionRevision }
-    private let peripheralPreferenceKey = "airsim.voble.peripheral-id"
+    private let peripheralPreferenceKey = "itamas.voble.peripheral-id"
     private var explicitPairingPeripheral: UUID?
     private var deviceInformationRevision: UInt64 = 0
     private var deviceInformationRequestInFlight = false
@@ -1431,7 +1431,7 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
                 guard let attempt = pairingAttempt,
                       let confirmation = decodeBase64(object["confirmation_tag"] as? String),
                       VoBLESessionAuthenticator.authenticate(
-                        message: Data("AirSIM/VoBLE/v1/ready\(attempt.challengeID)".utf8),
+                        message: Data("iTamas/VoBLE/v1/ready\(attempt.challengeID)".utf8),
                         tag: confirmation, key: attempt.material.pairingKey
                       ) else { throw VoBLECentralError.authenticationFailed }
                 try await finishPairing(revision: revision)
@@ -1476,7 +1476,7 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
                           trust.peripheralID == peripheral?.identifier,
                           let proof = decodeBase64(object["qr_proof"] as? String),
                           VoBLESessionAuthenticator.authenticate(
-                            message: Data(("AirSIM/VoBLE/v1/qr/" + attempt.challengeID).utf8)
+                            message: Data(("iTamas/VoBLE/v1/qr/" + attempt.challengeID).utf8)
                                 + Data([0]) + attempt.material.pairingKey,
                             tag: proof, key: trust.token) else {
                         scannedQR = nil

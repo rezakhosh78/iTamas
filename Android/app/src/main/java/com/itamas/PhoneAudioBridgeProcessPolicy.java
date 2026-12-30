@@ -3,7 +3,7 @@ package com.itamas;
 import java.io.File;
 
 final class PhoneAudioBridgeProcessPolicy {
-    private static final String MAIN_CLASS = "com.airsim.bridge.PhoneAudioBridge";
+    private static final String MAIN_CLASS = "com.itamas.bridge.PhoneAudioBridge";
     private static final String LISTEN_PORT = "17580";
 
     private PhoneAudioBridgeProcessPolicy() {}

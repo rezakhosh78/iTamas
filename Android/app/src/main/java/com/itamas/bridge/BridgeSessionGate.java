@@ -1,4 +1,4 @@
-package com.airsim.bridge;
+package com.itamas.bridge;
 
 final class BridgeSessionGate {
     private Object owner;

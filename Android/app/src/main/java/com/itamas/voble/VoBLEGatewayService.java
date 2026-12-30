@@ -55,7 +55,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
         return args;
     }
 
-    private static final String CHANNEL_ID = "airsim_voble";
+    private static final String CHANNEL_ID = "itamas_voble";
     private static final int BLE_SERVICE_ID = 4109;
     private static final int PAIRING_NOTIFICATION_ID = 4108;
     private static final com.itamas.ServiceStartGate START_GATE =
@@ -1966,11 +1966,11 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
      * answer/dialing so AudioRecord opens immediately at STATE_ACTIVE (0s audio delay).
      */
     private void sendAndroid11LightPrewarmSignal() {
-        sendAndroid11PrewarmCommand("AIRSIMPL01\n");
+        sendAndroid11PrewarmCommand("ITAMASPL01\n");
     }
 
     private void sendAndroid11PrewarmSignal(boolean start) {
-        sendAndroid11PrewarmCommand(start ? "AIRSIMPW01\n" : "AIRSIMPS01\n");
+        sendAndroid11PrewarmCommand(start ? "ITAMASPW01\n" : "ITAMASPS01\n");
     }
 
     private void sendAndroid11PrewarmCommand(String commandHello) {
@@ -2695,7 +2695,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                         endpoint,
                         address -> {
                             if (test != null && !test.failed)
-                                return CalibrationBridge.open(address, test, profile);
+                                return CalibrationBridge.open(address, test, () -> VerifiedCallAudio.open(this,address,false));
                             if (!early) return VerifiedCallAudio.open(this,address,incomingCall);
                             return VoBLEPCMBridgeSession.open(address,VoBLEPCMBridgeSession.socketConnector(true),true,false);
                         },

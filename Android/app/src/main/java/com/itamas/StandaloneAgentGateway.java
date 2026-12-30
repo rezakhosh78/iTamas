@@ -46,7 +46,7 @@ final class StandaloneAgentGateway {
     }
 
     String health() throws Exception {
-        return new JSONObject().put("ok", true).put("product", "airsim")
+        return new JSONObject().put("ok", true).put("product", "itamas")
                 .put("version", "standalone-0.1.0").put("runtime_profile", "android-standalone")
                 .put("sim_slots", SimSlotJson.slots(context))
                 .toString();

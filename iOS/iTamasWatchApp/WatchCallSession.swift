@@ -71,7 +71,7 @@ final class WatchCallSession: NSObject, ObservableObject {
     private var endedCallIDs = Set<String>()
     private var endedCallUUIDs = Set<UUID>()
     private var latestMirrorUpdatedAt = [String: Date]()
-    private let cloudMediaPreferenceKey = "airsim.watch.cloud-media-allowed"
+    private let cloudMediaPreferenceKey = "itamas.watch.cloud-media-allowed"
 
     private var cloudMediaAllowed: Bool {
         WatchReliabilityPolicy.permitsCloud(
@@ -406,7 +406,7 @@ final class WatchCallSession: NSObject, ObservableObject {
 
     private func receiveMirror(_ dictionary: [String: Any]) {
         if let language = dictionary["presentation_language"] as? String {
-            UserDefaults.standard.set(language == "fa" ? "fa" : "en", forKey: "airsim.language")
+            UserDefaults.standard.set(language == "fa" ? "fa" : "en", forKey: "itamas.language")
         }
         if let allowed = dictionary["cloud_media_allowed"] as? Bool {
             UserDefaults.standard.set(allowed, forKey: cloudMediaPreferenceKey)
@@ -511,7 +511,7 @@ final class WatchCallSession: NSObject, ObservableObject {
 #endif
         notifyCompanion(event: "watch_voip_registration", extra: [
             "watch_voip_token": token.map { String(format: "%02x", $0) }.joined(),
-            "watch_bundle_id": Bundle.main.bundleIdentifier ?? "com.example.airsim.watchkitapp",
+            "watch_bundle_id": Bundle.main.bundleIdentifier ?? "com.example.itamas.watchkitapp",
         ])
     }
 
@@ -826,7 +826,7 @@ extension WatchCallSession: @preconcurrency PKPushRegistryDelegate {
         guard type == .voIP else { return }
         notifyCompanion(event: "watch_voip_registration", extra: [
             "watch_voip_token": "",
-            "watch_bundle_id": Bundle.main.bundleIdentifier ?? "com.example.airsim.watchkitapp",
+            "watch_bundle_id": Bundle.main.bundleIdentifier ?? "com.example.itamas.watchkitapp",
         ])
     }
 
@@ -1330,7 +1330,7 @@ private final class WatchCallMediaBridge: @unchecked Sendable {
     var onRemoteEnded: ((UUID) -> Void)?
     var onStatus: ((UUID, String) -> Void)?
 
-    private let queue = DispatchQueue(label: "com.example.airsim.watch-media")
+    private let queue = DispatchQueue(label: "com.example.itamas.watch-media")
     private var webSocket: URLSessionWebSocketTask?
     private var localTransport: WatchLocalPCMTransport?
     private var engine: AVAudioEngine?
@@ -1608,7 +1608,7 @@ private final class WatchLocalPCMTransport: @unchecked Sendable {
     private let onPCM: (Data) -> Void
     private let onReady: () -> Void
     private let onFailure: (String) -> Void
-    private let queue = DispatchQueue(label: "com.example.airsim.watch-local-pcm")
+    private let queue = DispatchQueue(label: "com.example.itamas.watch-local-pcm")
     private var connection: NWConnection?
     private var generation = 0
     private var stopped = false
@@ -1701,8 +1701,8 @@ private final class WatchLocalPCMTransport: @unchecked Sendable {
             .replacingOccurrences(of: "+", with: "-")
             .replacingOccurrences(of: "/", with: "_")
             .replacingOccurrences(of: "=", with: "")
-        let line = endpoint.watchGrant.map { "AIRSIMWATCH2 \($0) \(timestamp) \(nonce) \(signature)\n" }
-            ?? "AIRSIMVWL1 \(timestamp) \(nonce) \(signature)\n"
+        let line = endpoint.watchGrant.map { "ITAMASWATCH2 \($0) \(timestamp) \(nonce) \(signature)\n" }
+            ?? "ITAMASVWL1 \(timestamp) \(nonce) \(signature)\n"
         let preface = Data(line.utf8)
         connection.send(content: preface, completion: .contentProcessed { [weak self] error in
             guard let self else { return }
@@ -1715,7 +1715,7 @@ private final class WatchLocalPCMTransport: @unchecked Sendable {
     }
 
     private func receiveAcknowledgement(_ connection: NWConnection, attemptID: Int) {
-        let acknowledgement = Data("AIRSIMREADY".utf8)
+        let acknowledgement = Data("ITAMASREADY".utf8)
         connection.receive(minimumIncompleteLength: acknowledgement.count, maximumLength: 4_096) {
             [weak self] data, _, complete, error in
             guard let self else { return }
@@ -1876,11 +1876,11 @@ private struct WatchDirectCallRoute {
         var request = URLRequest(url: endpoint, timeoutInterval: action == "status" ? 1.8 : 3.5)
         request.httpMethod = "POST"; request.httpBody = body
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("1", forHTTPHeaderField: "X-AirSIM-VoWLAN-Version")
-        request.setValue("2", forHTTPHeaderField: "X-AirSIM-Watch-Control")
-        request.setValue(String(timestamp), forHTTPHeaderField: "X-AirSIM-VoWLAN-Timestamp")
-        request.setValue(nonce, forHTTPHeaderField: "X-AirSIM-VoWLAN-Nonce")
-        request.setValue(signature(canonical), forHTTPHeaderField: "X-AirSIM-VoWLAN-Signature")
+        request.setValue("1", forHTTPHeaderField: "X-iTamas-VoWLAN-Version")
+        request.setValue("2", forHTTPHeaderField: "X-iTamas-Watch-Control")
+        request.setValue(String(timestamp), forHTTPHeaderField: "X-iTamas-VoWLAN-Timestamp")
+        request.setValue(nonce, forHTTPHeaderField: "X-iTamas-VoWLAN-Nonce")
+        request.setValue(signature(canonical), forHTTPHeaderField: "X-iTamas-VoWLAN-Signature")
         let (data, raw) = try await Self.session.data(for: request)
         guard data.count < 16_384, let response = raw as? HTTPURLResponse, response.url == endpoint,
               let envelope = try JSONSerialization.jsonObject(with: data) as? [String: String],

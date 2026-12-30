@@ -27,7 +27,7 @@ package android.media;
 public record AudioPatch(AudioPortConfig[] sources, AudioPortConfig[] sinks){}
 JAVA
 cat > "$d/HandsetTest.java" <<'JAVA'
-package com.airsim.bridge;
+package com.itamas.bridge;
 import com.itamas.voble.VoBLEPCMBridgeSession;
 import android.media.*;
 import java.net.*;
@@ -97,6 +97,6 @@ public class EvidenceTest {
  }
 }
 JAVA
-javac -d "$d" "$d"/*.java "$base/airsim/bridge/HandsetPatchProbe.java" "$base/airsim/bridge/BridgeProtocol.java" "$base/itamas/voble/VoBLEPCMBridgeSession.java" "$base/itamas/PCMHealthEvidence.java" "$base/itamas/AudioWatchdogSnapshot.java"
-java -ea -cp "$d" com.airsim.bridge.HandsetTest
+javac -d "$d" "$d"/*.java "$base/itamas/bridge/HandsetPatchProbe.java" "$base/itamas/bridge/BridgeProtocol.java" "$base/itamas/voble/VoBLEPCMBridgeSession.java" "$base/itamas/PCMHealthEvidence.java" "$base/itamas/AudioWatchdogSnapshot.java"
+java -ea -cp "$d" com.itamas.bridge.HandsetTest
 java -ea -cp "$d" com.itamas.EvidenceTest

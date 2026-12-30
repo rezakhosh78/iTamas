@@ -884,7 +884,7 @@ enum SMSCodeHighlight {
         ])
         attributed.addAttributes([.font: UIFont.preferredFont(forTextStyle: .headline),
             .backgroundColor: outgoing ? darkCodeBackground : incomingCodeBackground,
-            .link: URL(string: "airsim-code://copy/" + match.code)!], range: match.range)
+            .link: URL(string: "itamas-code://copy/" + match.code)!], range: match.range)
         return (attributed, match.code)
     }
     static func match(in text: String) -> (code: String, range: NSRange)? {
@@ -1148,7 +1148,7 @@ private final class SMSConversationCell: UICollectionViewCell, UIEditMenuInterac
 
     func textView(_ textView: UITextView, shouldInteractWith URL: URL,
                   in characterRange: NSRange, interaction: UITextItemInteraction) -> Bool {
-        guard URL.scheme == "airsim-code", let code = highlightedCode,
+        guard URL.scheme == "itamas-code", let code = highlightedCode,
               URL.lastPathComponent == code else { return true }
         UIPasteboard.general.string = code
         UINotificationFeedbackGenerator().notificationOccurred(.success)
@@ -1158,7 +1158,7 @@ private final class SMSConversationCell: UICollectionViewCell, UIEditMenuInterac
     @available(iOS 17.0, *)
     func textView(_ textView: UITextView, menuConfigurationFor textItem: UITextItem,
                   defaultMenu: UIMenu) -> UITextItem.MenuConfiguration? {
-        if case .link(let url) = textItem.content, url.scheme == "airsim-code", let code = highlightedCode {
+        if case .link(let url) = textItem.content, url.scheme == "itamas-code", let code = highlightedCode {
             let menu = UIMenu(children: [
                 UIAction(title: dashboardText("Copy Code · \(code)", "کپی کد · \(code)"),
                          image: UIImage(systemName: "doc.on.doc")) { _ in

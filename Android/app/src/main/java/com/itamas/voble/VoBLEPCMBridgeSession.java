@@ -12,8 +12,8 @@ import java.util.Arrays;
 
 /** Authenticates the local/AVF PCM bridge before exposing either audio direction. */
 public final class VoBLEPCMBridgeSession implements Closeable {
-    private static final byte[] SCREEN_OUT = "AIRSIMSO01\n".getBytes(StandardCharsets.US_ASCII);
-    private static final byte[] SCREEN_IN = "AIRSIMSI01\n".getBytes(StandardCharsets.US_ASCII);
+    private static final byte[] SCREEN_OUT = "ITAMASSO01\n".getBytes(StandardCharsets.US_ASCII);
+    private static final byte[] SCREEN_IN = "ITAMASSI01\n".getBytes(StandardCharsets.US_ASCII);
     private static volatile int screeningMask;
     private static int pendingTrials;
 
@@ -33,10 +33,10 @@ public final class VoBLEPCMBridgeSession implements Closeable {
     }
     public static void setAutomaticRoutes(int mask) { screeningMask = mask & 3; }
 
-    private static final byte[] HELLO = "AIRSIMPCM1\n".getBytes(StandardCharsets.US_ASCII);
-    private static final byte[] INCOMING_HELLO = "AIRSIMIN01\n".getBytes(StandardCharsets.US_ASCII);
-    private static final byte[] RX_HELLO = "AIRSIMRX01\n".getBytes(StandardCharsets.US_ASCII);
-    private static final byte[] READY = "AIRSIMREADY".getBytes(StandardCharsets.US_ASCII);
+    private static final byte[] HELLO = "ITAMASPCM1\n".getBytes(StandardCharsets.US_ASCII);
+    private static final byte[] INCOMING_HELLO = "ITAMASIN01\n".getBytes(StandardCharsets.US_ASCII);
+    private static final byte[] RX_HELLO = "ITAMASRX01\n".getBytes(StandardCharsets.US_ASCII);
+    private static final byte[] READY = "ITAMASREADY".getBytes(StandardCharsets.US_ASCII);
 
     public interface Duplex extends Closeable {
         InputStream input() throws IOException;
@@ -77,7 +77,7 @@ public final class VoBLEPCMBridgeSession implements Closeable {
 
     public static VoBLEPCMBridgeSession open(InetSocketAddress endpoint, Connector connector,
             boolean receiveOnly, boolean incomingCall, int profile, boolean testing) throws IOException {
-        if (profile != 0 && (profile < 1 || profile > 37 || receiveOnly || (incomingCall && testing)
+        if (profile != 0 && (profile < 1 || profile > 73 || receiveOnly || (incomingCall && testing)
                 || endpoint == null || endpoint.getAddress() == null || !endpoint.getAddress().isLoopbackAddress()))
             throw new IOException("Invalid calibration endpoint");
         if (endpoint == null || connector == null) throw new IOException("Audio Bridge endpoint is unavailable");
@@ -87,7 +87,7 @@ public final class VoBLEPCMBridgeSession implements Closeable {
             OutputStream output = duplex.output();
             boolean alternate = profile == 0 && !receiveOnly && endpoint.getAddress() != null
                     && endpoint.getAddress().isLoopbackAddress() && useScreening(incomingCall);
-            output.write(profile != 0 ? ((testing ? "AIRSIMX0" : incomingCall ? "AIRSIMI0" : "AIRSIMV0") + (profile < 10 ? "0" : "") + profile + "\n").getBytes(StandardCharsets.US_ASCII)
+            output.write(profile != 0 ? ((testing ? "ITAMASX0" : incomingCall ? "ITAMASI0" : "ITAMASV0") + (profile < 10 ? "0" : "") + profile + "\n").getBytes(StandardCharsets.US_ASCII)
                     : receiveOnly ? RX_HELLO : alternate ? (incomingCall ? SCREEN_IN : SCREEN_OUT)
                     : (incomingCall ? INCOMING_HELLO : HELLO));
             output.flush();

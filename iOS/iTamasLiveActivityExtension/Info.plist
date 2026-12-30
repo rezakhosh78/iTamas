@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
 	<key>iTamasWidgetAppGroup</key>
-	<string>$(AIRSIM_WIDGET_APP_GROUP)</string>
+	<string>$(ITAMAS_WIDGET_APP_GROUP)</string>
 	<key>CFBundleDisplayName</key>
 	<string>iTamas</string>
 	<key>CFBundleExecutable</key>

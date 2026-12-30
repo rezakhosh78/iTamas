@@ -36,7 +36,7 @@ public final class VerifiedCallAudio implements VoBLEPCMBridgeSession.Duplex {
         this.plan=routes.clone();
         this.opener=opener;
         if(plan.length==0) throw new IOException("audio_route_test_required");
-        for(int id:plan)if(id<1 || id>37)throw new IOException("Invalid verified route");
+        for(int id:plan)if(id<1 || id>73)throw new IOException("Invalid verified route");
         advance(null,null);
     }
     // Only the receive pump opens sockets. Closing the old socket also releases blocked writes.

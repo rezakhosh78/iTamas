@@ -205,7 +205,7 @@ final class LiveActivityReconciliationTests: XCTestCase {
     func testRegistrationDeclaresStatusSurfaceButPureLocalExportsNoRelayFields() throws {
         let cloud = AgentPushRegistration(cloudModeEnabled: true, deviceID: "fixture", deviceSecret: "fixture",
             token: "fixture", alertToken: "", watchVoIPToken: "", watchBundleID: "",
-            liveActivityPushToStartToken: "fixture", bundleID: "com.example.airsim", environment: "sandbox", relayURL: "")
+            liveActivityPushToStartToken: "fixture", bundleID: "com.example.itamas", environment: "sandbox", relayURL: "")
         let encoded = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(cloud)) as? [String: Any])
         XCTAssertEqual(encoded["live_activity_presentation"] as? String, "agent_status")
         let local = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(
@@ -564,8 +564,8 @@ final class RemoteDirectTests: XCTestCase {
     private let credential = try! VoWLANCredential(secret: Data(repeating: 0x57, count: 32))
 
     private func response(_ request: URLRequest, agentID: String, proof: Bool = true) throws -> WiredHTTPResponse {
-        let nonce = request.value(forHTTPHeaderField: "X-AirSIM-VoWLAN-Nonce") ?? ""
-        let mac = HMAC<SHA256>.authenticationCode(for: Data("AIRSIM-HEALTH1\n\(nonce)\n\(agentID)".utf8),
+        let nonce = request.value(forHTTPHeaderField: "X-iTamas-VoWLAN-Nonce") ?? ""
+        let mac = HMAC<SHA256>.authenticationCode(for: Data("ITAMAS-HEALTH1\n\(nonce)\n\(agentID)".utf8),
                                                  using: SymmetricKey(data: credential.secret))
         var value: [String: Any] = ["ok": true, "agent_id": agentID]
         if proof { value["identity_proof"] = Data(mac).base64EncodedString()
@@ -741,7 +741,7 @@ final class RemoteDirectTests: XCTestCase {
         XCTAssertTrue(audio.usesTLS)
         XCTAssertTrue(audio.usesSystemRouting)
         XCTAssertFalse(audio.requiresWiFi)
-        XCTAssertTrue(String(data: try audio.handshake(), encoding: .utf8)!.hasPrefix("AIRSIMVWL1 "))
+        XCTAssertTrue(String(data: try audio.handshake(), encoding: .utf8)!.hasPrefix("ITAMASVWL1 "))
         var payload: [String: Any] = ["pcm_host": "a.example", "pcm_port": 443,
                                      "pcm_secret": credential.encodedSecret, "pcm_tls": true]
         XCTAssertEqual(WatchLocalPCMEndpoint(dictionary: payload)?.usesTLS, true)
@@ -803,7 +803,7 @@ final class RemoteDirectTests: XCTestCase {
         let valid = try await VoWLANAuthenticatedHealth.fetch(agentID: "A", endpoint: endpoint, credential: credential) { request in
             XCTAssertEqual(request.url?.scheme, "https")
             XCTAssertEqual(request.url?.path, "/v1/health")
-            XCTAssertNotNil(request.value(forHTTPHeaderField: "X-AirSIM-VoWLAN-Signature"))
+            XCTAssertNotNil(request.value(forHTTPHeaderField: "X-iTamas-VoWLAN-Signature"))
             return try await self.response(request, agentID: "A")
         }
         XCTAssertEqual(valid.agentID, "A")
@@ -1185,7 +1185,7 @@ final class AudioGraphAndVerboseRegressionTests: XCTestCase {
         let suite = "iTamasTests.BLEFloor.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        defaults.set(17, forKey: "airsim.voble.call-generation")
+        defaults.set(17, forKey: "itamas.voble.call-generation")
         let central = VoBLECallControlProbe()
         central.synchronizeOperation = { 41 }
         var sent: [UInt64] = []
@@ -1406,7 +1406,7 @@ final class SamsungPairingDiscoveryTests: XCTestCase {
         let encodedKey = key.base64EncodedString().replacingOccurrences(of: "+", with: "-")
             .replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
         let listener = try NWListener(using: .tcp)
-        listener.service = NWListener.Service(name: "iTamas-Test-\(session.prefix(8))", type: "_airsim-pair._tcp",
+        listener.service = NWListener.Service(name: "iTamas-Test-\(session.prefix(8))", type: "_itamas-pair._tcp",
             txtRecord: NWTXTRecord(["v": "1", "session": session, "key": encodedKey,
                 "expires": String(Int(Date().addingTimeInterval(120).timeIntervalSince1970 * 1000))]))
         listener.newConnectionHandler = { $0.cancel() }
@@ -2334,7 +2334,7 @@ private actor ManualPairingPeerProbe {
     func exchange(endpoint: NWEndpoint, body: Data, method: String, path: String, timeout: TimeInterval) throws -> Data {
         guard endpoint == expectedEndpoint else { throw URLError(.badURL) }
         if method == "GET", path == "/pair/v1/info" {
-            var info: [String: Any] = ["product": "airsim-pair", "version": 1,
+            var info: [String: Any] = ["product": "itamas-pair", "version": 1,
                 "session_id": "fixture-session", "server_public_key": key.publicKey.rawRepresentation.base64EncodedString(),
                 "expires_at": Date().addingTimeInterval(120).timeIntervalSince1970 * 1000]
             if advertiseE2E { info["capabilities"] = ["e2e_sms": 1] }
@@ -2354,7 +2354,7 @@ private actor ManualPairingPeerProbe {
         let publicKey = try Curve25519.KeyAgreement.PublicKey(rawRepresentation: decode(clientKeyText))
         let shared = try key.sharedSecretFromKeyAgreement(with: publicKey)
         let aes = shared.hkdfDerivedSymmetricKey(using: SHA256.self, salt: Data("fixture-session".utf8),
-            sharedInfo: Data("AirSIMPair/v1:123456".utf8), outputByteCount: 32)
+            sharedInfo: Data("iTamasPair/v1:123456".utf8), outputByteCount: 32)
         let plaintext = try AES.GCM.open(AES.GCM.SealedBox(combined: decode(sealedText)), using: aes,
                                          authenticating: Data("fixture-session".utf8))
         lastRegistration = plaintext
@@ -2363,7 +2363,7 @@ private actor ManualPairingPeerProbe {
         XCTAssertNil(registration["relay_url"])
         let encodedSecret = try XCTUnwrap(registration["vowlan_secret"] as? String)
         XCTAssertEqual(decode(encodedSecret), secret)
-        let canonical = "AIRSIM-DIRECT1\nfixture-session\n\(clientKeyText)\nfixture-agent\n39001\n39002"
+        let canonical = "ITAMAS-DIRECT1\nfixture-session\n\(clientKeyText)\nfixture-agent\n39001\n39002"
         let proof = Data(HMAC<SHA256>.authenticationCode(for: Data(canonical.utf8), using: SymmetricKey(data: secret)))
             .base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
         return try JSONSerialization.data(withJSONObject: ["configured": true, "agent_id": "fixture-agent",
@@ -3040,7 +3040,7 @@ final class iTamasTests: XCTestCase {
 
     func testVoBLELiveActivityActionURLRoutesBackToHostApp() throws {
         let url = try XCTUnwrap(URL(
-            string: "airsim://call/hangup?call_id=android-call-7"
+            string: "itamas://call/hangup?call_id=android-call-7"
         ))
         XCTAssertEqual(
             SystemCommunicationURL.destination(for: url),
@@ -3359,7 +3359,7 @@ final class iTamasTests: XCTestCase {
     }
 
     func testColdLaunchSMSNavigationRequestIsConsumedOnce() {
-        let suite = "airsim-tests-\(UUID().uuidString)"
+        let suite = "itamas-tests-\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
         IncomingSMSPresentationRequest.markPending(sender: "10086", defaults: defaults)
@@ -3618,7 +3618,7 @@ final class iTamasTests: XCTestCase {
     }
 
     func testCloudModeCanBeDisabledWithoutDisablingLocalCalls() {
-        let suite = "airsim-tests-\(UUID().uuidString)"
+        let suite = "itamas-tests-\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
         defaults.set(false, forKey: CloudModePreference.key)
@@ -4174,8 +4174,8 @@ final class iTamasTests: XCTestCase {
             privateKey: iphonePrivate, peerPublicKey: androidPublic, transcript: transcript)
         XCTAssertEqual(android, iphone)
         XCTAssertEqual(android.pairingKey.map { String(format: "%02x", $0) }.joined(),
-                       "41cef6294f3575441997664149bd8a014c8db026ad3a5312410be90f7d76c48a")
-        XCTAssertEqual(android.sas, "922247")
+                       "778270304913b67102d3a868f54f81afce0840885f6f94db962513a21ab6089e")
+        XCTAssertEqual(android.sas, "925246")
 
         let modified = VoBLEPairingTranscript(
             androidIdentity: "samsung-modified", androidPublicKey: androidPublic,
@@ -4209,7 +4209,7 @@ final class iTamasTests: XCTestCase {
             pairingKey: android.pairingKey, transcript: transcript)
         XCTAssertEqual(reconnectTag.count, 16)
         XCTAssertEqual(reconnectTag.map { String(format: "%02x", $0) }.joined(),
-                       "a09d46e2afc3444bffc9013831d265c7")
+                       "fd64a4895dafe92f922c506dd1414a63")
         XCTAssertEqual(reconnectTag, try VoBLESessionAuthenticator.reconnectTag(
             pairingKey: android.pairingKey, transcript: transcript))
         XCTAssertNotEqual(reconnectTag, try VoBLESessionAuthenticator.reconnectTag(
@@ -4356,7 +4356,7 @@ final class iTamasTests: XCTestCase {
     }
 
     func testConnectionModePreferenceMigratesLegacyLocalModeAndPersistsBluetooth() {
-        let suite = "airsim-tests-\(UUID().uuidString)"
+        let suite = "itamas-tests-\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
 
@@ -4434,15 +4434,15 @@ final class iTamasTests: XCTestCase {
             RelayConfiguration.effectiveURL(
                 stored: nil,
                 buildSetting: "",
-                bundleID: "com.eric3u.airsim"
+                bundleID: "com.eric3u.itamas"
             ),
-            "https://airsim-push.remotepilot.site"
+            "https://itamas-push.remotepilot.site"
         )
         XCTAssertEqual(
             RelayConfiguration.effectiveURL(
                 stored: nil,
                 buildSetting: "",
-                bundleID: "org.example.airsim"
+                bundleID: "org.example.itamas"
             ),
             ""
         )
@@ -4450,50 +4450,50 @@ final class iTamasTests: XCTestCase {
             RelayConfiguration.effectiveURL(
                 stored: "https://push.remotepilot.site/",
                 buildSetting: "",
-                bundleID: "com.eric3u.airsim"
+                bundleID: "com.eric3u.itamas"
             ),
-            "https://airsim-push.remotepilot.site"
+            "https://itamas-push.remotepilot.site"
         )
         XCTAssertEqual(
             RelayConfiguration.effectiveURL(
                 stored: "https://push.remotepilot.site/",
                 buildSetting: "",
-                bundleID: "org.example.airsim"
+                bundleID: "org.example.itamas"
             ),
             "https://push.remotepilot.site/"
         )
         XCTAssertEqual(
             RelayConfiguration.effectiveURL(
-                stored: "http://airsim-push.remotepilot.site",
+                stored: "http://itamas-push.remotepilot.site",
                 buildSetting: "",
-                bundleID: "com.eric3u.airsim"
+                bundleID: "com.eric3u.itamas"
             ),
-            "https://airsim-push.remotepilot.site"
+            "https://itamas-push.remotepilot.site"
         )
         XCTAssertEqual(
             RelayConfiguration.effectiveURL(
                 stored: "https:",
                 buildSetting: "",
-                bundleID: "com.eric3u.airsim"
+                bundleID: "com.eric3u.itamas"
             ),
-            "https://airsim-push.remotepilot.site"
+            "https://itamas-push.remotepilot.site"
         )
         XCTAssertEqual(
             RelayConfiguration.effectiveURL(
                 stored: nil,
                 buildSetting: "http:",
-                bundleID: "com.eric3u.airsim"
+                bundleID: "com.eric3u.itamas"
             ),
-            "https://airsim-push.remotepilot.site"
+            "https://itamas-push.remotepilot.site"
         )
     }
 
     func testRelayHealthRequiresiTamasServiceIdentity() {
-        let airSIM = Data(#"{"ok":true,"service":"airsim-push-relay","version":"0.2.1"}"#.utf8)
+        let iTamas = Data(#"{"ok":true,"service":"itamas-push-relay","version":"0.2.1"}"#.utf8)
         let djonehub = Data(#"{"ok":true,"service":"djonehub-push-relay","version":"1.0.0"}"#.utf8)
-        XCTAssertTrue(RelayHealthValidation.accepts(statusCode: 200, data: airSIM))
+        XCTAssertTrue(RelayHealthValidation.accepts(statusCode: 200, data: iTamas))
         XCTAssertFalse(RelayHealthValidation.accepts(statusCode: 200, data: djonehub))
-        XCTAssertFalse(RelayHealthValidation.accepts(statusCode: 503, data: airSIM))
+        XCTAssertFalse(RelayHealthValidation.accepts(statusCode: 503, data: iTamas))
     }
 
     func testRelayQuotaResponseExplainsRegistrationFailure() {
@@ -5027,12 +5027,12 @@ final class iTamasTests: XCTestCase {
         XCTAssertEqual(NetworkRoutePreferences.parseAll("bogus, 30.0.0.0/8").count, 1)
 
         // A removable default domain keeps the test hermetic.
-        let suite = UserDefaults(suiteName: "airsim.tests.network-prefixes")!
-        suite.removePersistentDomain(forName: "airsim.tests.network-prefixes")
+        let suite = UserDefaults(suiteName: "itamas.tests.network-prefixes")!
+        suite.removePersistentDomain(forName: "itamas.tests.network-prefixes")
         XCTAssertTrue(NetworkRoutePreferences.stored(defaults: suite).isEmpty)
         NetworkRoutePreferences.save("30.0.0.0/8", defaults: suite)
         XCTAssertEqual(NetworkRoutePreferences.stored(defaults: suite).map(\.text), ["30.0.0.0/8"])
-        suite.removePersistentDomain(forName: "airsim.tests.network-prefixes")
+        suite.removePersistentDomain(forName: "itamas.tests.network-prefixes")
     }
 }
 
@@ -5289,7 +5289,7 @@ final class iTamasWidgetTests: XCTestCase {
             XCTAssertEqual(parsed.agentID, "Name of Android / A?B?")
             XCTAssertFalse(url.absoluteString.contains("tel:"))
         }
-        for value in ["https://widget/dial", "airsim://widget/dial/extra", "airsim://widget/hangup", "airsim://user@widget/dial"] {
+        for value in ["https://widget/dial", "itamas://widget/dial/extra", "itamas://widget/hangup", "itamas://user@widget/dial"] {
             XCTAssertNil(iTamasWidgetDestination.parse(URL(string: value)!))
         }
     }
@@ -5526,8 +5526,8 @@ final class EarlyMediaNegotiationTests: XCTestCase {
             peer.start(queue: queue)
             peer.receive(minimumIncompleteLength: handshake.count, maximumLength: handshake.count) { data, _, _, _ in
                 XCTAssertEqual(data, handshake)
-                XCTAssertTrue(String(decoding: handshake, as: UTF8.self).hasPrefix("AIRSIMEM1 "))
-                peer.send(content: Data("AIRSIMREADY".utf8) + frame, completion: .contentProcessed { _ in })
+                XCTAssertTrue(String(decoding: handshake, as: UTF8.self).hasPrefix("ITAMASEM1 "))
+                peer.send(content: Data("ITAMASREADY".utf8) + frame, completion: .contentProcessed { _ in })
                 peer.receive(minimumIncompleteLength: 1, maximumLength: 4096) { data, _, _, _ in
                     if data?.isEmpty == false { uplink.fulfill() }
                     peer.cancel()
@@ -5563,7 +5563,7 @@ private actor EarlyMediaHTTPFixture: iTamasHTTPTransport {
         let grant = EarlyMediaGrant(version: 1, agentID: "agent", callID: variant == "wrongCall" ? "other" : "call",
             sessionID: "session", expiresAt: Int64(Date().timeIntervalSince1970) + (variant == "expired" ? -1 : 25),
             state: "early_media", direction: "recvonly", format: "s16le-8000-mono", proof: "")
-        let nonce = variant == "wrongNonce" ? "stale" : request.value(forHTTPHeaderField: "X-AirSIM-VoWLAN-Nonce")!
+        let nonce = variant == "wrongNonce" ? "stale" : request.value(forHTTPHeaderField: "X-iTamas-VoWLAN-Nonce")!
         let proof = Data(HMAC<SHA256>.authenticationCode(for: grant.proofMessage(nonce: nonce), using: SymmetricKey(data: credential.secret)))
             .base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
         var body = try JSONSerialization.jsonObject(with: JSONEncoder().encode(grant)) as! [String: Any]
@@ -5586,7 +5586,7 @@ private actor OperationQueryTransport: iTamasHTTPTransport {
         if mode == "missing" { return .init(statusCode: 404, body: Data()) }
         if mode == "queryTimeout" { throw URLError(.timedOut) }
         if mode == "query401" { return .init(statusCode: 401, body: Data()) }
-        let nonce = mode == "wrongNonce" ? "old-nonce" : request.value(forHTTPHeaderField: "X-AirSIM-VoWLAN-Nonce")!
+        let nonce = mode == "wrongNonce" ? "old-nonce" : request.value(forHTTPHeaderField: "X-iTamas-VoWLAN-Nonce")!
         let agent = mode == "wrongAgent" ? "other-agent" : "paired-agent"
         let operation = mode == "wrongOperation" ? "other-intent" : "original-intent"
         let status = ["unknown", "rejected", "unknownWithIDs"].contains(mode) ? (mode == "rejected" ? "rejected" : "unknown") : "confirmed"
@@ -5603,10 +5603,10 @@ private actor OperationQueryTransport: iTamasHTTPTransport {
         }
         var value: [String: Any] = ["version": 1, "agent_id": agent, "operation_id": operation,
             "status": status, "call_state": state,
-            "status_proof": sign(["AIRSIM-OPERATION1", nonce, agent, operation, status, android, backend, state, ended].joined(separator: "\n"))]
+            "status_proof": sign(["ITAMAS-OPERATION1", nonce, agent, operation, status, android, backend, state, ended].joined(separator: "\n"))]
         if hasIDs {
             value["android_id"] = android; value["backend_id"] = backend
-            value["operation_proof"] = sign("AIRSIM-DIAL1\n\(nonce)\n\(operation)\n\(android)\n\(backend)")
+            value["operation_proof"] = sign("ITAMAS-DIAL1\n\(nonce)\n\(operation)\n\(android)\n\(backend)")
         }
         if !ended.isEmpty { value["ended_at"] = ended }
         if mode == "noStatusProof" { value.removeValue(forKey: "status_proof") }
@@ -6157,7 +6157,7 @@ final class AllTransportEarlyMediaTests: XCTestCase {
     func testBLEEarlyMediaKeyIsPhaseAndAttemptBound() {
         let key = Data(repeating: 7, count: 32)
         let early = VoBLEGATTMediaTransport.earlyMediaKey(key, nonce: "11111111-1111-4111-8111-111111111111")
-        XCTAssertEqual(early.map { String(format: "%02x", $0) }.joined(), "3a567c3aa24c0eeb769bb2dde0cfa83a8d1e73e91417202deef504f11698c6fd")
+        XCTAssertEqual(early.map { String(format: "%02x", $0) }.joined(), "856b77446be8584027cbc81e884231253f7942cd576f4e4d1ed0225165aed602")
         XCTAssertNotEqual(early, key)
         XCTAssertNotEqual(early, VoBLEGATTMediaTransport.earlyMediaKey(key, nonce: "22222222-2222-4222-8222-222222222222"))
     }
@@ -6282,7 +6282,7 @@ final class CloudSIMSelectionTests: XCTestCase {
         let oldBinding = AndroidAgentBindingPreference.selected()
         let oldTarget = CloudAgentTargetStore.last()
         let agent = "cloud-sim-fixture"
-        let key = "airsim.sim-account.\(agent)"
+        let key = "itamas.sim-account.\(agent)"
         let oldSIM = UserDefaults.standard.string(forKey: key)
         ConnectionModePreference.set(.cloud)
         AndroidAgentBindingPreference.set(agent)

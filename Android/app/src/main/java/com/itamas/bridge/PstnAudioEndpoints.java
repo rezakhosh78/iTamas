@@ -1,4 +1,4 @@
-package com.airsim.bridge;
+package com.itamas.bridge;
 
 import android.content.AttributionSource;
 import android.content.Context;

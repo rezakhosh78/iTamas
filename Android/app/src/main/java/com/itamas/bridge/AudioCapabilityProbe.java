@@ -1,4 +1,4 @@
-package com.airsim.bridge;
+package com.itamas.bridge;
 
 import android.media.AudioAttributes;
 import android.media.AudioDeviceInfo;

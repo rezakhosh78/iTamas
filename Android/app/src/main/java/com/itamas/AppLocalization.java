@@ -14,7 +14,7 @@ public final class AppLocalization {
     private AppLocalization() {}
 
     public static synchronized void initialize(Context context) {
-        language = context.getSharedPreferences("airsim.language", Context.MODE_PRIVATE).getString("language", "fa");
+        language = context.getSharedPreferences("itamas.language", Context.MODE_PRIVATE).getString("language", "fa");
         if (loaded) return;
         try (java.io.InputStream input = context.getAssets().open("localization-fa.json")) {
             java.io.ByteArrayOutputStream output = new java.io.ByteArrayOutputStream();
@@ -34,7 +34,7 @@ public final class AppLocalization {
     public static boolean isPersian() { return "fa".equals(language); }
     public static void setLanguage(Context context, String value) {
         language = "fa".equals(value) ? "fa" : "en";
-        context.getSharedPreferences("airsim.language", Context.MODE_PRIVATE).edit().putString("language", language).apply();
+        context.getSharedPreferences("itamas.language", Context.MODE_PRIVATE).edit().putString("language", language).apply();
     }
     public static String asciiDigits(String text) {
         if (text == null) return "";

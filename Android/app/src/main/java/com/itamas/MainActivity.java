@@ -87,7 +87,7 @@ public final class MainActivity extends Activity {
     private static int MUTED = Color.rgb(91, 105, 132);
     private static int WARNING = Color.rgb(176, 108, 12);
     private static int DANGER = Color.rgb(218, 55, 83);
-    private static final String THEME_PREFS = "airsim_appearance";
+    private static final String THEME_PREFS = "itamas_appearance";
     private Typeface vazirRegular, vazirBold;
     private Typeface scenesaHeader;
     private boolean darkMode;
@@ -3167,7 +3167,7 @@ public final class MainActivity extends Activity {
     private LinearLayout settingsSubpageHeader(String titleText) {
         boolean fa = AppLocalization.isPersian();
         LinearLayout headerRow = row();
-        headerRow.setTag("airsim-page-header");
+        headerRow.setTag("itamas-page-header");
         headerRow.setGravity(Gravity.CENTER_VERTICAL);
 
         TextView heading = label(titleText, 24, TEXT, Gravity.START);
@@ -3713,14 +3713,6 @@ public final class MainActivity extends Activity {
                         .setInterpolator(new android.view.animation.DecelerateInterpolator(1.6f)).start();
             }
 
-            if (android.os.Build.VERSION.SDK_INT >= 33 && RuntimeMode.isStandalone(this)) {
-                TextView rootAudio = tintedButton(fa ? "پل صوتی با دسترسی روت" : "Root audio bridge", sectionColors[1]);
-                rootAudio.setOnClickListener(v -> showRootAudio());
-                root.addView(rootAudio, matchWithTop(12));
-                TextView finder = tintedButton(fa ? "پیدا کردن بهترین مسیر صدای تماس" : "Find a working call audio route", sectionColors[1]);
-                finder.setOnClickListener(v -> startActivity(new android.content.Intent(this, AudioRouteActivity.class)));
-                root.addView(finder, matchWithTop(12));
-            }
             // Pinned Notification-Bar Connection Widget Toggle + Compact Mode Card
             LinearLayout notifWidgetCard = new LinearLayout(this);
             notifWidgetCard.setOrientation(LinearLayout.VERTICAL);
@@ -3784,7 +3776,7 @@ public final class MainActivity extends Activity {
                     ? new String[]{"اتصالات", "بیشتر"}
                     : new String[]{"Connections", "More"};
             int[][] groupItems = {
-                    {1, 4},
+                    Build.VERSION.SDK_INT>=33 && RuntimeMode.isStandalone(this) ? new int[]{1,0,4} : new int[]{1,4},
                     {5, 7, 6, 8, 10, 11}
             };
             int animOrder = 0;
@@ -3816,7 +3808,8 @@ public final class MainActivity extends Activity {
                             new LinearLayout.LayoutParams(dp(44), dp(44)));
 
                     LinearLayout copy = column(0);
-                    TextView name = label(section == 4 ? (fa ? "سرور از راه دور" : "Remote Server")
+                    TextView name = label(section == 0 ? (fa ? "انتخاب مسیر صدا" : "Choose audio route")
+                            : section == 4 ? (fa ? "سرور از راه دور" : "Remote Server")
                             : section == 7 && fa ? "راهنمای راه‌اندازی"
                             : section == 8 && fa ? "بروزرسانی برنامه"
                             : section == 9 && fa ? "حمایت مالی"
@@ -3826,7 +3819,8 @@ public final class MainActivity extends Activity {
                     name.setTypeface(uiTypeface(true));
                     copy.addView(name);
                     boolean updAvail = (section == 8 && appUpdates != null && appUpdates.hasUpdate());
-                    TextView sub = label(section == 1 ? (fa ? "تماس، صدا، پل صوتی و پیامک" : "Calling, audio bridge & SMS")
+                    TextView sub = label(section == 0 ? (fa ? "تست صدا و انتخاب مسیر دستی یا خودکار" : "Test audio and choose manual or automatic routing")
+                            : section == 1 ? (fa ? "تماس، صدا، پل صوتی و پیامک" : "Calling, audio bridge & SMS")
                             : section == 4 ? (RemoteRelayClient.get(this).isEnabled()
                                 ? (RemoteRelayClient.get(this).isPartnerOnline() ? (fa ? "متصل · آیفون آنلاین" : "Connected · iPhone online")
                                     : (RemoteRelayClient.get(this).isConnected() ? (fa ? "متصل به سرور" : "Connected to server") : (fa ? "در حال اتصال…" : "Connecting…")))
@@ -3886,7 +3880,9 @@ public final class MainActivity extends Activity {
                     entry.setFocusable(true);
                     animateButton(entry);
                     entry.setOnClickListener(v -> {
-                        if (section == 6) {
+                        if (section == 0) {
+                            startActivity(new Intent(this,AudioRouteActivity.class));
+                        } else if (section == 6) {
                             settingsSection = -1;
                             showPage(Page.DEBUG);
                         } else {
@@ -4044,6 +4040,11 @@ public final class MainActivity extends Activity {
         if (settingsSection == 5) systemHealthSection(root);
         if (settingsSection == 7) setupGuide(root, standaloneRuntime);
         if (settingsSection == 1) {
+            if (android.os.Build.VERSION.SDK_INT >= 33 && RuntimeMode.isStandalone(this)) {
+                TextView rootAudio = tintedButton(fa ? "پل صوتی با دسترسی روت" : "Root audio bridge", sectionColors[1]);
+                rootAudio.setOnClickListener(v -> showRootAudio());
+                root.addView(rootAudio, matchWithTop(12));
+            }
         // Card 1: Calling SIM & Default Phone App
         root.addView(sectionTitle(AppLocalization.t("Default Calling SIM")), matchWithTop(16));
         LinearLayout callAccountCard = card(SURFACE, 22);
@@ -5714,7 +5715,7 @@ public final class MainActivity extends Activity {
         boolean authenticated = com.itamas.voble.VoBLEGatewayService.isAuthenticated();
 
         TextView title = label(fa ? "جفت‌سازی با آیفون" : "Pair with iPhone", 30, TEXT, Gravity.START);
-        title.setTag("airsim-page-header");
+        title.setTag("itamas-page-header");
         title.setTypeface(headerTypeface());
         root.addView(title, matchWithTop(8));
 
@@ -6180,7 +6181,7 @@ public final class MainActivity extends Activity {
 
     private LinearLayout pageTitle(String title, String badge) {
         LinearLayout block = column(0);
-        block.setTag("airsim-page-header");
+        block.setTag("itamas-page-header");
         TextView heading = label(title, "iTamas".equals(title) ? 70 : 30, TEXT, Gravity.START);
         if ("iTamas".equals(title)) {
             heading.setLetterSpacing(0.13f);
@@ -6204,7 +6205,7 @@ public final class MainActivity extends Activity {
 
     private LinearLayout homeWordmarkHeader() {
         LinearLayout block = row();
-        block.setTag("airsim-page-header");
+        block.setTag("itamas-page-header");
         block.setLayoutDirection(AppLocalization.isPersian()
                 ? View.LAYOUT_DIRECTION_RTL : View.LAYOUT_DIRECTION_LTR);
         block.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
@@ -7165,7 +7166,7 @@ public final class MainActivity extends Activity {
         if (content instanceof LinearLayout root) {
             int headerIndex = -1;
             for (int index = 0; index < Math.min(2, root.getChildCount()); index++) {
-                if ("airsim-page-header".equals(root.getChildAt(index).getTag())) {
+                if ("itamas-page-header".equals(root.getChildAt(index).getTag())) {
                     headerIndex = index;
                     break;
                 }

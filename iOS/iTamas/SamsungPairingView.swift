@@ -508,12 +508,12 @@ struct RemoteDirectGuideView: View {
         cert = /certs/phone.example.com/fullchain.pem
         key = /certs/phone.example.com/privkey.pem
 
-        [airsim-control]
+        [itamas-control]
         accept = 0.0.0.0:443
         connect = 192.168.1.50:7592
         TIMEOUTidle = 120
 
-        [airsim-pcm]
+        [itamas-pcm]
         accept = 0.0.0.0:17593
         connect = 192.168.1.50:7593
         TIMEOUTidle = 120
@@ -524,7 +524,7 @@ struct RemoteDirectGuideView: View {
 
         # Temporary: replace 45945 with the current pairing port.
         # Disable this entry after pairing.
-        [airsim-pairing]
+        [itamas-pairing]
         accept = 0.0.0.0:9443
         connect = 192.168.1.50:45945
         TIMEOUTidle = 15
@@ -548,7 +548,7 @@ struct iTamasPairingQR: Decodable, Identifiable {
     static func decode(_ value: String) throws -> Self {
         guard value.utf8.count <= 2048, let bytes = value.data(using: .utf8),
               let qr = try? JSONDecoder().decode(Self.self, from: bytes),
-              (qr.app == "iTamas" || qr.app == "AirSIM"), qr.v == 1,
+              qr.app == "iTamas", qr.v == 1,
               qr.expires > Date().timeIntervalSince1970,
               qr.expires < Date().timeIntervalSince1970 + 900 else { throw QRScanError.invalid }
         if qr.mode == "vowlan" {

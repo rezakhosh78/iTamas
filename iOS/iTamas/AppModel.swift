@@ -1202,7 +1202,7 @@ final class AppModel: ObservableObject {
     private var audioWarmupCallID: String?
     private var lowPowerModeEnabled = true
     private let backgroundStandbyKey = BackgroundStandbyPreference.key
-    private let lowPowerModeKey = "airsim.low-power-mode-enabled"
+    private let lowPowerModeKey = "itamas.low-power-mode-enabled"
     private let maxCallHistoryCount = 500
     private let maxMessageCount = 2_000
 
@@ -1463,7 +1463,7 @@ final class AppModel: ObservableObject {
     private var simSlotOverrides: [String: [AndroidSIMSlot]] = [:]
 
     private func simSlotPreferenceKey(_ agentID: String) -> String {
-        "airsim.sim-account.\(agentID)"
+        "itamas.sim-account.\(agentID)"
     }
 
     /// SIM metadata is scoped to its authenticated Agent. Cloud mode uses only

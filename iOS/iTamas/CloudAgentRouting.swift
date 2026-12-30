@@ -1,7 +1,7 @@
 import Foundation
 
 enum CloudAgentTargetStore {
-    private static let key = "airsim.cloud.target-agent-id"
+    private static let key = "itamas.cloud.target-agent-id"
 
     static func last(defaults: UserDefaults = .standard) -> String? {
         guard let value = defaults.string(forKey: key),

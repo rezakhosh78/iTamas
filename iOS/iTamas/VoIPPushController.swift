@@ -212,7 +212,7 @@ struct LockedCallTransport: Equatable, Sendable {
 }
 
 enum CloudModePreference {
-    static let key = "airsim.cloud-audio-relay-enabled"
+    static let key = "itamas.cloud-audio-relay-enabled"
 
     static func isEnabled(defaults: UserDefaults = .standard) -> Bool {
         if defaults.object(forKey: ConnectionModePreference.key) != nil {
@@ -227,7 +227,7 @@ enum CloudModePreference {
 }
 
 enum LocalModePreference {
-    static let key = "airsim.local-only-mode-enabled"
+    static let key = "itamas.local-only-mode-enabled"
 
     static func isEnabled(defaults: UserDefaults = .standard) -> Bool {
         if defaults.object(forKey: ConnectionModePreference.key) != nil {
@@ -238,8 +238,8 @@ enum LocalModePreference {
 }
 
 enum RelayConfiguration {
-    static let maintainerBundleID = "com.eric3u.airsim"
-    static let maintainerRelayURL = "https://airsim-push.remotepilot.site"
+    static let maintainerBundleID = "com.eric3u.itamas"
+    static let maintainerRelayURL = "https://itamas-push.remotepilot.site"
     private static let legacyDJOneHubRelayURL = "https://push.remotepilot.site"
 
     static func effectiveURL(
@@ -268,7 +268,7 @@ enum RelayConfiguration {
         let canonical = value.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         if isMaintainer, canonical == legacyDJOneHubRelayURL { return maintainerRelayURL }
         if isMaintainer, scheme == "http",
-           host == "airsim-push.remotepilot.site" || host == "push.remotepilot.site" {
+           host == "itamas-push.remotepilot.site" || host == "push.remotepilot.site" {
             return "https://" + host + (components.path == "/" ? "" : components.path)
         }
         return value
@@ -298,7 +298,7 @@ enum RelayHealthValidation {
         guard statusCode == 200,
               let payload = try? JSONDecoder().decode(Payload.self, from: data),
               payload.ok,
-              payload.service == "airsim-push-relay",
+              payload.service == "itamas-push-relay",
               !payload.version.isEmpty else { return nil }
         return payload.version
     }
@@ -960,14 +960,14 @@ final class VoIPPushController: NSObject {
     static let shared = VoIPPushController()
 
     private enum Keys {
-        static let token = "airsim.voip-push-token"
-        static let alertToken = "airsim.alert-push-token"
-        static let watchVoIPToken = "airsim.watch-voip-push-token"
-        static let watchBundleID = "airsim.watch-bundle-id"
-        static let liveActivityPushToStartToken = "airsim.live-activity-push-to-start-token"
-        static let deviceID = "airsim.push-device-id"
-        static let relayURL = "airsim.push-relay-url"
-        static let keychainService = "com.example.airsim.push"
+        static let token = "itamas.voip-push-token"
+        static let alertToken = "itamas.alert-push-token"
+        static let watchVoIPToken = "itamas.watch-voip-push-token"
+        static let watchBundleID = "itamas.watch-bundle-id"
+        static let liveActivityPushToStartToken = "itamas.live-activity-push-to-start-token"
+        static let deviceID = "itamas.push-device-id"
+        static let relayURL = "itamas.push-relay-url"
+        static let keychainService = "com.example.itamas.push"
         static let keychainAccount = "device-secret"
     }
 
@@ -1381,7 +1381,7 @@ final class VoIPPushController: NSObject {
         onUpdate(report)
         do {
             let version = try await fetchRelayHealthVersion(registration: registration)
-            report.update(.relayIdentity, state: .passed, detail: "airsim-push-relay · v\(version)")
+            report.update(.relayIdentity, state: .passed, detail: "itamas-push-relay · v\(version)")
             onUpdate(report)
         } catch {
             report.fail(.relayIdentity, detail: "Relay Unreachable or Service Identity Mismatch:\(error.localizedDescription)")
@@ -1898,12 +1898,12 @@ final class VoIPPushController: NSObject {
             token: token,
             alertToken: defaults.string(forKey: Keys.alertToken) ?? "",
             watchVoIPToken: defaults.string(forKey: Keys.watchVoIPToken) ?? "",
-            watchBundleID: defaults.string(forKey: Keys.watchBundleID) ?? "com.example.airsim.watchkitapp",
+            watchBundleID: defaults.string(forKey: Keys.watchBundleID) ?? "com.example.itamas.watchkitapp",
             liveActivityPushToStartToken: LiveActivityVisibilityPreference.registrationToken(
                 defaults.string(forKey: Keys.liveActivityPushToStartToken) ?? "",
                 defaults: defaults
             ),
-            bundleID: Bundle.main.bundleIdentifier ?? "com.example.airsim",
+            bundleID: Bundle.main.bundleIdentifier ?? "com.example.itamas",
             environment: APNsEnvironment.current,
             relayURL: relayURL,
             mediaTransport: CloudMediaTransportPreference.requested().rawValue,

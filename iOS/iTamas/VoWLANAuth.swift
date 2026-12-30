@@ -84,7 +84,7 @@ struct VoWLANRequestSigner: Sendable {
 }
 
 enum VoWLANCredentialStore {
-    private static let service = "com.example.airsim.vowlan"
+    private static let service = "com.example.itamas.vowlan"
     private static let account = "paired-secret-v1"
 
     static func generate() throws -> VoWLANCredential {
@@ -228,7 +228,7 @@ enum VoWLANHealthProof {
         let encoded = signature.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
         guard let bytes = Data(base64Encoded: encoded + String(repeating: "=", count: (4 - encoded.count % 4) % 4)) else { return false }
         return HMAC<SHA256>.isValidAuthenticationCode(bytes,
-            authenticating: Data("AIRSIM-DIAL1\n\(nonce)\n\(operationID)\n\(androidID)\n\(backendID)".utf8),
+            authenticating: Data("ITAMAS-DIAL1\n\(nonce)\n\(operationID)\n\(androidID)\n\(backendID)".utf8),
             using: SymmetricKey(data: credential.secret))
     }
     static func verify(_ signature: String?, nonce: String, agentID: String, credential: VoWLANCredential) -> Bool {
@@ -236,7 +236,7 @@ enum VoWLANHealthProof {
         let encoded = signature.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
         guard let supplied = Data(base64Encoded: encoded + String(repeating: "=", count: (4 - encoded.count % 4) % 4)) else { return false }
         return HMAC<SHA256>.isValidAuthenticationCode(supplied,
-            authenticating: Data("AIRSIM-HEALTH1\n\(nonce)\n\(agentID)".utf8), using: SymmetricKey(data: credential.secret))
+            authenticating: Data("ITAMAS-HEALTH1\n\(nonce)\n\(agentID)".utf8), using: SymmetricKey(data: credential.secret))
     }
 }
 
@@ -272,7 +272,7 @@ struct VoWLANPairingRecord: Codable, Equatable, Identifiable, Sendable {
 }
 
 enum VoWLANPairingRecordStore {
-    private static let key = "airsim.vowlan.pairing-records.v1"
+    private static let key = "itamas.vowlan.pairing-records.v1"
     private static let maxEndpoints = 4
 
     static func pairingID(for credential: VoWLANCredential) -> String {

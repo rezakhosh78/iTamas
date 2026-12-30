@@ -7,7 +7,7 @@ final class SMSNavigationUITests: XCTestCase {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
-        app.launchEnvironment["AIRSIM_UI_FIXTURE"] = "sms-navigation"
+        app.launchEnvironment["ITAMAS_UI_FIXTURE"] = "sms-navigation"
         app.launch()
         defer { app.terminate(); XCUIDevice.shared.orientation = .portrait }
         let contacts = app.buttons["Contacts"]
@@ -81,8 +81,8 @@ final class SMSNavigationUITests: XCTestCase {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
-        app.launchEnvironment["AIRSIM_UI_FIXTURE"] = "sms-navigation"
-        app.launchEnvironment["AIRSIM_UI_RECENTS"] = "1"
+        app.launchEnvironment["ITAMAS_UI_FIXTURE"] = "sms-navigation"
+        app.launchEnvironment["ITAMAS_UI_RECENTS"] = "1"
         app.launch()
         defer { app.terminate() }
         XCTAssertTrue(app.buttons["Recents"].waitForExistence(timeout: 10))
@@ -103,8 +103,8 @@ final class SMSNavigationUITests: XCTestCase {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
-        app.launchEnvironment["AIRSIM_UI_FIXTURE"] = "sms-navigation"
-        app.launchEnvironment["AIRSIM_UI_CODE_SMS"] = "1"
+        app.launchEnvironment["ITAMAS_UI_FIXTURE"] = "sms-navigation"
+        app.launchEnvironment["ITAMAS_UI_CODE_SMS"] = "1"
         app.launch()
         defer { app.terminate() }
         let conversation = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "sms-navigation-fixture")).firstMatch
@@ -121,8 +121,8 @@ final class SMSNavigationUITests: XCTestCase {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
-        app.launchEnvironment["AIRSIM_UI_FIXTURE"] = "sms-navigation"
-        app.launchEnvironment["AIRSIM_UI_CODE_SMS"] = "1"
+        app.launchEnvironment["ITAMAS_UI_FIXTURE"] = "sms-navigation"
+        app.launchEnvironment["ITAMAS_UI_CODE_SMS"] = "1"
         app.launch()
         app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "sms-navigation-fixture")).firstMatch.tap()
         let body = app.textViews.matching(NSPredicate(format: "value CONTAINS %@ OR label CONTAINS %@", "123456", "123456")).firstMatch
@@ -133,8 +133,8 @@ final class SMSNavigationUITests: XCTestCase {
         XCTAssertTrue(app.buttons["More…"].exists)
         app.buttons["Copy the captcha"].firstMatch.tap()
         app.terminate()
-        app.launchEnvironment["AIRSIM_UI_CALL"] = "incoming"
-        app.launchEnvironment["AIRSIM_UI_REGION_NUMBER"] = "17800159951"
+        app.launchEnvironment["ITAMAS_UI_CALL"] = "incoming"
+        app.launchEnvironment["ITAMAS_UI_REGION_NUMBER"] = "17800159951"
         app.launch()
         XCTAssertTrue(app.staticTexts["Beijing"].waitForExistence(timeout: 10))
         app.terminate()
@@ -144,9 +144,9 @@ final class SMSNavigationUITests: XCTestCase {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
-        app.launchEnvironment["AIRSIM_UI_FIXTURE"] = "sms-navigation"
-        app.launchEnvironment["AIRSIM_UI_RECENTS"] = "1"
-        app.launchEnvironment["AIRSIM_UI_RECENTS_LONG_REGION"] = "1"
+        app.launchEnvironment["ITAMAS_UI_FIXTURE"] = "sms-navigation"
+        app.launchEnvironment["ITAMAS_UI_RECENTS"] = "1"
+        app.launchEnvironment["ITAMAS_UI_RECENTS_LONG_REGION"] = "1"
         app.launch()
         defer { app.terminate() }
         app.buttons["Recents"].tap()
@@ -163,10 +163,10 @@ final class SMSNavigationUITests: XCTestCase {
     @MainActor func testCompactMenusAndUnclutteredThread() throws {
         continueAfterFailure = false
         let app = XCUIApplication()
-        app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN", "-airsim.appearance", "light"]
-        app.launchEnvironment["AIRSIM_UI_FIXTURE"] = "sms-navigation"
-        app.launchEnvironment["AIRSIM_UI_CODE_SMS"] = "1"
-        app.launchEnvironment["AIRSIM_UI_RECENTS"] = "1"
+        app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN", "-itamas.appearance", "light"]
+        app.launchEnvironment["ITAMAS_UI_FIXTURE"] = "sms-navigation"
+        app.launchEnvironment["ITAMAS_UI_CODE_SMS"] = "1"
+        app.launchEnvironment["ITAMAS_UI_RECENTS"] = "1"
         app.launch()
         defer { app.terminate() }
         let more = app.buttons["sms-list-actions"]
@@ -207,9 +207,9 @@ final class SMSNavigationUITests: XCTestCase {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
-        app.launchEnvironment["AIRSIM_UI_FIXTURE"] = "sms-navigation"
-        app.launchEnvironment["AIRSIM_UI_SEARCH"] = "1"
-        app.launchEnvironment["AIRSIM_UI_RECENTS"] = "1"
+        app.launchEnvironment["ITAMAS_UI_FIXTURE"] = "sms-navigation"
+        app.launchEnvironment["ITAMAS_UI_SEARCH"] = "1"
+        app.launchEnvironment["ITAMAS_UI_RECENTS"] = "1"
         app.launch()
         defer { app.terminate() }
         let search = app.searchFields.firstMatch
@@ -236,15 +236,15 @@ final class SMSNavigationUITests: XCTestCase {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
-        app.launchEnvironment["AIRSIM_UI_FIXTURE"] = "sms-navigation"
-        app.launchEnvironment["AIRSIM_UI_CALL"] = "incoming"
-        app.launchEnvironment["AIRSIM_UI_REGION"] = "1"
+        app.launchEnvironment["ITAMAS_UI_FIXTURE"] = "sms-navigation"
+        app.launchEnvironment["ITAMAS_UI_CALL"] = "incoming"
+        app.launchEnvironment["ITAMAS_UI_REGION"] = "1"
         app.launch()
         XCTAssertTrue(app.staticTexts["SIM 2 · Beijing"].waitForExistence(timeout: 10))
         let incoming = XCTAttachment(screenshot: app.screenshot()); incoming.name = "177-region-C-incoming"; incoming.lifetime = .keepAlways; add(incoming)
         app.terminate()
-        app.launchEnvironment.removeValue(forKey: "AIRSIM_UI_CALL")
-        app.launchEnvironment["AIRSIM_UI_RECENTS"] = "1"
+        app.launchEnvironment.removeValue(forKey: "ITAMAS_UI_CALL")
+        app.launchEnvironment["ITAMAS_UI_RECENTS"] = "1"
         app.launch()
         defer { app.terminate() }
         app.buttons["Recents"].tap()
@@ -258,8 +258,8 @@ final class SMSNavigationUITests: XCTestCase {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
-        app.launchEnvironment["AIRSIM_UI_FIXTURE"] = "sms-navigation"
-        app.launchEnvironment["AIRSIM_UI_RECENTS"] = "1"
+        app.launchEnvironment["ITAMAS_UI_FIXTURE"] = "sms-navigation"
+        app.launchEnvironment["ITAMAS_UI_RECENTS"] = "1"
         app.launch()
         defer { app.terminate() }
         XCTAssertTrue(app.buttons["Settings"].waitForExistence(timeout: 10))
@@ -286,8 +286,8 @@ final class SMSNavigationUITests: XCTestCase {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
-        app.launchEnvironment["AIRSIM_UI_FIXTURE"] = "sms-navigation"
-        app.launchEnvironment["AIRSIM_UI_SMS_SIM"] = "1"
+        app.launchEnvironment["ITAMAS_UI_FIXTURE"] = "sms-navigation"
+        app.launchEnvironment["ITAMAS_UI_SMS_SIM"] = "1"
         app.launch()
         defer { app.terminate() }
         let compose = app.buttons["sms-compose"]
@@ -337,7 +337,7 @@ final class SMSNavigationUITests: XCTestCase {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
-        app.launchEnvironment["AIRSIM_UI_FIXTURE"] = "sms-navigation"
+        app.launchEnvironment["ITAMAS_UI_FIXTURE"] = "sms-navigation"
         app.launch()
         defer { app.terminate() }
         XCTAssertTrue(app.buttons["sms-compose"].waitForExistence(timeout: 10))
@@ -358,7 +358,7 @@ final class SMSNavigationUITests: XCTestCase {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
-        app.launchEnvironment["AIRSIM_UI_FIXTURE"] = "sms-navigation"
+        app.launchEnvironment["ITAMAS_UI_FIXTURE"] = "sms-navigation"
         app.launch()
         defer { app.terminate() }
         let compose = app.buttons["sms-compose"]
@@ -402,7 +402,7 @@ final class SMSNavigationUITests: XCTestCase {
         XCUIDevice.shared.orientation = .portrait
         let app = XCUIApplication()
         app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
-        app.launchEnvironment["AIRSIM_UI_FIXTURE"] = "sms-navigation"
+        app.launchEnvironment["ITAMAS_UI_FIXTURE"] = "sms-navigation"
         app.launch()
         defer { XCUIDevice.shared.orientation = .portrait; app.terminate() }
         XCTAssertTrue(app.buttons["sms-compose"].waitForExistence(timeout: 10))
@@ -435,7 +435,7 @@ final class SMSNavigationUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US",
             "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
-        app.launchEnvironment["AIRSIM_UI_FIXTURE"] = "sms-navigation"
+        app.launchEnvironment["ITAMAS_UI_FIXTURE"] = "sms-navigation"
         app.launch()
         defer { app.terminate() }
         XCTAssertTrue(app.buttons["Keypad"].waitForExistence(timeout: 10))
@@ -461,7 +461,7 @@ final class SMSNavigationUITests: XCTestCase {
         XCUIDevice.shared.orientation = .portrait
         let app = XCUIApplication()
         app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
-        app.launchEnvironment["AIRSIM_UI_FIXTURE"] = "sms-navigation"
+        app.launchEnvironment["ITAMAS_UI_FIXTURE"] = "sms-navigation"
         app.launch()
         defer { XCUIDevice.shared.orientation = .portrait; app.terminate() }
         let row = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "sms-navigation-fixture")).firstMatch
@@ -488,10 +488,10 @@ final class SMSNavigationUITests: XCTestCase {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
-        app.launchEnvironment["AIRSIM_UI_FIXTURE"] = "sms-navigation"
+        app.launchEnvironment["ITAMAS_UI_FIXTURE"] = "sms-navigation"
         defer { XCUIDevice.shared.orientation = .portrait; app.terminate() }
         for phase in ["incoming", "active"] {
-            app.launchEnvironment["AIRSIM_UI_CALL"] = phase
+            app.launchEnvironment["ITAMAS_UI_CALL"] = phase
             app.launch()
             dismissMicrophonePrompt()
             XCUIDevice.shared.orientation = .landscapeLeft
@@ -533,7 +533,7 @@ final class SettingsJourneyUITests: XCTestCase {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
-        app.launchEnvironment["AIRSIM_UI_FIXTURE"] = "sms-navigation"
+        app.launchEnvironment["ITAMAS_UI_FIXTURE"] = "sms-navigation"
         app.launch()
         XCTAssertTrue(app.buttons["sms-compose"].waitForExistence(timeout: 15))
         app.buttons["Settings"].tap()
@@ -663,7 +663,7 @@ extension SettingsJourneyUITests {
         let app = XCUIApplication()
         app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN",
             "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
-        app.launchEnvironment["AIRSIM_UI_FIXTURE"] = "sms-navigation"
+        app.launchEnvironment["ITAMAS_UI_FIXTURE"] = "sms-navigation"
         app.launch(); defer { app.terminate() }
         XCTAssertTrue(app.buttons["sms-compose"].waitForExistence(timeout: 15))
         app.buttons["Settings"].tap()

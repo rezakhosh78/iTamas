@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-OUT=$(mktemp -d "${TMPDIR:-/tmp}/airsim-watch-tests.XXXXXX")
+OUT=$(mktemp -d "${TMPDIR:-/tmp}/itamas-watch-tests.XXXXXX")
 trap 'rm -rf "$OUT"' EXIT
 # Compile the exact Watch-only policy declarations without importing watchOS frameworks.
 sed -n '/^\/\/ MARK: Watch-only reliability policies/,$p' "$ROOT/iTamasWatchApp/WatchCallSession.swift" > "$OUT/policies.swift"

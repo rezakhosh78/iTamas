@@ -20,7 +20,7 @@ final class E2ESMSAppTests: XCTestCase {
     }
 
     func testRelayHealthCapabilities() {
-        func body(_ capabilities: String?, service: String = "airsim-push-relay") -> Data {
+        func body(_ capabilities: String?, service: String = "itamas-push-relay") -> Data {
             var json = #"{"ok":true,"service":""# + service + #"","version":"0.2.1""#
             if let capabilities { json += #","capabilities":"# + capabilities }
             return Data((json + "}").utf8)
@@ -95,7 +95,7 @@ final class E2ESMSAppTests: XCTestCase {
         func reply(_ status: Int, _ body: String) -> (Data, URLResponse) {
             (Data(body.utf8), HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)!)
         }
-        let supported = reply(200, #"{"ok":true,"service":"airsim-push-relay","version":"0.2.1","capabilities":{"e2e_sms":1}}"#)
+        let supported = reply(200, #"{"ok":true,"service":"itamas-push-relay","version":"0.2.1","capabilities":{"e2e_sms":1}}"#)
         let flaky = ScriptedRelay([nil, reply(503, "{}"), supported])
         let offered = await VoIPPushController.relaySupportsE2ESMS(relayURL: "https://relay.example") { try await flaky.send($0) }
         XCTAssertTrue(offered)
@@ -105,7 +105,7 @@ final class E2ESMSAppTests: XCTestCase {
         XCTAssertFalse(unreachable)
         XCTAssertEqual(down.calls, 3)
         // A Relay that answers without the capability is not asked again.
-        let old = ScriptedRelay([reply(200, #"{"ok":true,"service":"airsim-push-relay","version":"0.2.0"}"#), supported])
+        let old = ScriptedRelay([reply(200, #"{"ok":true,"service":"itamas-push-relay","version":"0.2.0"}"#), supported])
         let unsupported = await VoIPPushController.relaySupportsE2ESMS(relayURL: "https://relay.example") { try await old.send($0) }
         XCTAssertFalse(unsupported)
         XCTAssertEqual(old.calls, 1)
@@ -200,7 +200,7 @@ final class E2ESMSAppTests: XCTestCase {
         // The same registration is later sent unsealed to /api/push/register and the Relay.
         let cloud = AgentPushRegistration(cloudModeEnabled: true, deviceID: "iphone-air", deviceSecret: "device-secret",
             token: "voip", alertToken: "alert", watchVoIPToken: "", watchBundleID: "",
-            liveActivityPushToStartToken: "", bundleID: "com.example.airsim", environment: "sandbox",
+            liveActivityPushToStartToken: "", bundleID: "com.example.itamas", environment: "sandbox",
             relayURL: "https://relay.example", vowlanSecret: "vowlan")
         for registration in [cloud, AgentPushRegistration.local(vowlanSecret: "vowlan")] {
             let object = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(registration)) as? [String: Any])

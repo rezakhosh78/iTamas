@@ -134,7 +134,7 @@ public final class VoBLEMediaSession implements Closeable {
         VoBLEPCMBridgeSession opened = bridge;
         running = true;
         pumps = Executors.newFixedThreadPool(2, runnable -> {
-            Thread thread = new Thread(runnable, "airsim-voble-media");
+            Thread thread = new Thread(runnable, "itamas-voble-media");
             thread.setDaemon(true);
             return thread;
         });
@@ -360,7 +360,7 @@ public final class VoBLEMediaSession implements Closeable {
         if (nonce == null || !nonce.matches("[a-fA-F0-9-]{36}")) throw new GeneralSecurityException("invalid media nonce");
         javax.crypto.Mac mac = javax.crypto.Mac.getInstance("HmacSHA256");
         mac.init(new SecretKeySpec(key, "HmacSHA256"));
-        return mac.doFinal(("airsim-early-media-v1:" + nonce).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        return mac.doFinal(("itamas-early-media-v1:" + nonce).getBytes(java.nio.charset.StandardCharsets.UTF_8));
     }
 
     public static Encrypted encrypt(

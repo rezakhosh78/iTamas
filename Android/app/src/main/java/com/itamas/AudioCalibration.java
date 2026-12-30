@@ -19,36 +19,26 @@ public final class AudioCalibration {
     public volatile boolean ended, failed, heard, reverse;
     volatile int downFrames, upFrames;
     private volatile long upStart;
-    volatile int challenge = 100 + java.util.concurrent.ThreadLocalRandom.current().nextInt(900);
     public volatile boolean switching = true, accepted;
     volatile MicComparison isolation;
     volatile boolean isolated;
     volatile int rejectedMicProfile;
-    private long started, isolationStart;
+    private long started;
 
     synchronized void startIsolation() {
         if (!live() || switching || heard || isolated || downFrames<5 || isolation!=null) return;
-        isolationStart=SystemClock.elapsedRealtime();
         isolation=new MicComparison();
-    }
-
-    synchronized boolean canConfirmIsolation() {
-        return isolation!=null && live() && !switching
-                && SystemClock.elapsedRealtime()-isolationStart>=4000;
     }
 
     synchronized void finishIsolation(MicComparison check, boolean leaked) {
         if (check==null || check!=isolation || switching || !live()) return;
-        if (leaked) {
+        isolation=null;
+        if(leaked) {
             rejectedMicProfile=profile;
-            isolation=null;
             reject();
-        } else if (canConfirmIsolation()) {
-            isolation=null;
+        } else {
             isolated=true;
-            // Recheck with the additional recorder released.
-            started=SystemClock.elapsedRealtime();
-            downFrames=0;
+            beginReverse();
         }
     }
 
@@ -59,13 +49,18 @@ public final class AudioCalibration {
             started=SystemClock.elapsedRealtime();
         }
     }
+    // A TX switch can visit a profile before its place in the main order.
+    private final boolean[] visited = new boolean[74];
     private boolean skip;
     public volatile boolean exhaustedTx;
     public volatile int txRequest;
     private int triedTx, pendingProfile;
     private long txDeadline;
 
-    static int base(int id) { return id < 20 ? id : id <= 25 ? id - 19 : id - 18; }
+    // IDs 38..73 mirror the original matrix with stereo RX, skipping direct profile 7.
+    static int mono(int id) { return id<=37 ? id : id<=43 ? id-37 : id-36; }
+    static boolean explicit(int id) { return mono(id)>=20; }
+    static int base(int id) { id=mono(id); return id < 20 ? id : id <= 25 ? id - 19 : id - 18; }
     static int rx(int id) {
         int b = base(id);
         return b <= 6 ? (b - 1) % 3 : (b - 8) % 6 / 2;
@@ -86,8 +81,8 @@ public final class AudioCalibration {
         pendingProfile = 0;
         if (profile != 7) {
             for (int candidate : order) {
-                if (candidate == 7 || screen(candidate) != screen(profile)
-                        || (candidate >= 20) != (profile >= 20) || rx(candidate) != rx(profile)) continue;
+                if (visited[candidate] || candidate == 7 || screen(candidate) != screen(profile)
+                        || explicit(candidate) != explicit(profile) || (candidate>37)!=(profile>37) || rx(candidate) != rx(profile)) continue;
                 int rate = tx(candidate);
                 if ((triedTx & (1 << rate)) != 0) continue;
                 triedTx |= 1 << rate;
@@ -107,10 +102,10 @@ public final class AudioCalibration {
         if (!active() || pendingProfile == 0 || (reply & 127) != txRequest) return;
         if ((reply & 128) != 0) { changeTx(); return; }
         profile = pendingProfile;
+        visited[profile]=true;
         pendingProfile = 0;
         started = upStart = SystemClock.elapsedRealtime();
         upFrames = 0;
-        challenge = 100 + java.util.concurrent.ThreadLocalRandom.current().nextInt(900);
         switching = false;
     }
 
@@ -124,11 +119,11 @@ public final class AudioCalibration {
 
 
     static int[] candidates(boolean screening) {
-        int[] result = new int[37];
+        int[] result = new int[73];
         int i = 0;
         for (int id : screening ? new int[]{4,1,5,6,2,3,7} : new int[]{1,4,2,3,5,6,7})
             result[i++] = id;
-        for (int id = 8; id <= 37; id++) result[i++] = id;
+        for (int id = 8; id <= 73; id++) result[i++] = id;
         return result;
     }
 
@@ -141,16 +136,17 @@ public final class AudioCalibration {
         isolated=false;
         heard = reverse = false;
         downFrames = upFrames = 0;
-        challenge = 100 + java.util.concurrent.ThreadLocalRandom.current().nextInt(900);
     }
 
     public synchronized void ready() {
+        visited[profile]=true;
         started = SystemClock.elapsedRealtime();
         switching = false;
     }
 
     public synchronized void reject() {
         if (live() && !switching && !accepted) {
+            isolation=null;
             if (exhaustedTx) {
                 heard = false;
                 exhaustedTx = false;
@@ -164,11 +160,17 @@ public final class AudioCalibration {
         if (exhaustedTx) return false;
         if (pendingProfile != 0) return SystemClock.elapsedRealtime() >= txDeadline;
         return !accepted && (skip || (!switching && (heard ? upFrames : downFrames) < 5
-                && SystemClock.elapsedRealtime() - started >= (heard ? 10000 : 6500)));
+                && SystemClock.elapsedRealtime() - started >= (heard ? 8000 : 4000)));
+    }
+
+    synchronized boolean hasNext() {
+        for(int i=step+1;i<order.length;i++) if(!visited[order[i]]) return true;
+        return false;
     }
 
     public synchronized boolean advance() {
         if (accepted || !active()) return false;
+        while(step+1<order.length && visited[order[step+1]])step++;
         if (step + 1 >= order.length) {
             failed = true;
             switching = false;
@@ -205,6 +207,15 @@ public final class AudioCalibration {
 
     static synchronized void cancel() { current = null; }
 
+    synchronized void stopKeepingVerified() {
+        synchronized(AudioCalibration.class) {
+            if(current!=this)return;
+            isolation=null;
+            switching=true;
+            current=null;
+        }
+    }
+
     public static synchronized void bind(String id) {
         AudioCalibration s = session();
         if (s != null && s.call == null && !s.failed && CallRepository.isOutgoing(id)
@@ -231,12 +242,12 @@ public final class AudioCalibration {
     private static String slot(int i) { return i==0 ? key() : key()+"/backup/"+i; }
     public static synchronized int[] verified(Context context) {
         var prefs=context.getSharedPreferences(STORE,0);
-        int[] values=new int[37];
-        boolean[] seen=new boolean[38];
+        int[] values=new int[73];
+        boolean[] seen=new boolean[74];
         int n=0;
-        for(int i=0;i<37;i++){
+        for(int i=0;i<73;i++){
             int v=prefs.getInt(slot(i),0);
-            if(v<1 || v>37 || seen[v])continue;
+            if(v<1 || v>73 || seen[v])continue;
             values[n++]=v; seen[v]=true;
         }
         return java.util.Arrays.copyOf(values,n);
@@ -266,7 +277,7 @@ public final class AudioCalibration {
 
     public static synchronized void reset(Context context) {
         var editor=context.getSharedPreferences(STORE,0).edit().remove(key()+"/manual");
-        for(int i=0;i<37;i++)editor.remove(slot(i));
+        for(int i=0;i<73;i++)editor.remove(slot(i));
         editor.apply();
     }
 
@@ -288,8 +299,8 @@ public final class AudioCalibration {
 
     synchronized boolean save(Context context, boolean more) {
         if (switching || exhaustedTx || session()!=this || failed || !isolated || !heard
-                || !reverse || downFrames<5 || upFrames<5 || profile<1 || profile>37
-                || (!ended && !live()) || (more && (ended || step+1>=order.length)))return false;
+                || !reverse || downFrames<5 || upFrames<5 || profile<1 || profile>73
+                || (!ended && !live()) || (more && (ended || !hasNext())))return false;
         append(context,profile);
         if(more) {
             heard=reverse=isolated=false;

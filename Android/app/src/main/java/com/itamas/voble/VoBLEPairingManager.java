@@ -21,7 +21,7 @@ import javax.crypto.spec.GCMParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
 
 public final class VoBLEPairingManager {
-    private static final byte[] PREFIX = "AirSIM/VoBLE/v1/".getBytes(StandardCharsets.UTF_8);
+    private static final byte[] PREFIX = "iTamas/VoBLE/v1/".getBytes(StandardCharsets.UTF_8);
     private static final long CHALLENGE_LIFETIME_MILLIS = 120_000L;
 
     // Optical, short-lived authentication binds the QR scan to the full ECDH
@@ -49,7 +49,7 @@ public final class VoBLEPairingManager {
         if (qrSecret == null || nowMillis >= qrExpiresAt) return null;
         if (pairingKey == null || pairingKey.length != 32 || challengeId == null || challengeId.isEmpty())
             throw new GeneralSecurityException("invalid QR transcript");
-        byte[] message = concat(utf8("AirSIM/VoBLE/v1/qr/" + challengeId),
+        byte[] message = concat(utf8("iTamas/VoBLE/v1/qr/" + challengeId),
                 concat(new byte[] {0}, pairingKey));
         return Arrays.copyOf(hmac(qrSecret, message), 16);
     }

@@ -12,8 +12,8 @@ import java.time.Instant;
 
 public final class BridgeLog {
     private static final String TAG = "iTamasBridge";
-    private static final String FILE_NAME = "airsim-debug.log";
-    private static final String PREVIOUS_FILE_NAME = "airsim-debug.previous.log";
+    private static final String FILE_NAME = "itamas-debug.log";
+    private static final String PREVIOUS_FILE_NAME = "itamas-debug.previous.log";
     private static final long MAX_FILE_BYTES = 512L * 1024L;
     private static final Object LOCK = new Object();
     private static volatile Context applicationContext;

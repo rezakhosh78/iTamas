@@ -31,7 +31,7 @@ case "$output" in "$input"/*|"$app"/*) fail 'output must be outside the source' 
 case "$output" in *.ipa) ;; *) fail 'output must end in .ipa' ;; esac
 test ! -e "$output" && test ! -L "$output" || fail 'output already exists; choose a new path'
 
-task_tmp=$(mktemp -d /tmp/airsim-unsigned-package.XXXXXX)
+task_tmp=$(mktemp -d /tmp/itamas-unsigned-package.XXXXXX)
 trap 'rm -rf "$task_tmp"' EXIT HUP INT TERM
 mkdir "$task_tmp/Payload"
 staged="$task_tmp/Payload/$(basename -- "$app")"

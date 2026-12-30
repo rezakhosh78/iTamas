@@ -36,7 +36,7 @@ final class WatchCallCoordinator: NSObject, WCSessionDelegate {
         let canonicalID: String?
         var confirmed = false
     }
-    private let endReferenceKey = "airsim.watch.end-references.v1"
+    private let endReferenceKey = "itamas.watch.end-references.v1"
     private lazy var endReferences: [EndReference] = {
         guard let data = UserDefaults.standard.data(forKey: endReferenceKey) else { return [] }
         return (try? JSONDecoder().decode([EndReference].self, from: data)) ?? []
@@ -390,7 +390,7 @@ final class WatchCallCoordinator: NSObject, WCSessionDelegate {
         guard let requestID = message["request_id"] as? String, UUID(uuidString: requestID) != nil else {
             fail("Please try again after updating watch version"); return
         }
-        let ledgerKey = "airsim.watch.sms-dispatch.v1"
+        let ledgerKey = "itamas.watch.sms-dispatch.v1"
         var ledger = UserDefaults.standard.dictionary(forKey: ledgerKey) as? [String: Double] ?? [:]
         let now = Date().timeIntervalSince1970
         guard WatchSMSDispatchPolicy.reserve(requestID, now: now, ledger: &ledger) else {

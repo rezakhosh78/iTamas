@@ -4,7 +4,7 @@ enum RelayEgressError: Error, Equatable { case disabled, stale, draining }
 
 final class RelayEgressGate: @unchecked Sendable {
     typealias Transport = @Sendable (URLRequest) async throws -> (Data, URLResponse)
-    static let persistenceKey = "airsim.pure-local.relay-blocked.v1"
+    static let persistenceKey = "itamas.pure-local.relay-blocked.v1"
     static let shared = RelayEgressGate(blocked: UserDefaults.standard.bool(forKey: persistenceKey))
 
     final class Lease: @unchecked Sendable {

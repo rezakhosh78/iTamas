@@ -53,7 +53,8 @@ public final class ItamasBridgeUserService extends Binder {
     private volatile LocalOutputMuteController outputMute;
     private volatile String outputStrategy = "vowlan";
     private volatile CallOutputPolicyMute callOutputPolicyMute;
-    static final int SERVICE_REVISION = Build.VERSION.SDK_INT >= 33 ? 55 : 45;
+    // The PCM handshake changed on all supported Android versions.
+    static final int SERVICE_REVISION = 58;
     private final StandbyCallOutput standby = new StandbyCallOutput();
     private Object standbyClient;
     private boolean standbyLocal;
@@ -489,7 +490,7 @@ public final class ItamasBridgeUserService extends Binder {
             List<String> command = new ArrayList<>();
             command.add("/system/bin/app_process");
             command.add("/system/bin");
-            command.add("com.airsim.bridge.PhoneAudioBridge");
+            command.add("com.itamas.bridge.PhoneAudioBridge");
             command.add(standalonePCM ? "--listen-host" : "--listen-interface");
             command.add(standalonePCM ? "127.0.0.1" : "avf_tap_fixed");
             command.add("--listen-port");
@@ -502,7 +503,7 @@ public final class ItamasBridgeUserService extends Binder {
             bridgeLaunchCount++;
             pcmEvidence.reset();
             java.lang.Process launched = bridgeProcess;
-            Thread monitor = new Thread(() -> monitorBridge(launched), "airsim-itamas-pcm-monitor");
+            Thread monitor = new Thread(() -> monitorBridge(launched), "itamas-itamas-pcm-monitor");
             monitor.setDaemon(true);
             monitor.start();
             Log.i(TAG, ("Audio Bridge process started").replaceAll("[\\x{2E80}-\\x{9FFF}\\x{F900}-\\x{FAFF}\\x{20000}-\\x{323AF}]+", "[external text]"));

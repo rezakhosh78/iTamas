@@ -79,7 +79,7 @@ struct RootView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var appUpdatePresentation: AppUpdatePresentation?
-    @AppStorage("airsim.selected-tab") private var selectedTabRawValue = PhoneTab.dial.rawValue
+    @AppStorage("itamas.selected-tab") private var selectedTabRawValue = PhoneTab.dial.rawValue
     @State private var showingDashboard = false
     @State private var showingBluetoothPairing = false
     @State private var recentCallPath: [RecentCallNotificationDestination] = []
@@ -99,7 +99,7 @@ struct RootView: View {
     @State private var messageListState = SMSConversationListState()
     @State private var conversationSender: String?
     @State private var showingConversation = false
-    @AppStorage("airsim.first-connection-complete") private var firstConnectionComplete = false
+    @AppStorage("itamas.first-connection-complete") private var firstConnectionComplete = false
     @State private var controlCenterBanner: String?
     @State private var controlCenterBannerIsError = false
     @State private var controlCenterBannerIcon: String?
@@ -108,7 +108,7 @@ struct RootView: View {
 
     private var presentedCall: CallRecord? {
 #if DEBUG && targetEnvironment(simulator)
-        if ProcessInfo.processInfo.environment["AIRSIM_UI_FIXTURE"] == "sms-navigation",
+        if ProcessInfo.processInfo.environment["ITAMAS_UI_FIXTURE"] == "sms-navigation",
            let preview = SMSNavigationFixture.previewCall { return preview }
 #endif
         return model.inAppPresentedCall
@@ -317,10 +317,10 @@ struct RootView: View {
                 openSMSConversation(sender)
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .airsimRemoteSMSReceived)) { _ in
+        .onReceive(NotificationCenter.default.publisher(for: .itamasRemoteSMSReceived)) { _ in
             model.reloadMessagesFromLocalStore()
         }
-        .onReceive(NotificationCenter.default.publisher(for: .airsimOpenSMSConversation)) { notification in
+        .onReceive(NotificationCenter.default.publisher(for: .itamasOpenSMSConversation)) { notification in
             let sender = IncomingSMSPresentationRequest.consume()
                 ?? notification.userInfo?["sender"] as? String
             guard let sender else {
@@ -331,13 +331,13 @@ struct RootView: View {
             if showingDashboard { closeDashboard(.message(sender)) }
             else { openSMSConversation(sender) }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .airsimOpenRecentCall)) { _ in
+        .onReceive(NotificationCenter.default.publisher(for: .itamasOpenRecentCall)) { _ in
             if let destination = RecentCallNotificationDestination.consume() { openRecentCall(destination) }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .airsimOpenIncomingCall)) { _ in
+        .onReceive(NotificationCenter.default.publisher(for: .itamasOpenIncomingCall)) { _ in
             model.presentCurrentCallInApp()
         }
-        .onReceive(NotificationCenter.default.publisher(for: .airsimOpenOtherAndroidCall)) { notification in
+        .onReceive(NotificationCenter.default.publisher(for: .itamasOpenOtherAndroidCall)) { notification in
             let info = OtherAndroidCallPresentationRequest.consume() ?? notification.userInfo ?? [:]
             _ = model.openOtherDeviceCallNotification(info)
         }
@@ -502,7 +502,7 @@ struct RootView: View {
     }
 
     private func handleControlCenterURL(_ url: URL) -> Bool {
-        guard url.scheme?.lowercased() == "airsim",
+        guard url.scheme?.lowercased() == "itamas",
               url.host?.lowercased() == "control",
               let comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
               let action = comps.queryItems?.first(where: { $0.name == "action" })?.value,

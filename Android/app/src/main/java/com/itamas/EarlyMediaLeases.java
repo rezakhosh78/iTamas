@@ -10,7 +10,7 @@ import java.util.function.Predicate;
 final class EarlyMediaLeases {
     record Grant(String agent, String call, String session, long expires) {
         String binding() { return agent + "\n" + call + "\n" + session + "\n" + expires + "\nrecvonly\ns16le-8000-mono"; }
-        String proof(String nonce) { return "AIRSIM-EARLY-MEDIA1\n" + nonce + "\n" + agent + "\n" + call + "\n" + session + "\n" + expires + "\nearly_media\nrecvonly\ns16le-8000-mono"; }
+        String proof(String nonce) { return "ITAMAS-EARLY-MEDIA1\n" + nonce + "\n" + agent + "\n" + call + "\n" + session + "\n" + expires + "\nearly_media\nrecvonly\ns16le-8000-mono"; }
     }
     private static final class Entry {
         final String owner, agent, call, android, session = UUID.randomUUID().toString();

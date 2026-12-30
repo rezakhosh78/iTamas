@@ -73,10 +73,10 @@ enum AppTheme: String, CaseIterable, Identifiable {
 
 
 enum UnknownSendersPreference {
-    static let filterKey = "airsim.sms-filter-unknown-senders"
-    static let silenceNotificationsKey = "airsim.sms-silence-unknown-senders"
-    static let spamFilterEnabledKey = "airsim.sms-spam-keyword-filter-enabled"
-    static let spamKeywordsKey = "airsim.sms-spam-keywords"
+    static let filterKey = "itamas.sms-filter-unknown-senders"
+    static let silenceNotificationsKey = "itamas.sms-silence-unknown-senders"
+    static let spamFilterEnabledKey = "itamas.sms-spam-keyword-filter-enabled"
+    static let spamKeywordsKey = "itamas.sms-spam-keywords"
 
     static let suggestedPersianSpamKeywords: [String] = [
         "لغو11", "لغو 11", "تخفیف", "جشنواره", "قرعه‌کشی", "فروش ویژه", "تبلیغات", "وام"
@@ -233,7 +233,7 @@ enum UnknownSendersPreference {
 }
 
 enum SMSSendVibrationPreference {
-    static let key = "airsim.sms-send-vibration-enabled"
+    static let key = "itamas.sms-send-vibration-enabled"
 
     static func isEnabled(defaults: UserDefaults = .standard) -> Bool {
         defaults.object(forKey: key) as? Bool ?? true
@@ -243,7 +243,7 @@ enum SMSSendVibrationPreference {
 /// Snapshot this preference when a call begins; never reconfigure live audio
 /// because a settings view or another scene changes defaults mid-call.
 enum CarrierRingbackPreference {
-    static let key = "airsim.carrier-ringback-enabled"
+    static let key = "itamas.carrier-ringback-enabled"
     static func isEnabled(defaults: UserDefaults = .standard) -> Bool {
         defaults.object(forKey: key) as? Bool ?? true
     }
@@ -255,7 +255,7 @@ enum CarrierRingbackPreference {
 @MainActor
 final class AppSettings: ObservableObject {
     @Published var theme: AppTheme {
-        didSet { UserDefaults.standard.set(theme.rawValue, forKey: "airsim.ui-theme") }
+        didSet { UserDefaults.standard.set(theme.rawValue, forKey: "itamas.ui-theme") }
     }
     @Published var appearance: AppAppearance {
         didSet { UserDefaults.standard.set(appearance.rawValue, forKey: L10n.appearanceKey) }
@@ -281,7 +281,7 @@ final class AppSettings: ObservableObject {
 
     init() {
         let defaults = UserDefaults.standard
-        theme = AppTheme(rawValue: defaults.string(forKey: "airsim.ui-theme") ?? "sky") ?? .sky
+        theme = AppTheme(rawValue: defaults.string(forKey: "itamas.ui-theme") ?? "sky") ?? .sky
         appearance = AppAppearance(rawValue: defaults.string(forKey: L10n.appearanceKey) ?? "") ?? .system
         language = defaults.string(forKey: L10n.languageKey) == "fa" ? .fa : .en
         defaults.set(language.rawValue, forKey: L10n.languageKey)
@@ -293,8 +293,8 @@ final class AppSettings: ObservableObject {
 
 /// Localization affects presentation only, never protocol fields or persisted call data.
 enum L10n {
-    static let appearanceKey = "airsim.appearance"
-    static let languageKey = "airsim.language"
+    static let appearanceKey = "itamas.appearance"
+    static let languageKey = "itamas.language"
     static var effectiveLanguage: AppLanguage {
         UserDefaults.standard.string(forKey: languageKey) == "fa" ? .fa : .en
     }

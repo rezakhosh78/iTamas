@@ -5,7 +5,7 @@ enum PresentationLocalizer {
     static var selectedLanguage: String {
         let suite = Bundle.main.object(forInfoDictionaryKey: "iTamasWidgetAppGroup") as? String
         let shared = suite.flatMap { UserDefaults(suiteName: $0) }
-        return (shared?.string(forKey: "airsim.language") ?? UserDefaults.standard.string(forKey: "airsim.language")) == "fa" ? "fa" : "en"
+        return (shared?.string(forKey: "itamas.language") ?? UserDefaults.standard.string(forKey: "itamas.language")) == "fa" ? "fa" : "en"
     }
     static func t(_ text: String) -> String { translate(text, language: selectedLanguage) }
 

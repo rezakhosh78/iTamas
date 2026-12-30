@@ -42,7 +42,7 @@
 			<string>$(PRODUCT_BUNDLE_IDENTIFIER).liveactivity</string>
 			<key>CFBundleURLSchemes</key>
 			<array>
-				<string>airsim</string>
+				<string>itamas</string>
 			</array>
 		</dict>
 	</array>
@@ -73,8 +73,8 @@
 	<string>Connects to Android iTamas Agent and carries call controls and encrypted audio over Bluetooth.</string>
 	<key>NSBonjourServices</key>
 	<array>
-		<string>_airsim-pair._tcp</string>
-		<string>_airsim-vowlan._tcp</string>
+		<string>_itamas-pair._tcp</string>
+		<string>_itamas-vowlan._tcp</string>
 	</array>
 	<key>NSCameraUsageDescription</key>
 	<string>Scan the iTamas pairing QR shown on your Android phone.</string>
@@ -118,12 +118,14 @@
 		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
 	<key>iTamasAPNSEnvironment</key>
-	<string>$(AIRSIM_APNS_ENVIRONMENT)</string>
+	<string>$(ITAMAS_APNS_ENVIRONMENT)</string>
 	<key>iTamasE2EKeychainGroup</key>
-	<string>$(AppIdentifierPrefix)airsim.e2e-sms</string>
+	<string>$(AppIdentifierPrefix)itamas.e2e-sms</string>
+	<key>iTamasFeedbackURL</key>
+	<string>$(ITAMAS_FEEDBACK_URL)</string>
 	<key>iTamasPushRelayURL</key>
-	<string>$(AIRSIM_PUSH_RELAY_URL)</string>
+	<string>$(ITAMAS_PUSH_RELAY_URL)</string>
 	<key>iTamasWidgetAppGroup</key>
-	<string>$(AIRSIM_WIDGET_APP_GROUP)</string>
+	<string>$(ITAMAS_WIDGET_APP_GROUP)</string>
 </dict>
 </plist>

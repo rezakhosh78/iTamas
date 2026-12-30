@@ -365,7 +365,7 @@ struct WatchIncomingNotificationPlan: Equatable, Sendable {
             .reduce(into: [String]()) { result, value in
                 if !result.contains(value) { result.append(value) }
             }
-        identifier = "airsim.watch.incoming.\(payload.callID)"
+        identifier = "itamas.watch.incoming.\(payload.callID)"
         title = "iTamas Incoming Call"
         body = parts.isEmpty ? "Module receives incoming call" : parts.joined(separator: " · ")
     }

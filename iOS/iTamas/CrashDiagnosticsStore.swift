@@ -11,7 +11,7 @@ final class CrashDiagnosticsStore: NSObject, MXMetricManagerSubscriber {
     private static let defaultURL: URL = {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
-        return base.appendingPathComponent("airsim-crash-diagnostics.json")
+        return base.appendingPathComponent("itamas-crash-diagnostics.json")
     }()
 
     private let fileURL: URL

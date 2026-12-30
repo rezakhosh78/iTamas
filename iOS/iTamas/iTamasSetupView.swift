@@ -11,7 +11,7 @@ import VisionKit
 /// iTamas only guides Android pairing; it does not inspect legacy module firmware or networks.
 struct iTamasFirstConnectionView: View {
     @EnvironmentObject private var model: AppModel
-    @AppStorage("airsim.first-connection-complete") private var completed = false
+    @AppStorage("itamas.first-connection-complete") private var completed = false
     @AppStorage(ConnectionModePreference.key) private var connectionModeRaw = ConnectionModePreference.selected().rawValue
     @State private var showingPairing = false
 
@@ -653,7 +653,7 @@ struct iTamasSettingsView: View {
     @State private var feedbackUploadStatus = ""
     @State private var feedbackUploading = false
     @State private var relayURL = RelayConfiguration.effectiveURL(
-        stored: UserDefaults.standard.string(forKey: "airsim.push-relay-url"),
+        stored: UserDefaults.standard.string(forKey: "itamas.push-relay-url"),
         buildSetting: Bundle.main.object(forInfoDictionaryKey: "iTamasPushRelayURL") as? String,
         bundleID: Bundle.main.bundleIdentifier
     )
@@ -2329,8 +2329,8 @@ struct iTamasSettingsView: View {
         pureLocalBusy = true; pureLocalError = nil
         defer { pureLocalBusy = false }
         if enabled {
-            UserDefaults.standard.set(connectionModeRaw, forKey: "airsim.pure-local.prior-mode")
-            UserDefaults.standard.set(cloudSignalingEnabled, forKey: "airsim.pure-local.prior-cloud")
+            UserDefaults.standard.set(connectionModeRaw, forKey: "itamas.pure-local.prior-mode")
+            UserDefaults.standard.set(cloudSignalingEnabled, forKey: "itamas.pure-local.prior-cloud")
             RelayEgressGate.shared.setPersistentBlocked(true)
             pureLocalEnabled = true
             guard await RelayEgressGate.shared.disableAndDrain() else {
@@ -2346,8 +2346,8 @@ struct iTamasSettingsView: View {
                 try RelayEgressGate.shared.enableAfterRestore()
                 RelayEgressGate.shared.setPersistentBlocked(false)
                 pureLocalEnabled = false
-                let raw = UserDefaults.standard.string(forKey: "airsim.pure-local.prior-mode") ?? iTamasConnectionMode.automatic.rawValue
-                let cloud = UserDefaults.standard.object(forKey: "airsim.pure-local.prior-cloud") as? Bool ?? true
+                let raw = UserDefaults.standard.string(forKey: "itamas.pure-local.prior-mode") ?? iTamasConnectionMode.automatic.rawValue
+                let cloud = UserDefaults.standard.object(forKey: "itamas.pure-local.prior-cloud") as? Bool ?? true
                 connectionModeRaw = raw
                 cloudSignalingEnabled = cloud
                 model.setCloudSignalingEnabled(cloud)
@@ -2522,9 +2522,9 @@ private struct BridgePairingScanner: UIViewControllerRepresentable {
 @MainActor
 final class FeedbackUploader {
     static let shared = FeedbackUploader()
-    static let descriptionKey = "airsim.feedback-description"
-    static let remarkKey = "airsim.feedback-remark"
-    private static let endpoint = URL(string: "https://airsim-push.remotepilot.site/v1/feedback")!
+    static let descriptionKey = "itamas.feedback-description"
+    static let remarkKey = "itamas.feedback-remark"
+
 
     private init() {}
 
@@ -2535,6 +2535,11 @@ final class FeedbackUploader {
         guard Self.permitsUpload(trigger: trigger) else { return L10n.t("Automatic feedback upload is off, please upload manually") }
         guard !RelayEgressGate.shared.isBlocked else { return L10n.t("Pure local mode is on, feedback upload is off") }
 
+        guard let raw = Bundle.main.object(forInfoDictionaryKey: "iTamasFeedbackURL") as? String,
+              let endpoint = URL(string: raw), endpoint.scheme?.lowercased() == "https",
+              let host = endpoint.host, !host.isEmpty, endpoint.user == nil, endpoint.password == nil else {
+            return L10n.t("Feedback server is not configured")
+        }
         let snapshot: AgentFeedbackSnapshot?
         if let api {
             snapshot = try? await api.feedbackSnapshot()
@@ -2580,7 +2585,7 @@ final class FeedbackUploader {
         guard let data = try? JSONSerialization.data(withJSONObject: body) else {
             return L10n.t("Feedback Data Generation Failure")
         }
-        var request = URLRequest(url: Self.endpoint)
+        var request = URLRequest(url: endpoint)
         request.httpMethod = "POST"
         request.timeoutInterval = 25
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")

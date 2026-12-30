@@ -193,7 +193,7 @@ final class VoBLECallCoordinator {
     private var prewarmedGeneration: UInt64?
     private var prewarmTask: Task<Void, Never>?
     private var hfpCodecNegotiated = false
-    private let generationKey = "airsim.voble.call-generation"
+    private let generationKey = "itamas.voble.call-generation"
 
     init(
         central: any VoBLECallControlling,

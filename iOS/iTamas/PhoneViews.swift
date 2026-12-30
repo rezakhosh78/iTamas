@@ -61,7 +61,7 @@ extension OTPBridge {
 }
 
 enum SMSVerificationCodeClipboard {
-    static let enabledKey = "airsim.auto-copy-sms-code"
+    static let enabledKey = "itamas.auto-copy-sms-code"
 
     @MainActor
     static func handle(_ messages: [SMSMessage]) {
@@ -76,9 +76,9 @@ enum SMSVerificationCodeClipboard {
             let extracted = SMSVerificationCodeExtractor.preferred(body: message.content, hint: message.code)
             guard let code = extracted, !code.isEmpty else { continue }
             let delivery = message.deliveryID ?? message.id
-            guard defaults.string(forKey: "airsim.last-auto-copied-sms-code") != delivery else { return }
+            guard defaults.string(forKey: "itamas.last-auto-copied-sms-code") != delivery else { return }
             UIPasteboard.general.string = code
-            defaults.set(delivery, forKey: "airsim.last-auto-copied-sms-code")
+            defaults.set(delivery, forKey: "itamas.last-auto-copied-sms-code")
             return
         }
     }
@@ -2283,7 +2283,7 @@ struct SMSConversationListState {
 }
 
 private enum SMSConversationPinStore {
-    private static let key = "airsim.sms-pinned-conversations"
+    private static let key = "itamas.sms-pinned-conversations"
     static func load() -> Set<String> { Set(UserDefaults.standard.stringArray(forKey: key) ?? []) }
     static func save(_ senders: Set<String>) { UserDefaults.standard.set(Array(senders).sorted(), forKey: key) }
 }
@@ -3253,7 +3253,7 @@ struct MessagesView: View {
                         let rawSender = notif.request.content.userInfo["sender"] as? String ?? ""
                         let thread = notif.request.content.threadIdentifier
                         let resolved = !rawSender.isEmpty ? rawSender
-                            : (thread.hasPrefix("airsim-sms-") ? String(thread.dropFirst("airsim-sms-".count)) : "")
+                            : (thread.hasPrefix("itamas-sms-") ? String(thread.dropFirst("itamas-sms-".count)) : "")
                         guard !resolved.isEmpty,
                               SMSConversationPresentation.conversationKey(resolved) == senderKey else { return nil }
                         return notif.request.identifier
