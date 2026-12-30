@@ -33,9 +33,9 @@ enum VoBLEConnectionTimeoutPolicy {
                          systemReconnecting: Bool, awaitingConfirmation: Bool) -> TimeInterval? {
         guard !awaitingConfirmation else { return nil }
         switch state {
-        // Never time out a pending BLE reconnect; CoreBluetooth holds the connect
-        // request indefinitely until the Android device returns or the user manually unpairs.
-        case .connecting: return nil
+        // Preserve the OS wake-up request in background. Foreground connections
+        // must eventually rediscover the device if CoreBluetooth stalls.
+        case .connecting: return isBackground ? nil : timeout
         // Active handshakes complete in ~1.2s; expire stalled half-open handshakes quickly
         // even in background so rapid Android Bluetooth toggles never stall auto-reconnect.
         case .connected, .authenticating: return isBackground ? 8 : 6
@@ -153,6 +153,8 @@ enum VoBLECentralError: LocalizedError, Equatable {
         case .authenticationFailed: L10n.t("Bluetooth Message Authentication Failed")
         case .commandTimedOut: L10n.t("Bluetooth Command Response Timeout")
         case .disconnected: L10n.t("Bluetooth connection is disconnected")
+        case .bluetooth("audio_route_test_required"):
+            dashboardText("Test and save a call audio route in iTamas on Android first.", "ابتدا در تنظیمات iTamas اندروید یک مسیر صوتی را تست و ذخیره کنید.")
         case let .bluetooth(message): message
         }
     }
@@ -1170,6 +1172,7 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
             // Cancel stalled connection/discovery/authentication before scanning.
             // Never overlap a replacement with the old CoreBluetooth connection.
             self.queuedPeer = nil
+            self.radio.rearmScan()
             self.cancelCurrentConnection()
             self.failPending(with: VoBLECentralError.disconnected)
             self.onDisconnected?()
@@ -1760,6 +1763,8 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
             } else if envelope.command == "call_state" {
                 radio.extendBackgroundWake(seconds: 6.0)
                 let stateStr = body["state"] as? String ?? ""
+                // A waiting call can advance Android's generation while the BLE link stays up.
+                if stateStr == "ended" { generationSyncedSessionID = Data() }
                 if let requestID = body["dial_request_id"] as? String, !requestID.isEmpty,
                    !envelope.callID.isEmpty, body["direction"] as? String == "outgoing",
                    ["dialing", "connecting", "active"].contains(stateStr) {
@@ -2139,6 +2144,8 @@ extension VoBLECentralController: @preconcurrency CBCentralManagerDelegate {
                         self.restoreOrScan()
                     } else if peripheral.state == .disconnected {
                         self.connect(peripheral, restored: false, forceReconnect: true)
+                    } else if !self.applicationIsBackground {
+                        self.scheduleConnectionTimeout(for: peripheral)
                     }
                 }
             }

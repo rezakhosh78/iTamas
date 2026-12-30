@@ -90,11 +90,8 @@ final class CalibrationBridge implements VoBLEPCMBridgeSession.Duplex {
             restoring = true;
             Thread.sleep(120);
             if (closed || test.ended) return;
-            try { replace(opener.open(previous, false)); }
-            catch (IOException error) {
-                if (previous == 0 || closed) throw error;
-                replace(opener.open(0, false));
-            }
+            if(previous==0)throw new IOException("No verified route to restore");
+            replace(opener.open(previous,false));
         } catch (InterruptedException stopped) {
             Thread.currentThread().interrupt();
         } catch (IOException | RuntimeException error) {

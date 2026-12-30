@@ -3380,11 +3380,9 @@ public final class MainActivity extends Activity {
                     .setTitle(AppLocalization.t("Full log and problems"))
                     .setMessage(report)
                     .setNeutralButton(AppLocalization.t("Copy Logs"), (dialog, which) -> {
-                        ClipboardManager clipboard = getSystemService(ClipboardManager.class);
-                        if (clipboard != null) clipboard.setPrimaryClip(ClipData.newPlainText(
-                                AppLocalization.t("Full log and problems"), report));
-                        toast(AppLocalization.t("Logs copied"));
+                        copyLogText(report);
                     })
+                    .setNegativeButton(fa ? "ذخیره کامل" : "Save full log", (dialog, which) -> exportDebugLog())
                     .setPositiveButton(AppLocalization.t("Close"), null)
                     .create();
             showPersianDialog(fullLogDialog);
@@ -3513,17 +3511,6 @@ public final class MainActivity extends Activity {
             if (rebuilt[i] != null && drafts[i] != null) rebuilt[i].setText(drafts[i]);
     }
 
-    private String audioRouteLabel(int id) {
-        if (id == 0) return AppLocalization.isPersian() ? "خودکار" : "Automatic";
-        if (id == 7) return "Direct Telephony";
-        int base = AudioCalibration.base(id);
-        int rx = AudioCalibration.rx(id);
-        int tx = AudioCalibration.tx(id);
-        int[] rates = {8, 16, 48};
-        return ((base >= 4 && base <= 6) || base >= 14 ? "Screening" : "Redirect")
-                + (id >= 20 ? " + RX" : "") + " · " + rates[rx] + "/" + rates[tx] + " kHz";
-    }
-
     private void showRootAudio() {
         boolean fa = AppLocalization.isPersian();
         ItamasBridgeManager manager = ItamasBridgeManager.get(this);
@@ -3558,124 +3545,6 @@ public final class MainActivity extends Activity {
                 }
             }, 500);
         });
-    }
-
-    private void showAudioFinder() {
-        boolean fa = AppLocalization.isPersian();
-        int[] order = AudioCalibration.candidates(AutomaticCallRoute.prefersOutgoingScreening());
-        AudioCalibration pending = AudioCalibration.session();
-        if (pending != null) {
-            showAudioProgress(pending);
-            return;
-        }
-        EditText number = new EditText(this);
-        number.setInputType(android.text.InputType.TYPE_CLASS_PHONE);
-        number.setHint(fa ? "شماره مخاطب آزمایش" : "Test contact number");
-
-        number.setSingleLine();
-        number.setTextDirection(View.TEXT_DIRECTION_LTR);
-        int profile = order[0];
-        String saved = audioRouteLabel(AudioCalibration.saved(this));
-        android.app.AlertDialog dialog = new android.app.AlertDialog.Builder(this)
-                .setTitle(fa ? "پیدا کردن بهترین مسیر صدا" : "Find a working audio route")
-                .setMessage((fa ? "مسیر فعلی " : "Current route · ") + saved
-                        + "\n" + "1 / " + order.length + "   " + audioRouteLabel(profile) + "\n\n"
-                        + (fa ? "شماره یک نفر مورداعتماد را وارد کنید. پس از آماده‌سازی، از داخل iTamas آیفون با همان شماره تماس بگیرید. در همان تماس با تعرفه معمول، ابتدا صدای مخاطب و بعد میکروفون آیفون را تأیید کنید. به مخاطب بگویید دو بوق کوتاه می‌شنود. گوشی‌ها را از هم دور نگه دارید."
-                        : "Enter a trusted contact’s number. After arming, call that exact number from iTamas on iPhone. Check incoming speech first, then the iPhone microphone in the same call. Normal charges may apply. Tell them to expect two short tones. Keep the phones apart."))
-                .setView(number)
-                .setPositiveButton(fa ? "آماده‌سازی تست" : "Arm test", null)
-                .setNegativeButton(android.R.string.cancel, null)
-                .setNeutralButton(fa ? "بازگشت به خودکار" : "Use automatic", (d,w) -> {
-                    AudioCalibration.reset(this);
-                    showPage(Page.SETTINGS);
-                }).show();
-        dialog.getButton(-1).setOnClickListener(v -> {
-            String phone = android.telephony.PhoneNumberUtils.normalizeNumber(number.getText().toString());
-            if (!phone.matches("[+]?[0-9]{7,15}") || android.telephony.PhoneNumberUtils.isEmergencyNumber(phone)) {
-                number.setError(fa ? "شماره عادی مخاطب را وارد کنید" : "Enter a regular phone number");
-                return;
-            }
-            if (!CallRepository.callIDs().isEmpty()) {
-                number.setError(fa ? "اول تماس قبلی را پایان دهید" : "End the previous call first");
-                return;
-            }
-            if (!pcmBridgeRunning() || !com.itamas.voble.VoBLEGatewayService.isPeerReady()) {
-                number.setError(fa ? "پل صوتی و اتصال بلوتوث آیفون را بررسی کنید" : "Check the audio bridge and iPhone Bluetooth link");
-                return;
-            }
-            dialog.dismiss();
-            AudioCalibration armed = AudioCalibration.arm(order, phone);
-            showAudioProgress(armed);
-        });
-    }
-
-    private void showAudioProgress(AudioCalibration test) {
-        boolean fa = AppLocalization.isPersian();
-        android.app.AlertDialog dialog = new android.app.AlertDialog.Builder(this)
-                .setTitle((test.step + 1) + " / " + test.order.length + "   " + audioRouteLabel(test.profile))
-                .setMessage("…")
-                .setPositiveButton(fa ? "تأیید" : "Confirm", null)
-                .setNeutralButton(fa ? "مسیر بعدی" : "Next route", null)
-                .setNegativeButton(fa ? "لغو تست" : "Cancel test", (d,w) -> AudioCalibration.cancel())
-                .setCancelable(false).show();
-        android.widget.Button confirm = dialog.getButton(-1);
-        android.widget.Button next = dialog.getButton(-3);
-        next.setOnClickListener(v -> {
-            if (!test.exhaustedTx) { test.reject(); return; }
-            new android.app.AlertDialog.Builder(this)
-                    .setMessage(fa ? "برای ادامه، مسیر دریافت تأییدشده تغییر کند؟" : "Release the confirmed receive route and continue?")
-                    .setPositiveButton(fa ? "تغییر دریافت" : "Change RX", (d,w) -> {
-                        if (test.exhaustedTx) test.reject();
-                    }).setNegativeButton(android.R.string.cancel, null).show();
-        });
-        confirm.setOnClickListener(v -> {
-            if (test.switching || test.failed || AudioCalibration.session() != test) return;
-            if (!test.heard && test.downFrames >= 5 && test.live()) {
-                test.beginReverse();
-            } else if (test.heard && test.upFrames >= 5 && (test.live() || test.ended)) {
-                test.reverse = true;
-                if (test.save(this)) {
-                    dialog.dismiss();
-                    showPage(Page.SETTINGS);
-                    android.widget.Toast.makeText(this, (fa ? "برای تماس‌های ورودی و خروجی ذخیره شد · " : "Saved for incoming and outgoing calls · ")
-                            + audioRouteLabel(test.profile), android.widget.Toast.LENGTH_LONG).show();
-                }
-            }
-        });
-        Runnable refresh = new Runnable() {
-            @Override public void run() {
-                if (!dialog.isShowing() || isDestroyed() || isFinishing()) return;
-                boolean expired = AudioCalibration.session() != test;
-                dialog.setTitle((test.step + 1) + " / " + test.order.length + "   " + audioRouteLabel(test.profile));
-                boolean live = test.live();
-                next.setEnabled(live && !test.switching);
-                next.setText(test.exhaustedTx ? (fa ? "تغییر دریافت" : "Change RX")
-                        : test.heard ? (fa ? "ارسال بعدی" : "Next TX") : (fa ? "مسیر بعدی" : "Next route"));
-                boolean canSave = test.heard && test.upFrames >= 5 && (live || test.ended);
-                confirm.setEnabled(!test.switching && !expired && !test.failed && (canSave || (!test.heard && live && test.downFrames >= 5)));
-                confirm.setText(test.heard ? (fa ? "مخاطب شنید؛ ذخیره" : "Heard · Save")
-                        : (fa ? "روی آیفون شنیدم" : "Heard on iPhone"));
-                String message;
-                if (expired) message = fa ? "زمان تست تمام شد." : "Test expired.";
-                else if (test.failed) message = fa ? "مسیر دوطرفه‌ای تأیید نشد. تنظیم قبلی حفظ شد." : "No working route confirmed. Previous settings kept.";
-                else if (test.ended && !canSave) message = fa ? "تماس بدون تأیید دوطرفه پایان یافت." : "Call ended before both directions were tested.";
-                else if (!live && !test.ended) message = (fa ? "از iTamas آیفون با این شماره تماس بگیرید و به این صفحه برگردید.\n" : "Call from iTamas on iPhone, then return here.\n") + test.number;
-                else if (test.exhaustedTx) message = fa ? "دریافت حفظ شد. حالت ارسال دیگری برای این مسیر وجود ندارد." : "Receive route held. No more transmit options on this route.";
-                else if (test.switching && test.heard) message = fa ? "در حال تغییر ارسال با حفظ دریافت…" : "Changing transmit format while keeping receive audio…";
-                else if (test.switching) message = fa ? "در حال آزمایش مسیر بعدی…" : "Opening audio route…";
-                else if (!test.heard) message = fa ? "از مخاطب بخواهید چند ثانیه صحبت کند. اگر بوق و صدای واضح او را فقط در آیفون شنیدید، تأیید کنید." : "Ask your contact to speak for several seconds. Confirm only if you hear the tones and their voice clearly on iPhone alone.";
-                else message = (fa ? "این عدد را نزدیک میکروفون آیفون بخوانید و از مخاطب بخواهید تکرار کند. فقط اگر عدد درست بود و صدای اندروید منتقل نشد، ذخیره کنید.\n" : "Read this number into the iPhone mic. Save only if the contact repeats it correctly and cannot hear the Android mic.\n") + test.challenge;
-                if (live) {
-                    boolean detected = test.heard ? test.upFrames >= 5 : test.downFrames >= 5;
-                    message += detected ? (fa ? "\n✓ سیگنال تشخیص داده شد" : "\n✓ Signal detected")
-                            : (fa ? "\nدر انتظار صدا…" : "\nWaiting for speech…");
-                }
-                dialog.setMessage(test.exhaustedTx || test.heard ? message : message + "\n\n" + (fa ? "اگر صدا نامناسب است، مسیر بعدی را بزنید. در صورت نبود سیگنال مسیر خودکار عوض می‌شود." : "Tap Next for poor audio. Silent routes advance automatically."));
-                if (!expired && !test.failed && !test.ended) confirm.postDelayed(this, 500);
-            }
-        };
-        confirm.post(refresh);
-        dialog.setOnDismissListener(d -> confirm.removeCallbacks(refresh));
     }
 
     private View settingsPage() {
@@ -3849,7 +3718,7 @@ public final class MainActivity extends Activity {
                 rootAudio.setOnClickListener(v -> showRootAudio());
                 root.addView(rootAudio, matchWithTop(12));
                 TextView finder = tintedButton(fa ? "پیدا کردن بهترین مسیر صدای تماس" : "Find a working call audio route", sectionColors[1]);
-                finder.setOnClickListener(v -> showAudioFinder());
+                finder.setOnClickListener(v -> startActivity(new android.content.Intent(this, AudioRouteActivity.class)));
                 root.addView(finder, matchWithTop(12));
             }
             // Pinned Notification-Bar Connection Widget Toggle + Compact Mode Card
@@ -7170,22 +7039,32 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private void copyDebugLog() {
-        String value = BridgeLog.read();
-        getSystemService(ClipboardManager.class).setPrimaryClip(
-                ClipData.newPlainText(AppLocalization.t("iTamas Debug Log"), value));
-        toast(AppLocalization.t("The log has been copied"));
+    private static final int SAVE_LOG_FILE = 4921;
+
+    private void copyDebugLog() { copyLogText(BridgeLog.read()); }
+
+    private void copyLogText(String log) {
+        boolean fa=AppLocalization.isPersian();
+        try {
+            ClipboardManager cm=getSystemService(ClipboardManager.class);
+            if(cm==null) throw new IllegalStateException();
+            cm.setPrimaryClip(ClipData.newPlainText("iTamas",DiagnosticExcerpt.forClipboard(log)));
+            toast(log.length()<=DiagnosticExcerpt.LIMIT ? AppLocalization.t("Logs copied") :
+                (fa ? "آخرین بخش کپی شد. برای همهٔ لاگ، ذخیره کامل را بزنید." : "Latest entries copied. Use Save full log for all entries."));
+        } catch(RuntimeException error) {
+            toast(fa ? "کپی نشد. ذخیره کامل را بزنید." : "Clipboard unavailable. Choose Save full log.");
+        }
     }
 
     private void exportDebugLog() {
-        Intent share = new Intent(Intent.ACTION_SEND);
-        share.setType("text/plain");
-        share.putExtra(Intent.EXTRA_SUBJECT, AppLocalization.t("iTamas Android Diagnostics"));
-        share.putExtra(Intent.EXTRA_TEXT, BridgeLog.read());
-        startActivity(Intent.createChooser(share, AppLocalization.t("Export Diagnostics")));
+        try {
+            startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT)
+                .addCategory(Intent.CATEGORY_OPENABLE).setType("text/plain")
+                .putExtra(Intent.EXTRA_TITLE,"iTamas-Android-log.txt"),SAVE_LOG_FILE);
+        } catch(RuntimeException error) { toast(AppLocalization.isPersian()?"ذخیره ممکن نیست":"Cannot open file picker"); }
     }
 
-	private void shareCrashReport() {
+    private void shareCrashReport() {
 		String payload = CrashReportSharePayload.compose(
 				CrashReportStore.read(getFilesDir()), BridgeLog.read());
 		if (payload.isBlank()) {
@@ -7672,6 +7551,21 @@ public final class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if(request==SAVE_LOG_FILE) {
+            if(result!=RESULT_OK || data==null || data.getData()==null)return;
+            android.net.Uri uri=data.getData();
+            new Thread(()->{
+                boolean fa=AppLocalization.isPersian();
+                try {
+                    try(java.io.OutputStream out=getContentResolver().openOutputStream(uri,"wt")){
+                        if(out==null)throw new java.io.IOException();
+                        out.write(BridgeLog.read().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                    }
+                    runOnUiThread(()->toast(fa?"لاگ ذخیره شد":"Log saved"));
+                } catch(Exception error){runOnUiThread(()->toast(fa?"ذخیره ناموفق بود":"Could not save log"));}
+            },"diagnostic-export").start();
+            return;
+        }
         if (request == BLUETOOTH_ENABLE_REQUEST) {
             renderConnectionState(); return;
         }

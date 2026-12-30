@@ -153,6 +153,7 @@ public final class VoBLECallController {
     /** Returns true only for the first matching terminal event. */
     public synchronized boolean observeCall(String callId, long generation, String state) {
         if (callId == null || callId.isBlank() || generation <= 0) return false;
+        if (terminalEvents.contains(callId + ":" + generation)) return false;
         if (!"ended".equals(state)) {
             if (generation >= currentGeneration) {
                 if (generation != pendingDialGeneration &&
@@ -165,7 +166,12 @@ public final class VoBLECallController {
             }
             return false;
         }
-        if (!currentCallId.equals(callId) || currentGeneration != generation) return false;
+        if (!currentCallId.equals(callId) || currentGeneration != generation) {
+            // Call waiting can temporarily occupy the newer control slot.
+            // Retire the older identity without clearing the other call.
+            if (generation < currentGeneration) terminalEvents.add(callId + ":" + generation);
+            return false;
+        }
         String key = callId + ":" + generation;
         if (!terminalEvents.add(key)) return false;
         currentCallId = "";
@@ -176,10 +182,11 @@ public final class VoBLECallController {
         return true;
     }
 
-    /** Clears an abandoned call slot when Telecom reports zero active calls for >4 seconds. */
+    /** Clear an abandoned slot only when Telecom is empty and no dial is pending. */
     public synchronized boolean releaseOrphanedCallIfIdle(boolean telecomHasNoActiveCalls, long nowMs) {
         if (!telecomHasNoActiveCalls || currentCallId.isEmpty()) return false;
-        if (currentCallAssignedAtMs > 0L && nowMs - currentCallAssignedAtMs < 4_000L) return false;
+        // Only a provisional dial needs time for Telecom to assign its ID.
+        if (hasPendingDial()) return false;
         terminalEvents.add(currentCallId + ":" + currentGeneration);
         currentCallId = "";
         dialDeadlineNanos = 0L;

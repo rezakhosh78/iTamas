@@ -331,6 +331,9 @@ final class StandaloneAgentGateway {
         boolean dialer = roles != null && roles.isRoleHeld(RoleManager.ROLE_DIALER);
         return AgentCommandDispatcher.execute(command, dialer,
                 value -> {
+                    if (("answer".equals(value.action) || "dial".equals(value.action))
+                            && com.itamas.voble.VerifiedCallAudio.missing(context))
+                        return new AgentCommandDispatcher.Result(false,"audio_route_test_required",0);
                     boolean remoteAnswer = android.os.Build.VERSION.SDK_INT >= 33
                             && "answer".equals(value.action)
                             && value.callId != null && !value.callId.isEmpty()

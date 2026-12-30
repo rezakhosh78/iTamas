@@ -2458,6 +2458,9 @@ final class AppModel: ObservableObject {
             let recoverable = (state == .ending || state.isTerminal) ? central?.recoverableIdentity : nil
             self?.applyVoBLEState(identity: identity, state: state, agentID: authenticated ?? recoverable)
         }
+        calls.onDisplacedEnded = { [weak self, weak central] identity in
+            self?.finishVoBLECall(identity, agentID: central?.authenticatedIdentity ?? central?.recoverableIdentity)
+        }
         calls.onEnded = { [weak self, weak central] identity in
             self?.vobleHub.setCallActive(false)
             self?.finishVoBLECall(identity, agentID: central?.authenticatedIdentity ?? central?.recoverableIdentity)

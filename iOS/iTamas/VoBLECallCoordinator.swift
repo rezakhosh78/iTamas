@@ -62,6 +62,7 @@ enum VoBLECallTransition: Equatable, Sendable {
     case connecting(VoBLECallIdentity)
     case active(VoBLECallIdentity, startMedia: Bool)
     case ended(VoBLECallIdentity)
+    case displacedEnded(VoBLECallIdentity)
 }
 
 /// Generation is the ownership boundary. A delayed event from a previous call must never
@@ -70,6 +71,7 @@ struct VoBLECallLifecycleReducer: Sendable {
     private(set) var current: VoBLECallIdentity?
     private(set) var mediaRequested = false
     private var terminalKeys: Set<String> = []
+    private var displaced: [String: VoBLECallIdentity] = [:]
 
     mutating func beginOutgoing(callID: String, generation: UInt64, number: String, uuid: UUID = UUID()) -> VoBLECallIdentity {
         let value = VoBLECallIdentity(
@@ -86,6 +88,12 @@ struct VoBLECallLifecycleReducer: Sendable {
         if terminalKeys.contains(key) { return .ignored }
 
         if event.state == "ended" {
+            if var old = displaced.removeValue(forKey: key) {
+                terminalKeys.insert(key)
+                old.disconnectCode = event.disconnectCode
+                old.disconnectReason = event.disconnectReason
+                return .displacedEnded(old)
+            }
             guard let current,
                   current.callID == event.callID,
                   current.generation == event.generation else { return .ignored }
@@ -111,8 +119,13 @@ struct VoBLECallLifecycleReducer: Sendable {
                 isProvisional: false, slotIndex: event.slotIndex ?? current.slotIndex)
         } else {
             guard current == nil || event.generation > current!.generation else { return .ignored }
+            if let previous = current, !previous.isProvisional,
+               event.state == "incoming" || event.state == "waiting" {
+                displaced["\(previous.callID):\(previous.generation)"] = previous
+            }
+            let resumed = displaced.removeValue(forKey: key)
             identity = VoBLECallIdentity(
-                callID: event.callID, generation: event.generation, uuid: UUID(),
+                callID: event.callID, generation: event.generation, uuid: resumed?.uuid ?? UUID(),
                 direction: event.direction, number: event.number.isEmpty ? nil : event.number,
                 isProvisional: false, slotIndex: event.slotIndex)
             mediaRequested = false
@@ -149,6 +162,7 @@ final class VoBLECallCoordinator {
     var onIncoming: ((IncomingVoIPCall) -> Void)?
     var onState: ((VoBLECallIdentity, CallLifecycleState) -> Void)?
     var onEnded: ((VoBLECallIdentity) -> Void)?
+    var onDisplacedEnded: ((VoBLECallIdentity) -> Void)?
     var onError: ((String) -> Void)?
     var audioSessionContext: () -> (managedByCallKit: Bool, active: Bool) = { (true, false) }
     var mediaPermission: (VoBLECallIdentity) -> Bool = { _ in true }
@@ -497,7 +511,16 @@ final class VoBLECallCoordinator {
             earlyMediaAudible = false
             onState?(identity, .active)
             if shouldStartMedia { Task { await startMedia(for: identity) } }
+        case let .displacedEnded(identity):
+            // Retire only the older presentation. Keep the newer media running.
+            onDisplacedEnded?(identity)
         case let .ended(identity):
+            if endingIdentity == identity { endingIdentity = nil }
+            if recoveringIdentity == identity {
+                recoveryTask?.cancel()
+                recoveryTask = nil
+                recoveringIdentity = nil
+            }
             prewarmTask?.cancel(); prewarmTask = nil; prewarmedGeneration = nil
             hfpCodecNegotiated = false
             earlyDeadlineTask?.cancel(); earlyDeadlineTask = nil

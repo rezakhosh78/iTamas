@@ -111,7 +111,11 @@ public final class VoBLEPCMBridgeSession implements Closeable {
         return socketConnector(false);
     }
 
-    public static Connector socketConnector(boolean early) {
+    static Connector verifiedConnector() { return socketConnector(false,3500); }
+
+    public static Connector socketConnector(boolean early) { return socketConnector(early,0); }
+
+    private static Connector socketConnector(boolean early,int readTimeout) {
         return endpoint -> {
             Socket socket = new Socket();
             socket.connect(endpoint, early ? 400 : 2_000);
@@ -128,7 +132,7 @@ public final class VoBLEPCMBridgeSession implements Closeable {
             return new Duplex() {
                 @Override public InputStream input() throws IOException { return socket.getInputStream(); }
                 @Override public OutputStream output() throws IOException { return socket.getOutputStream(); }
-                @Override public void handshakeComplete() throws IOException { socket.setSoTimeout(0); }
+                @Override public void handshakeComplete() throws IOException { socket.setSoTimeout(readTimeout); }
                 @Override public void close() throws IOException { socket.close(); }
             };
         };

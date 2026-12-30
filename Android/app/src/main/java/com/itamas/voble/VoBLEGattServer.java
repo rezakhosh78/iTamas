@@ -757,6 +757,16 @@ public final class VoBLEGattServer implements AutoCloseable {
                         + " state=" + newState);
                 String id = device.getAddress();
                 if (newState == android.bluetooth.BluetoothProfile.STATE_CONNECTED) {
+                    if (!channel.owns(id) && channel.hasReadyOwner()) {
+                        // Do not evict an active phone for an unrelated connection.
+                        long now=android.os.SystemClock.elapsedRealtime();
+                        for (String peer:devices.keySet()) {
+                            if (channel.isReady(peer) && channel.protectCurrentPeer(id,now,lastPeerActivityAt.getOrDefault(peer,0L))) {
+                                try { server.cancelConnection(device); } catch(RuntimeException ignored) {}
+                                return;
+                            }
+                        }
+                    }
                     // One iPhone must own at most one GATT connection. A rotated BLE
                     // address or a stale session otherwise leaves control subscribed on
                     // one link while responses are queued on another.
@@ -765,6 +775,9 @@ public final class VoBLEGattServer implements AutoCloseable {
                         if (entry.getKey().equals(id)) continue;
                         com.itamas.BridgeLog.info("voble_gatt_stale_connection_closed");
                         devices.remove(entry.getKey());
+                        peerConnectedAt.remove(entry.getKey());
+                        lastPeerActivityAt.remove(entry.getKey());
+                        lastValidHandshakeAt.remove(entry.getKey());
                         negotiatedMtus.remove(entry.getKey());
                         outbound.remove(entry.getKey());
                         sending.remove(entry.getKey());
@@ -774,7 +787,8 @@ public final class VoBLEGattServer implements AutoCloseable {
                         audioSendStats.remove(entry.getKey());
                         inbound.keySet().removeIf(key -> key.startsWith(entry.getKey() + ":"));
                         channel.disconnect(entry.getKey());
-                        server.cancelConnection(entry.getValue());
+                        listener.onDisconnected(entry.getKey());
+                        try { server.cancelConnection(entry.getValue()); } catch(RuntimeException ignored) {}
                     }
                     devices.put(id, device);
                     peerConnectedAt.put(id, android.os.SystemClock.elapsedRealtime());
@@ -914,14 +928,15 @@ public final class VoBLEGattServer implements AutoCloseable {
                                 com.itamas.BridgeLog.info("voble_control_unauthenticated_reject_and_drop");
                                 status = BluetoothGatt.GATT_INSUFFICIENT_AUTHENTICATION;
                                 final BluetoothDevice stalePeer = device;
+                                final Long staleEpoch = peerConnectedAt.get(id);
                                 final long kickToken = token;
                                 new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
                                     synchronized (VoBLEGattServer.this) {
-                                        if (isCurrent(kickToken) && server != null && !channel.isReady(id)) {
+                                        if (isCurrent(kickToken) && server != null && staleEpoch != null && peerConnectedAt.get(id)==staleEpoch && !channel.isReady(id) && !channel.owns(id)) {
                                             try { server.cancelConnection(stalePeer); } catch (RuntimeException ignored) { }
                                         }
                                     }
-                                }, 120L);
+                                }, 5_000L);
                             } else {
                                 acceptMessage(id, value, VoBLEProtocol.MESSAGE_CONTROL);
                             }
@@ -1062,7 +1077,9 @@ public final class VoBLEGattServer implements AutoCloseable {
 
     @SuppressLint("MissingPermission")
     private void scheduleIdleUnauthenticatedKickLocked(String id, BluetoothDevice device, long watchToken) {
-        final long connectedAt = android.os.SystemClock.elapsedRealtime();
+        // Retain the exact connection token so old timers cannot cancel a reconnect.
+        final Long connectedAt = peerConnectedAt.get(id);
+        if (connectedAt == null) return;
         lastPeerActivityAt.put(id, connectedAt);
         lastValidHandshakeAt.put(id, connectedAt);
         android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
@@ -1073,12 +1090,12 @@ public final class VoBLEGattServer implements AutoCloseable {
         main.postDelayed(() -> {
             synchronized (VoBLEGattServer.this) {
                 if (!isCurrent(watchToken) || server == null) return;
-                if (!devices.containsKey(id) || channel.isReady(id)) return;
+                if (peerConnectedAt.get(id) != connectedAt || channel.isReady(id) || channel.owns(id)) return;
                 int bondState = BluetoothDevice.BOND_NONE;
                 try { bondState = device.getBondState(); } catch (Throwable ignored) { }
                 if (bondState == BluetoothDevice.BOND_BONDING) return;
                 Long hs = lastValidHandshakeAt.get(id);
-                if (hs == null || hs <= connectedAt) {
+                if (hs == null || hs.longValue() <= connectedAt) {
                     com.itamas.BridgeLog.info("voble_gatt_services_nudge_ms=" + firstNudgeDelay);
                     triggerServiceChangedLocked();
                 }
@@ -1088,29 +1105,30 @@ public final class VoBLEGattServer implements AutoCloseable {
         main.postDelayed(() -> {
             synchronized (VoBLEGattServer.this) {
                 if (!isCurrent(watchToken) || server == null) return;
-                if (!devices.containsKey(id) || channel.isReady(id)) return;
+                if (peerConnectedAt.get(id) != connectedAt || channel.isReady(id) || channel.owns(id)) return;
                 int bondState = BluetoothDevice.BOND_NONE;
                 try { bondState = device.getBondState(); } catch (Throwable ignored) { }
                 if (bondState == BluetoothDevice.BOND_BONDING) return;
                 Long hs = lastValidHandshakeAt.get(id);
-                if (hs == null || hs <= connectedAt) {
+                if (hs == null || hs.longValue() <= connectedAt) {
                     com.itamas.BridgeLog.info("voble_gatt_services_nudge_ms=1500");
                     triggerServiceChangedLocked();
                 }
             }
         }, 1_500L);
-        // Step 2 (3,500ms) — Safe stale-link drop: ONLY cancelConnection(), NEVER
+        // Step 2 (15s) — Safe stale-link drop: ONLY cancelConnection(), NEVER
         // server.connect(device, false) which triggers BOND_BONDED -> BOND_NONE bond loss
         // on Android 15 MediaTek stacks!
         main.postDelayed(() -> {
             synchronized (VoBLEGattServer.this) {
                 if (!isCurrent(watchToken) || server == null) return;
-                if (!devices.containsKey(id) || channel.isReady(id)) return;
+                if (peerConnectedAt.get(id) != connectedAt || channel.isReady(id) || channel.owns(id)) return;
                 int bondState = BluetoothDevice.BOND_NONE;
                 try { bondState = device.getBondState(); } catch (Throwable ignored) { }
                 if (bondState == BluetoothDevice.BOND_BONDING) return;
                 Long hs = lastValidHandshakeAt.get(id);
-                if (hs == null || hs <= connectedAt) {
+                long last = Math.max(lastPeerActivityAt.getOrDefault(id, connectedAt), hs == null ? 0L : hs);
+                if (android.os.SystemClock.elapsedRealtime() - last >= 10_000L) {
                     int kicks = consecutiveStaleKicks.getOrDefault(id, 0) + 1;
                     consecutiveStaleKicks.put(id, kicks);
                     com.itamas.BridgeLog.info("voble_gatt_stale_link_drop_cancel kicks=" + kicks);
@@ -1122,21 +1140,22 @@ public final class VoBLEGattServer implements AutoCloseable {
                     }
                 }
             }
-        }, 3_500L);
-        // Step 3 (7,500ms) — GATT server reopen if the link STILL did not drop or handshake.
+        }, 15_000L);
+        // Step 3 (30s) — GATT server reopen if the link STILL did not drop or handshake.
         main.postDelayed(() -> {
             synchronized (VoBLEGattServer.this) {
                 if (!isCurrent(watchToken) || server == null) return;
-                if (!devices.containsKey(id) || channel.isReady(id)) return;
+                if (peerConnectedAt.get(id) != connectedAt || channel.isReady(id) || channel.owns(id)) return;
                 int bondState = BluetoothDevice.BOND_NONE;
                 try { bondState = device.getBondState(); } catch (Throwable ignored) { }
                 if (bondState == BluetoothDevice.BOND_BONDING) return;
                 Long hs = lastValidHandshakeAt.get(id);
-                if (hs == null || hs <= connectedAt) {
-                    scheduleServerReopenLocked(watchToken, "stale_link_7s");
+                long last = Math.max(lastPeerActivityAt.getOrDefault(id, connectedAt), hs == null ? 0L : hs);
+                if (android.os.SystemClock.elapsedRealtime() - last >= 10_000L) {
+                    scheduleServerReopenLocked(watchToken, "stale_link_30s");
                 }
             }
-        }, 7_500L);
+        }, 30_000L);
     }
 
     @SuppressLint("MissingPermission")
@@ -1186,6 +1205,7 @@ public final class VoBLEGattServer implements AutoCloseable {
         boolean newlyAdopted = !devices.containsKey(id);
         if (newlyAdopted) {
             devices.put(id, device);
+            peerConnectedAt.put(id,android.os.SystemClock.elapsedRealtime());
             negotiatedMtus.putIfAbsent(id, 23);
             com.itamas.BridgeLog.info("voble_gatt_peer_adopted");
         }

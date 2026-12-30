@@ -3973,6 +3973,26 @@ final class iTamasTests: XCTestCase {
         XCTAssertFalse(gate.canStart)
     }
 
+    func testWaitingCallEndsInEitherOrderThenRedials() {
+        for originalFirst in [true, false] {
+            var lifecycle = VoBLECallLifecycleReducer()
+            _ = lifecycle.apply(VoBLEAndroidEvent(callID: "a", generation: 1, direction: "outgoing", state: "active", number: "1"))
+            let old = lifecycle.current!
+            _ = lifecycle.apply(VoBLEAndroidEvent(callID: "b", generation: 2, direction: "incoming", state: "waiting", number: "2"))
+            let end = VoBLEAndroidEvent(callID: "a", generation: 1, direction: "outgoing", state: "ended", number: "1")
+            if originalFirst {
+                XCTAssertEqual(lifecycle.apply(end), .displacedEnded(old))
+                XCTAssertEqual(lifecycle.current?.callID, "b")
+            }
+            _ = lifecycle.apply(VoBLEAndroidEvent(callID: "b", generation: 2, direction: "incoming", state: "ended", number: "2"))
+            if !originalFirst { XCTAssertEqual(lifecycle.apply(end), .displacedEnded(old)) }
+            XCTAssertNil(lifecycle.current)
+            _ = lifecycle.beginOutgoing(callID: "c", generation: 3, number: "2")
+            XCTAssertEqual(lifecycle.apply(end), .ignored)
+            XCTAssertEqual(lifecycle.current?.callID, "c")
+        }
+    }
+
     func testVoBLEOutgoingAdoptsAndroidCallIDAndStartsMediaOnce() {
         var lifecycle = VoBLECallLifecycleReducer()
         let pending = lifecycle.beginOutgoing(

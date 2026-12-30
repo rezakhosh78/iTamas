@@ -70,6 +70,12 @@ public final class VoBLEControlChannel {
         return authenticatedOwner != null && isControlSubscribed(authenticatedOwner);
     }
 
+    /** Ignore a second central while the current phone is actively using the link. */
+    public synchronized boolean protectCurrentPeer(String candidate,long now,long lastOwnerTraffic) {
+        return !owns(candidate) && hasReadyOwner() && lastOwnerTraffic>0
+                && now>=lastOwnerTraffic && now-lastOwnerTraffic<15_000L;
+    }
+
     public synchronized void disconnect(String deviceId) {
         subscriptions.remove(deviceId);
         if (owns(deviceId)) authenticatedOwner = null;

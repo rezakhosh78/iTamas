@@ -18,11 +18,47 @@ public final class AudioCalibration {
     volatile String call;
     public volatile boolean ended, failed, heard, reverse;
     volatile int downFrames, upFrames;
-    private int downTone, upTone;
     private volatile long upStart;
     volatile int challenge = 100 + java.util.concurrent.ThreadLocalRandom.current().nextInt(900);
     public volatile boolean switching = true, accepted;
-    private long started;
+    volatile MicComparison isolation;
+    volatile boolean isolated;
+    volatile int rejectedMicProfile;
+    private long started, isolationStart;
+
+    synchronized void startIsolation() {
+        if (!live() || switching || heard || isolated || downFrames<5 || isolation!=null) return;
+        isolationStart=SystemClock.elapsedRealtime();
+        isolation=new MicComparison();
+    }
+
+    synchronized boolean canConfirmIsolation() {
+        return isolation!=null && live() && !switching
+                && SystemClock.elapsedRealtime()-isolationStart>=4000;
+    }
+
+    synchronized void finishIsolation(MicComparison check, boolean leaked) {
+        if (check==null || check!=isolation || switching || !live()) return;
+        if (leaked) {
+            rejectedMicProfile=profile;
+            isolation=null;
+            reject();
+        } else if (canConfirmIsolation()) {
+            isolation=null;
+            isolated=true;
+            // Recheck with the additional recorder released.
+            started=SystemClock.elapsedRealtime();
+            downFrames=0;
+        }
+    }
+
+    synchronized void interruptIsolation(MicComparison check) {
+        if (check!=null && check==isolation) {
+            isolation=null;
+            downFrames=0;
+            started=SystemClock.elapsedRealtime();
+        }
+    }
     private boolean skip;
     public volatile boolean exhaustedTx;
     public volatile int txRequest;
@@ -46,7 +82,7 @@ public final class AudioCalibration {
     public synchronized boolean changeTx() {
         if (!heard || accepted || !active()) return false;
         skip = false;
-        upFrames = upTone = 0;
+        upFrames = 0;
         pendingProfile = 0;
         if (profile != 7) {
             for (int candidate : order) {
@@ -73,7 +109,7 @@ public final class AudioCalibration {
         profile = pendingProfile;
         pendingProfile = 0;
         started = upStart = SystemClock.elapsedRealtime();
-        upFrames = upTone = 0;
+        upFrames = 0;
         challenge = 100 + java.util.concurrent.ThreadLocalRandom.current().nextInt(900);
         switching = false;
     }
@@ -101,8 +137,10 @@ public final class AudioCalibration {
         skip = false;
         exhaustedTx = false;
         triedTx = pendingProfile = txRequest = 0;
+        isolation=null;
+        isolated=false;
         heard = reverse = false;
-        downFrames = upFrames = downTone = upTone = 0;
+        downFrames = upFrames = 0;
         challenge = 100 + java.util.concurrent.ThreadLocalRandom.current().nextInt(900);
     }
 
@@ -189,20 +227,78 @@ public final class AudioCalibration {
         return Build.MODEL + "/" + Build.FINGERPRINT + "/" + Build.VERSION.INCREMENTAL;
     }
 
+    // Slot zero retains the single verified profile from earlier builds.
+    private static String slot(int i) { return i==0 ? key() : key()+"/backup/"+i; }
+    public static synchronized int[] verified(Context context) {
+        var prefs=context.getSharedPreferences(STORE,0);
+        int[] values=new int[37];
+        boolean[] seen=new boolean[38];
+        int n=0;
+        for(int i=0;i<37;i++){
+            int v=prefs.getInt(slot(i),0);
+            if(v<1 || v>37 || seen[v])continue;
+            values[n++]=v; seen[v]=true;
+        }
+        return java.util.Arrays.copyOf(values,n);
+    }
+
+    static synchronized int selection(Context context) {
+        int selected=context.getSharedPreferences(STORE,0).getInt(key()+"/manual",0);
+        if(selected!=0)for(int v:verified(context))if(v==selected)return v;
+        return 0;
+    }
+
+    static synchronized void select(Context context,int profile) {
+        if(profile!=0 && java.util.Arrays.stream(verified(context)).noneMatch(v->v==profile))
+            throw new IllegalArgumentException("Unverified audio route");
+        context.getSharedPreferences(STORE,0).edit().putInt(key()+"/manual",profile).apply();
+    }
+
+    public static synchronized int[] plan(Context context) {
+        int chosen=selection(context);
+        return chosen==0 ? verified(context) : new int[]{chosen};
+    }
+
     public static int saved(Context context) {
-        int value = context.getSharedPreferences(STORE, 0).getInt(key(), 0);
-        return value >= 1 && value <= 37 ? value : 0;
+        int[] routes=plan(context);
+        return routes.length==0 ? 0 : routes[0];
     }
 
-    public static void reset(Context context) {
-        context.getSharedPreferences(STORE, 0).edit().remove(key()).apply();
+    public static synchronized void reset(Context context) {
+        var editor=context.getSharedPreferences(STORE,0).edit().remove(key()+"/manual");
+        for(int i=0;i<37;i++)editor.remove(slot(i));
+        editor.apply();
     }
 
-    synchronized boolean save(Context context) {
-        if (switching || exhaustedTx || session() != this || failed || !heard || !reverse || downFrames < 5 || upFrames < 5) return false;
-        context.getSharedPreferences(STORE, 0).edit().putInt(key(), profile).apply();
-        accepted = true;
-        cancel();
+    public static boolean armedFor(String number) {
+        AudioCalibration s=session();
+        return s!=null && s.call==null && !s.failed && !s.ended && number!=null
+                && s.number.equals(PhoneNumberUtils.normalizeNumber(number));
+    }
+
+    private static synchronized void append(Context context,int profile){
+        int[] values=verified(context);
+        for(int value:values)if(profile==value)return;
+        var editor=context.getSharedPreferences(STORE,0).edit();
+        for(int i=0;i<values.length;i++)editor.putInt(slot(i),values[i]);
+        editor.putInt(slot(values.length),profile).apply();
+    }
+
+    synchronized boolean save(Context context) { return save(context,false); }
+
+    synchronized boolean save(Context context, boolean more) {
+        if (switching || exhaustedTx || session()!=this || failed || !isolated || !heard
+                || !reverse || downFrames<5 || upFrames<5 || profile<1 || profile>37
+                || (!ended && !live()) || (more && (ended || step+1>=order.length)))return false;
+        append(context,profile);
+        if(more) {
+            heard=reverse=isolated=false;
+            pendingProfile=0;
+            skip=switching=true;
+        } else {
+            accepted=true;
+            cancel();
+        }
         return true;
     }
 
@@ -215,38 +311,30 @@ public final class AudioCalibration {
     }
 
     synchronized void beginReverse() {
-        if (switching || downFrames < 5 || heard) return;
+        if (!live() || !isolated || switching || downFrames < 5 || heard) return;
         started = SystemClock.elapsedRealtime();
         upStart = SystemClock.elapsedRealtime();
         triedTx = 1 << tx(profile);
         heard = true;
     }
 
-    // Meter the original audio before adding two brief, low-level cues.
+    // Read-only activity gate. Only the listener can confirm intelligible speech.
     public synchronized void frame(byte[] pcm, boolean up) {
-        if (switching || exhaustedTx) return;
-        if (!live() || (up && (!heard || SystemClock.elapsedRealtime() - upStart < 100))) return;
+        if (switching || exhaustedTx || !live()) return;
+        if (up && (!heard || SystemClock.elapsedRealtime() - upStart < 100)) return;
+        if (!up && isolation!=null) { isolation.receive(pcm); return; }
         if (up ? upFrames >= 5 : downFrames >= 5) return;
-        int frames = up ? upTone : downTone;
-        boolean signal = false;
         int samples = pcm.length / 2;
+        int low = 32767, high = -32768, active = 0;
         for (int i = 0; i < samples; i++) {
             int value = (pcm[2*i] & 255) | (pcm[2*i+1] << 8);
-            if (Math.abs(value) > 400) signal = true;
-            if (frames < 20 && (frames < 8 || frames >= 12)) {
-                double phase = (frames + i / (double)samples) * 0.02;
-                int cue = (int)(1900 * Math.sin(2 * Math.PI * (up ? 600 : 800) * phase));
-                int mixed = Math.max(-32768, Math.min(32767, value + cue));
-                pcm[2*i] = (byte)mixed;
-                pcm[2*i+1] = (byte)(mixed >> 8);
-            }
+            low = Math.min(low, value);
+            high = Math.max(high, value);
+            if (Math.abs(value) > 400) active++;
         }
-        if (up) {
-            upTone++;
-            if (signal && frames >= 20) upFrames++;
-        } else {
-            downTone++;
-            if (signal && frames >= 20) downFrames++;
-        }
+        // Reject isolated clicks and constant offsets.
+        if (active < Math.max(3, samples / 20) || high - low < 600) return;
+        if (up) upFrames++;
+        else downFrames++;
     }
 }

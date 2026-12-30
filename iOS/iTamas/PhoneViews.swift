@@ -3962,10 +3962,7 @@ struct MessageThreadView: View {
                 controls
             }
         }
-        .frame(maxWidth: PhoneWindowLayout.actionWidth)
-        .padding(.horizontal, 14)
-        .padding(.bottom, 10)
-        .padding(.top, 4)
+        .phoneSearchLayout()
         .background(
             GeometryReader { geo in
                 Color.clear.preference(key: SMSComposerHeightKey.self, value: geo.size.height)

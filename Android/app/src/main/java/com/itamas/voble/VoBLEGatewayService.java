@@ -56,6 +56,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
     }
 
     private static final String CHANNEL_ID = "airsim_voble";
+    private static final int BLE_SERVICE_ID = 4109;
     private static final int PAIRING_NOTIFICATION_ID = 4108;
     private static final com.itamas.ServiceStartGate START_GATE =
             new com.itamas.ServiceStartGate();
@@ -648,18 +649,23 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                 1000, 2000, java.util.concurrent.TimeUnit.MILLISECONDS);
         START_GATE.created(this);
         SimSlotJson.startDisplayListeners(this, this::triggerInstantMetricsPush);
-        // Both foreground services own the same status row. Keep the connected-device type.
-        Notification notification = com.itamas.BridgeNotification.startup(this, "iTamas local bridge is active");
+        // As in 1.1.5, keep BLE independent from the agent's foreground notification.
+        createNotificationChannel();
+        Notification notification = bluetoothNotification(false);
         if (Build.VERSION.SDK_INT >= 34) {
-            startForeground(com.itamas.BridgeNotification.WATCHDOG_ID, notification,
+            startForeground(BLE_SERVICE_ID, notification,
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE);
         } else {
-            startForeground(com.itamas.BridgeNotification.WATCHDOG_ID, notification);
+            startForeground(BLE_SERVICE_ID, notification);
         }
         VoBLECredentialStore credentials = VoBLECredentialStore.androidPrivatePreferences(this);
         pairingManager = new VoBLEPairingManager(credentials);
         calls = new VoBLECallController(request -> {
             // Run only after authentication, replay, generation and call ID checks.
+            if (("dial".equals(request.action()) || "answer".equals(request.action()))
+                    && VerifiedCallAudio.missing(this)
+                    && !("dial".equals(request.action()) && com.itamas.AudioCalibration.armedFor(request.number())))
+                return VoBLECallController.Result.failure("audio_route_test_required");
             if ("answer".equals(request.action())) {
                 String id = request.callId();
                 if (destroyed || CallRepository.isLocallyOwnedOnAndroid(id))
@@ -1353,7 +1359,9 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
     @Override public void onDisconnected(String deviceId) {
         if (destroyed) return;
         try { controlQueue.execute(() -> {
+            if (channel.isReady(deviceId)) return;
             BridgeLog.info("voble_peer_disconnected");
+            if (!channel.hasReadyOwner()) updateBluetoothNotification(false);
             peerIdentities.remove(deviceId);
             com.itamas.BridgeConnectionState.bluetoothName("");
             SessionContext value = session;
@@ -1393,6 +1401,8 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
         // empty session look like a pending outgoing owner.
         if (callId == null || callId.isBlank()) return;
         Long generation = callGenerations.get(callId);
+        if (generation == null && !"ended".equals(state)
+                && CallRepository.state(callId) == -1) return;
         if (generation == null && !"ended".equals(state)) {
             long acceptedDial = calls.pendingDialGeneration();
             boolean ownsPendingOutgoing = "outgoing".equals(direction) && acceptedDial > 0L;
@@ -1446,10 +1456,15 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
             }
         }
         if ("ended".equals(state) && !terminal) {
-            if (Build.VERSION.SDK_INT >= 33 && localEndedNotifiedToPhone.remove(callId)) {
-                callGenerations.remove(callId);
-            }
-            return;
+            if (!callGenerations.remove(callId, generation)) return;
+            if (localEndedNotifiedToPhone.remove(callId)) return;
+            // Deliver the older call's terminal event even when call waiting
+            // has advanced the control generation. Never stop the newer media.
+            if (callId.equals(outgoingOwnedCallId)) releaseOutgoingControlOwner();
+            stopMedia(callId, generation);
+            if (callId.equals(remoteRelayCallId)) stopRemoteRelayMedia();
+            com.itamas.RemoteRelayBridge.onCallEnded(this, callId);
+            if (CallRepository.callIDs().isEmpty()) releaseCallWakeLock();
         }
         if (!localAnswer && CallRepository.isLocallyOwnedOnAndroid(callId)) {
             if ("outgoing".equals(direction)) {
@@ -2357,6 +2372,9 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
             if ("dial".equals(action) || "answer".equals(action) || "reject".equals(action)
                     || "hangup".equals(action) || "end".equals(action) || "dtmf".equals(action)) {
                 String normalized = "hangup".equals(action) ? "end" : action;
+                if (("dial".equals(normalized) || "answer".equals(normalized))
+                        && com.itamas.voble.VerifiedCallAudio.missing(this))
+                    return new JSONObject().put("ok",false).put("code","audio_route_test_required");
                 String effectiveCallId = (callId != null && !callId.isEmpty()) ? callId : CallRepository.firstId();
                 if ("end".equals(normalized) || "reject".equals(normalized)) {
                     stopRemoteRelayMedia();
@@ -2430,7 +2448,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                 boolean incomingRelayCall = CallRepository.isIncoming(callId);
                 VoBLEPCMBridgeSession opened;
                 try {
-                    opened = VoBLEPCMBridgeSession.open(endpoint, VoBLEPCMBridgeSession.socketConnector(), false, incomingRelayCall);
+                    opened = com.itamas.voble.VerifiedCallAudio.open(this,endpoint,incomingRelayCall);
                 } catch (java.net.ConnectException pcmDown) {
                     BridgeLog.info("remote_relay_media_reviving_pcm_bridge");
                     com.itamas.ItamasBridgeManager.ensureAudioBridgeReady(this);
@@ -2440,7 +2458,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                         try { Thread.sleep(350L); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); throw pcmDown; }
                         if (attempt == 4) com.itamas.ItamasBridgeManager.ensureAudioBridgeReady(this);
                         try {
-                            revived = VoBLEPCMBridgeSession.open(endpoint, VoBLEPCMBridgeSession.socketConnector(), false, incomingRelayCall);
+                            revived = com.itamas.voble.VerifiedCallAudio.open(this,endpoint,incomingRelayCall);
                             break;
                         } catch (java.net.ConnectException retryErr) {
                             lastErr = retryErr;
@@ -2671,19 +2689,15 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                 com.itamas.AudioCalibration test = localDuplex && !incomingCall
                         ? com.itamas.AudioCalibration.forCall(envelope.callId()) : null;
                 int profile = localDuplex ? com.itamas.AudioCalibration.saved(this) : 0;
+                if (localDuplex) BridgeLog.info("voble_audio_route saved=" + profile
+                        + " incoming=" + incomingCall + " testing=" + (test!=null && !test.failed));
                 VoBLEMediaSession next = new VoBLEMediaSession(
                         endpoint,
                         address -> {
                             if (test != null && !test.failed)
                                 return CalibrationBridge.open(address, test, profile);
-                            try {
-                                return VoBLEPCMBridgeSession.open(address, VoBLEPCMBridgeSession.socketConnector(early),
-                                        early, incomingCall, profile, false);
-                            } catch (java.io.IOException unavailable) {
-                                if (profile == 0) throw unavailable;
-                                BridgeLog.info("verified_profile_unavailable using_automatic_for_this_call");
-                                return VoBLEPCMBridgeSession.open(address, VoBLEPCMBridgeSession.socketConnector(), false, incomingCall);
-                            }
+                            if (!early) return VerifiedCallAudio.open(this,address,incomingCall);
+                            return VoBLEPCMBridgeSession.open(address,VoBLEPCMBridgeSession.socketConnector(true),true,false);
                         },
                         packet -> gatt.notifyAudioPacket(deviceId, packet),
                         failed -> {
@@ -3059,7 +3073,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
     private void createNotificationChannel() {
         NotificationManager manager = getSystemService(NotificationManager.class);
         if (manager != null) manager.createNotificationChannel(new NotificationChannel(
-                CHANNEL_ID, "iTamas Bluetooth Pairing", NotificationManager.IMPORTANCE_LOW));
+                CHANNEL_ID, "iTamas Bluetooth Calling", NotificationManager.IMPORTANCE_LOW));
     }
 
     private static void clearPairingCode(Context context) {
@@ -3091,7 +3105,27 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                 .setOngoing(true).build());
     }
 
+    private Notification bluetoothNotification(boolean connected) {
+        boolean fa=com.itamas.AppLocalization.isPersian();
+        return new Notification.Builder(this, CHANNEL_ID)
+                .setSmallIcon(getResources().getIdentifier("itamas_notification","drawable",getPackageName()))
+                .setContentTitle(fa?"تماس بلوتوث آی‌تماس":"iTamas Bluetooth Calling")
+                .setContentText(connected ? (fa?"آیفون متصل است":"iPhone connected")
+                        : (fa?"در انتظار اتصال آیفون":"Waiting for iPhone"))
+                .setGroup(com.itamas.BridgeNotification.GROUP)
+                .setOnlyAlertOnce(true).setOngoing(true).build();
+    }
+
+    private void updateBluetoothNotification(boolean connected) {
+        if(destroyed)return;
+        try {
+            NotificationManager manager=getSystemService(NotificationManager.class);
+            if(manager!=null)manager.notify(BLE_SERVICE_ID,bluetoothNotification(connected));
+        } catch(RuntimeException ignored) { }
+    }
+
     private void showReadyNotification() {
+        updateBluetoothNotification(true);
         clearPairingCode(this);
         com.itamas.BridgeNotification.refreshPinnedWidgetForced(this);
     }

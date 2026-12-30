@@ -447,9 +447,15 @@ public final class PhoneAudioBridge {
         int requested = stats.requestedProfile;
         if (requested > 0 && requested != 7) {
             PstnAudioEndpoints.probeFields();
-            if (!streamRedirectedAudio(client, started, stats, false, incomingCall, gate, screeningProfile(requested)))
-                throw new IOException("Requested call audio profile unavailable");
-            return;
+            // Only retry pre-READY failures. The previous call or ringback
+            // session may still be releasing the vendor audio endpoints.
+            for (int attempt=0; attempt < (stats.calibration ? 1 : 3); attempt++) {
+                if (client.isClosed() || client.isInputShutdown() || client.isOutputShutdown()) return;
+                if (attempt>0) Thread.sleep(100L*attempt);
+                emit(started, "verified_route_open", Map.of("profile",requested,"attempt",attempt+1));
+                if (streamRedirectedAudio(client, started, stats, false, incomingCall, gate, screeningProfile(requested))) return;
+            }
+            throw new IOException("Requested call audio profile unavailable");
         }
         if (requested == 7 && !CHIP.samsung && findTelephonyDeviceBestEffort(false) == null)
             throw new IOException("Direct Telephony output unavailable");
@@ -745,6 +751,7 @@ public final class PhoneAudioBridge {
                 int rxIndex = base <= 6 ? (base - 1) % 3 : pair / 2;
                 int txIndex = base <= 6 ? rxIndex : (rxIndex + 1 + pair % 2) % 3;
                 AudioDeviceInfo port = stats.requestedProfile >= 20 ? findTelephonyDeviceBestEffort(true) : null;
+                openedWithExplicitRx = port != null;
                 if (stats.requestedProfile >= 20 && port == null) throw new IOException("No Telephony RX");
                 opened = PstnAudioEndpoints.open(false, incomingCall, screening,
                         rates[rxIndex], 1, rates[txIndex], 1, port);
@@ -1106,6 +1113,14 @@ public final class PhoneAudioBridge {
                         everHeardDownlink = true;
                         nonZeroConfirmedFrames = 1;
                         silentFramesAtStart = 0;
+                    } else if (!stats.calibration && stats.requestedProfile != 0) {
+                        // Never let generic recovery replace a verified 16/48 kHz
+                        // route with the default 8 kHz mono or a different mode.
+                        silentFramesAtStart++;
+                        if (silentFramesAtStart >= 100 && CallChipset.silentReturnSince(stats.snapshot(),80,35)) {
+                            emit(0, "verified_route_silent_restart", Map.of("profile",stats.requestedProfile));
+                            throw new IOException("Silent verified profile; reopen same duplex route");
+                        }
                     } else if (!stats.calibration) {
                         silentFramesAtStart++;
                         // Auto-heal guard: if a previously saved Direct Telephony fallback ever stays

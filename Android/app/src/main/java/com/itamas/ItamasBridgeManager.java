@@ -36,6 +36,7 @@ public final class ItamasBridgeManager {
     private volatile RootBridgeTransport rootTransport;
     private DirectAdbConnection directAdb;
     private final AtomicBoolean directStarting = new AtomicBoolean();
+    private volatile long lastPcmRestartAt;
     private volatile long lastDirectAutoRecoverAt;
     private volatile long directAutoRecoverBackoffMs = 15_000L;
     private volatile boolean cachedHotspotKnown;
@@ -498,7 +499,9 @@ public final class ItamasBridgeManager {
                 });
                 return;
             } catch (Exception error) {
-                if (transport != null) transport.close();
+                if (transport != null) {
+                    try { transport.close(); } finally { transport = null; }
+                }
                 directAutoRecoverBackoffMs = Math.min(directAutoRecoverBackoffMs * 2L, 120_000L);
                 if (generation == privilegeGeneration.get()) {
                     if (su) {
@@ -510,7 +513,20 @@ public final class ItamasBridgeManager {
                 }
                 BridgeLog.info("direct_adb_start_failed type=" + error.getClass().getSimpleName() + " reason=" + BridgeFailure.describe(error));
             } finally {
-                if (transport == null) directStarting.set(false);
+                if (transport == null) {
+                    directStarting.set(false);
+                    if (generation==privilegeGeneration.get() && !directSettingsSuspended
+                            && channel==PrivilegeChannelPreference.Channel.ADB
+                            && app.getSharedPreferences("direct_adb",0).getBoolean("paired",false)) {
+                        long delay=Math.min(directAutoRecoverBackoffMs,30_000L);
+                        mainHandler.postDelayed(()->{
+                            if (generation==privilegeGeneration.get() && !directSettingsSuspended
+                                    && !coordinator.connected() && !directStarting.get()
+                                    && channel==PrivilegeChannelPreference.Channel.ADB)
+                                refreshBridgeStatus();
+                        },delay);
+                    }
+                }
             }
         });
     }
@@ -674,10 +690,15 @@ public final class ItamasBridgeManager {
 
     private void connectRoot(RootBridgeTransport root) {
         synchronized (this) {
-            if (rootTransport != null) {
-                root.close();
+            if (rootTransport == root) return;
+            if (rootTransport != null && coordinator.connected()) {
+                // A reattached handle can point to the running daemon. close()
+                // sends shutdown, so only detach the duplicate client.
+                if (root.sameDaemon(rootTransport)) root.detach();
+                else root.close();
                 return;
             }
+            if (rootTransport != null) detachRootChannel();
             try {
                 rootTransport = root;
                 coordinator.connect(root);
@@ -757,6 +778,7 @@ public final class ItamasBridgeManager {
             active = RootBridgeTransport.reconnectExisting(context);
             if (active != null) {
                 manager.connectRoot(active);
+                active = manager.rootTransport;
             }
         }
         if (active != null) {
@@ -767,14 +789,20 @@ public final class ItamasBridgeManager {
                 if (manager.channel == PrivilegeChannelPreference.Channel.ADB) {
                     RootBridgeTransport retry = RootBridgeTransport.reconnectExisting(context);
                     if (retry != null) {
-                        manager.detachRootChannel();
-                        manager.connectRoot(retry);
-                        try { retry.startBridge(); return true; } catch (Exception ignored2) { }
+                        synchronized(manager) {
+                            if (manager.rootTransport==active) manager.detachRootChannel();
+                            manager.connectRoot(retry);
+                        }
+                        if (manager.bridgeRunning()) return true;
                     }
                 }
             }
         }
         if (manager.channel == PrivilegeChannelPreference.Channel.ADB && !manager.directSettingsSuspended) {
+            synchronized(manager) {
+                if (manager.rootTransport==active && active!=null && !isLocalPcmBridgeListening())
+                    manager.detachRootChannel();
+            }
             manager.startDirectChannel();
         }
         return false;
@@ -1411,6 +1439,8 @@ public final class ItamasBridgeManager {
                             boolean canReachAdb = isWifiConnected() || prefs.getBoolean("offline_tcpip_5555", true);
                             if (useSu() || (paired && canReachAdb)) {
                                 lastDirectAutoRecoverAt = now;
+                                // A detached coordinator can still retain a dead transport.
+                                if (rootTransport != null && !coordinator.connected()) detachRootChannel();
                                 BridgeLog.info("direct_adb_auto_recover_triggered backoff_ms=" + directAutoRecoverBackoffMs);
                                 startDirectChannel();
                             }
@@ -1420,6 +1450,16 @@ public final class ItamasBridgeManager {
                 if (coordinator.connected()) {
                     long generation = coordinator.connectionGeneration();
                     String report = coordinator.refreshStatus();
+                    RootBridgeTransport liveRoot=rootTransport;
+                    long checkedAt=android.os.SystemClock.elapsedRealtime();
+                    if (liveRoot!=null && !directSettingsSuspended && !directStarting.get()
+                            && generation==coordinator.connectionGeneration() && !PCMBridgeStatus.isRunning(report)
+                            && checkedAt-lastPcmRestartAt>=15_000 && !isLocalPcmBridgeListening()) {
+                        lastPcmRestartAt=checkedAt;
+                        BridgeLog.info("direct_pcm_restart_existing_transport");
+                        liveRoot.startBridge();
+                        report=coordinator.refreshStatus();
+                    }
                     audioHealthReport.update(report, generation, android.os.SystemClock.elapsedRealtime());
                     status = "Direct ADB Connected · " + report;
                     // Idle PCM stays at bridge_listening / initialized=false by design.

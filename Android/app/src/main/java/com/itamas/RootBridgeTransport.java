@@ -245,7 +245,7 @@ final class RootBridgeTransport implements PrivilegedBridgeCoordinator.Transport
         for (int attempt = 0; ; attempt++) {
             try { return request("start_bridge", new JSONObject()); }
             catch (IOException error) {
-                if (attempt >= 9 || closed || !ownerFile.exists()) throw error;
+                if (attempt >= 9 || closed || (ownerFile != null && !ownerFile.exists())) throw error;
                 Thread.sleep(250);
             }
         }
@@ -408,6 +408,10 @@ final class RootBridgeTransport implements PrivilegedBridgeCoordinator.Transport
     }
 
     /** Disconnect local handle without killing the persistent DirectBridgeMain daemon. */
+    boolean sameDaemon(RootBridgeTransport other) {
+        return other != null && port==other.port && token.equals(other.token);
+    }
+
     synchronized void detach() {
         if (closed) return;
         closeStandby();
