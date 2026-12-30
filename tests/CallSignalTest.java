@@ -32,6 +32,10 @@ public class CallSignalTest {
         assert m.recoveryRx(new int[]{48000},new int[]{2},new int[]{2}).channels()==2;
         assert m.recoveryRx(new int[]{44100},new int[]{1},new int[]{2})==null;
         assert m.recoveryRx(new int[]{48000},new int[]{1},new int[]{4})==null;
+        assert m.recoveryTx(new int[]{8000,16000,48000},new int[]{1,2},new int[]{2}).rate()==16000;
+        assert m.recoveryTx(new int[]{48000},new int[]{2},new int[]{2}).channels()==2;
+        assert m.recoveryTx(null,null,null).rate()==16000;
+        assert m.recoveryTx(new int[]{48000},new int[]{1},new int[]{4})==null;
         BridgeStats observed = new BridgeStats();
         byte[] zero = new byte[320], speech = new byte[320];
         speech[1] = 77;

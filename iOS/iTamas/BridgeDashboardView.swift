@@ -24,7 +24,7 @@ struct BridgeDashboardView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
-    @ScaledMetric(relativeTo: .footnote) private var summaryHeight: CGFloat = 102
+    @ScaledMetric(relativeTo: .footnote) private var summaryHeight: CGFloat = 58
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var cachedSIMSlots: [AndroidSIMSlot] = []
     @AppStorage("itamas.cached_android_name") private var cachedAndroidName = ""
@@ -638,7 +638,7 @@ struct BridgeDashboardView: View {
                 .frame(minHeight: 36)
                 Divider()
                 VoicemailSummary(engine: CallRecordingEngine.shared, timeLabel: relativeDate)
-                    .frame(maxWidth: .infinity, minHeight: summaryHeight, maxHeight: summaryHeight, alignment: .topLeading)
+                    .frame(maxWidth: .infinity, minHeight: summaryHeight, alignment: .topLeading)
             }
             .frame(maxWidth: .infinity, alignment: .topLeading)
             .bridgeCard()
@@ -678,22 +678,11 @@ struct BridgeDashboardView: View {
                 if calls.isEmpty {
                     Text(dashboardText("No new missed calls", "تماس بی‌پاسخ تازه‌ای نیست"))
                         .font(.footnote).foregroundStyle(.secondary)
-                } else if let only = calls.first, calls.count == 1 {
-                    missedRow(only)
-                } else {
-                    ScrollView(.vertical, showsIndicators: true) {
-                        LazyVStack(spacing: 4) {
-                            ForEach(calls) { call in
-                                missedRow(call)
-                                if call.id != calls.last?.id { Divider() }
-                            }
-                        }
-                    }
-                    .id(calls.first?.id)
-                    .accessibilityIdentifier("dashboard.missed.scroll")
+                } else if let latest = calls.first {
+                    missedRow(latest)
                 }
             }
-            .frame(maxWidth: .infinity, minHeight: summaryHeight, maxHeight: summaryHeight, alignment: .topLeading)
+            .frame(maxWidth: .infinity, minHeight: summaryHeight, alignment: .topLeading)
         }
         .frame(maxWidth: .infinity, alignment: .topLeading)
         .bridgeCard()
@@ -740,7 +729,6 @@ struct BridgeDashboardView: View {
                 .accessibilityLabel(L10n.t("Call"))
             }
         }
-        .frame(minHeight: summaryHeight * 0.72)
     }
 
     private struct VoicemailSummary: View {
@@ -750,9 +738,9 @@ struct BridgeDashboardView: View {
 
         var body: some View {
             if let entry = DashboardHistory.latestVoicemail(engine.entries) {
-                VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: 3) {
                     Text(entry.callerTitle(contacts: model.contacts))
-                        .font(.subheadline.bold()).lineLimit(2).truncationMode(.middle)
+                        .font(.footnote.bold()).lineLimit(1).truncationMode(.middle)
                     Text(timeLabel(entry.startedAt))
                         .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                     HStack(spacing: 5) {
@@ -765,7 +753,6 @@ struct BridgeDashboardView: View {
                     }
                     .font(.caption.bold())
                 }
-                .padding(.top, 5)
             } else {
                 Text(dashboardText("No new voicemail", "پیام صوتی تازه‌ای ندارید"))
                     .font(.footnote).foregroundStyle(.secondary)

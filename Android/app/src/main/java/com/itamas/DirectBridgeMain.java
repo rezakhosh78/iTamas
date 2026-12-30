@@ -48,7 +48,7 @@ public final class DirectBridgeMain {
                 runShellQuiet("dumpsys", "deviceidle", "whitelist", "+" + args[0]);
             }, "itamas-direct-hardening");
             hardeningThread.setDaemon(true);
-            hardeningThread.start();
+            if (!"1".equals(System.getenv("ITAMAS_SU_LAUNCH"))) hardeningThread.start();
             service = new ItamasBridgeUserService(appContext(args[0]));
             ItamasBridgeUserService active = service;
             Thread serverThread = new Thread(() -> {

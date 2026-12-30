@@ -15,6 +15,22 @@ public final class VoBLEPCMBridgeSession implements Closeable {
     private static final byte[] SCREEN_OUT = "AIRSIMSO01\n".getBytes(StandardCharsets.US_ASCII);
     private static final byte[] SCREEN_IN = "AIRSIMSI01\n".getBytes(StandardCharsets.US_ASCII);
     private static volatile int screeningMask;
+    private static int pendingTrials;
+
+    public static synchronized void scheduleTrial(int bit) {
+        pendingTrials |= bit & 3;
+    }
+
+    public static synchronized void clearTrials() {
+        pendingTrials = 0;
+    }
+
+    private static synchronized boolean useScreening(boolean incoming) {
+        int bit = incoming ? 1 : 2;
+        boolean screening = ((screeningMask ^ pendingTrials) & bit) != 0;
+        pendingTrials &= ~bit;
+        return screening;
+    }
     public static void setAutomaticRoutes(int mask) { screeningMask = mask & 3; }
 
     private static final byte[] HELLO = "AIRSIMPCM1\n".getBytes(StandardCharsets.US_ASCII);
@@ -56,13 +72,23 @@ public final class VoBLEPCMBridgeSession implements Closeable {
     public static VoBLEPCMBridgeSession open(
             InetSocketAddress endpoint, Connector connector, boolean receiveOnly, boolean incomingCall)
             throws IOException {
+        return open(endpoint, connector, receiveOnly, incomingCall, 0, false);
+    }
+
+    public static VoBLEPCMBridgeSession open(InetSocketAddress endpoint, Connector connector,
+            boolean receiveOnly, boolean incomingCall, int profile, boolean testing) throws IOException {
+        if (profile != 0 && (profile < 1 || profile > 37 || receiveOnly || (incomingCall && testing)
+                || endpoint == null || endpoint.getAddress() == null || !endpoint.getAddress().isLoopbackAddress()))
+            throw new IOException("Invalid calibration endpoint");
         if (endpoint == null || connector == null) throw new IOException("Audio Bridge endpoint is unavailable");
         Duplex duplex = connector.connect(endpoint);
         try {
             InputStream input = duplex.input();
             OutputStream output = duplex.output();
-            boolean alternate = (screeningMask & (incomingCall ? 1 : 2)) != 0 && endpoint.getAddress() != null && endpoint.getAddress().isLoopbackAddress();
-            output.write(receiveOnly ? RX_HELLO : alternate ? (incomingCall ? SCREEN_IN : SCREEN_OUT)
+            boolean alternate = profile == 0 && !receiveOnly && endpoint.getAddress() != null
+                    && endpoint.getAddress().isLoopbackAddress() && useScreening(incomingCall);
+            output.write(profile != 0 ? ((testing ? "AIRSIMX0" : incomingCall ? "AIRSIMI0" : "AIRSIMV0") + (profile < 10 ? "0" : "") + profile + "\n").getBytes(StandardCharsets.US_ASCII)
+                    : receiveOnly ? RX_HELLO : alternate ? (incomingCall ? SCREEN_IN : SCREEN_OUT)
                     : (incomingCall ? INCOMING_HELLO : HELLO));
             output.flush();
             byte[] response = readExactly(input, READY.length);
@@ -75,6 +101,10 @@ public final class VoBLEPCMBridgeSession implements Closeable {
             try { duplex.close(); } catch (IOException ignored) {}
             throw error;
         }
+    }
+
+    static VoBLEPCMBridgeSession wrap(Duplex duplex) throws IOException {
+        return new VoBLEPCMBridgeSession(duplex, duplex.input(), duplex.output());
     }
 
     public static Connector socketConnector() {

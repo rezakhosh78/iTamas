@@ -92,7 +92,8 @@ final class RootBridgeTransport implements PrivilegedBridgeCoordinator.Transport
             RootBridgeTransport transport = new RootBridgeTransport(null, port, token, null);
             try {
                 String statusLine = transport.status();
-                if (!apkMatches || statusLine == null || !statusLine.contains(expectedRev)) {
+                if (prefs.getBoolean("bridge_su", false) != prefs.getBoolean("prefer_su", false)
+                        || !apkMatches || statusLine == null || !statusLine.contains(expectedRev)) {
                     BridgeLog.info("direct_adb_stale_daemon_restarting port=" + port
                             + " apk_match=" + apkMatches + " expected=" + expectedRev);
                     try { transport.close(); } catch (Exception ignored) { }
@@ -107,6 +108,44 @@ final class RootBridgeTransport implements PrivilegedBridgeCoordinator.Transport
             }
         }
         return null;
+    }
+
+    // Ask the installed superuser manager to run only the existing shell-UID
+    // service. The PCM APIs require UID 2000, not UID 0.
+    static RootBridgeTransport startSu(Context context) throws Exception {
+        int port = 20000 + new SecureRandom().nextInt(30000);
+        String token = randomToken();
+        String apk = context.getApplicationInfo().sourceDir;
+        String owner = shellEscape(context.getPackageName());
+        String command = "export ITAMAS_SU_LAUNCH=1 ITAMAS_DIRECT_OWNER='" + owner
+                + "' CLASSPATH='" + shellEscape(apk) + "'; exec /system/bin/app_process /system/bin "
+                + "com.itamas.DirectBridgeMain '" + owner + "' " + port + " 0";
+        Process process = new ProcessBuilder("su", "2000", "-c", command)
+                .redirectErrorStream(true).redirectOutput(new File("/dev/null")).start();
+        RootBridgeTransport transport = new RootBridgeTransport(process, port, token, null);
+        try {
+            try (java.io.OutputStream stdin = process.getOutputStream()) {
+                stdin.write((token + "\n").getBytes(StandardCharsets.UTF_8));
+            }
+            long deadline = SystemClock.elapsedRealtime() + 30000;
+            while (process.isAlive() && SystemClock.elapsedRealtime() < deadline) {
+                try {
+                    String result = transport.status();
+                    if (result.contains("service_revision=" + ItamasBridgeUserService.SERVICE_REVISION)) {
+                        context.getSharedPreferences("direct_adb", 0).edit()
+                                .putInt("bridge_port", port).putString("bridge_token", token)
+                                .putString("bridge_apk_path", apk).putLong("bridge_apk_mtime", new File(apk).lastModified())
+                                .putBoolean("bridge_su", true).apply();
+                        return transport;
+                    }
+                } catch (IOException unavailable) { /* Start-up is asynchronous. */ }
+                Thread.sleep(150);
+            }
+            throw new IOException("Superuser authorization or shell launch failed");
+        } catch (Exception failure) {
+            transport.close();
+            throw failure;
+        }
     }
 
     static RootBridgeTransport startAdb(Context context, DirectAdbConnection adb) throws Exception {
@@ -164,6 +203,7 @@ final class RootBridgeTransport implements PrivilegedBridgeCoordinator.Transport
                     context.getSharedPreferences("direct_adb", 0).edit()
                             .putInt("bridge_port", port)
                             .putString("bridge_token", token)
+                            .putBoolean("bridge_su", false)
                             .putString("bridge_log", remoteLog)
                             .putString("bridge_apk_path", apkPath == null ? "" : apkPath)
                             .putLong("bridge_apk_mtime", apkMtime)

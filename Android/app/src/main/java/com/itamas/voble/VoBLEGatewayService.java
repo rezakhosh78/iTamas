@@ -1257,7 +1257,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                     result = VoBLECallController.Result.failure("frame_expired");
                 } else if ("playback_result".equals(action)) {
                     int elapsed = body.optInt("elapsed", -1);
-                    if (elapsed > 0 && elapsed <= age + 2 && elapsed <= 2000) {
+                    if (elapsed > 0 && elapsed <= age + 2 && elapsed <= 5000) {
                         com.itamas.AutomaticCallRoute.receipt(id.callId(), elapsed);
                     }
                     result = VoBLECallController.Result.success("ok");
@@ -1424,7 +1424,9 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
             if (!localEndedNotifiedToPhone.add(callId)) return;
             state = "ended";
         }
+        if (callId.equals(outgoingOwnedCallId) && !"ended".equals(state)) com.itamas.AudioCalibration.bind(callId);
         boolean terminal = calls.observeCall(callId, generation, state);
+        if (terminal || "ended".equals(state)) com.itamas.AudioCalibration.end(callId);
         if (terminal && callId.equals(outgoingOwnedCallId)) {
             releaseOutgoingControlOwner();
         }
@@ -2665,10 +2667,24 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                         + " notification_batch=" + batchAudio
                         + " early_keepalive=" + earlyKeepalive
                         + " mtu=" + gatt.negotiatedMtu(deviceId));
+                boolean localDuplex = !early && RuntimeMode.isStandalone(this);
+                com.itamas.AudioCalibration test = localDuplex && !incomingCall
+                        ? com.itamas.AudioCalibration.forCall(envelope.callId()) : null;
+                int profile = localDuplex ? com.itamas.AudioCalibration.saved(this) : 0;
                 VoBLEMediaSession next = new VoBLEMediaSession(
                         endpoint,
-                        address -> VoBLEPCMBridgeSession.open(
-                                address, VoBLEPCMBridgeSession.socketConnector(early), early, incomingCall),
+                        address -> {
+                            if (test != null && !test.failed)
+                                return CalibrationBridge.open(address, test, profile);
+                            try {
+                                return VoBLEPCMBridgeSession.open(address, VoBLEPCMBridgeSession.socketConnector(early),
+                                        early, incomingCall, profile, false);
+                            } catch (java.io.IOException unavailable) {
+                                if (profile == 0) throw unavailable;
+                                BridgeLog.info("verified_profile_unavailable using_automatic_for_this_call");
+                                return VoBLEPCMBridgeSession.open(address, VoBLEPCMBridgeSession.socketConnector(), false, incomingCall);
+                            }
+                        },
                         packet -> gatt.notifyAudioPacket(deviceId, packet),
                         failed -> {
                             if (early && "capture_gate".equals(failed.failurePhase())) {

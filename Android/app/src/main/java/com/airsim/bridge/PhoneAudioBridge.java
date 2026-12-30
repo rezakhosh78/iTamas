@@ -39,6 +39,9 @@ public final class PhoneAudioBridge {
 
     private static final CallChipset CHIP = CallChipset.detect(Build.MANUFACTURER, Build.HARDWARE,
             Build.BOARD, Build.VERSION.SDK_INT >= 31 ? Build.SOC_MODEL : "");
+    // Automatically enabled on Android 13+ devices where CALL_REDIRECT_PSTN produces sustained
+    // digital-zero RX across all format/mode recovery stages, routing straight to Direct Telephony.
+    private static volatile boolean pstnRedirectSilentFallback;
     private static final int SAMPLE_RATE = 8000;
     private static final int CHANNEL_IN = AudioFormat.CHANNEL_IN_MONO;
     private static final int CHANNEL_OUT = AudioFormat.CHANNEL_OUT_MONO;
@@ -63,6 +66,16 @@ public final class PhoneAudioBridge {
                         "error_message", safeMessage(error)));
             }
             prepareLegacyShellContext();
+            PersistentBridgeRoute.Profile savedRoute = PersistentBridgeRoute.load();
+            if (savedRoute.directTelephony()) {
+                pstnRedirectSilentFallback = true;
+                cachedLegacySpec = new int[] {
+                        3, savedRoute.legacyRxRate(), savedRoute.legacyRxChannels(),
+                        savedRoute.legacyRxBind() ? 1 : 0};
+            }
+            if (!savedRoute.isDefault()) {
+                emit(0, "persistent_route_loaded", Map.of("result", savedRoute.summary()));
+            }
             new Thread(() -> runBridge(argv), "itamas-direct-pcm").start();
             android.os.Looper.loop();
         } else runBridge(argv);
@@ -291,7 +304,16 @@ public final class PhoneAudioBridge {
             client.setSoTimeout(1_000);
             // Validate the hello BEFORE touching BridgeSessionGate or audio endpoints.
             // Bare TCP liveness probes & PREWARM commands must NEVER evict an active call!
-            BridgeProtocol.MediaMode mediaMode = BridgeProtocol.readMediaMode(client.getInputStream());
+            BridgeProtocol.ProfileRequest request = new BridgeProtocol.ProfileRequest();
+            BridgeProtocol.MediaMode mediaMode = BridgeProtocol.readMediaMode(client.getInputStream(), request);
+            if (request.profile != 0) {
+                if (!client.getInetAddress().isLoopbackAddress()) throw new IOException("Local profiles only");
+                stats = new BridgeStats();
+                stats.calibration = request.test;
+                stats.requestedProfile = request.profile;
+                if (Build.VERSION.SDK_INT < 33 || !directAudioEnabled())
+                    throw new IOException("Calibration unavailable");
+            }
             if (mediaMode == BridgeProtocol.MediaMode.PREWARM) {
                 probe = true;
                 BridgeProtocol.writeReady(client.getOutputStream());
@@ -405,13 +427,34 @@ public final class PhoneAudioBridge {
         } catch (Exception | LinkageError error) { throw new AudioStartupFailure(phase,error); }
     }
 
+    // IDs 1–7 retain the original stored preferences. 8–19 are mixed
+    // RX/TX rates, 20–37 repeat the matrix with explicit Telephony RX.
+    private static int baseProfile(int profile) {
+        if (profile < 20) return profile;
+        return profile <= 25 ? profile - 19 : profile - 18;
+    }
+
+    private static boolean screeningProfile(int profile) {
+        int base = baseProfile(profile);
+        return (base >= 4 && base <= 6) || base >= 14;
+    }
+
     private static void streamCallAudio(Socket client, long started, BridgeStats stats, boolean incomingCall, BridgeSessionGate gate, boolean screening)
             throws Exception {
         // Prefer Android 13+ PSTN call audio redirection (iTell method) first so
         // AudioPolicyManager decouples the local speaker/earpiece in MODE_CALL_REDIRECT
         // while delivering full-volume downlink. Fall back to VOICE_DOWNLINK if unsupported.
-        boolean pstnAttempted = false;
-        if (Build.VERSION.SDK_INT >= 33 && directAudioEnabled()) {
+        int requested = stats.requestedProfile;
+        if (requested > 0 && requested != 7) {
+            PstnAudioEndpoints.probeFields();
+            if (!streamRedirectedAudio(client, started, stats, false, incomingCall, gate, screeningProfile(requested)))
+                throw new IOException("Requested call audio profile unavailable");
+            return;
+        }
+        if (requested == 7 && !CHIP.samsung && findTelephonyDeviceBestEffort(false) == null)
+            throw new IOException("Direct Telephony output unavailable");
+        boolean pstnAttempted = requested == 7;
+        if (Build.VERSION.SDK_INT >= 33 && directAudioEnabled() && requested == 0 && !pstnRedirectSilentFallback) {
             Map<String, Object> probe = PstnAudioEndpoints.probeFields();
             emit(started, "pstn_probe", probe);
             pstnAttempted = true;
@@ -447,7 +490,11 @@ public final class PhoneAudioBridge {
             stats.resetAudio();
             emit(started, "audio_initializing", Map.of("result", "starting"));
             boolean redmi9 = Redmi9PCMProfile.matches(Build.MANUFACTURER, Build.DEVICE, Build.HARDWARE);
-            boolean legacyAdaptive = Build.VERSION.SDK_INT < 33 && !redmi9;
+            boolean directTelephonyFallback = Build.VERSION.SDK_INT >= 33 && (requested == 7 || pstnRedirectSilentFallback);
+            boolean legacyAdaptive = (Build.VERSION.SDK_INT < 33 || directTelephonyFallback) && !redmi9;
+            if (directTelephonyFallback) {
+                PstnAudioEndpoints.releaseRedirectModeNow();
+            }
 
             phase[0] = "create_attributes";
             AudioAttributes.Builder attributeBuilder = new AudioAttributes.Builder()
@@ -468,6 +515,7 @@ public final class PhoneAudioBridge {
             final int recordBufferSize;
             final int captureRate;
             final int captureChannels;
+            final boolean captureBindRx;
             final String captureSourceName;
             final boolean captureAlreadyStarted;
 
@@ -478,6 +526,7 @@ public final class PhoneAudioBridge {
                 recordBufferSize = cap.bufferBytes;
                 captureRate = cap.sampleRate;
                 captureChannels = cap.channelCount;
+                captureBindRx = cap.boundToTelephonyRx;
                 captureSourceName = cap.sourceName();
                 captureAlreadyStarted = true;
             } else {
@@ -492,6 +541,7 @@ public final class PhoneAudioBridge {
                     Math.max(recordBufferSize, BridgeProtocol.FRAME_BYTES * 10));
                 captureRate = SAMPLE_RATE;
                 captureChannels = 1;
+                captureBindRx = false;
                 captureSourceName = "voice_downlink";
                 captureAlreadyStarted = false;
             }
@@ -510,9 +560,18 @@ public final class PhoneAudioBridge {
                 }
 
                 phase[0] = "select_playback_format";
-                LegacyPlaybackFormat playbackFmt = (redmi9 || legacyAdaptive || telephonyTx != null)
-                        ? selectLegacyPlaybackFormat(telephonyTx, redmi9)
-                        : new LegacyPlaybackFormat(SAMPLE_RATE, 1);
+                LegacyPlaybackFormat playbackFmt;
+                if (directTelephonyFallback && telephonyTx != null) {
+                    CallChipset.Format nativeTx = CHIP.recoveryTx(
+                            telephonyTx.getSampleRates(), telephonyTx.getChannelCounts(), telephonyTx.getEncodings());
+                    playbackFmt = nativeTx != null
+                            ? new LegacyPlaybackFormat(nativeTx.rate(), nativeTx.channels())
+                            : selectLegacyPlaybackFormat(telephonyTx, false);
+                } else {
+                    playbackFmt = (redmi9 || legacyAdaptive || telephonyTx != null)
+                            ? selectLegacyPlaybackFormat(telephonyTx, redmi9)
+                            : new LegacyPlaybackFormat(SAMPLE_RATE, 1);
+                }
                 int playbackRate = playbackFmt.sampleRate;
                 int playbackChannels = playbackFmt.channelCount;
                 int playbackChannelMask = playbackFmt.channelMask();
@@ -561,7 +620,8 @@ public final class PhoneAudioBridge {
                         throw new IllegalStateException("VOICE_TX AudioTrack initialization failed");
                     }
                     String profileLabel = redmi9 ? "redmi9_mtk_experimental"
-                            : (legacyAdaptive ? "legacy_api" + Build.VERSION.SDK_INT + "_" + captureSourceName : "standard");
+                            : (directTelephonyFallback ? "direct_telephony_adaptive"
+                            : (legacyAdaptive ? "legacy_api" + Build.VERSION.SDK_INT + "_" + captureSourceName : "standard"));
                     emit(started, "audio_initialized", Map.of(
                         "audio_session_id", recorder.getAudioSessionId(),
                         "capture_source", captureSourceName,
@@ -615,11 +675,14 @@ public final class PhoneAudioBridge {
                     };
                     final int finalCaptureRate = captureRate;
                     final int finalCaptureChannels = captureChannels;
+                    final boolean finalDirectTelFallback = directTelephonyFallback;
+                    final boolean finalCaptureBindRx = captureBindRx;
                     final int finalPlaybackRate = playbackRate;
                     final int finalPlaybackChannels = playbackChannels;
                     Thread downlink = new Thread(
                         () -> captureDownlink(recorder, redmi9, client, stats, running, stop,
-                                false, true, null, false, finalCaptureRate, finalCaptureChannels),
+                                false, true, null, false, finalCaptureRate, finalCaptureChannels,
+                                false, finalDirectTelFallback, finalCaptureBindRx),
                         "airsim-phone-downlink");
                     Thread uplink = new Thread(
                         () -> playUplink(track, playbackRoute, redmi9, finalPlaybackRate, finalPlaybackChannels,
@@ -640,6 +703,13 @@ public final class PhoneAudioBridge {
                 }
             }
         } catch (Exception | LinkageError error) {
+            if (requested == 0 && Build.VERSION.SDK_INT >= 33 && pstnRedirectSilentFallback && !"send_ready".equals(phase[0])
+                    && !"stream_audio".equals(phase[0])) {
+                // Direct Telephony fallback failed to initialize on this device; clear latch & persisted route.
+                pstnRedirectSilentFallback = false;
+                cachedLegacySpec = null;
+                PersistentBridgeRoute.clear();
+            }
             if (Build.VERSION.SDK_INT >= 33 && directAudioEnabled() && !pstnAttempted && !"send_ready".equals(phase[0])
                     && !"stream_audio".equals(phase[0])) {
                 Map<String, Object> evidence = new LinkedHashMap<>();
@@ -665,8 +735,39 @@ public final class PhoneAudioBridge {
         long openStartedMs = SystemClock.elapsedRealtime();
         PstnAudioEndpoints opened = null;
         String phase = "open_pstn_endpoints";
+        PersistentBridgeRoute.Profile savedProfile = receiveOnly ? PersistentBridgeRoute.DEFAULT : PersistentBridgeRoute.current();
+        boolean openedWithExplicitRx = false;
         try {
-            opened = PstnAudioEndpoints.open(receiveOnly, incomingCall, screening);
+            if (stats.requestedProfile != 0) {
+                int base = baseProfile(stats.requestedProfile);
+                int[] rates = {8000, 16000, 48000};
+                int pair = (base - 8) % 6;
+                int rxIndex = base <= 6 ? (base - 1) % 3 : pair / 2;
+                int txIndex = base <= 6 ? rxIndex : (rxIndex + 1 + pair % 2) % 3;
+                AudioDeviceInfo port = stats.requestedProfile >= 20 ? findTelephonyDeviceBestEffort(true) : null;
+                if (stats.requestedProfile >= 20 && port == null) throw new IOException("No Telephony RX");
+                opened = PstnAudioEndpoints.open(false, incomingCall, screening,
+                        rates[rxIndex], 1, rates[txIndex], 1, port);
+                if (opened.targetMode() != (screening ? 4 : 5)
+                        || opened.downlinkRate() != rates[rxIndex] || opened.uplinkRate() != rates[txIndex])
+                    throw new IOException("Audio profile changed by device");
+            } else if (!receiveOnly && savedProfile.isCustomPstn()) {
+                AudioDeviceInfo explicitPort = savedProfile.rxExplicit() ? findTelephonyDeviceBestEffort(true) : null;
+                openedWithExplicitRx = explicitPort != null;
+                try {
+                    opened = PstnAudioEndpoints.open(
+                            false, incomingCall, screening,
+                            savedProfile.rxRate(), savedProfile.rxChannels(),
+                            savedProfile.txRate(), savedProfile.txChannels(),
+                            explicitPort);
+                } catch (Exception | LinkageError customErr) {
+                    PersistentBridgeRoute.clear();
+                    openedWithExplicitRx = false;
+                    opened = PstnAudioEndpoints.open(false, incomingCall, screening);
+                }
+            } else {
+                opened = PstnAudioEndpoints.open(receiveOnly, incomingCall, screening);
+            }
             phase = "start_capture";
             startRecordingCompat(opened.record, started);
             // Start playback in parallel with capture so AudioRecord & AudioTrack warm up simultaneously.
@@ -713,9 +814,10 @@ public final class PhoneAudioBridge {
             profile.put("profile", "direct_pstn_redirection");
             profile.put("call_direction", incomingCall ? "in" : "out");
             profile.put("wire_rate", SAMPLE_RATE);
-            profile.put("capture_rate", SAMPLE_RATE);
-            profile.put("playback_rate", SAMPLE_RATE);
-            profile.put("playback_channels", 1);
+            profile.put("capture_rate", endpoints.downlinkRate());
+            profile.put("capture_channels", endpoints.downlinkChannels());
+            profile.put("playback_rate", endpoints.uplinkRate());
+            profile.put("playback_channels", endpoints.uplinkChannels());
             profile.put("pstn_interceptable", "yes");
             profile.put("audio_mode", endpoints.effectiveMode);
             profile.put("audio_mode_before", endpoints.initialMode);
@@ -782,7 +884,9 @@ public final class PhoneAudioBridge {
                                     }
                                     if (first == -1) first = endpoints.firstWriteTime();
                                     if (first >= 0) {
-                                        emit(started, "first_pcm_write", Map.of("open_to_write_ms", first - openStartedMs));
+                                        emit(started, "first_pcm_write", Map.of(
+                                                "open_to_write_ms", first - openStartedMs,
+                                                "alternate_supported", PstnAudioEndpoints.supportsAlternate() ? "yes" : "no"));
                                         first = Long.MIN_VALUE;
                                     }
                                     if (mask != previous || mode != lastMode) {
@@ -824,9 +928,15 @@ public final class PhoneAudioBridge {
                     emit(started, "direct_audio_close_error", Map.of("error_class", error.getClass().getName()));
                 }
             };
+            final boolean initialRxExplicit = openedWithExplicitRx;
+            final int initialRxRate = endpoints.downlinkRate();
+            final int initialRxCh = endpoints.downlinkChannels();
+            final int initialTxRate = endpoints.uplinkRate();
+            final int initialTxCh = endpoints.uplinkChannels();
             Thread downlink = new Thread(() -> {
                 try { Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO); } catch (Throwable ignored) { }
-                captureDownlink(endpoints.record, false, client, stats, running, stop, receiveOnly, true, endpoints, incomingCall);
+                captureDownlink(endpoints.record, false, client, stats, running, stop, receiveOnly, true,
+                        endpoints, incomingCall, initialRxRate, initialRxCh, initialRxExplicit, false, false);
             }, "itamas-pstn-downlink");
             Thread uplink = receiveOnly
                     ? new Thread(() -> {
@@ -839,7 +949,7 @@ public final class PhoneAudioBridge {
                     : new Thread(() -> {
                         try { Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO); } catch (Throwable ignored) { }
                         playUplink(endpoints.track, PlaybackRoute.PSTN_REDIRECTION,
-                                false, false, client, started, stats, running, stop, endpoints);
+                                false, initialTxRate, initialTxCh, client, started, stats, running, stop, endpoints);
                     }, "itamas-pstn-uplink");
             if (gate != null) gate.registerEvictAction(client, stop);
             Thread reporter = new Thread(() -> reportStats(started, stats, running, stop, endpoints.track, endpoints), "itamas-pstn-stats");
@@ -903,7 +1013,17 @@ public final class PhoneAudioBridge {
             BridgeStats stats, AtomicBoolean running, Runnable stop, boolean awaitAudibleFrame,
             boolean observeRoute, PstnAudioEndpoints pstnEndpoints, boolean incomingCall,
             int captureRate, int captureChannels) {
-        final boolean pocoSession = pstnEndpoints != null && !awaitAudibleFrame
+        captureDownlink(recorder, strictTelephony, client, stats, running, stop, awaitAudibleFrame,
+                observeRoute, pstnEndpoints, incomingCall, captureRate, captureChannels, false, false, false);
+    }
+
+    private static void captureDownlink(AudioRecord recorder, boolean strictTelephony, Socket client,
+            BridgeStats stats, AtomicBoolean running, Runnable stop, boolean awaitAudibleFrame,
+            boolean observeRoute, PstnAudioEndpoints pstnEndpoints, boolean incomingCall,
+            int captureRate, int captureChannels, boolean initialRxExplicit,
+            boolean directTelephonyMode, boolean directTelephonyBindRx) {
+        final boolean universalPstnRecovery = pstnEndpoints != null && !awaitAudibleFrame;
+        final boolean pocoSession = universalPstnRecovery
                 && CHIP.affectedPoco(Build.MODEL, Build.VERSION.SDK_INT);
         boolean downsampleCapture = captureRate > SAMPLE_RATE || captureChannels > 1;
         final int nativeScale = Math.max(1, captureRate / SAMPLE_RATE) * Math.max(1, captureChannels);
@@ -915,8 +1035,16 @@ public final class PhoneAudioBridge {
         long nextRouteProbe = pstnEndpoints != null && !strictTelephony
                 && !awaitAudibleFrame ? Long.MAX_VALUE : 0L;
         boolean everHeardDownlink = false;
+        int nonZeroConfirmedFrames = 0;
+        boolean routePersistedThisSession = stats.requestedProfile != 0;
+        boolean currentRxExplicit = initialRxExplicit;
         int inPlaceReopenAttempts = 0;
         int silentFramesAtStart = 0;
+        int modeCheckAt = 100;
+        int explicitAt = 120;
+        int directAt = 140;
+        boolean modeChecked = false;
+        boolean directChecked = false;
         int clientSilencedProbes = 0;
         final boolean fullDuplexCall = !awaitAudibleFrame;
         try {
@@ -976,44 +1104,86 @@ public final class PhoneAudioBridge {
                     // an unpatched/dead capture stream. Never mode-bounce on a quiet caller!
                     if (hasNonZeroPcm(frame, evenCount)) {
                         everHeardDownlink = true;
+                        nonZeroConfirmedFrames = 1;
                         silentFramesAtStart = 0;
-                    } else {
+                    } else if (!stats.calibration) {
                         silentFramesAtStart++;
-                        // This modem can report a healthy route and advancing TX with digital-zero RX.
-                        // Ask the existing guarded mode worker once, only after two RX retries.
-                        if (pocoSession && silentFramesAtStart == 135 && inPlaceReopenAttempts == 2
-                                && CallChipset.silentReturn(stats.snapshot())) {
+                        // Auto-heal guard: if a previously saved Direct Telephony fallback ever stays
+                        // pure digital zero for at least 2.8s while iPhone TX is active, clear it and retry PSTN!
+                        if (directTelephonyMode && pstnEndpoints == null && silentFramesAtStart >= directAt && !directChecked
+                                && CallChipset.silentReturnSince(stats.snapshot(), 120, 45)) {
+                            pstnRedirectSilentFallback = false;
+                            cachedLegacySpec = null;
+                            PersistentBridgeRoute.clear();
+                            emit(0, "direct_telephony_silent_reset", Map.of("result", "cleared"));
+                            throw new IOException("Direct Telephony digital-zero — resetting to PSTN redirection");
+                        }
+                        // Stage 3 (~2.0s): Universal mode switch (MODE_CALL_REDIRECT <-> MODE_CALL_SCREENING)
+                        // on ANY Android 13+ device whose RX stays pure digital zero while iPhone TX is active.
+                        if (universalPstnRecovery && !modeChecked && silentFramesAtStart >= modeCheckAt && inPlaceReopenAttempts == 2
+                                && CallChipset.silentReturnSince(stats.snapshot(), 80, 35)) {
+                            modeChecked = true;
+                            explicitAt = Math.max(explicitAt, silentFramesAtStart + 20);
                             boolean requested = pstnEndpoints.requestCaptureRepair();
                             emit(0, "poco_mode_retry", Map.of("result", requested ? "requested" : "unavailable"));
                         }
-                        // Silence is also normal during connection. Never override the
-                        // local mute/volume policy to recover a capture endpoint.
+                        // Stage 5 (~2.8s): If CALL_REDIRECT_PSTN still delivers 100% digital zero after
+                        // RX reopen, 16/48 kHz RX+TX upgrade, mode=4 switch, and explicit telephonyRx bind,
+                        // switch cleanly to Direct Telephony Adaptive.
+                        if (universalPstnRecovery && inPlaceReopenAttempts >= 3 && silentFramesAtStart >= directAt && !directChecked
+                                && CallChipset.silentReturnSince(stats.snapshot(), 120, 45)) {
+                            directChecked = true;
+                            AudioDeviceInfo directTx = findTelephonyDeviceBestEffort(false);
+                            if (directTx != null || CHIP.samsung) {
+                                pstnRedirectSilentFallback = true;
+                                PstnAudioEndpoints.releaseRedirectModeNow();
+                                emit(0, "direct_audio_fallback", Map.of(
+                                        "attempted", "pstn_redirection",
+                                        "next", "direct_telephony_adaptive",
+                                        "error_phase", "sustained_digital_zero",
+                                        "error_code", "rx_all_zero_after_recovery",
+                                        "error_class", "IOException"));
+                                throw new IOException("PSTN redirection digital-zero — switching to Direct Telephony");
+                            }
+                        }
+                        // Compressed Call #1 recovery timeline (0.8s -> 1.4s -> 2.4s) when RX is 100% digital zero.
+                        // Never overrides local mute/volume policy and never runs on working devices!
                         if (pstnEndpoints != null
-                                && ((inPlaceReopenAttempts == 0 && silentFramesAtStart == 60)
-                                    || (inPlaceReopenAttempts == 1 && silentFramesAtStart == 110)
-                                    || (inPlaceReopenAttempts == 2 && silentFramesAtStart == 160))) {
-                            // Reopen only RX. Never mix the local uplink into remote audio.
+                                && ((inPlaceReopenAttempts == 0 && silentFramesAtStart == 40)
+                                    || (inPlaceReopenAttempts == 1 && silentFramesAtStart >= 70
+                                        && (!universalPstnRecovery || CallChipset.silentReturnSince(stats.snapshot(), 55, 25)))
+                                    || (inPlaceReopenAttempts == 2 && silentFramesAtStart >= explicitAt
+                                        && (!universalPstnRecovery || (modeChecked && CallChipset.silentReturnSince(stats.snapshot(), 95, 40)))))) {
                             inPlaceReopenAttempts++;
+                            if (inPlaceReopenAttempts == 2) modeCheckAt = Math.max(100, silentFramesAtStart + 30);
+                            if (inPlaceReopenAttempts == 3) directAt = Math.max(140, silentFramesAtStart + 20);
                             String strategy = "redirect_rx";
                             try {
-                                AudioDeviceInfo port = CHIP.tryExplicitRx(inPlaceReopenAttempts)
+                                AudioDeviceInfo port = (inPlaceReopenAttempts >= 2 || CHIP.tryExplicitRx(inPlaceReopenAttempts))
                                         ? findTelephonyDeviceBestEffort(true) : null;
-                                boolean pocoRetry = pocoSession && inPlaceReopenAttempts == 2
-                                        && CallChipset.silentReturn(stats.snapshot());
-                                if (pocoRetry || (pocoSession && downsampleCapture)) {
-                                    // Keep Android's PSTN redirection. Never use MIC or a mixed voice source.
-                                    CallChipset.Format nativeRx = null;
-                                    if (pocoRetry && port != null) {
-                                        nativeRx = CHIP.recoveryRx(port.getSampleRates(), port.getChannelCounts(), port.getEncodings());
-                                    }
-                                    int rate = nativeRx == null ? SAMPLE_RATE : nativeRx.rate();
-                                    int channels = nativeRx == null ? 1 : nativeRx.channels();
+                                boolean nativeFormatRetry = universalPstnRecovery && inPlaceReopenAttempts == 2
+                                        && CallChipset.silentReturnSince(stats.snapshot(), 55, 25);
+                                boolean explicitTelephonyRetry = universalPstnRecovery && inPlaceReopenAttempts == 3
+                                        && CallChipset.silentReturnSince(stats.snapshot(), 95, 40);
+                                if (nativeFormatRetry) {
+                                    currentRxExplicit = false;
+                                    // Stage 2 (~1.4s): Universal RX + TX upgrade to native 16 kHz / 48 kHz
+                                    // across ALL brands and chipsets (MTK, Qualcomm, Exynos, Kirin, Generic).
+                                    CallChipset.Format nativeRx = port != null
+                                            ? CHIP.recoveryRx(port.getSampleRates(), port.getChannelCounts(), port.getEncodings())
+                                            : null;
+                                    int rxRate = nativeRx == null ? 16000 : nativeRx.rate();
+                                    int rxChannels = nativeRx == null ? 1 : nativeRx.channels();
                                     try {
-                                        recorder = openPocoReceiver(pstnEndpoints, rate, channels);
+                                        recorder = openPocoReceiver(pstnEndpoints, rxRate, rxChannels);
                                     } catch (Exception | LinkageError rejected) {
-                                        emit(0, "poco_rx_retry", Map.of("result", "rejected"));
-                                        // The previous AudioRecord was retired. Never read a released recorder.
-                                        recorder = openPocoReceiver(pstnEndpoints, SAMPLE_RATE, 1);
+                                        emit(0, "poco_rx_retry", Map.of("result", "rejected_" + rxRate + "_" + rxChannels));
+                                        try {
+                                            recorder = openPocoReceiver(pstnEndpoints, rxRate == 16000 ? 48000 : 16000, 1);
+                                        } catch (Exception | LinkageError rejected2) {
+                                            // The previous AudioRecord was retired. Never read a released recorder.
+                                            recorder = openPocoReceiver(pstnEndpoints, SAMPLE_RATE, 1);
+                                        }
                                     }
                                     captureRate = recorder.getSampleRate();
                                     captureChannels = recorder.getChannelCount();
@@ -1021,6 +1191,50 @@ public final class PhoneAudioBridge {
                                     rawFrame = downsampleCapture ? new byte[BridgeProtocol.FRAME_BYTES
                                             * (captureRate / SAMPLE_RATE) * captureChannels] : null;
                                     emit(0, "poco_rx_retry", Map.of("result", "rx_" + captureRate + "_" + captureChannels));
+
+                                    // Also upgrade TX AudioTrack to native 16 kHz / 48 kHz in-place!
+                                    try {
+                                        AudioDeviceInfo txPort = findTelephonyDeviceBestEffort(false);
+                                        CallChipset.Format nativeTx = txPort != null
+                                                ? CHIP.recoveryTx(txPort.getSampleRates(), txPort.getChannelCounts(), txPort.getEncodings())
+                                                : new CallChipset.Format(16000, 1);
+                                        int txRate = nativeTx == null ? 16000 : nativeTx.rate();
+                                        int txChannels = nativeTx == null ? 1 : nativeTx.channels();
+                                        try {
+                                            pstnEndpoints.reopenUplinkTrack(txRate, txChannels);
+                                            emit(0, "universal_tx_retry", Map.of("result", "tx_" + txRate + "_" + txChannels));
+                                        } catch (Exception | LinkageError txRejected) {
+                                            int altRate = txRate == 16000 ? 48000 : 16000;
+                                            pstnEndpoints.reopenUplinkTrack(altRate, 1);
+                                            emit(0, "universal_tx_retry", Map.of("result", "tx_" + altRate + "_1"));
+                                        }
+                                    } catch (Throwable txErr) {
+                                        emit(0, "universal_tx_retry", Map.of("result", "rejected"));
+                                    }
+                                } else if (explicitTelephonyRetry && port != null) {
+                                    // Stage 4 (~2.4s): Try explicit TYPE_TELEPHONY RX bind (omits CALL_REDIRECT_PSTN
+                                    // flag on AudioRecord) at native rate, falling back cleanly to 8 kHz if rejected.
+                                    strategy = "telephony_rx_native";
+                                    CallChipset.Format nativeRx = CHIP.recoveryRx(
+                                            port.getSampleRates(), port.getChannelCounts(), port.getEncodings());
+                                    int rxRate = nativeRx == null ? SAMPLE_RATE : nativeRx.rate();
+                                    int rxChannels = nativeRx == null ? 1 : nativeRx.channels();
+                                    try {
+                                        recorder = openPocoReceiver(pstnEndpoints, 2, port, rxRate, rxChannels);
+                                        currentRxExplicit = true;
+                                    } catch (Exception | LinkageError rejected) {
+                                        recorder = openPocoReceiver(pstnEndpoints, 1, null, SAMPLE_RATE, 1);
+                                        currentRxExplicit = false;
+                                    }
+                                    captureRate = recorder.getSampleRate();
+                                    captureChannels = recorder.getChannelCount();
+                                    downsampleCapture = captureRate != SAMPLE_RATE || captureChannels != 1;
+                                    rawFrame = downsampleCapture ? new byte[BridgeProtocol.FRAME_BYTES
+                                            * (captureRate / SAMPLE_RATE) * captureChannels] : null;
+                                    emit(0, "downlink_inplace_reopened", Map.of(
+                                            "silent_frames", silentFramesAtStart,
+                                            "attempt", inPlaceReopenAttempts,
+                                            "strategy", strategy + "_" + captureRate + "_" + captureChannels));
                                 } else {
                                     if (port != null && !TelephonyDownlinkProfile.supports(
                                             port.getSampleRates(), port.getChannelCounts(), port.getEncodings())) port = null;
@@ -1031,6 +1245,12 @@ public final class PhoneAudioBridge {
                                     if (awaitRecording(fresh, ENDPOINT_START_TIMEOUT_MS)) {
                                         CallRouteGuard.checkCapture(fresh);
                                         recorder = fresh;
+                                        currentRxExplicit = port != null;
+                                        captureRate = fresh.getSampleRate();
+                                        captureChannels = fresh.getChannelCount();
+                                        downsampleCapture = captureRate != SAMPLE_RATE || captureChannels != 1;
+                                        rawFrame = downsampleCapture ? new byte[BridgeProtocol.FRAME_BYTES
+                                                * (captureRate / SAMPLE_RATE) * captureChannels] : null;
                                         emit(0, "downlink_inplace_reopened", Map.of(
                                                 "silent_frames", silentFramesAtStart,
                                                 "attempt", inPlaceReopenAttempts,
@@ -1045,12 +1265,43 @@ public final class PhoneAudioBridge {
                                 emit(0, "downlink_inplace_reopen_failed", Map.of(
                                         "error_class", reopenErr.getClass().getSimpleName(),
                                         "strategy", strategy));
-                                if (pocoSession) throw new IOException("PSTN RX recovery failed", reopenErr);
+                                if (pocoSession || universalPstnRecovery) {
+                                    throw new IOException("PSTN RX recovery failed", reopenErr);
+                                }
+                            }
+                        }
+                    }
+                } else if (!routePersistedThisSession && Build.VERSION.SDK_INT >= 33 && hasNonZeroPcm(frame, evenCount)) {
+                    // Wait for 10 confirmed non-zero downlink frames (~200ms) before permanently saving
+                    // a non-default winning route for subsequent calls.
+                    if (++nonZeroConfirmedFrames >= 10) {
+                        routePersistedThisSession = true;
+                        if (directTelephonyMode && pstnEndpoints == null) {
+                            PersistentBridgeRoute.Profile saved = PersistentBridgeRoute.saveDirectTelephony(
+                                    captureRate, captureChannels, directTelephonyBindRx);
+                            emit(0, "route_persisted", Map.of("result", saved.summary()));
+                        } else if (pstnEndpoints != null) {
+                            int liveTxRate = pstnEndpoints.uplinkRate();
+                            int liveTxCh = pstnEndpoints.uplinkChannels();
+                            boolean custom = captureRate != SAMPLE_RATE || captureChannels != 1
+                                    || liveTxRate != SAMPLE_RATE || liveTxCh != 1 || currentRxExplicit;
+                            if (!custom && PersistentBridgeRoute.current().isCustomPstn()) {
+                                PersistentBridgeRoute.clear();
+                            } else if (custom) {
+                                PersistentBridgeRoute.Profile saved = PersistentBridgeRoute.savePstnFormat(
+                                        captureRate, captureChannels, liveTxRate, liveTxCh, currentRxExplicit);
+                                emit(0, "route_persisted", Map.of("result", saved.summary()));
                             }
                         }
                     }
                 }
                 if (!running.get()) break;
+                if (stats.calibration && pstnEndpoints != null) {
+                    // Acknowledge TX changes on the existing stream without reopening RX.
+                    output.write(stats.txReply);
+                    output.write(evenCount >>> 8);
+                    output.write(evenCount & 255);
+                }
                 output.write(frame, 0, evenCount);
                 if (firstWrite && pstnEndpoints != null) {
                     firstWrite = false;
@@ -1085,7 +1336,13 @@ public final class PhoneAudioBridge {
 
     private static AudioRecord openPocoReceiver(PstnAudioEndpoints endpoints, int rate, int channels)
             throws Exception {
-        AudioRecord record = endpoints.reopenDownlinkRecord(1, null, rate, channels);
+        return openPocoReceiver(endpoints, 1, null, rate, channels);
+    }
+
+    private static AudioRecord openPocoReceiver(
+            PstnAudioEndpoints endpoints, int attempt, AudioDeviceInfo port, int rate, int channels)
+            throws Exception {
+        AudioRecord record = endpoints.reopenDownlinkRecord(attempt, port, rate, channels);
         startRecordingCompat(record, SystemClock.elapsedRealtime());
         if (!awaitRecording(record, ENDPOINT_START_TIMEOUT_MS)
                 || record.getSampleRate() != rate || record.getChannelCount() != channels)
@@ -1168,8 +1425,10 @@ public final class PhoneAudioBridge {
         int observedRouteType = -1;
         int uplinkFrameCounter = 0;
         int sustainedBacklogFrames = 0;
+        boolean testTx = stats.calibration && pstnEndpoints != null;
+        byte[] packet = testTx ? new byte[frame.length + 1] : frame;
         try {
-            client.setSoTimeout(250);
+            client.setSoTimeout(testTx ? 0 : 250);
             InputStream input = client.getInputStream();
             while (running.get()) {
                 // Real-time low-latency uplink backlog guard:
@@ -1177,7 +1436,7 @@ public final class PhoneAudioBridge {
                 // 2) Gentle drift bleeder: if >=4 frames (80ms) remain queued for 6 consecutive
                 //    reads (~120ms), drop 1 single 20ms frame so initial bursts or clock drift
                 //    drain smoothly down to <60ms without cutting spoken words!
-                int available = input.available();
+                int available = testTx ? 0 : input.available();
                 if (available >= BridgeProtocol.FRAME_BYTES * 7) {
                     int excessFrames = (available / BridgeProtocol.FRAME_BYTES) - 2;
                     for (int s = 0; s < excessFrames && running.get(); s++) {
@@ -1197,7 +1456,24 @@ public final class PhoneAudioBridge {
                 }
                 int count;
                 try {
-                    count = readFrame(input, frame);
+                    count = readFrame(input, packet);
+                    if (testTx) {
+                        if (count != packet.length) return;
+                        int request = packet[0] & 255;
+                        if (request > 3) throw new IOException("Invalid calibration rate");
+                        if (request != 0 && request != (stats.txReply & 127)) {
+                            int rate = request == 1 ? 8000 : request == 2 ? 16000 : 48000;
+                            try {
+                                if (pstnEndpoints.uplinkRate() != rate)
+                                    pstnEndpoints.reopenUplinkTrack(rate, 1);
+                                stats.txReply = request;
+                            } catch (Exception | LinkageError rejected) {
+                                stats.txReply = request | 128;
+                            }
+                        }
+                        System.arraycopy(packet, 1, frame, 0, frame.length);
+                        count = frame.length;
+                    }
                 } catch (SocketTimeoutException timeout) {
                     if (!routeWarningEmitted && voiceTxRouteTimedOut(
                             routeVerified, firstPlaybackAt, SystemClock.elapsedRealtime())) {
@@ -1213,6 +1489,25 @@ public final class PhoneAudioBridge {
                 }
                 uplinkFrameCounter++;
                 boolean checkRoute = strictTelephony || uplinkFrameCounter <= 5 || (uplinkFrameCounter % 25 == 0);
+                if (pstnEndpoints != null) {
+                    int desiredRate = pstnEndpoints.uplinkRate();
+                    int desiredCh = pstnEndpoints.uplinkChannels();
+                    if (desiredRate != playbackRate || desiredCh != playbackChannels) {
+                        playbackRate = desiredRate;
+                        playbackChannels = desiredCh;
+                        needsUpsample = playbackRate > SAMPLE_RATE || playbackChannels > 1;
+                        use48kStereo = playbackRate == 48000 && playbackChannels == 2;
+                        stereo48Converter = use48kStereo ? new PCM8kTo48kStereo() : null;
+                        genericUpsampler = (needsUpsample && !use48kStereo)
+                                ? new PCM8kUpsampler(playbackRate, playbackChannels) : null;
+                        nativeFrame = use48kStereo
+                                ? new byte[BridgeProtocol.FRAME_BYTES * 12]
+                                : (genericUpsampler != null
+                                    ? new byte[BridgeProtocol.FRAME_BYTES * genericUpsampler.outputMultiplier()]
+                                    : frame);
+                        routeVerified = false;
+                    }
+                }
                 int nativeCount = stereo48Converter != null
                         ? stereo48Converter.convert(frame, count, nativeFrame)
                         : (genericUpsampler != null ? genericUpsampler.convert(frame, count, nativeFrame) : count);
@@ -1222,6 +1517,9 @@ public final class PhoneAudioBridge {
                         AudioTrack cur = pstnEndpoints.currentTrack();
                         if (cur == null) {
                             if (!running.get()) return;
+                            continue;
+                        }
+                        if (pstnEndpoints.uplinkRate() != playbackRate || pstnEndpoints.uplinkChannels() != playbackChannels) {
                             continue;
                         }
                         if (checkRoute) CallRouteGuard.checkPlayback(cur);
@@ -1708,7 +2006,8 @@ public final class PhoneAudioBridge {
                     builder.setPrivacySensitive(false);
                 } catch (Throwable ignored) { }
             }
-            android.content.Context ctx = legacyShellContext;
+            android.content.Context ctx = legacyShellContext != null
+                    ? legacyShellContext : PstnAudioEndpoints.shellContextBestEffort();
             if (ctx != null && Build.VERSION.SDK_INT >= 31) {
                 try {
                     AudioRecord.Builder.class
@@ -1742,7 +2041,8 @@ public final class PhoneAudioBridge {
                         .build())
                 .setBufferSizeInBytes(bufferBytes)
                 .setTransferMode(AudioTrack.MODE_STREAM);
-        android.content.Context ctx = legacyShellContext;
+        android.content.Context ctx = legacyShellContext != null
+                ? legacyShellContext : PstnAudioEndpoints.shellContextBestEffort();
         if (ctx != null && Build.VERSION.SDK_INT >= 31) {
             try {
                 AudioTrack.Builder.class
@@ -2154,13 +2454,24 @@ public final class PhoneAudioBridge {
             addLegacyCandidate(candidates, cached[0], cached[1], cached[2], cached[3]);
         }
         int rxFlag = telephonyRx != null ? 1 : 0;
-        addLegacyCandidate(candidates, 3, 8000, 1, 0);
-        // Downlink only. Prefer mono, then try vendor stereo modem formats.
-        addLegacyCandidate(candidates, 3, 16000, 1, 0);
-        addLegacyCandidate(candidates, 3, 48000, 1, 0);
-        addLegacyCandidate(candidates, 3, 48000, 2, 0);
-        if (rxFlag == 1) addLegacyCandidate(candidates, 3, primaryRxRate, primaryRxCh, 1);
-        if (rxFlag == 1) addLegacyCandidate(candidates, 3, 16000, 1, 1);
+        if (Build.VERSION.SDK_INT >= 33) {
+            // On Android 13+ Direct Telephony fallback, 8kHz PSTN redirection already produced zeros;
+            // prefer wideband 16kHz / 48kHz VOICE_DOWNLINK capture first, then 8kHz & explicit telephonyRx.
+            addLegacyCandidate(candidates, 3, 16000, 1, 0);
+            addLegacyCandidate(candidates, 3, 48000, 1, 0);
+            addLegacyCandidate(candidates, 3, 48000, 2, 0);
+            addLegacyCandidate(candidates, 3, 8000, 1, 0);
+            if (rxFlag == 1) addLegacyCandidate(candidates, 3, primaryRxRate, primaryRxCh, 1);
+            if (rxFlag == 1) addLegacyCandidate(candidates, 3, 16000, 1, 1);
+        } else {
+            addLegacyCandidate(candidates, 3, 8000, 1, 0);
+            // Downlink only. Prefer mono, then try vendor stereo modem formats.
+            addLegacyCandidate(candidates, 3, 16000, 1, 0);
+            addLegacyCandidate(candidates, 3, 48000, 1, 0);
+            addLegacyCandidate(candidates, 3, 48000, 2, 0);
+            if (rxFlag == 1) addLegacyCandidate(candidates, 3, primaryRxRate, primaryRxCh, 1);
+            if (rxFlag == 1) addLegacyCandidate(candidates, 3, 16000, 1, 1);
+        }
 
         int[] primarySpec = candidates.get(0);
         StringBuilder attemptsLog = new StringBuilder();

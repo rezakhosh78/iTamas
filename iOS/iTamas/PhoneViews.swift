@@ -213,6 +213,17 @@ private enum PhoneListMetrics {
     static let separatorLeading: CGFloat = horizontalInset + avatarSize + avatarSpacing
 }
 
+private extension View {
+    func phoneSearchLayout() -> some View {
+        let phone = UIDevice.current.userInterfaceIdiom == .phone
+        return self
+            .frame(maxWidth: phone ? 400 : PhoneWindowLayout.actionWidth)
+            .padding(.horizontal, phone ? 20 : 14)
+            .padding(.vertical, 6)
+            .frame(maxWidth: .infinity)
+    }
+}
+
 /// Window-based rules: regular-width phones and resizable windows are not iPads.
 /// Keep two usable columns; accessibility sizes retain a scrollable single column.
 enum PhoneWindowLayout {
@@ -1174,9 +1185,7 @@ struct RecentsView: View {
                             .transition(.move(edge: .bottom).combined(with: .opacity))
                     }
                 }
-                .frame(maxWidth: PhoneWindowLayout.actionWidth)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 6)
+                .phoneSearchLayout()
                 .animation(.easeInOut(duration: 0.18), value: editing)
             }
             .toolbar(.hidden, for: .navigationBar)
@@ -2886,9 +2895,7 @@ struct MessagesView: View {
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
-            .frame(maxWidth: PhoneWindowLayout.actionWidth)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 6)
+            .phoneSearchLayout()
             .animation(.easeInOut(duration: 0.18), value: state.editMode.isEditing)
         }
         .onPreferenceChange(MessagesHeaderBottomYKey.self) { value in
@@ -5782,15 +5789,9 @@ struct ContactsView: View {
                 }
                 Button(L10n.t("Cancel"), role: .cancel) { contactPendingDelete = nil }
             }
-            .safeAreaInset(edge: .top, spacing: 0) {
-                VStack(spacing: 0) {
-                    contactsSearchAndAddBar
-                        .frame(maxWidth: 720)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
-                }
-                .frame(maxWidth: .infinity)
-                .background(Color(uiColor: .systemBackground))
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                contactsSearchAndAddBar
+                    .phoneSearchLayout()
             }
             .safeAreaInset(edge: .top, spacing: 0) {
                 if contacts.isLimitedAccess {

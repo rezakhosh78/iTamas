@@ -927,10 +927,8 @@ struct iTamasSettingsView: View {
                             "phone.down.waves.left.and.right", .teal
                         ) { EmptyView() }
                     }
-                    Divider().padding(.leading, 42)
-                    if model.usesVoBLEStandby {
-                        voBLEStandbyHint
-                    } else {
+                    if !model.usesVoBLEStandby {
+                        Divider().padding(.leading, 42)
                         Toggle(isOn: $backgroundStandbyEnabled) {
                             bridgeSettingsRow(L10n.t("Silent Audio Maintenance"), "waveform", .indigo) { EmptyView() }
                         }
@@ -1708,8 +1706,8 @@ struct iTamasSettingsView: View {
                     .accessibilityIdentifier("carrierRingback")
                 settingHint("Play the carrier’s ringing and connection audio before the other person answers. This does not start the connected call timer.")
             }
-            Section {
-                if model.usesVoBLEStandby { voBLEStandbyHint } else {
+            if !model.usesVoBLEStandby {
+                Section {
                     Toggle(isOn: $backgroundStandbyEnabled) { Label(L10n.t("Silent Audio Maintenance"), systemImage: "waveform") }
                         .onChange(of: backgroundStandbyEnabled) { model.setBackgroundStandbyEnabled($0) }
                         .accessibilityIdentifier("backgroundStandby")
@@ -2029,23 +2027,9 @@ struct iTamasSettingsView: View {
         }
     }
 
-    private var voBLEStandbyHint: some View {
-        Label {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(dashboardText("VoBLE standby", "آماده‌به‌کار با بلوتوث"))
-                Text(dashboardText("Calls, SMS and cellular bars use Bluetooth events. Silent audio is off. For background relay backup, select Auto.",
-                    "تماس، پیامک و آنتن از بلوتوث به‌روز می‌شوند. پخش بی‌صدا خاموش است. برای پشتیبانی ریموت در پس‌زمینه، حالت خودکار را انتخاب کنید."))
-                    .font(.footnote).foregroundStyle(.secondary)
-            }
-        } icon: { Image(systemName: "leaf.fill").foregroundStyle(.green) }
-        .accessibilityIdentifier("voBLEStandby")
-    }
-
     @ViewBuilder
     private var backgroundSection: some View {
-        if model.usesVoBLEStandby {
-            Section { voBLEStandbyHint }
-        } else {
+        if !model.usesVoBLEStandby {
             Section {
                 Toggle(isOn: $backgroundStandbyEnabled) { Label(L10n.t("Silent Audio Maintenance"), systemImage: "waveform") }
                     .onChange(of: backgroundStandbyEnabled) { enabled in

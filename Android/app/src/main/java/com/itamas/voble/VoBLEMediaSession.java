@@ -305,7 +305,8 @@ public final class VoBLEMediaSession implements Closeable {
                     entry = newer;
                     droppedFrames.incrementAndGet();
                 }
-                bridge.output().write(entry.payload());
+                byte[] outgoing = entry.payload();
+                bridge.output().write(outgoing);
                 uplinkFrames.incrementAndGet();
             }
         } catch (Exception error) {

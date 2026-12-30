@@ -458,15 +458,28 @@ public final class ItamasBridgeManager {
         return address.isLoopbackAddress() || java.net.NetworkInterface.getByInetAddress(address) != null;
     }
 
+    boolean useSu() {
+        return app.getSharedPreferences("direct_adb", 0).getBoolean("prefer_su", false);
+    }
+
+    void selectSu(boolean enable) {
+        if (directStarting.get() || !CallRepository.callIDs().isEmpty()) return;
+        directSettingsSuspended = false;
+        app.getSharedPreferences("direct_adb", 0).edit().putBoolean("prefer_su", enable).apply();
+        worker.execute(this::restartRootChannel);
+    }
+
     private void startDirectChannel() {
         if (directSettingsSuspended || channel != PrivilegeChannelPreference.Channel.ADB || rootTransport != null
                 || !directStarting.compareAndSet(false, true)) return;
         long generation = privilegeGeneration.get();
-        status = "Connecting directly…";
+        boolean su = useSu();
+        status = su ? "Waiting for superuser authorization…" : "Connecting directly…";
         rootWorker.execute(() -> {
             RootBridgeTransport transport = null;
             try {
                 transport = RootBridgeTransport.reconnectExisting(app);
+                if (transport == null && su) transport = RootBridgeTransport.startSu(app);
                 if (transport == null) {
                     android.content.SharedPreferences prefs = app.getSharedPreferences("direct_adb", 0);
                     if (!prefs.getBoolean("paired", false) && prefs.getString("host", "").isEmpty())
@@ -487,8 +500,14 @@ public final class ItamasBridgeManager {
             } catch (Exception error) {
                 if (transport != null) transport.close();
                 directAutoRecoverBackoffMs = Math.min(directAutoRecoverBackoffMs * 2L, 120_000L);
-                if (generation == privilegeGeneration.get())
-                    status = "Direct connection unavailable. Open direct setup and check Wireless debugging.";
+                if (generation == privilegeGeneration.get()) {
+                    if (su) {
+                        app.getSharedPreferences("direct_adb", 0).edit().putBoolean("prefer_su", false).apply();
+                        status = "Root unavailable. Check superuser authorization and shell support.";
+                        if (app.getSharedPreferences("direct_adb", 0).getBoolean("paired", false))
+                            mainHandler.postDelayed(this::startDirectChannel, 1500);
+                    } else status = "Direct connection unavailable. Open direct setup and check Wireless debugging.";
+                }
                 BridgeLog.info("direct_adb_start_failed type=" + error.getClass().getSimpleName() + " reason=" + BridgeFailure.describe(error));
             } finally {
                 if (transport == null) directStarting.set(false);
@@ -1080,7 +1099,7 @@ public final class ItamasBridgeManager {
             return reattached;
         }
         android.content.SharedPreferences pairing = app.getSharedPreferences("direct_adb", 0);
-        if (!pairing.getBoolean("paired", false) && pairing.getString("host", "").isEmpty()) {
+        if (!useSu() && !pairing.getBoolean("paired", false) && pairing.getString("host", "").isEmpty()) {
             triggerDirectAdbPairingSetup();
             throw new IllegalStateException("Direct ADB not paired yet; Wireless debugging pairing notification started on Android (no iTamas needed)");
         }
@@ -1284,7 +1303,7 @@ public final class ItamasBridgeManager {
             RemoteAudioWatchdog monitor = new RemoteAudioWatchdog(new RemoteAudioWatchdog.Backend() {
                 public AudioWatchdogSnapshot probe() throws Exception {
                     AudioWatchdogSnapshot sample = boundedAudioProbe();
-                    if (watchdogCurrent(generation) && coordinator.desiredMuted()) {
+                    if (watchdogCurrent(generation) && coordinator.desiredMuted() && !AudioCalibration.testing(key)) {
                         try { AutomaticCallRoute.learn(sample); }
                         catch (RuntimeException ignored) { /* Preference failures must not trigger transport repair. */ }
                     }
@@ -1364,7 +1383,7 @@ public final class ItamasBridgeManager {
 
     boolean isDirectConnecting() { return directStarting.get(); }
     boolean privilegeConnected() { return coordinator.connected(); }
-    String activePrivilegeLabel() { return "Direct ADB"; }
+    String activePrivilegeLabel() { return useSu() ? "Root · Shell" : "Direct ADB"; }
 
     boolean bridgeRunning() {
         return coordinator.bridgeRunning();
@@ -1390,7 +1409,7 @@ public final class ItamasBridgeManager {
                             android.content.SharedPreferences prefs = app.getSharedPreferences("direct_adb", 0);
                             boolean paired = prefs.getBoolean("paired", false) || !prefs.getString("host", "").isEmpty();
                             boolean canReachAdb = isWifiConnected() || prefs.getBoolean("offline_tcpip_5555", true);
-                            if (paired && canReachAdb) {
+                            if (useSu() || (paired && canReachAdb)) {
                                 lastDirectAutoRecoverAt = now;
                                 BridgeLog.info("direct_adb_auto_recover_triggered backoff_ms=" + directAutoRecoverBackoffMs);
                                 startDirectChannel();

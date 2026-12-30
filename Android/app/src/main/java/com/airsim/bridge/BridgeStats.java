@@ -1,6 +1,9 @@
 package com.airsim.bridge;
 
 final class BridgeStats {
+    boolean calibration;
+    volatile int txReply; // Calibration-only packet acknowledgement: high bit means rejected.
+    int requestedProfile; // Per socket, never inherited by a later call.
     private final CallSignal rx = new CallSignal(), tx = new CallSignal();
     record Window(Snapshot totals, boolean rxActive, boolean txActive, int rxRms, int txRms) {}
     synchronized Window finishWindow() {

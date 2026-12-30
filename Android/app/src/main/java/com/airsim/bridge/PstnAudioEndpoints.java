@@ -78,7 +78,15 @@ final class PstnAudioEndpoints implements AutoCloseable {
     final Object trackLock = new Object();
     volatile AudioRecord record;
     volatile AudioTrack track;
+    private volatile int downlinkRate = SAMPLE_RATE;
+    private volatile int downlinkChannels = 1;
+    private volatile int uplinkRate = SAMPLE_RATE;
+    private volatile int uplinkChannels = 1;
     AudioTrack currentTrack() { return track; }
+    int downlinkRate() { return downlinkRate; }
+    int downlinkChannels() { return downlinkChannels; }
+    int uplinkRate() { return uplinkRate; }
+    int uplinkChannels() { return uplinkChannels; }
     final int initialMode;
     final int effectiveMode;
     final boolean modeRedirectApplied;
@@ -154,6 +162,13 @@ final class PstnAudioEndpoints implements AutoCloseable {
     }
 
     static PstnAudioEndpoints open(boolean receiveOnly, boolean incomingCall, boolean screening) throws Exception {
+        return open(receiveOnly, incomingCall, screening, SAMPLE_RATE, 1, SAMPLE_RATE, 1, null);
+    }
+
+    static PstnAudioEndpoints open(
+            boolean receiveOnly, boolean incomingCall, boolean screening,
+            int rxRate, int rxChannels, int txRate, int txChannels,
+            android.media.AudioDeviceInfo explicitRxPort) throws Exception {
         if (Build.VERSION.SDK_INT < 33 || Process.myUid() != 2000)
             throw new UnsupportedOperationException("PSTN redirection requires Android 13+ shell");
         AudioManager manager = shellManager;
@@ -161,7 +176,9 @@ final class PstnAudioEndpoints implements AutoCloseable {
         if (manager == null || context == null)
             throw new IllegalStateException("Shell audio context unavailable");
         synchronized (PSTN_LIFECYCLE_LOCK) {
-            return openWithShellAttribution(manager, context, receiveOnly, incomingCall, screening);
+            return openWithShellAttribution(
+                    manager, context, receiveOnly, incomingCall, screening,
+                    rxRate, rxChannels, txRate, txChannels, explicitRxPort);
         }
     }
 
@@ -188,7 +205,9 @@ final class PstnAudioEndpoints implements AutoCloseable {
      * methods create AudioRecord.Builder internally without this shell Context in app_process.
      */
     private static PstnAudioEndpoints openWithShellAttribution(
-            AudioManager manager, Context context, boolean receiveOnly, boolean incomingCall, boolean screening) throws Exception {
+            AudioManager manager, Context context, boolean receiveOnly, boolean incomingCall, boolean screening,
+            int requestedRxRate, int requestedRxChannels, int requestedTxRate, int requestedTxChannels,
+            android.media.AudioDeviceInfo explicitRxPort) throws Exception {
         // Cancel any pending delayed MODE_NORMAL release from a just-ended early-media session.
         long myGeneration = MODE_GENERATION.incrementAndGet();
         if (!Boolean.TRUE.equals(invoke(manager, "isPstnCallAudioInterceptable")))
@@ -264,18 +283,33 @@ final class PstnAudioEndpoints implements AutoCloseable {
         AudioTrack track = null;
         String apiKind = "builder";
         try {
-            AudioFormat inputFormat = format(AudioFormat.CHANNEL_IN_MONO);
-            AudioFormat outputFormat = format(AudioFormat.CHANNEL_OUT_MONO);
+            int safeRxRate = (requestedRxRate == 16000 || requestedRxRate == 48000) ? requestedRxRate : SAMPLE_RATE;
+            int safeRxCh = requestedRxChannels == 2 ? 2 : 1;
+            int safeTxRate = (requestedTxRate == 16000 || requestedTxRate == 48000) ? requestedTxRate : SAMPLE_RATE;
+            int safeTxCh = requestedTxChannels == 2 ? 2 : 1;
+            int inMask = safeRxCh == 2 ? AudioFormat.CHANNEL_IN_STEREO : AudioFormat.CHANNEL_IN_MONO;
+            int outMask = safeTxCh == 2 ? AudioFormat.CHANNEL_OUT_STEREO : AudioFormat.CHANNEL_OUT_MONO;
+            AudioFormat inputFormat = new AudioFormat.Builder()
+                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                    .setSampleRate(safeRxRate)
+                    .setChannelMask(inMask)
+                    .build();
+            AudioFormat outputFormat = new AudioFormat.Builder()
+                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                    .setSampleRate(safeTxRate)
+                    .setChannelMask(outMask)
+                    .build();
 
             // Always use explicit Builders with ShellAudioContext + CALL_REDIRECT_PSTN (iTell openRedirection).
-            // AudioManager's convenience getCallDownlinkExtractionAudioRecord() lacks this shell Context in
-            // app_process and can return an initialized AudioRecord that fails at startRecording().
-            int recordBuffer = recommendedRecordBuffer(
-                    AudioRecord.getMinBufferSize(SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO,
-                            AudioFormat.ENCODING_PCM_16BIT));
-            int trackBuffer = recommendedTrackBuffer(
-                    AudioTrack.getMinBufferSize(SAMPLE_RATE, AudioFormat.CHANNEL_OUT_MONO,
-                            AudioFormat.ENCODING_PCM_16BIT));
+            // Supports both standard 8kHz mono and persisted native 16/48 kHz formats from 0ms!
+            int rxMult = Math.max(1, safeRxRate / SAMPLE_RATE) * safeRxCh;
+            int txMult = Math.max(1, safeTxRate / SAMPLE_RATE) * safeTxCh;
+            int minRecBuf = AudioRecord.getMinBufferSize(safeRxRate, inMask, AudioFormat.ENCODING_PCM_16BIT);
+            if (minRecBuf <= 0) throw new IllegalStateException("Invalid PSTN downlink buffer for " + safeRxRate + "/" + safeRxCh);
+            int recordBuffer = Math.max(recommendedRecordBuffer(minRecBuf), BridgeProtocol.FRAME_BYTES * rxMult * 8);
+            int minTrkBuf = AudioTrack.getMinBufferSize(safeTxRate, outMask, AudioFormat.ENCODING_PCM_16BIT);
+            if (minTrkBuf <= 0) throw new IllegalStateException("Invalid PSTN uplink buffer for " + safeTxRate + "/" + safeTxCh);
+            int trackBuffer = Math.max(recommendedTrackBuffer(minTrkBuf), BridgeProtocol.FRAME_BYTES * txMult * 4);
 
             AudioAttributes.Builder captureAttributes = new AudioAttributes.Builder();
             invoke(captureAttributes, "setInternalCapturePreset",
@@ -285,11 +319,16 @@ final class PstnAudioEndpoints implements AutoCloseable {
                     new Class<?>[] {AudioAttributes.class}, captureAttributes.build());
             recordBuilder.setAudioFormat(inputFormat).setBufferSizeInBytes(recordBuffer);
             setBuilderContext(recordBuilder, context);
-            invoke(recordBuilder, "setCallRedirectionMode",
-                    new Class<?>[] {int.class}, CALL_REDIRECT_PSTN);
+            if (explicitRxPort == null) {
+                invoke(recordBuilder, "setCallRedirectionMode",
+                        new Class<?>[] {int.class}, CALL_REDIRECT_PSTN);
+            }
             record = recordBuilder.build();
             if (record == null || record.getState() != AudioRecord.STATE_INITIALIZED)
                 throw new IllegalStateException("PSTN downlink initialization failed");
+            if (explicitRxPort != null) {
+                try { record.setPreferredDevice(explicitRxPort); } catch (Throwable ignored) { }
+            }
             // Do NOT attach microphone AcousticEchoCanceler to VOICE_DOWNLINK capture;
             // on Android 13-15 OEM HALs it can zero or suppress the remote caller's downlink voice.
             // Echo cancellation is handled cleanly by iOS VoiceProcessingIO on the iPhone side.
@@ -299,7 +338,7 @@ final class PstnAudioEndpoints implements AutoCloseable {
             if (!receiveOnly) {
                 track = buildUplinkTrack(context, outputFormat, trackBuffer);
             }
-            return new PstnAudioEndpoints(
+            PstnAudioEndpoints result = new PstnAudioEndpoints(
                     record,
                     track,
                     ownsModeLock ? manager : null,
@@ -310,6 +349,11 @@ final class PstnAudioEndpoints implements AutoCloseable {
                     modeRedirectApplied,
                     modeRedirectError,
                     apiKind);
+            result.downlinkRate = safeRxRate;
+            result.downlinkChannels = safeRxCh;
+            result.uplinkRate = safeTxRate;
+            result.uplinkChannels = safeTxCh;
+            return result;
         } catch (Exception | LinkageError error) {
             try {
                 new PstnAudioEndpoints(
@@ -382,11 +426,13 @@ final class PstnAudioEndpoints implements AutoCloseable {
             try {
                 int cap = built.getBufferCapacityInFrames();
                 if (cap > 0) {
-                    // 10ms start threshold for instant voice start + 80ms active buffer:
-                    // absorbs normal 30-60ms BLE bursts with zero underruns while capping
-                    // AudioFlinger uplink latency at <=80ms!
-                    built.setStartThresholdInFrames(Math.min(cap, 80));
-                    built.setBufferSizeInFrames(Math.min(cap, 640));
+                    // 10ms start threshold for instant voice start + 80ms active buffer
+                    // scaled cleanly to the active sample rate (8 / 16 / 48 kHz):
+                    int activeRate = Math.max(SAMPLE_RATE, outputFormat.getSampleRate());
+                    int startFrames = Math.max(80, activeRate / 100);
+                    int targetFrames = Math.max(640, (activeRate * 8) / 100);
+                    built.setStartThresholdInFrames(Math.min(cap, startFrames));
+                    built.setBufferSizeInFrames(Math.min(cap, targetFrames));
                 }
             } catch (RuntimeException ignored) { }
         }
@@ -548,7 +594,83 @@ final class PstnAudioEndpoints implements AutoCloseable {
                 try { fresh.setPreferredDevice(telephonyRx); } catch (Throwable ignored) { }
             }
             this.record = fresh;
+            this.downlinkRate = rate;
+            this.downlinkChannels = channels == 2 ? 2 : 1;
             return fresh;
+        }
+    }
+
+    /**
+     * Reopens ONLY the PSTN uplink AudioTrack in-place at a native modem rate (16 kHz / 48 kHz)
+     * while keeping MODE_CALL_REDIRECT / MODE_CALL_SCREENING and the live TCP socket untouched.
+     */
+    AudioTrack reopenUplinkTrack(int rate, int channels) throws Exception {
+        synchronized (PSTN_LIFECYCLE_LOCK) {
+            if (closed) throw new IllegalStateException("PSTN endpoints already closed");
+            AudioManager manager = shellManager;
+            Context context = shellContext;
+            if (Build.VERSION.SDK_INT < 33 || Process.myUid() != 2000 || manager == null || context == null) {
+                throw new UnsupportedOperationException("Shell PSTN context unavailable");
+            }
+            requireRedirect();
+            int ch = channels == 2 ? 2 : 1;
+            int chMask = ch == 2 ? AudioFormat.CHANNEL_OUT_STEREO : AudioFormat.CHANNEL_OUT_MONO;
+            AudioFormat outputFormat = new AudioFormat.Builder()
+                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                    .setSampleRate(rate)
+                    .setChannelMask(chMask)
+                    .build();
+            int mult = Math.max(1, rate / SAMPLE_RATE) * ch;
+            int minBuf = AudioTrack.getMinBufferSize(rate, chMask, AudioFormat.ENCODING_PCM_16BIT);
+            if (minBuf <= 0) throw new IllegalStateException("Invalid PSTN uplink buffer for " + rate + "/" + ch);
+            int trackBuffer = Math.max(minBuf, BridgeProtocol.FRAME_BYTES * mult * 4);
+            AudioTrack fresh = buildUplinkTrack(context, outputFormat, trackBuffer);
+            try {
+                fresh.play();
+                CallRouteGuard.checkPlayback(fresh);
+            } catch (Exception | LinkageError failure) {
+                fresh.release();
+                throw failure;
+            }
+            AudioTrack previous;
+            synchronized (trackLock) {
+                if (closed) {
+                    try { if (fresh.getPlayState() == AudioTrack.PLAYSTATE_PLAYING) fresh.stop(); }
+                    catch (RuntimeException ignored) { }
+                    try { fresh.release(); } catch (RuntimeException ignored) { }
+                    throw new IllegalStateException("PSTN endpoints closed during uplink reopen");
+                }
+                previous = this.track;
+                this.track = fresh;
+                this.uplinkRate = rate;
+                this.uplinkChannels = ch;
+            }
+            if (previous != null) {
+                try { if (previous.getPlayState() == AudioTrack.PLAYSTATE_PLAYING) previous.stop(); }
+                catch (RuntimeException ignored) { }
+                try { previous.release(); } catch (RuntimeException ignored) { }
+            }
+            return fresh;
+        }
+    }
+
+    /**
+     * Immediately drops shell's MODE_CALL_REDIRECT / MODE_CALL_SCREENING request so Telecom's
+     * MODE_IN_CALL (2) takes over cleanly for Direct Telephony fallback without waiting 5s.
+     */
+    static void releaseRedirectModeNow() {
+        synchronized (PSTN_LIFECYCLE_LOCK) {
+            MODE_GENERATION.incrementAndGet();
+            AudioManager manager = shellManager;
+            if (manager != null) {
+                try {
+                    int m = manager.getMode();
+                    if (m == MODE_CALL_REDIRECT || m == SCREEN) {
+                        manager.setMode(AudioManager.MODE_NORMAL);
+                    }
+                } catch (RuntimeException ignored) { }
+            }
+            zeroBuiltInVoiceOutputsCached();
         }
     }
 
