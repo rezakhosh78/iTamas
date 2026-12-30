@@ -2686,6 +2686,9 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                         + " early_keepalive=" + earlyKeepalive
                         + " mtu=" + gatt.negotiatedMtu(deviceId));
                 boolean localDuplex = !early && RuntimeMode.isStandalone(this);
+                // Telecom may provide the normalized number after the initial call event.
+                if(localDuplex && !incomingCall && envelope.callId().equals(outgoingOwnedCallId))
+                    com.itamas.AudioCalibration.bind(envelope.callId());
                 com.itamas.AudioCalibration test = localDuplex && !incomingCall
                         ? com.itamas.AudioCalibration.forCall(envelope.callId()) : null;
                 int profile = localDuplex ? com.itamas.AudioCalibration.saved(this) : 0;
@@ -2695,7 +2698,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                         endpoint,
                         address -> {
                             if (test != null && !test.failed)
-                                return CalibrationBridge.open(address, test, () -> VerifiedCallAudio.open(this,address,false));
+                                return CalibrationBridge.open(address, test, () -> VerifiedCallAudio.missing(this)?null:VerifiedCallAudio.open(this,address,false));
                             if (!early) return VerifiedCallAudio.open(this,address,incomingCall);
                             return VoBLEPCMBridgeSession.open(address,VoBLEPCMBridgeSession.socketConnector(true),true,false);
                         },

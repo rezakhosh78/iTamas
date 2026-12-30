@@ -834,23 +834,25 @@ struct iTamasLiveActivityWidget: Widget {
         .environment(\.layoutDirection, .leftToRight)
     }
 
-    private func resolvedSignalAssetName(_ state: iTamasCallActivityAttributes.ContentState) -> String {
+    private func islandLevels(_ state: iTamasCallActivityAttributes.ContentState) -> (top: Int, bottom: Int?) {
         let sims = state.cellularSIMs ?? []
         let levels = state.cellLevels ?? []
-        let isDual = sims.count >= 2 || levels.count >= 2
-        if state.phase == .offline {
-            return isDual ? "signal_dual_top-0_bottom-0" : "signal_single_0"
+        func level(_ index: Int) -> Int {
+            guard state.phase != .offline else { return 0 }
+            let sim: Int? = sims.indices.contains(index) ? sims[index].level : nil
+            let fallback: Int = levels.indices.contains(index) ? levels[index] : 0
+            return min(4, max(0, sim ?? fallback))
         }
-        let topRaw: Int = sims.first?.level ?? levels.first ?? 0
-        let topLevel = min(4, max(0, topRaw))
-        if isDual {
-            let bottomRaw: Int = (sims.count >= 2 ? sims[1].level : nil)
-                ?? (levels.count >= 2 ? levels[1] : nil)
-                ?? 0
-            let bottomLevel = min(4, max(0, bottomRaw))
-            return "signal_dual_top-\(topLevel)_bottom-\(bottomLevel)"
+        let dual = sims.count >= 2 || levels.count >= 2
+        return (level(0), dual ? level(1) : nil)
+    }
+
+    private func resolvedSignalAssetName(_ state: iTamasCallActivityAttributes.ContentState) -> String {
+        let levels = islandLevels(state)
+        if let bottom = levels.bottom {
+            return "signal_dual_top-\(levels.top)_bottom-\(bottom)"
         }
-        return "signal_single_\(topLevel)"
+        return "signal_single_\(levels.top)"
     }
 
     private func hasCompactAlert(_ state: iTamasCallActivityAttributes.ContentState) -> Bool {
@@ -902,25 +904,31 @@ struct iTamasLiveActivityWidget: Widget {
             .accessibilityLabel(PresentationLocalizer.t(state.phase == .offline ? "Offline" : "Cellular signal"))
     }
 
-    /// Minimal circular bubble shown when one or more other Dynamic Island apps (Music, Sports, Timer, Maps, etc.)
-    /// occupy the main island: renders as a tight perfect circle containing ONLY the cellular antenna icon
-    /// with no greedy maxWidth expansion and no wasted black space beside the signal bars.
-    @ViewBuilder
+    // The detached island has a circular mask. Keep all four columns inside
+    // its safe area, including the dim bars and the second SIM's dot row.
     private func minimalSignalView(_ state: iTamasCallActivityAttributes.ContentState) -> some View {
-        let assetName = resolvedSignalAssetName(state)
-        // A fixed layout root keeps the asset's intrinsic size out of the island width.
-        Color.clear
-            .frame(width: 20, height: 20)
-            .overlay(alignment: .center) {
-                Image(assetName)
-                    .interpolation(.high)
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: 19, height: 16)
+        let levels = islandLevels(state)
+        let dual = levels.bottom != nil
+        let strength = state.phase == .offline ? 0.42 : 1.0
+        return HStack(alignment: .bottom, spacing: 1.5) {
+            ForEach(0..<4, id: \.self) { index in
+                VStack(spacing: 1.5) {
+                    RoundedRectangle(cornerRadius: 0.85, style: .continuous)
+                        .fill(Color.white.opacity(index < levels.top ? strength : 0.32))
+                        .frame(width: 3, height: CGFloat((dual ? 3 : 4) + 2 * index))
+                    if let bottom = levels.bottom {
+                        Circle()
+                            .fill(Color.white.opacity(index < bottom ? strength : 0.32))
+                            .frame(width: 3, height: 3)
+                    }
+                }
             }
-            .opacity(state.phase == .offline ? 0.55 : 1.0)
-            .environment(\.layoutDirection, .leftToRight)
-            .accessibilityLabel(PresentationLocalizer.t(state.phase == .offline ? "Offline" : "Cellular signal"))
+        }
+        .fixedSize()
+        .frame(width: 18, height: 16, alignment: .center)
+        .environment(\.layoutDirection, .leftToRight)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(PresentationLocalizer.t(state.phase == .offline ? "Offline" : "Cellular signal"))
     }
 
     private func bridgeEventStrip(_ state: iTamasCallActivityAttributes.ContentState) -> some View {
