@@ -72,6 +72,8 @@ final class PstnAudioEndpoints implements AutoCloseable {
     private static volatile AudioManager shellManager;
     private static volatile Context shellContext;
     private static volatile boolean audioSystemVolResolved;
+    private static volatile Method voiceIndexByAttributes;
+    private static volatile AudioAttributes callAttributes;
     private static volatile Method audioSystemVolMethod4;
     private static volatile Method audioSystemVolMethod3;
     static Context shellContextBestEffort() { return shellContext; }
@@ -442,12 +444,19 @@ final class PstnAudioEndpoints implements AutoCloseable {
         return built;
     }
 
-    private static void zeroBuiltInVoiceOutputsCached() {
+    static void zeroBuiltInVoiceOutputsCached() {
         if (!audioSystemVolResolved) {
             synchronized (PstnAudioEndpoints.class) {
                 if (!audioSystemVolResolved) {
                     try {
                         Class<?> audioSystem = Class.forName("android.media.AudioSystem");
+                        try {
+                            callAttributes = new AudioAttributes.Builder()
+                                    .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build();
+                            voiceIndexByAttributes = audioSystem.getMethod("setVolumeIndexForAttributes",
+                                    AudioAttributes.class, int.class, int.class);
+                        } catch (ReflectiveOperationException | RuntimeException ignored) { }
                         try {
                             audioSystemVolMethod4 = audioSystem.getMethod(
                                     "setStreamVolumeIndexAS", int.class, int.class, boolean.class, int.class);
@@ -465,12 +474,18 @@ final class PstnAudioEndpoints implements AutoCloseable {
         }
         Method m4 = audioSystemVolMethod4;
         Method m3 = audioSystemVolMethod3;
-        if (m4 == null && m3 == null) return;
+        Method byAttributes = voiceIndexByAttributes;
+        if (m4 == null && m3 == null && byAttributes == null) return;
         int[] devs = {1, 2, 0x400000};
         for (int dev : devs) {
             try {
                 if (m4 != null) m4.invoke(null, AudioManager.STREAM_VOICE_CALL, 0, true, dev);
-                else m3.invoke(null, AudioManager.STREAM_VOICE_CALL, 0, dev);
+                else if(m3 != null) m3.invoke(null, AudioManager.STREAM_VOICE_CALL, 0, dev);
+            } catch (Throwable ignored) { }
+            // Some ROMs reset the voice strategy independently of the stream index.
+            // Limit both writes to the handset. Never mute the telephony TX sink.
+            try {
+                if(byAttributes != null) byAttributes.invoke(null, callAttributes, 0, dev);
             } catch (Throwable ignored) { }
         }
     }
@@ -627,6 +642,7 @@ final class PstnAudioEndpoints implements AutoCloseable {
             AudioTrack fresh = buildUplinkTrack(context, outputFormat, trackBuffer);
             try {
                 fresh.play();
+                zeroBuiltInVoiceOutputsCached();
                 CallRouteGuard.checkPlayback(fresh);
             } catch (Exception | LinkageError failure) {
                 fresh.release();

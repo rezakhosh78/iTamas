@@ -77,6 +77,18 @@ public final class VoBLEPCMBridgeSession implements Closeable {
 
     public static VoBLEPCMBridgeSession open(InetSocketAddress endpoint, Connector connector,
             boolean receiveOnly, boolean incomingCall, int profile, boolean testing) throws IOException {
+        return open(endpoint,connector,receiveOnly,incomingCall,profile,testing,false);
+    }
+
+    public static VoBLEPCMBridgeSession open(InetSocketAddress endpoint, Connector connector,
+            boolean receiveOnly, boolean incomingCall, int profile, boolean testing, boolean reinforced) throws IOException {
+        return open(endpoint,connector,receiveOnly,incomingCall,profile,testing,reinforced,0);
+    }
+
+    public static VoBLEPCMBridgeSession open(InetSocketAddress endpoint, Connector connector,
+            boolean receiveOnly, boolean incomingCall, int profile, boolean testing, boolean reinforced, int muteMethod) throws IOException {
+        if (muteMethod<0 || muteMethod>2 || (profile==0 && muteMethod!=0)) throw new IOException("Invalid mute method");
+        int options=2*muteMethod+(reinforced?1:0);
         if (profile != 0 && (profile < 1 || profile > 73 || receiveOnly || (incomingCall && testing)
                 || endpoint == null || endpoint.getAddress() == null || !endpoint.getAddress().isLoopbackAddress()))
             throw new IOException("Invalid calibration endpoint");
@@ -87,7 +99,7 @@ public final class VoBLEPCMBridgeSession implements Closeable {
             OutputStream output = duplex.output();
             boolean alternate = profile == 0 && !receiveOnly && endpoint.getAddress() != null
                     && endpoint.getAddress().isLoopbackAddress() && useScreening(incomingCall);
-            output.write(profile != 0 ? ((testing ? "ITAMASX0" : incomingCall ? "ITAMASI0" : "ITAMASV0") + (profile < 10 ? "0" : "") + profile + "\n").getBytes(StandardCharsets.US_ASCII)
+            output.write(profile != 0 ? ((testing ? "ITAMASX" : incomingCall ? "ITAMASI" : "ITAMASV") + options + (profile < 10 ? "0" : "") + profile + "\n").getBytes(StandardCharsets.US_ASCII)
                     : receiveOnly ? RX_HELLO : alternate ? (incomingCall ? SCREEN_IN : SCREEN_OUT)
                     : (incomingCall ? INCOMING_HELLO : HELLO));
             output.flush();

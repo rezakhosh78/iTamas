@@ -1,19 +1,15 @@
 package com.itamas;
 
 import android.app.Activity;
-import android.media.*;
 import android.view.*;
 import android.widget.*;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
-import android.Manifest;
-import android.content.pm.PackageManager;
 
 public final class AudioRouteActivity extends Activity {
     private boolean fa, resumed, dark;
     private int ink, accent, muted;
     private AudioPathIllustration illustration;
-    private MicComparison confirming;
     private void glass(LinearLayout card) {
         card.setOrientation(LinearLayout.VERTICAL);
         card.setPadding(dp(16),dp(4),dp(16),dp(16));
@@ -25,13 +21,31 @@ public final class AudioRouteActivity extends Activity {
     private AudioCalibration test;
     private EditText number;
     private TextView title, info, route, status;
-    private Button primary, next, reset, more, stopTest;
+    private Button reset, stopTest;
+    private RouteAnswerButton primary,next;
     private LinearLayout choices;
+    private CheckBox reinforced;
+    private android.graphics.Typeface vazir,bold;
+    private LinearLayout meters;
+    private ProgressBar rxMeter,txMeter;
+    private ProgressBar meter(String label,int color){
+        LinearLayout row=add(meters,new LinearLayout(this),5);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        TextView name=new TextView(this);
+        name.setText(label);name.setTypeface(vazir);name.setTextSize(13);name.setTextColor(ink);
+        row.addView(name,new LinearLayout.LayoutParams(dp(102),-2));
+        ProgressBar bar=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);
+        bar.setMax(100);
+        bar.setProgressTintList(android.content.res.ColorStateList.valueOf(color));
+        row.addView(bar,new LinearLayout.LayoutParams(0,dp(14),1));
+        return bar;
+    }
     private String choicesKey="";
     private void updateChoices(){
         int[] routes=AudioCalibration.verified(this);
         int chosen=AudioCalibration.selection(this);
         String signature=java.util.Arrays.toString(routes)+"/"+chosen;
+        for(int id:routes)signature+=(AudioCalibration.reinforced(this,id)?"1":"0")+AudioCalibration.savedMute(this,id);
         if(signature.equals(choicesKey))return;
         choicesKey=signature;
         choices.removeAllViews();
@@ -49,7 +63,7 @@ public final class AudioRouteActivity extends Activity {
             row.setMinHeight(dp(48));row.setTextSize(15);
             row.setTextColor(id==chosen?accent:ink);
             row.setText(id==0?t("خودکار • فقط مسیرهای تأییدشده","Automatic · verified routes only"):
-                    (i+1)+"   ·   #"+id+"   "+audioRouteLabel(id));
+                    (i+1)+"   ·   #"+id+"   "+audioRouteLabel(id)+" · "+guardLabel(AudioCalibration.reinforced(this,id))+" · "+muteLabel(AudioCalibration.savedMute(this,id)));
             if(id==chosen)group.check(row.getId());
             row.setOnClickListener(v->{AudioCalibration.select(this,id);render();});
         }
@@ -58,19 +72,16 @@ public final class AudioRouteActivity extends Activity {
             t("در حالت دستی فقط مسیر انتخابی استفاده می‌شود.","Manual mode uses only the selected route."));
     }
     private ProgressBar progress;
-    private volatile MicComparison recording;
-    private volatile boolean unavailable;
-    private volatile MicComparison releasing;
     private String action="";
     private final Runnable tick=new Runnable(){
         private String previous="";
         public void run(){
             if(!resumed)return;
             if(test!=null){
-                MicComparison mic=test.isolation;
-                String state=key()+"/"+test.live()+"/"+test.ended+"/"+test.failed+"/"+
-                    (AudioCalibration.session()==test)+"/"+(test.downFrames>=5)+"/"+(test.upFrames>=5)+
-                    "/"+(mic!=null&&mic.hasMic)+"/"+unavailable+"/"+(releasing!=null);
+                rxMeter.setProgress(test.level(false),true);
+                txMeter.setProgress(test.level(true),true);
+                String state=key()+"/"+test.digitalSilence+"/"+test.live()+"/"+test.ended+"/"+test.failed+"/"+
+                    (AudioCalibration.session()==test)+"/"+(test.downFrames>=5)+"/"+(test.upFrames>=5);
                 if(!state.equals(previous)){previous=state;render();}
             } else previous="";
             title.postDelayed(this,150);
@@ -80,6 +91,7 @@ public final class AudioRouteActivity extends Activity {
     private int dp(int x){return Math.round(getResources().getDisplayMetrics().density*x);}
     private <T extends View> T add(LinearLayout box,T v,int gap){
         LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);
+        if(v instanceof TextView field)field.setTypeface(vazir);
         lp.topMargin=dp(gap); box.addView(v,lp); return v;
     }
     private TextView text(LinearLayout box,int size,int color){
@@ -88,8 +100,10 @@ public final class AudioRouteActivity extends Activity {
         return v;
     }
     private Button button(LinearLayout box,boolean filled){
-        Button b=add(box,new Button(this),12);
-        b.setAllCaps(false); b.setMinHeight(dp(52)); b.setTextSize(16);
+        return style(add(box,new Button(this),12),filled);
+    }
+    private <B extends Button> B style(B b, boolean filled){
+        b.setTypeface(bold);b.setAllCaps(false); b.setMinHeight(dp(52)); b.setTextSize(16);
         b.setTextColor(filled?Color.WHITE:ink);
         GradientDrawable bg=new GradientDrawable();
         bg.setCornerRadius(dp(18));
@@ -101,6 +115,8 @@ public final class AudioRouteActivity extends Activity {
     }
     @Override protected void onCreate(android.os.Bundle state){
         super.onCreate(state);
+        vazir=android.graphics.Typeface.createFromAsset(getAssets(),"fonts/Vazirmatn-Regular.ttf");
+        bold=android.graphics.Typeface.createFromAsset(getAssets(),"fonts/Vazirmatn-Bold.ttf");
         fa=AppLocalization.isPersian();
         dark=getSharedPreferences("itamas_appearance",MODE_PRIVATE).getBoolean("dark",
                 (getResources().getConfiguration().uiMode & 48)==32);
@@ -118,7 +134,7 @@ public final class AudioRouteActivity extends Activity {
         shell.setLayoutDirection(fa?View.LAYOUT_DIRECTION_RTL:View.LAYOUT_DIRECTION_LTR);
         page.addView(shell,new FrameLayout.LayoutParams(-1,-1));
         stopTest=button(shell,false);
-        stopTest.setText(t("توقف تست و حفظ مسیرهای تأییدشده","Stop test and keep verified routes"));
+        stopTest.setText(t("بستن و ذخیره","Close and save"));
         stopTest.setOnClickListener(v->stopTesting());
         shell.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
         scroll.setLayoutDirection(fa?View.LAYOUT_DIRECTION_RTL:View.LAYOUT_DIRECTION_LTR);
@@ -142,31 +158,28 @@ public final class AudioRouteActivity extends Activity {
         title=text(intro,22,ink);title.setGravity(Gravity.CENTER);
         illustration=new AudioPathIllustration(this,dark);
         intro.addView(illustration,new LinearLayout.LayoutParams(-1,dp(96)));
-        title.setTypeface(null,android.graphics.Typeface.BOLD);
+        title.setTypeface(bold);
         progress=add(intro,new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal),2);
-        progress.setMax(2);
+        progress.setMax(3);
         progress.setProgressTintList(android.content.res.ColorStateList.valueOf(accent));
         route=text(intro,14,accent);route.setGravity(Gravity.CENTER);
         box=add(outer,new LinearLayout(this),14);glass(box);
-        info=text(box,18,ink);
+        info=text(box,18,ink);info.setTypeface(bold);
+        meters=add(box,new LinearLayout(this),6);meters.setOrientation(LinearLayout.VERTICAL);
+        rxMeter=meter(t("دریافت از تماس","Call input"),accent);
+        txMeter=meter(t("میکروفون آیفون","iPhone mic"),dark?0xff67eaca:0xff00856e);
         number=add(box,new EditText(this),16);
         number.setInputType(android.text.InputType.TYPE_CLASS_PHONE);
         number.setHint(t("شماره مخاطب آزمایش","Test contact number"));
         number.setSingleLine();number.setTextDirection(View.TEXT_DIRECTION_LTR);
         number.setTextColor(ink);number.setHintTextColor(muted);number.setBackgroundTintList(android.content.res.ColorStateList.valueOf(accent));
         status=text(box,15,muted);
-        primary=button(box,true);
-        next=button(box,false);
-        more=button(box,false);
-        more.setText(t("ذخیره و تست بعدی","Save and test next"));
-        more.setOnClickListener(v->{
-            if(test==null || !action.equals(key()) || !test.heard || test.upFrames<5)return;
-            test.reverse=true;
-            if(test.save(this,true)){
-                Toast.makeText(this,t("مسیر ذخیره شد","Route saved"),Toast.LENGTH_SHORT).show();
-                render();
-            }
-        });
+        reinforced=add(box,new CheckBox(this),10);
+        reinforced.setTextColor(ink);
+        reinforced.setText(t("کنترل تقویت‌شدهٔ نشتی · ","Enhanced leak guard · ")+android.os.Build.MODEL);
+        reinforced.setChecked(test!=null?test.reinforced:AudioCalibration.deviceDefault(this));
+        primary=style(add(box,new RouteAnswerButton(this,true,dark),12),true);
+        next=style(add(box,new RouteAnswerButton(this,false,dark),12),false);
         choices=add(outer,new LinearLayout(this),14);glass(choices);
         choices.setOrientation(LinearLayout.VERTICAL);
         reset=button(outer,false);
@@ -175,44 +188,45 @@ public final class AudioRouteActivity extends Activity {
             if(!CallRepository.callIDs().isEmpty()){
                 Toast.makeText(this,t("ابتدا تماس را پایان دهید","End the call first"),Toast.LENGTH_SHORT).show();return;
             }
-            new android.app.AlertDialog.Builder(this)
+            android.app.AlertDialog dialogBox=new android.app.AlertDialog.Builder(this)
                 .setMessage(t("همه مسیرهای تأییدشده پاک شوند؟ انتقال تماس تا تأیید مسیر جدید غیرفعال می‌شود.",
                     "Clear all verified routes? Forwarding will require a new verified route."))
                 .setPositiveButton(t("پاک کردن","Clear"),(dialog,which)->{
                     if(CallRepository.callIDs().isEmpty()){AudioCalibration.reset(this);render();}
                 }).setNegativeButton(android.R.string.cancel,null).show();
+            TextView message=dialogBox.findViewById(android.R.id.message);
+            if(message!=null)message.setTypeface(vazir);
+            dialogBox.getButton(android.content.DialogInterface.BUTTON_POSITIVE).setTypeface(bold);
+            dialogBox.getButton(android.content.DialogInterface.BUTTON_NEGATIVE).setTypeface(bold);
+
         });
         primary.setOnClickListener(v->perform());
         next.setOnClickListener(v->{
             if(test==null || !action.equals(key())) return;
-            test.reject();
-            recording=null;render();
+            if(test.reverse)test.reportLeak(this); else test.reject();
+            render();
         });
         setContentView(page);
     }
     @Override protected void onResume(){super.onResume();resumed=true;render();tick.run();}
     @Override protected void onPause(){
         resumed=false;title.removeCallbacks(tick);
-        recording=null;
-        if(test!=null) test.interruptIsolation(test.isolation);
         super.onPause();
     }
     private void stopTesting(){
         if(test==null)return;
-        recording=null;
-        confirming=null;
         test.stopKeepingVerified();
         test=null;
         render();
         int n=AudioCalibration.verified(this).length;
         Toast.makeText(this,n==0?t("تست متوقف شد. مسیری تأیید نشده است.","Stopped. No verified routes.") :
                 t("تست متوقف شد. تعداد مسیرهای ذخیره‌شده: ","Stopped. Verified routes kept: ")+n,Toast.LENGTH_LONG).show();
+        finish();
     }
     @Override protected void onDestroy(){
         if(isFinishing() && test!=null) test.stopKeepingVerified();
         super.onDestroy();
     }
-    private boolean permission(){return checkSelfPermission(Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED;}
     private void arm(){
             String phone = android.telephony.PhoneNumberUtils.normalizeNumber(number.getText().toString());
             if (!phone.matches("[+]?[0-9]{7,15}") || android.telephony.PhoneNumberUtils.isEmergencyNumber(phone)) {
@@ -227,100 +241,47 @@ public final class AudioRouteActivity extends Activity {
                 number.setError(fa ? "پل صوتی و اتصال بلوتوث آیفون را بررسی کنید" : "Check the audio bridge and iPhone Bluetooth link");
                 return;
             }
-        test=AudioCalibration.arm(AudioCalibration.candidates(AutomaticCallRoute.prefersOutgoingScreening()),phone);
+        test=AudioCalibration.armForDevice(this,AudioCalibration.testPlan(AutomaticCallRoute.prefersOutgoingScreening(),
+                android.os.Build.MANUFACTURER+" "+android.os.Build.MODEL+" "+android.os.Build.HARDWARE+" "+android.os.Build.BOARD+" "+
+                (android.os.Build.VERSION.SDK_INT>=31?android.os.Build.SOC_MODEL:""),new java.util.Random()),phone,reinforced.isChecked());
         ((android.view.inputmethod.InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(number.getWindowToken(),0);
-        if(!permission()) requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO},18);
     }
     private String key(){
         if(test==null)return "setup";
-        return test.step+"/"+test.profile+"/"+test.heard+"/"+test.isolated+"/"+(test.isolation!=null)+"/"+test.switching+"/"+test.exhaustedTx;
+        return test.step+"/"+test.muteMethod+"/"+test.profile+"/"+test.heard+"/"+test.reverse+"/"+test.switching+"/"+test.unavailable;
     }
     private void perform(){
         if(!action.equals(key())){render();return;}
         if(test==null) arm();
-        else if(test.failed || AudioCalibration.session()!=test || (test.ended && (!test.heard || test.upFrames<5))){
+        else if(test.failed || AudioCalibration.session()!=test || test.ended){
             if(AudioCalibration.session()==test) AudioCalibration.cancel();
             test=null;
         } else if(test.switching) return;
-        else if(test.heard){
-            if(test.upFrames<5 || !(test.live()||test.ended))return;
-            test.reverse=true;
-            if(test.save(this)){
-                Toast.makeText(this,t("مسیر دوطرفه ذخیره شد","Two-way route saved"),Toast.LENGTH_LONG).show();
-                finish();return;
+        else if(test.unavailable){test.retryCurrent();}
+        else if(test.reverse){
+            if(test.confirmQuiet(this)){
+                Toast.makeText(this,t("مسیر تأیید و ذخیره شد","Route verified and saved"),Toast.LENGTH_SHORT).show();
+                if(test.accepted){finish();return;}
             }
-        } else if(test.isolation!=null){
-            if(confirming!=null || test.downFrames<5)return;
-            confirming=test.isolation;
-            MicComparison check=test.isolation;
-            recording=null;
-            if(releasing!=check) test.finishIsolation(check,false);
-            else waitForRelease(test,check);
-        }
+        } else if(test.heard){
+            test.confirmSend();
+        } else test.beginReverse();
         render();
     }
 
-    private void waitForRelease(AudioCalibration owner, MicComparison check){
-        if(!resumed || owner.isolation!=check)return;
-        if(releasing==check) {
-            primary.setEnabled(false);
-            title.postDelayed(()->waitForRelease(owner,check),40);
-        } else {
-            owner.finishIsolation(check,false);
-            render();
-        }
-    }
-
-    private void monitor(AudioCalibration owner, MicComparison check){
-        unavailable=!permission();
-        if(unavailable)return;
-        recording=check;
-        releasing=check;
-        new Thread(()->{
-            AudioRecord recorder=null;
-            try {
-                int min=AudioRecord.getMinBufferSize(8000,AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT);
-                if(min<=0)return;
-                recorder=new AudioRecord(MediaRecorder.AudioSource.MIC,8000,AudioFormat.CHANNEL_IN_MONO,
-                        AudioFormat.ENCODING_PCM_16BIT,Math.max(min,3200));
-                if(recorder.getState()!=AudioRecord.STATE_INITIALIZED || recording!=check)return;
-                recorder.startRecording();
-                if(recorder.getRecordingState()!=AudioRecord.RECORDSTATE_RECORDING)return;
-                AudioDeviceInfo device=recorder.getRoutedDevice();
-                if(device!=null && device.getType()!=AudioDeviceInfo.TYPE_BUILTIN_MIC)return;
-                short[] samples=new short[160];
-                while(recording==check && owner.isolation==check && owner.live() && !owner.switching){
-                    int n=recorder.read(samples,0,samples.length,AudioRecord.READ_NON_BLOCKING);
-                    if(n<0)return;
-                    if(n==0){android.os.SystemClock.sleep(8);continue;}
-                    if(check.microphone(samples,n)){
-                        if(recording==check)owner.finishIsolation(check,true);
-                        return;
-                    }
-                }
-            } catch(RuntimeException ignored){
-                // Some phones reserve the microphone for cellular calls.
-            } finally {
-                try { if(recorder!=null)recorder.release(); } finally { if(releasing==check)releasing=null; }
-                if(recording==check)unavailable=true;
-            }
-        },"route-mic-check").start();
-    }
     private void render(){
-        if(test!=null && !test.heard && test.isolation==null && test.downFrames>=5
-                && !test.switching && test.live() && releasing==null){
-            test.startIsolation();
-            if(test.isolation!=null)monitor(test,test.isolation);
-        }
-        if(test==null || confirming!=test.isolation)confirming=null;
         action=key();
         boolean setup=test==null;
+        String question=setup || test.ended || test.failed || !test.live() || test.switching
+                || test!=AudioCalibration.session() ? "" :
+                test.profile+"/"+test.heard+"/"+test.reverse+"/"+test.muteMethod;
+        primary.question(question);
+        next.question(question);
         stopTest.setVisibility(setup?View.GONE:View.VISIBLE);
         choices.setVisibility(setup?View.VISIBLE:View.GONE);
         if(setup)updateChoices();
-        boolean canContinue=!setup && test.heard && test.upFrames>=5 && !test.switching
-                && !test.exhaustedTx && test.live() && test.hasNext();
-        more.setVisibility(canContinue?View.VISIBLE:View.GONE);
+        reinforced.setVisibility(setup?View.VISIBLE:View.GONE);
+        meters.setVisibility(!setup && test.live() && !test.switching && !test.unavailable?View.VISIBLE:View.GONE);
         number.setVisibility(setup?View.VISIBLE:View.GONE);
         reset.setVisibility(setup && AudioCalibration.saved(this)!=0?View.VISIBLE:View.GONE);
         next.setVisibility(View.GONE);
@@ -331,60 +292,83 @@ public final class AudioRouteActivity extends Activity {
             illustration.stage(0);title.setText(t("انتخاب مسیر صدا","Choose audio route"));
             progress.setProgress(0);
             int chosen=AudioCalibration.selection(this);
-            route.setText(t("مسیرهای تأییدشده • ","Verified routes • ")+AudioCalibration.verified(this).length+
+            route.setText(android.os.Build.MODEL+" · "+t("مسیرهای تأییدشده • ","Verified routes • ")+AudioCalibration.verified(this).length+
                     (chosen==0?t("   |   خودکار","   |   Auto"):"   |   #"+chosen));
-            info.setText(t("شماره مخاطب را وارد کنید. اول صدای او را روی آیفون بررسی کنید، بعد با میکروفون آیفون «۱، ۲، ۳» بگویید.",
-                    "Enter a contact’s number. Listen on iPhone, then say 1, 2, 3 into its microphone."));
-            status.setText(t("تماس با تعرفه عادی است. گوشی‌ها را دور از هم نگه دارید. با مجوز میکروفون، نشت صدا هم‌زمان بررسی می‌شود. صدا ذخیره نمی‌شود.",
-                    "Normal call charges apply. Keep the phones apart. Microphone permission enables a simultaneous leak check. No audio is saved."));
+            info.setText(t("تست یک تماس دوطرفه است. مخاطب از ابتدا صدای شما را می‌شنود. شماره مخاطب را وارد کنید. اول صدای او را روی آیفون بررسی کنید، بعد با آیفون «۱، ۲، ۳» بگویید و در آخر بی‌صدا بودن اندروید را بررسی کنید.",
+                    "The test is a two-way call. Your contact can hear you from the start. Enter a contact’s number. Listen on iPhone, say 1, 2, 3, then check Android for sound leakage."));
+            status.setText(t("هر دو حالت خروجی اندروید را می‌بندند. حالت تقویت‌شده هر ۱۰۰ میلی‌ثانیه بررسی می‌کند و باتری بیشتری مصرف می‌کند. تا وقتی پاسخ ندهید مسیر عوض نمی‌شود. گوشی‌ها را دور از هم نگه دارید. اگر وضعیت خروجی اندروید مشخص نشود، مسیر رد می‌شود. تماس با تعرفهٔ عادی است.",
+                    "Both modes mute Android. Enhanced checks every 100 ms and uses more battery. The route only changes when you respond. Keep the phones apart. Unverifiable Android output routes are rejected. Normal call charges apply."));
+            if(chosen==0 && AudioCalibration.saved(this)==0)
+                status.setText(t("اول اینجا تست را آماده کنید، سپس از آیفون با همان شماره تماس بگیرید. تماس عادی بعد از ذخیرهٔ یک مسیر فعال می‌شود.",
+                    "Prepare the test here, then dial the same number on iPhone. Regular calls require one saved route."));
             primary.setText(t("آماده‌سازی تماس","Prepare test"));return;
         }
-        MicComparison check=test.isolation;
         boolean tx=test.heard;
-        int phase=tx?2:1;
+        int phase=test.reverse?3:tx?2:1;
         illustration.stage(phase);
         progress.setProgress(phase,true);
-        title.setText(tx?t("۲  ·  ارسال از آیفون","2  ·  Send from iPhone"):t("۱  ·  دریافت روی آیفون","1  ·  Listen on iPhone"));
-        route.setText((test.step+1)+" / "+test.order.length+"   ·   #"+test.profile+" "+audioRouteLabel(test.profile)+"   ·   ✓ "+AudioCalibration.verified(this).length);
-        if(test.failed || AudioCalibration.session()!=test || (test.ended && (!tx || test.upFrames<5))){
+        title.setText(test.reverse?t("مرحله ۳ · بررسی نشتی صدا","Step 3 · Android sound leakage"):
+                tx?t("مرحله ۲ · ارسال صدای آیفون","Step 2 · Send from iPhone"):
+                t("مرحله ۱ · دریافت صدا در آیفون","Step 1 · Listen on iPhone"));
+        route.setText(android.os.Build.MODEL+" · "+guardLabel(test.reinforced)+"\n"+(test.step+1)+" / "+test.order.length+"   ·   #"+test.profile+" "+audioRouteLabel(test.profile)+"   ·   ✓ "+AudioCalibration.verified(this).length);
+        if(test.failed || AudioCalibration.session()!=test || test.ended){
             title.setText(t("تست کامل نشد","Test incomplete"));
-            info.setText(t("مسیر دوطرفه تأیید نشد. تنظیم قبلی حفظ شد.","No two-way route confirmed. Previous settings kept."));
+            info.setText(t("مسیرهای تأییدشده ذخیره شده‌اند. مسیر ناتمام ذخیره نشد.","Verified routes kept. The unfinished route was not saved."));
             primary.setText(t("شروع دوباره","Start again"));return;
         }
         if(!test.live() && !test.ended){
             progress.setProgress(0);title.setText(t("انتظار برای تماس","Waiting for call"));
-            info.setText(t("از iTamas آیفون با شماره زیر تماس بگیرید و به این صفحه برگردید. از مخاطب بخواهید چند عدد دلخواه بگوید. صدای شما تا مرحله ارسال قطع است.",
-                    "Call this number from iTamas on iPhone and return here. Ask your contact to say some numbers. Your microphone stays muted until the send test.")+"\n\n"+test.number);
+            info.setText(t("از iTamas آیفون با شماره زیر تماس بگیرید و به این صفحه برگردید. از مخاطب بخواهید چند عدد دلخواه بگوید. میکروفون آیفون از شروع تماس فعال است.",
+                    "Call this number from iTamas on iPhone and return here. Ask your contact to say some numbers. The iPhone microphone is live from the start of the call.")+"\n\n"+test.number);
             primary.setVisibility(View.GONE);return;
         }
-        if(test.rejectedMicProfile!=0)status.setText(t("آخرین مسیر ردشده به دلیل نشت صدا • ","Last route rejected for mic leakage • ")+audioRouteLabel(test.rejectedMicProfile));
+        
         if(test.switching){
-            info.setText(tx?t("در حال تغییر مسیر ارسال…","Changing send route…"):t("در حال اتصال مسیر…","Connecting route…"));
+            info.setText(test.reverse?t("در حال تغییر روش قطع صدا…","Switching mute method…"):tx?t("در حال بررسی اتصال…","Checking connection…"):t("در حال اتصال مسیر…","Connecting route…"));
             primary.setVisibility(View.GONE);return;
         }
-        next.setVisibility(test.ended?View.GONE:View.VISIBLE);
-        next.setText(tx&&!test.exhaustedTx?t("ارسال بعدی","Next send route"):t("مسیر بعدی","Next route"));
-        if(test.exhaustedTx){
-            info.setText(t("همه حالت‌های ارسال این مسیر بررسی شدند.","All send options for this route have been tried."));
-            primary.setVisibility(View.GONE);return;
+        next.setVisibility(View.VISIBLE);
+        primary.setText(t("بله","Yes"));
+        next.setText(t("خیر","No"));
+        if(test.unavailable){
+            info.setText(t("مسیر باز نشد یا ارتباط صوتی متوقف شد. همین مسیر دوباره امتحان شود؟",
+                    "Audio could not start or stopped. Retry this route?"));
+            status.setText(test.reverse?t("«خیر» روش قطع صدای بعدی را امتحان می‌کند.","No tries the next mute method."):
+                    t("«خیر» به مسیر بعدی می‌رود. اتصال آیفون و فعال بودن تماس را بررسی کنید.","No skips this route. Check the call and iPhone connection."));return;
         }
-        if(tx){
-            info.setText(t("با میکروفون آیفون چند بار بگویید «۱، ۲، ۳». آیا مخاطب هر سه عدد را واضح شنید؟",
-                    "Repeat 1, 2, 3 into the iPhone microphone. Did your contact hear all three clearly?"));
-            primary.setText(t("بله، ذخیره و پایان","Yes, save and finish"));primary.setEnabled(test.upFrames>=5);
-            next.setText(t("نه، ارسال بعدی","No, try next send route"));
+        if(test.reverse){
+            route.append("\n"+t("روش قطع صدا ","Mute method ")+(test.muteAttempt+1)+" / "+AudioCalibration.MUTE_COUNT+" · "+muteLabel(test.muteMethod));
+            primary.setEnabled(test.downFrames>=5 && test.upFrames>=5);
+            info.setText(t("آیا اندروید کاملاً بی‌صداست؟","Is the Android phone completely silent?"));
+            status.setText(t("دوباره از دو طرف صحبت کنید. فقط اگر مکالمه دوطرفه است و اندروید کاملاً ساکت است «بله» را بزنید. «خیر» روش قطع صدای بعدی را روی همین مسیر امتحان می‌کند. پس از آخرین روش، مسیر عوض می‌شود.",
+                "Speak on both ends again. Choose Yes only for clear two-way audio and a silent Android. No tries another mute method before changing routes."));
+        } else if(tx){
+            info.setText(t("آیا صدای شما از آیفون به مخاطب منتقل می‌شود؟","Can your contact hear you from the iPhone?"));
+            status.setText(t("با میکروفون آیفون «۱، ۲، ۳» بگویید و از مخاطب بخواهید عددها را تکرار کند.","Say 1, 2, 3 into the iPhone and ask your contact to repeat them."));
+            primary.setEnabled(test.upFrames>=5);
         } else {
-            info.setText(t("صدای مخاطب را واضح از آیفون می‌شنوید؟ اگر صدای خودتان را از میکروفون اندروید شنیدید، «نه» را بزنید.",
-                    "Can you hear your contact clearly on iPhone? Choose No if you hear the Android microphone."));
-            primary.setText(t("بله، تست میکروفون","Yes, test microphone"));
-            primary.setEnabled(check!=null && confirming==null && test.downFrames>=5);
-            next.setText(t("نه، روش بعدی","No, next method"));
-            if(check==null && test.rejectedMicProfile==0)status.setText(t("در انتظار صدای مخاطب…","Waiting for incoming speech…"));
-            if(check!=null)status.setText(unavailable || !check.hasMic ?
-                    t("بررسی نشت صدا با گوش دادن","Check for microphone leakage by listening") :
-                    t("بررسی هم‌زمان نشت صدا","Checking microphone leakage"));
+            info.setText(t("آیا صدای مخاطب در آیفون شنیده می‌شود؟","Can you hear your contact on the iPhone?"));
+            primary.setEnabled(test.downFrames>=5);
+            status.setText(test.downFrames<5?t("در انتظار صدای مخاطب…","Waiting for incoming speech…"):
+                    t("اگر صدای میکروفون اندروید را به‌جای مخاطب می‌شنوید، «خیر» را بزنید.","Choose No if you hear the Android microphone instead of your contact."));
+        }
+        if(tx && !primary.isEnabled())status.append(t("\nبرای تأیید، هر دو طرف چند کلمه صحبت کنید.","\nBoth sides should speak before confirming."));
+        if(test.digitalSilence){
+            status.setText(t("اندروید از تماس فقط سکوت دیجیتال می‌گیرد. از مخاطب بخواهید صحبت کند. اگر نشانگر دریافت حرکت نکرد، «خیر» را بزنید.",
+                "Android is receiving all-zero call audio. Ask the other person to speak. If the input stays flat, choose No."));
+            primary.setEnabled(false);
         }
         primary.setAlpha(primary.isEnabled()?1f:0.5f);
+    }
+    private String muteLabel(int method){
+        return switch(method){
+            case 1 -> t("قطع جریان مکالمه","Voice stream mute");
+            case 2 -> t("صفر کردن حجم صدا و قطع جریان","Zero volume and mute");
+            default -> t("محافظ خروجی دستگاه","Device output guard");
+        };
+    }
+    private String guardLabel(boolean strong){
+        return strong?t("محافظ تقویت‌شده","Enhanced"):t("محافظ استاندارد","Standard");
     }
     private String audioRouteLabel(int id) {
         if (id == 0) return AppLocalization.isPersian() ? "خودکار" : "Automatic";

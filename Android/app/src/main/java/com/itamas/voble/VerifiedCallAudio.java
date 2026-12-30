@@ -27,9 +27,31 @@ public final class VerifiedCallAudio implements VoBLEPCMBridgeSession.Duplex {
     public static VoBLEPCMBridgeSession open(Context context,InetSocketAddress address,boolean incoming) throws IOException {
         if(!required(context))return VoBLEPCMBridgeSession.open(address,VoBLEPCMBridgeSession.socketConnector(),false,incoming);
         int[] routes=AudioCalibration.plan(context);
+        boolean[] strong=new boolean[74];
+        int[] methods=new int[74];
+        for(int id:routes){
+            strong[id]=AudioCalibration.reinforced(context,id);
+            methods[id]=AudioCalibration.savedMute(context,id);
+        }
+        return openPlan(address,incoming,routes,strong,methods);
+    }
+
+    // Pin one candidate until an explicit answer. All audio I/O, guards, transport
+    // and device settings are shared with an outgoing call on that same route.
+    static VoBLEPCMBridgeSession candidate(InetSocketAddress address,int id,boolean strong,int method) throws IOException {
+        if(id<1 || id>73)throw new IOException("Invalid candidate");
+        boolean[] guards=new boolean[74];
+        int[] methods=new int[74];
+        guards[id]=strong;
+        methods[id]=method;
+        return openPlan(address,false,new int[]{id},guards,methods);
+    }
+
+    private static VoBLEPCMBridgeSession openPlan(InetSocketAddress address,boolean incoming,
+            int[] routes,boolean[] strong,int[] methods) throws IOException {
         return VoBLEPCMBridgeSession.wrap(new VerifiedCallAudio(routes,id->{
-            BridgeLog.info("verified_call_route profile="+id+" incoming="+incoming);
-            return VoBLEPCMBridgeSession.open(address,VoBLEPCMBridgeSession.verifiedConnector(),false,incoming,id,false);
+            BridgeLog.info("call_audio_profile profile="+id+" mute_method="+methods[id]+" incoming="+incoming);
+            return VoBLEPCMBridgeSession.open(address,VoBLEPCMBridgeSession.verifiedConnector(),false,incoming,id,false,strong[id],methods[id]);
         }));
     }
     VerifiedCallAudio(int[] routes,Opener opener) throws IOException {

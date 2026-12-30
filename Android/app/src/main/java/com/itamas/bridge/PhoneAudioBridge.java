@@ -294,6 +294,43 @@ public final class PhoneAudioBridge {
         throw new IOException("AVF private IPv4 unavailable: " + arguments.listenInterface());
     }
 
+    // The remote call owner keeps its original volume snapshot until call teardown.
+    // These are additive: never undo the baseline hardware isolation between attempts.
+    private static boolean applyMuteMethod(int method, boolean starting) {
+        if(method==0)return true;
+        try {
+            android.content.Context ctx=PstnAudioEndpoints.shellContextBestEffort();
+            if(ctx==null)ctx=legacyShellContext;
+            AudioManager audio=ctx==null?null:ctx.getSystemService(AudioManager.class);
+            if(audio==null)return false;
+            int stream=AudioManager.STREAM_VOICE_CALL;
+            if(method==2 && starting) {
+                try { audio.setStreamVolume(stream,0,0); }
+                finally { audio.adjustStreamVolume(stream,AudioManager.ADJUST_MUTE,0); }
+            } else if(starting || !audio.isStreamMute(stream)) {
+                audio.adjustStreamVolume(stream,AudioManager.ADJUST_MUTE,0);
+            }
+            return audio.isStreamMute(stream) || (method==2 && audio.getStreamVolume(stream)==0);
+        } catch(RuntimeException | LinkageError unavailable){return false;}
+    }
+
+    private static boolean voiceOutputQuiet() {
+        try {
+            android.content.Context ctx = PstnAudioEndpoints.shellContextBestEffort();
+            if (ctx == null) ctx = legacyShellContext;
+            AudioManager audio = ctx == null ? null : ctx.getSystemService(AudioManager.class);
+            return audio != null && (audio.isStreamMute(AudioManager.STREAM_VOICE_CALL)
+                    || audio.getStreamVolume(AudioManager.STREAM_VOICE_CALL) == 0);
+        } catch (RuntimeException | LinkageError unavailable) { return false; }
+    }
+
+    private static void requireIsolatedHandset() throws IOException {
+        HandsetPatchProbe probe = HandsetPatchProbe.create();
+        int mask = probe == null ? HandsetPatchProbe.UNKNOWN : probe.read();
+        if (!HandsetPatchProbe.permitsForwarding(mask) || !voiceOutputQuiet())
+            throw new IOException("Handset isolation unavailable: " + HandsetPatchProbe.label(mask));
+    }
+
     private static void handleClient(Socket client, long started, BridgeStats stats,
             BridgeSessionGate gate, ServerSocket server) {
         boolean probe = false;
@@ -310,6 +347,8 @@ public final class PhoneAudioBridge {
                 if (!client.getInetAddress().isLoopbackAddress()) throw new IOException("Local profiles only");
                 stats = new BridgeStats();
                 stats.calibration = request.test;
+                stats.reinforced = request.reinforced;
+                stats.muteMethod=request.muteMethod;
                 stats.requestedProfile = request.profile;
                 if (Build.VERSION.SDK_INT < 33 || !directAudioEnabled())
                     throw new IOException("Calibration unavailable");
@@ -407,6 +446,7 @@ public final class PhoneAudioBridge {
                 phase="verify_capture";
                 if(!awaitRecording(recorder,ENDPOINT_START_TIMEOUT_MS)) throw new IOException("capture not recording");
                 phase="send_ready";
+                requireIsolatedHandset();
                 BridgeProtocol.writeReady(client.getOutputStream());
                 stats.resetAudio();
                 emit(started,"audio_profile",Map.of("profile","telephony_downlink","direction","recvonly","capture_rate",8000,"capture_source","voice_downlink"));
@@ -667,6 +707,9 @@ public final class PhoneAudioBridge {
                     CallRouteGuard.checkCapture(recorder);
                     CallRouteGuard.checkPlayback(track);
                     phase[0] = "send_ready";
+                    if(!applyMuteMethod(stats.muteMethod,true))throw new IOException("Mute method unavailable");
+                    PstnAudioEndpoints.zeroBuiltInVoiceOutputsCached();
+                    requireIsolatedHandset();
                     BridgeProtocol.writeReady(client.getOutputStream());
                     emit(started, "client_ready", Map.of("result", "audio_initialized", "route_verified", false));
                     if (legacyAdaptive && Build.VERSION.SDK_INT == 30) {
@@ -836,6 +879,9 @@ public final class PhoneAudioBridge {
             profile.put("mode_redirect", endpoints.modeRedirectApplied ? "yes" : "no");
             profile.put("mode_redirect_error", endpoints.modeRedirectError);
             profile.put("pstn_api", endpoints.apiKind);
+            if(!applyMuteMethod(stats.muteMethod,true))throw new IOException("Mute method unavailable");
+            endpoints.silenceLocalOutput();
+            requireIsolatedHandset();
             BridgeProtocol.writeReady(client.getOutputStream());
             AtomicBoolean running = new AtomicBoolean(true);
             Thread modeGuard = null;
@@ -867,31 +913,25 @@ public final class PhoneAudioBridge {
                             } catch (RuntimeException ignored) { }
                             HandsetPatchProbe probe = HandsetPatchProbe.create();
                             int previous = Integer.MIN_VALUE, lastMode = -1;
-                            boolean confirmed = false;
                             long nextCheck = 750L;
                             while (running.get()) {
                                 try {
                                     endpoints.requireRedirect();
                                     int mask = probe == null ? HandsetPatchProbe.UNKNOWN : probe.read();
                                     if (!running.get()) break;
-                                    // A stale pre-answer patch can linger briefly. Confirm off
-                                    // the media threads before changing the call mode.
-                                    boolean pending = mask > 0 && (previous <= 0 || (previous & mask) == 0);
-                                    nextCheck = pending ? 90L : 750L;
-                                    if (pending && (mask & HandsetPatchProbe.OUTPUT) != 0)
+                                    if (!HandsetPatchProbe.permitsForwarding(mask) || !applyMuteMethod(stats.muteMethod,false) || !voiceOutputQuiet()) {
                                         endpoints.silenceLocalOutput();
-                                    if (!pending && mask > 0 && !confirmed) {
-                                        emit(started, "handset_fault", Map.of("audio_mode", endpoints.targetMode()));
-                                        confirmed = true;
+                                        emit(started,"handset_isolation_blocked",Map.of("result",HandsetPatchProbe.label(mask)));
+                                        throw new IllegalStateException("Handset isolation lost");
                                     }
-                                    if (mask == 0) confirmed = false;
+                                    nextCheck = stats.reinforced ? 100L : 350L;
+                                    endpoints.silenceLocalOutput();
                                     int beforeRepair = endpoints.targetMode();
-                                    endpoints.repairHandsetPath(pending ? HandsetPatchProbe.UNKNOWN : mask);
+                                    endpoints.repairHandsetPath(mask);
                                     int mode = endpoints.targetMode();
                                     if (mode != beforeRepair) {
                                         stats.resetRoutePeaks();
                                         nextCheck = 150L;
-                                        confirmed = false;
                                         mask = HandsetPatchProbe.UNKNOWN; // measured before switching
                                     }
                                     if (first == -1) first = endpoints.firstWriteTime();
@@ -1706,20 +1746,33 @@ public final class PhoneAudioBridge {
 
     private static void reportStats(long started, BridgeStats stats, AtomicBoolean running, Runnable stop,
                                     AudioTrack track, PstnAudioEndpoints endpoints) {
+        HandsetPatchProbe privacyProbe = HandsetPatchProbe.create();
         CallSignal.Progress progress = new CallSignal.Progress();
         CallSignal.TxHealth health=new CallSignal.TxHealth();
         int lastMode = -1;
         long lastDownBytes = -1L;
         long lastUpBytes = -1L;
         int idleSeconds = 0;
+        long reportAt = SystemClock.elapsedRealtime()+1000;
+        boolean fastDirectGuard = stats.reinforced && endpoints==null;
         while (running.get()) {
             try {
-                Thread.sleep(1000);
+                Thread.sleep(fastDirectGuard?100:1000);
             } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
                 return;
             }
             if (!running.get()) return;
+            int privacyMask = privacyProbe == null ? HandsetPatchProbe.UNKNOWN : privacyProbe.read();
+            if (endpoints == null && track != null) PstnAudioEndpoints.zeroBuiltInVoiceOutputsCached();
+            if (!HandsetPatchProbe.permitsForwarding(privacyMask) || !applyMuteMethod(stats.muteMethod,false) || !voiceOutputQuiet()) {
+                if (endpoints != null) endpoints.silenceLocalOutput();
+                emit(started,"handset_isolation_blocked",Map.of("result",HandsetPatchProbe.label(privacyMask)));
+                stop.run();
+                return;
+            }
+            if (fastDirectGuard && SystemClock.elapsedRealtime()<reportAt) continue;
+            reportAt=SystemClock.elapsedRealtime()+1000;
             BridgeStats.Window window = stats.finishWindow();
             BridgeStats.Snapshot snap = window.totals();
             long head = -1;

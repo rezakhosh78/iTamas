@@ -15,33 +15,9 @@ final class CalibrationBridge implements VoBLEPCMBridgeSession.Duplex {
     private volatile VoBLEPCMBridgeSession route;
     private volatile boolean closed, restoring;
     private final Thread worker;
-    private volatile VoBLEPCMBridgeSession framed;
-    private int remaining;
-    private VoBLEPCMBridgeSession lastRead;
-
-    private void readPcm(VoBLEPCMBridgeSession source, byte[] data, int off, int len) throws IOException {
-        DataInputStream input = new DataInputStream(source.input());
-        if (source != framed) { input.readFully(data, off, len); return; }
-        if (lastRead != source) { remaining = 0; lastRead = source; }
-        while (len > 0) {
-            if (remaining == 0) {
-                int reply = input.readUnsignedByte();
-                remaining = input.readUnsignedShort();
-                if (remaining == 0 || remaining > 320 || (remaining & 1) != 0)
-                    throw new IOException("Invalid test PCM length");
-                if (source == route) test.acknowledge(reply);
-            }
-            int n = Math.min(remaining, len);
-            input.readFully(data, off, n);
-            remaining -= n;
-            off += n;
-            len -= n;
-        }
-    }
-
     static VoBLEPCMBridgeSession open(InetSocketAddress address, AudioCalibration test, Restore restore) throws IOException {
         return VoBLEPCMBridgeSession.wrap(new CalibrationBridge(test,restore,(profile,trial)->
-                VoBLEPCMBridgeSession.open(address,VoBLEPCMBridgeSession.socketConnector(),false,false,profile,trial)));
+                VerifiedCallAudio.candidate(address,profile,test.reinforced,test.muteMethod)));
     }
 
     CalibrationBridge(AudioCalibration test, Restore restore, Opener opener) {
@@ -65,31 +41,37 @@ final class CalibrationBridge implements VoBLEPCMBridgeSession.Duplex {
         try {
             while (!closed && test.active()) {
                 if (!test.live()) { Thread.sleep(100); continue; }
+                if (test.needsChange()) {
+                    replace(null);
+                    if(!test.advance())break;
+                    Thread.sleep(65);
+                    continue;
+                }
+                if(test.unavailable){
+                    if(route!=null)replace(null);
+                    Thread.sleep(60);continue;
+                }
                 if (route == null) {
                     try {
-                        VoBLEPCMBridgeSession opened = opener.open(test.profile, true);
+                        VoBLEPCMBridgeSession opened=opener.open(test.profile,true);
                         if (!test.active() || closed) { opened.close(); break; }
-                        if (test.profile != 7) framed = opened;
                         replace(opened);
                         test.ready();
-                    } catch (IOException unavailable) {
-                        if (!test.advance()) break;
-                        Thread.sleep(100);
-                        continue;
+                        com.itamas.BridgeLog.info("audio_test_open profile="+test.profile+" mute="+test.muteMethod);
+                    } catch(IOException unavailable) {
+                        com.itamas.BridgeLog.info("audio_test_unavailable profile="+test.profile+" mute="+test.muteMethod+" error="+unavailable.getClass().getSimpleName());
+                        test.lostStream();
                     }
                 }
-                if (test.needsChange()) {
-                    if (test.changeTx()) continue;
-                    if (!test.advance()) break;
-                    replace(null);
-                    Thread.sleep(65);
-                } else Thread.sleep(45);
+                Thread.sleep(45);
             }
             if (closed || test.ended) return;
             replace(null);
             restoring = true;
             Thread.sleep(65);
             if (closed || test.ended) return;
+            // With no approved route keep the BLE session idle until the call ends.
+            // An EOF would trigger normal call recovery and a misleading setup error.
             replace(restore.open());
         } catch (InterruptedException stopped) {
             Thread.currentThread().interrupt();
@@ -102,6 +84,7 @@ final class CalibrationBridge implements VoBLEPCMBridgeSession.Duplex {
     private void broken(VoBLEPCMBridgeSession source, IOException failure) throws IOException {
         if (source != route) return;
         if (restoring) throw failure;
+        if (test.switching) return;
         if (!test.active()) return;
         test.lostStream();
     }
@@ -116,12 +99,17 @@ final class CalibrationBridge implements VoBLEPCMBridgeSession.Duplex {
                 if (closed) return -1;
                 if (len == 0) return 0;
                 VoBLEPCMBridgeSession source = route;
-                if (source != null && (restoring || !test.switching || test.heard)) {
+                if (source != null && (restoring || (!test.switching && !test.unavailable))) {
                     try {
-                        readPcm(source, data, off, len);
+                        int n=source.input().read(data,off,len);
+                        if(n<0)throw new EOFException();
                         if (route == source) {
-                            if (test.active() && off == 0 && data.length == len) test.frame(data, false);
-                            return len;
+                            if (test.active()) {
+                                boolean wasSilent=test.digitalSilence;
+                                test.frame(off==0 && n==data.length?data:Arrays.copyOfRange(data,off,off+n), false);
+                                if(wasSilent!=test.digitalSilence)com.itamas.BridgeLog.info("audio_test_rx profile="+test.profile+" mute="+test.muteMethod+" digital_zero="+test.digitalSilence);
+                            }
+                            return n;
                         }
                     } catch (IOException error) { broken(source, error); }
                 }
@@ -141,21 +129,13 @@ final class CalibrationBridge implements VoBLEPCMBridgeSession.Duplex {
                 if (closed) throw new IOException("Session closed");
                 if (source == null) return;
                 if (!test.accepted && !restoring) {
-                    if (!test.live() || (test.switching && !test.heard)) return;
-                    if (!test.heard || test.switching || test.exhaustedTx) data = new byte[data.length];
-                    else if (off == 0 && len == data.length) test.frame(data, true);
+                    if (!test.live() || test.switching || test.unavailable)return;
+
                 }
                 try {
-                    if (source != framed) source.output().write(data, off, len);
-                    else {
-                        if (len % 320 != 0) throw new IOException("Invalid microphone frame");
-                        byte[] packet = new byte[321];
-                        for (int pos = 0; pos < len; pos += 320) {
-                            packet[0] = (byte)test.txRequest;
-                            System.arraycopy(data, off + pos, packet, 1, 320);
-                            source.output().write(packet);
-                        }
-                    }
+                    source.output().write(data,off,len);
+                    if(source==route && !restoring && test.active())
+                        test.frame(off==0 && len==data.length?data:Arrays.copyOfRange(data,off,off+len),true);
                 }
                 catch (IOException error) { broken(source, error); }
             }

@@ -57,7 +57,7 @@ public class CalibrationCheck {
                     client.setSoTimeout(3000);
                     var in=client.getInputStream();
                     String hello=new String(in.readNBytes(11),java.nio.charset.StandardCharsets.US_ASCII);
-                    String wanted=String.format(java.util.Locale.ROOT,"ITAMAS%s0%02d%n",incoming?"I":"V",id);
+                    String wanted=String.format(java.util.Locale.ROOT,"ITAMAS%s%d%02d%n",incoming?"I":"V",id==73?5:0,id);
                     assert hello.equals(wanted):hello;
                     if(id==2)continue;
                     client.getOutputStream().write("ITAMASREADY".getBytes());
@@ -80,54 +80,19 @@ public class CalibrationCheck {
         }
         System.out.println("PASS TCP duplex "+(incoming?"incoming":"outgoing")+" "+java.util.Arrays.toString(expected));
     }
-    static void isolate(AudioCalibration test){
+    static void confirmRx(AudioCalibration test){
         test.beginReverse();
-        assert !test.heard;
-        test.startIsolation();
-        assert test.isolation!=null;
-        test.finishIsolation(test.isolation,false);
-        assert test.isolated && test.downFrames>=5;
-        assert test.heard;
-    }
-    static void comparison(int delay, boolean leak){
-        var test=AudioCalibration.arm(new int[]{1,4},"5551234567");
-        AudioCalibration.bind("test");
-        test.ready();
-        test.downFrames=5;
-        test.startIsolation();
-        var check=test.isolation;
-        var rng=new java.util.Random(1);
-        short[] original=new short[16000];
-        for(int i=0;i<original.length;i++) original[i]=(short)(rng.nextInt(16000)-8000);
-        for(int i=3500;i<11500;i+=160){
-            short[] local=new short[160]; byte[] remote=new byte[320];
-            for(int j=0;j<160;j++){
-                local[j]=original[i+j];
-                int x=leak ? -original[i+j-delay]/2+rng.nextInt(200) : rng.nextInt(8000)-4000;
-                remote[j*2]=(byte)x;remote[j*2+1]=(byte)(x>>8);
-            }
-            test.frame(remote,false);
-            if(check.microphone(local,160)){test.finishIsolation(check,true);break;}
-        }
-        assert test.needsChange()==leak;
-        if(!leak) test.finishIsolation(check,true);
-        assert test.needsChange() && !test.changeTx() && test.advance();
-        assert test.profile==4 && !test.heard && test.isolation==null && !test.isolated;
-        test.ready();test.finishIsolation(check,true);assert !test.needsChange();
+        assert test.heard && test.downFrames>=5;
     }
     public static void main(String[] args) {
         var fast=AudioCalibration.arm(new int[]{1,38,73},"5551234567");
         AudioCalibration.bind("test");
-        fast.ready(); fast.downFrames=5; fast.startIsolation();
-        var stale=fast.isolation;
-        fast.reject(); fast.finishIsolation(stale,false);
-        assert !fast.heard && fast.needsChange() && !fast.changeTx() && fast.advance();
+        fast.ready(); fast.downFrames=5;fast.reject();
+        assert !fast.heard && fast.needsChange() && fast.advance();
         assert fast.profile==38 && fast.upFrames==0;
-        fast.ready();fast.downFrames=5;isolate(fast);
+        fast.ready();fast.downFrames=5;confirmRx(fast);
         assert fast.heard && fast.upFrames==0;
         System.out.println("PASS rejected RX skips TX, accepted RX immediately enters TX");
-        comparison(0,true); comparison(1537,true); comparison(-1253,true); comparison(0,false);
-        System.out.println("PASS delayed, inverted and attenuated leak, independent audio, manual rejection and stale checks");
         var matrix=new java.util.HashSet<String>();
         for(int id=1;id<=73;id++){
             if(id==7)continue;
@@ -135,38 +100,55 @@ public class CalibrationCheck {
             assert matrix.add((id>37)+"/"+AudioCalibration.explicit(id)+"/"+((base>=4&&base<=6)||base>=14)+"/"+AudioCalibration.rx(id)+"/"+AudioCalibration.tx(id));
         }
         assert matrix.size()==72;
-        var ctx = new android.content.Context();
-        for (int id=1; id<=73; id++) {
-            var trial=AudioCalibration.arm(AudioCalibration.candidates(false),"5551234567");
-            AudioCalibration.bind("test");
-            trial.profile=id;
-            trial.downFrames=5;
-            trial.ready();
-            isolate(trial);
-            var tried=new java.util.HashSet<Integer>();
-            if(id!=7) tried.add(AudioCalibration.tx(id));
-            while (!trial.exhaustedTx) {
-                trial.changeTx();
-                if (trial.exhaustedTx) break;
-                trial.acknowledge(trial.txRequest);
-                assert AudioCalibration.rx(id)==AudioCalibration.rx(trial.profile);
-                assert AudioCalibration.explicit(id)==AudioCalibration.explicit(trial.profile);
-                assert (id>37)==(trial.profile>37);
-                assert trial.heard && tried.add(AudioCalibration.tx(trial.profile));
+        for(boolean screening:new boolean[]{false,true})for(String phone:new String[]{"Daria DM-B50104","Samsung","Xiaomi","mt6765","Qualcomm","Tensor","Kirin","Unisoc","unknown"}){
+            for(int seed=0;seed<100;seed++){
+                int[] ids=AudioCalibration.testPlan(screening,phone,new java.util.Random(seed));
+                assert ids.length==37 && java.util.Arrays.stream(ids).distinct().count()==37;
+                for(int id:ids)assert id>=1 && id<=37;
+                if(phone.startsWith("Daria"))for(int i=0;i<4;i++)assert java.util.Set.of(1,2,11,12).contains(ids[i]);
             }
-            assert tried.size()==(id==7?0:3);
         }
-        System.out.println("PASS all 73 starting profiles, fixed RX and TX exhaustion");
+        assert AudioCalibration.matchesNumber("09123456789","+989123456789");
+        assert AudioCalibration.matchesNumber("00989123456789","09123456789");
+        assert !AudioCalibration.matchesNumber("09123456789","09123456788");
+        System.out.println("PASS 1800 shuffled 37-profile plans, hardware priorities and number formats");
+        var ctx = new android.content.Context();
+        ctx.putInt("phone/rom/"+android.os.Build.VERSION.INCREMENTAL,11);
+        assert AudioCalibration.plan(ctx).length==0;
+        android.os.Build.MODEL="DM-B50104";
+        var daria=AudioCalibration.armForDevice(ctx,AudioCalibration.testPlan(false,"Daria DM-B50104",new java.util.Random(1)),"5551234567",true);
+        AudioCalibration.bind("test");
+        for(int index=0;index<37;index++){
+            daria.ready();
+            assert daria.muteMethod==0;
+            for(int i=0;i<151;i++)daria.frame(new byte[320],false);
+            assert daria.digitalSilence && !daria.needsChange();
+            if(index<36){daria.reject();assert daria.advance();}
+        }
+        android.os.Build.MODEL="phone";
+        System.out.println("PASS DM-B50104 all 37 trials avoid forced zero volume; digital silence waits");
+        var idle=AudioCalibration.arm(new int[]{1,2},"5551234567");
+        AudioCalibration.bind("test");idle.ready();
+        android.os.SystemClock.now+=700000;
+        assert idle.live() && !idle.needsChange();
+        idle.lostStream();
+        assert idle.unavailable && !idle.needsChange();
+        idle.retryCurrent();
+        assert idle.needsChange() && idle.advance() && idle.profile==1;
+        idle.ready();idle.downFrames=5;confirmRx(idle);
+        android.os.SystemClock.now+=90000;
+        assert idle.live() && !idle.needsChange();
+        System.out.println("PASS idle RX, TX and failed stream wait for user");
         var test = AudioCalibration.arm(new int[]{2},"5551234567");
         AudioCalibration.bind("different");
         assert !test.live();
         AudioCalibration.bind("test");
         assert test.live();
-        assert java.util.Arrays.stream(AudioCalibration.candidates(false)).distinct().count()==73;
+
         test.ready();
         for (boolean up : new boolean[]{false,true}) {
             if (up) {
-                isolate(test);
+                confirmRx(test);
                 android.os.SystemClock.now+=150;
             }
             byte[] pcm = new byte[320];
@@ -185,17 +167,25 @@ public class CalibrationCheck {
             assert (up ? test.upFrames : test.downFrames)==5;
             assert !test.save(ctx);
         }
-        test.reverse=true;
-        assert test.save(ctx) && AudioCalibration.saved(ctx)==2;
+        assert test.confirmSend() && !test.save(ctx);
+        assert !test.confirmQuiet(ctx);
+        byte[] speech=new byte[320];
+        for(int i=1;i<320;i+=2)speech[i]=(byte)(i%23-11);
+        for(int i=0;i<5;i++)test.frame(speech,false);
+        assert !test.confirmQuiet(ctx) && test.level(false)>0;
+        for(int i=0;i<5;i++)test.frame(speech,true);
+        assert test.level(true)>0;
+        assert test.confirmQuiet(ctx) && AudioCalibration.saved(ctx)==2;
+        System.out.println("PASS current two-way speech required for leakage confirmation");
         assert !test.live();
         for(int stage=0; stage<5; stage++){
             var midway=AudioCalibration.arm(new int[]{3,4},"5551234567");
             if(stage>0)AudioCalibration.bind("test");
             if(stage>1){midway.ready();midway.downFrames=5;}
-            if(stage==3)midway.startIsolation();
-            if(stage==4)isolate(midway);
+            if(stage==3)midway.downFrames=4;
+            if(stage==4)confirmRx(midway);
             midway.stopKeepingVerified();
-            assert AudioCalibration.session()==null && !midway.active() && midway.isolation==null;
+            assert AudioCalibration.session()==null && !midway.active();
             assert AudioCalibration.saved(ctx)==2 && !midway.save(ctx);
         }
         System.out.println("PASS stop at 5 stages preserves verified routes only");
@@ -208,12 +198,13 @@ public class CalibrationCheck {
             multi.ready();
             assert !multi.save(ctx,true);
             multi.downFrames=5;
-            isolate(multi);
+            confirmRx(multi);
             multi.upFrames=5;
-            multi.reverse=true;
-            assert multi.save(ctx,i<2);
+            assert multi.confirmSend() && !multi.save(ctx,true);
+            multi.upFrames=multi.downFrames=5;
+            assert multi.confirmQuiet(ctx);
             if(i<2){
-                assert multi.needsChange() && !multi.changeTx();
+                assert multi.needsChange();
                 assert multi.advance() && !multi.heard && multi.upFrames==0;
             }
         }
@@ -227,15 +218,47 @@ public class CalibrationCheck {
         try {AudioCalibration.select(ctx,27);throw new AssertionError();}catch(IllegalArgumentException ok){}
         AudioCalibration.select(ctx,0);
         assert java.util.Arrays.equals(AudioCalibration.plan(ctx),new int[]{2,9,15});
+        AudioCalibration.select(ctx,9);
+        var retest=AudioCalibration.arm(new int[]{9,11},"5551234567");
+        AudioCalibration.bind("test");retest.ready();retest.downFrames=5;
+        confirmRx(retest);retest.upFrames=5;
+        assert retest.confirmSend() && !retest.save(ctx);
+        retest.reportLeak(ctx);
+        assert java.util.Arrays.equals(AudioCalibration.plan(ctx),new int[]{2,15});
+        for(int method=1;method<=2;method++){
+            assert retest.needsChange() && retest.advance();
+            assert retest.profile==9 && retest.step==0 && retest.muteMethod==method && retest.reverse;
+            retest.ready();
+            assert !retest.confirmQuiet(ctx);
+            retest.downFrames=5;retest.upFrames=5;
+            retest.reportLeak(ctx);
+        }
+        assert retest.needsChange() && retest.advance();
+        assert retest.profile==11 && retest.muteMethod==0 && !retest.reverse;
+        retest.ready();retest.downFrames=5;confirmRx(retest);retest.upFrames=5;
+        assert retest.confirmSend();
+        retest.stopKeepingVerified();
+        assert !retest.confirmQuiet(ctx);
+        assert java.util.Arrays.equals(AudioCalibration.plan(ctx),new int[]{2,15});
+        System.out.println("PASS leaked manual route removed, closing step 3 preserves only confirmed routes");
         android.os.Build.FINGERPRINT="new";
         assert AudioCalibration.saved(ctx)==0;
         android.os.Build.FINGERPRINT="rom";
         assert AudioCalibration.saved(ctx)==2;
         AudioCalibration.reset(ctx);
-        var stereo=AudioCalibration.arm(new int[]{73},"5551234567");
+        var stereo=AudioCalibration.armForDevice(ctx,new int[]{73},"5551234567",true);
         AudioCalibration.bind("test");stereo.ready();stereo.downFrames=5;
-        isolate(stereo);stereo.upFrames=5;stereo.reverse=true;
-        assert stereo.save(ctx);
+        confirmRx(stereo);stereo.upFrames=5;assert stereo.confirmSend();
+        for(int i=1;i<=2;i++){
+            stereo.reportLeak(ctx);
+            assert stereo.advance() && stereo.muteMethod==i && stereo.profile==73;
+            stereo.ready();
+            stereo.downFrames=stereo.upFrames=5;
+        }
+        assert stereo.confirmQuiet(ctx);
+        assert AudioCalibration.savedMute(ctx,73)==2;
+        System.out.println("PASS same profile, three independent mute methods, fresh speech, saved method");
+        assert AudioCalibration.reinforced(ctx,73) && AudioCalibration.deviceDefault(ctx);
         try {wire(ctx,true,new int[]{73});wire(ctx,false,new int[]{73});}
         catch(Exception ex){throw new AssertionError(ex);}
         AudioCalibration.reset(ctx);
@@ -260,7 +283,7 @@ import com.itamas.voble.VoBLEPCMBridgeSession;
 import java.io.*;
 public class HandshakeCheck {
     public static void main(String[] args) throws Exception {
-        for(int p=0;p<=73;p++) for(int type=0; type<3; type++) {
+        for(int mute=0;mute<=2;mute++) for(boolean strong:new boolean[]{false,true}) for(int p=mute==0?0:1;p<=73;p++) for(int type=0; type<3; type++) {
             boolean trial=type==1, incoming=type==2;
             var out=new ByteArrayOutputStream();
             try(var session=VoBLEPCMBridgeSession.open(new java.net.InetSocketAddress("127.0.0.1",17580),
@@ -268,9 +291,11 @@ public class HandshakeCheck {
                     public InputStream input(){return new ByteArrayInputStream("ITAMASREADY".getBytes());}
                     public OutputStream output(){return out;}
                     public void close(){}
-                },false,incoming,p,trial)){
+                },false,incoming,p,trial,strong,mute)){
                 var req = new BridgeProtocol.ProfileRequest();
                 var mode = BridgeProtocol.readMediaMode(new ByteArrayInputStream(out.toByteArray()),req);
+                assert req.muteMethod==mute;
+                assert req.reinforced==(strong && p!=0);
                 assert req.profile == p && req.test == (trial && p!=0);
                 assert mode == (incoming ? BridgeProtocol.MediaMode.INCOMING_FULL_DUPLEX : BridgeProtocol.MediaMode.FULL_DUPLEX);
             }
@@ -283,13 +308,24 @@ cat > "$d/Fixture.java" <<'JAVA'
 package com.itamas;
 public class Fixture {
     public static AudioCalibration session() {
-        var test=AudioCalibration.arm(AudioCalibration.candidates(false),"5551234567");
+        var test=AudioCalibration.arm(new int[]{1,4,2},"5551234567");
 
         AudioCalibration.bind("test");
         return test;
     }
+    public static void approve(android.content.Context ctx){
+        var test=AudioCalibration.arm(new int[]{1},"5551234567");
+        AudioCalibration.bind("test");test.ready();test.downFrames=5;
+        test.beginReverse();test.upFrames=5;assert test.confirmSend();
+        test.downFrames=test.upFrames=5;assert test.confirmQuiet(ctx);
+    }
     public static void cancel(){AudioCalibration.cancel();}
-    public static void reverse(AudioCalibration test){CalibrationCheck.isolate(test);}
+    public static void rejectOutput(AudioCalibration test){
+        test.upFrames=5;
+        assert test.confirmSend();
+        test.reportLeak(new android.content.Context());
+    }
+    public static void reverse(AudioCalibration test){CalibrationCheck.confirmRx(test);}
 }
 JAVA
 cat > "$d/LiveSwitch.java" <<'JAVA'
@@ -303,21 +339,47 @@ public class LiveSwitch {
         assert check.getAsBoolean();
     }
     public static void main(String[] args) throws Exception {
+        // Observe actual socket bytes at both entry points, before any UI answer.
+        var ctx=new android.content.Context();
+        Fixture.approve(ctx);
+        byte[] down=new byte[320],up=new byte[320];
+        new java.util.Random(1).nextBytes(down);
+        new java.util.Random(2).nextBytes(up);
+        try(var server=new java.net.ServerSocket(0,2,java.net.InetAddress.getByName("127.0.0.1"))){
+            server.setSoTimeout(3500);
+            var addr=new java.net.InetSocketAddress("127.0.0.1",server.getLocalPort());
+            var task=new FutureTask<Boolean>(()->{
+                byte[] first=null;
+                for(int i=0;i<2;i++)try(var client=server.accept()){
+                    client.setSoTimeout(3500);
+                    byte[] hello=client.getInputStream().readNBytes(11);
+                    if(i==0)first=hello;
+                    assert java.util.Arrays.equals(hello,first);
+                    client.getOutputStream().write("ITAMASREADY".getBytes());
+                    client.getOutputStream().write(down);
+                    assert java.util.Arrays.equals(client.getInputStream().readNBytes(320),up);
+                }
+                return true;
+            });
+            new Thread(task).start();
+            var candidate=Fixture.session();
+            for(int i=0;i<2;i++)try(var link=i==0?CalibrationBridge.open(addr,candidate,()->null):VerifiedCallAudio.open(ctx,addr,false)){
+                if(i==0)await(()->!candidate.switching);
+                assert java.util.Arrays.equals(link.input().readNBytes(320),down);
+                link.output().write(up);
+            }
+            assert task.get(5,TimeUnit.SECONDS);
+            Fixture.cancel();
+            System.out.println("PASS trial and real outgoing call identical hello, RX and first microphone frame");
+        }
         var test=Fixture.session();
         var opened=new CopyOnWriteArrayList<Integer>();
         var out=new ByteArrayOutputStream();
         CalibrationBridge.Opener opener=(profile,trial)->{
             opened.add(profile);
             if(profile==1) throw new IOException("unsupported");
-            byte[] data=new byte[323*40];
-            for(int i=0;i<40;i++) {
-                int pos=i*323;
-                data[pos]=(byte)(i<27?0:i==27?2:3);
-                data[pos+1]=1;
-                data[pos+2]=64;
-                java.util.Arrays.fill(data,pos+3,pos+323,(byte)10);
-                for(int j=4;j<323;j+=4) data[pos+j]=-10;
-            }
+            byte[] data=new byte[320*40];
+            for(int i=0;i<data.length;i+=4){data[i]=10;data[i+1]=12;data[i+3]=-12;}
             return VoBLEPCMBridgeSession.wrap(new VoBLEPCMBridgeSession.Duplex(){
                 final InputStream in=new ByteArrayInputStream(data);
                 public InputStream input(){return in;}
@@ -326,38 +388,36 @@ public class LiveSwitch {
             });
         };
         try(var link=new CalibrationBridge(test, ()->opener.open(3,false),opener)){
+            await(()->test.unavailable);
+            Thread.sleep(150);assert opened.equals(java.util.List.of(1));
+            test.reject();
             await(()->!test.switching && test.profile==4);
             byte[] signal=new byte[320];
             java.util.Arrays.fill(signal,(byte)12);
             link.output().write(signal);
-            assert java.util.Arrays.equals(out.toByteArray(),new byte[321]);
+            assert java.util.Arrays.equals(out.toByteArray(),signal);
             for(int i=0;i<27;i++) link.input().read(new byte[320]);
             Fixture.reverse(test);
             assert test.heard;
             android.os.SystemClock.now+=11000;
-            await(()->test.txRequest==2);
+            Thread.sleep(160);
+            assert opened.equals(java.util.List.of(1,4)) && test.heard;
             link.output().write(signal);
-            assert out.toByteArray()[321]==2;
-            assert link.input().read(signal)==320 && signal[0]==10;
-            assert test.profile==14 && test.heard && !test.switching;
-            test.reject();
-            await(()->test.txRequest==3);
-            link.output().write(new byte[640]);
-            assert out.toByteArray()[642]==3 && out.toByteArray()[963]==3;
-            assert link.input().read(signal)==320 && signal[0]==10;
-            assert test.profile==15 && test.heard;
-            test.reject();
-            await(()->test.exhaustedTx);
-            assert test.heard && opened.equals(java.util.List.of(1,4));
-            assert link.input().read(signal)==320 && signal[0]==10;
+            assert out.size()==640 && out.toByteArray()[320]==12;
             test.reject();
             await(()->!test.switching && test.profile==2);
             assert !test.heard;
+            for(int i=0;i<6;i++)link.input().read(new byte[320]);
+            Fixture.reverse(test);
+            Fixture.rejectOutput(test);
+            await(()->test.muteMethod==1 && !test.switching);
+            assert test.reverse && test.profile==2;
+            assert opened.equals(java.util.List.of(1,4,2,2));
             Fixture.cancel();
-            await(()->opened.size()==4);
-            assert opened.equals(java.util.List.of(1,4,2,3));
+            await(()->opened.size()==5);
+            assert opened.equals(java.util.List.of(1,4,2,2,3));
         }
-        System.out.println("PASS in-call switch, blocked uplink, fixed RX, 16/48 kHz TX changes, explicit release and restore");
+        System.out.println("PASS in-call switch, live uplink from frame one, ordinary unframed PCM, explicit user changes, explicit release and restore");
     }
 }
 JAVA
@@ -433,7 +493,7 @@ public class VerifiedCheck {
     }
 }
 JAVA
-javac -d "$d" "$base/itamas/voble/VerifiedCallAudio.java" "$base/itamas/MicComparison.java" "$base/itamas/voble/CalibrationBridge.java" "$d"/*.java "$base/itamas/AudioCalibration.java" "$base/itamas/voble/VoBLEPCMBridgeSession.java" "$base/itamas/bridge/BridgeProtocol.java"
+javac -d "$d" "$base/itamas/voble/VerifiedCallAudio.java" "$base/itamas/voble/CalibrationBridge.java" "$d"/*.java "$base/itamas/AudioCalibration.java" "$base/itamas/voble/VoBLEPCMBridgeSession.java" "$base/itamas/bridge/BridgeProtocol.java"
 java -ea -cp "$d" com.itamas.CalibrationCheck
 java -ea -cp "$d" com.itamas.bridge.HandshakeCheck
 java -ea -cp "$d" com.itamas.voble.LiveSwitch

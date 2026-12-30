@@ -1,7 +1,8 @@
 package com.itamas.bridge;
 
 final class BridgeStats {
-    boolean calibration;
+    boolean calibration, reinforced;
+    int muteMethod;
     volatile int txReply; // Calibration-only packet acknowledgement: high bit means rejected.
     int requestedProfile; // Per socket, never inherited by a later call.
     private final CallSignal rx = new CallSignal(), tx = new CallSignal();

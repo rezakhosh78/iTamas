@@ -65,7 +65,8 @@ final class BridgeProtocol {
 
     static final class ProfileRequest {
         int profile;
-        boolean test;
+        boolean test, reinforced;
+        int muteMethod;
     }
 
     static MediaMode readMediaMode(InputStream input, ProfileRequest request) throws IOException {
@@ -78,9 +79,12 @@ final class BridgeProtocol {
             offset += count;
         }
         String header = new String(hello, StandardCharsets.US_ASCII);
-        if (request != null && header.matches("ITAMAS[XVI]0[0-9]{2}\n")) {
+        if (request != null && header.matches("ITAMAS[XVI][0-5][0-9]{2}\n")) {
             int value = Integer.parseInt(header.substring(8, 10));
             if (value < 1 || value > 73) throw new IOException("Unknown audio profile");
+            int options=header.charAt(7)-'0';
+            request.reinforced = (options&1)!=0;
+            request.muteMethod = options>>1;
             request.profile = value;
             request.test = header.charAt(6) == 'X';
             return header.charAt(6) == 'I' ? MediaMode.INCOMING_FULL_DUPLEX : MediaMode.FULL_DUPLEX;
