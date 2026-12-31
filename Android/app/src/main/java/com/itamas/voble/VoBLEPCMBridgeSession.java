@@ -17,7 +17,7 @@ public final class VoBLEPCMBridgeSession implements Closeable {
     private static final byte[] SCREEN_OUT = "ITAMASSO01\n".getBytes(StandardCharsets.US_ASCII);
     private static final byte[] SCREEN_IN = "ITAMASSI01\n".getBytes(StandardCharsets.US_ASCII);
     private static volatile int screeningMask;
-    public static void setAutomaticRoutes(int mask) { screeningMask = mask & 23; }
+    public static void setAutomaticRoutes(int mask) { screeningMask = mask & 983; }
 
     private static final byte[] HELLO = "ITAMASPCM1\n".getBytes(StandardCharsets.US_ASCII);
     private static final byte[] INCOMING_HELLO = "ITAMASIN01\n".getBytes(StandardCharsets.US_ASCII);
@@ -62,8 +62,18 @@ public final class VoBLEPCMBridgeSession implements Closeable {
     }
 
     public static VoBLEPCMBridgeSession testLine(int mode) throws IOException {
-        if (mode != 4 && mode != 5 && mode != 6 && mode != 7) throw new IOException("Invalid mode");
-        return openWithMask(new InetSocketAddress("127.0.0.1",17580), socketConnector(), false, false, mode == 7 ? 32 : mode == 6 ? 8 : mode == 4 ? 2 : 0);
+        int testMask = switch (mode) {
+            case 4 -> 2;
+            case 5 -> 0;
+            case 6 -> 8;
+            case 7 -> 32;
+            case 8 -> 1024;
+            case 9 -> 2048;
+            case 10 -> 4096;
+            case 11 -> 8192;
+            default -> throw new IOException("Invalid mode");
+        };
+        return openWithMask(new InetSocketAddress("127.0.0.1", 17580), socketConnector(), false, false, testMask);
     }
 
     private static VoBLEPCMBridgeSession openWithMask(InetSocketAddress endpoint, Connector connector,
@@ -73,14 +83,31 @@ public final class VoBLEPCMBridgeSession implements Closeable {
         try {
             InputStream input = duplex.input();
             OutputStream output = duplex.output();
-            boolean alternate = (screeningMask & (incomingCall ? 1 : 2)) != 0 && endpoint.getAddress() != null && endpoint.getAddress().isLoopbackAddress();
-            boolean inject = (screeningMask & 4)!=0 && endpoint.getAddress()!=null && endpoint.getAddress().isLoopbackAddress();
-            boolean samsung = (screeningMask & 16)!=0 && endpoint.getAddress()!=null && endpoint.getAddress().isLoopbackAddress();
-            output.write(receiveOnly ? RX_HELLO :
-                    screeningMask==32 ? "ITAMASKT01\n".getBytes(StandardCharsets.US_ASCII) :
-                    samsung ? (incomingCall ? "ITAMASKI01\n" : "ITAMASKO01\n").getBytes(StandardCharsets.US_ASCII) :
-                    screeningMask==8 ? "ITAMASJT01\n".getBytes(StandardCharsets.US_ASCII) : inject ? (incomingCall ? INJECT_IN : INJECT_OUT) : alternate ? (incomingCall ? SCREEN_IN : SCREEN_OUT)
-                    : (incomingCall ? INCOMING_HELLO : HELLO));
+            boolean loopback = endpoint.getAddress() != null && endpoint.getAddress().isLoopbackAddress();
+            boolean alternate = (screeningMask & (incomingCall ? 1 : 2)) != 0 && loopback;
+            boolean inject = (screeningMask & 4) != 0 && loopback;
+            boolean samsung = (screeningMask & 16) != 0 && loopback;
+            boolean managerFull = (screeningMask & 64) != 0 && loopback;
+            boolean screenInject = (screeningMask & 128) != 0 && loopback;
+            boolean telephonyRx = (screeningMask & 256) != 0 && loopback;
+            boolean directTelephony = (screeningMask & 512) != 0 && loopback;
+            byte[] token;
+            if (receiveOnly) token = RX_HELLO;
+            else if (screeningMask == 32) token = "ITAMASKT01\n".getBytes(StandardCharsets.US_ASCII);
+            else if (screeningMask == 1024) token = "ITAMASFT01\n".getBytes(StandardCharsets.US_ASCII);
+            else if (screeningMask == 2048) token = "ITAMASMT01\n".getBytes(StandardCharsets.US_ASCII);
+            else if (screeningMask == 4096) token = "ITAMASRT01\n".getBytes(StandardCharsets.US_ASCII);
+            else if (screeningMask == 8192) token = "ITAMASDT01\n".getBytes(StandardCharsets.US_ASCII);
+            else if (screeningMask == 8) token = "ITAMASJT01\n".getBytes(StandardCharsets.US_ASCII);
+            else if (samsung) token = (incomingCall ? "ITAMASKI01\n" : "ITAMASKO01\n").getBytes(StandardCharsets.US_ASCII);
+            else if (managerFull) token = (incomingCall ? "ITAMASFI01\n" : "ITAMASFO01\n").getBytes(StandardCharsets.US_ASCII);
+            else if (screenInject) token = (incomingCall ? "ITAMASMI01\n" : "ITAMASMO01\n").getBytes(StandardCharsets.US_ASCII);
+            else if (telephonyRx) token = (incomingCall ? "ITAMASRI01\n" : "ITAMASRO01\n").getBytes(StandardCharsets.US_ASCII);
+            else if (directTelephony) token = (incomingCall ? "ITAMASDI01\n" : "ITAMASDO01\n").getBytes(StandardCharsets.US_ASCII);
+            else if (inject) token = incomingCall ? INJECT_IN : INJECT_OUT;
+            else if (alternate) token = incomingCall ? SCREEN_IN : SCREEN_OUT;
+            else token = incomingCall ? INCOMING_HELLO : HELLO;
+            output.write(token);
             output.flush();
             byte[] response = readExactly(input, READY.length);
             if (!Arrays.equals(response, READY)) throw new IOException("Audio Bridge handshake failed");

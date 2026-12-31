@@ -129,6 +129,11 @@ public class AutoTest {
    VoBLEPCMBridgeSession.setAutomaticRoutes(0);AutomaticCallRoute.initialize(app);
    assert hello(true).equals("ITAMASKI01\n");
    AutomaticCallRoute.forgetTest();assert hello(false).equals("ITAMASPCM1\n");
+   assert AutomaticCallRoute.saveTest(8,2) && hello(true).equals("ITAMASFI01\n") && hello(false).equals("ITAMASFO01\n");
+   assert AutomaticCallRoute.saveTest(9,2) && hello(true).equals("ITAMASMI01\n") && hello(false).equals("ITAMASMO01\n");
+   assert AutomaticCallRoute.saveTest(10,2) && hello(true).equals("ITAMASRI01\n") && hello(false).equals("ITAMASRO01\n");
+   assert AutomaticCallRoute.saveTest(11,2) && hello(true).equals("ITAMASDI01\n") && hello(false).equals("ITAMASDO01\n");
+   AutomaticCallRoute.forgetTest();assert hello(false).equals("ITAMASPCM1\n");
    System.out.println("PASS isolated Samsung selection, persistence, reset");
    System.out.println("PASS injection routing, proof priority, restore, reset, isolation");
    System.out.println("PASS fault invalidation, recovery learning, two failed modes and reset");

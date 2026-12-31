@@ -200,6 +200,11 @@ final class PstnAudioEndpoints implements AutoCloseable {
     }
 
     static PstnAudioEndpoints open(boolean receiveOnly, boolean incomingCall, boolean screening, boolean inject) throws Exception {
+        return open(receiveOnly, incomingCall, screening, inject, false, null);
+    }
+
+    static PstnAudioEndpoints open(boolean receiveOnly, boolean incomingCall, boolean screening, boolean inject,
+            boolean managerRx, android.media.AudioDeviceInfo explicitRxPort) throws Exception {
         if (Build.VERSION.SDK_INT < 33 || Process.myUid() != 2000)
             throw new UnsupportedOperationException("PSTN redirection requires Android 13+ shell");
         AudioManager manager = shellManager;
@@ -207,7 +212,8 @@ final class PstnAudioEndpoints implements AutoCloseable {
         if (manager == null || context == null)
             throw new IllegalStateException("Shell audio context unavailable");
         synchronized (PSTN_LIFECYCLE_LOCK) {
-            return openWithShellAttribution(manager, context, receiveOnly, incomingCall, screening, inject);
+            return openWithShellAttribution(manager, context, receiveOnly, incomingCall, screening, inject,
+                    managerRx, explicitRxPort);
         }
     }
 
@@ -234,7 +240,8 @@ final class PstnAudioEndpoints implements AutoCloseable {
      * methods create AudioRecord.Builder internally without this shell Context in app_process.
      */
     private static PstnAudioEndpoints openWithShellAttribution(
-            AudioManager manager, Context context, boolean receiveOnly, boolean incomingCall, boolean screening, boolean inject) throws Exception {
+            AudioManager manager, Context context, boolean receiveOnly, boolean incomingCall, boolean screening, boolean inject,
+            boolean managerRx, android.media.AudioDeviceInfo explicitRxPort) throws Exception {
         // Cancel any pending delayed MODE_NORMAL release from a just-ended early-media session.
         long myGeneration = MODE_GENERATION.incrementAndGet();
         if (!Boolean.TRUE.equals(invoke(manager, "isPstnCallAudioInterceptable")))
@@ -308,7 +315,7 @@ final class PstnAudioEndpoints implements AutoCloseable {
 
         AudioRecord record = null;
         AudioTrack track = null;
-        String apiKind = inject ? "manager_tx" : "builder";
+        String apiKind = managerRx ? "manager_full" : explicitRxPort != null ? "telephony_rx" : inject ? "manager_tx" : "builder";
         try {
             AudioFormat inputFormat = format(AudioFormat.CHANNEL_IN_MONO);
             AudioFormat outputFormat = format(AudioFormat.CHANNEL_OUT_MONO);
@@ -323,19 +330,33 @@ final class PstnAudioEndpoints implements AutoCloseable {
                     AudioTrack.getMinBufferSize(SAMPLE_RATE, AudioFormat.CHANNEL_OUT_MONO,
                             AudioFormat.ENCODING_PCM_16BIT));
 
-            AudioAttributes.Builder captureAttributes = new AudioAttributes.Builder();
-            invoke(captureAttributes, "setInternalCapturePreset",
-                    new Class<?>[] {int.class}, VOICE_DOWNLINK);
-            AudioRecord.Builder recordBuilder = new AudioRecord.Builder();
-            invoke(recordBuilder, "setAudioAttributes",
-                    new Class<?>[] {AudioAttributes.class}, captureAttributes.build());
-            recordBuilder.setAudioFormat(inputFormat).setBufferSizeInBytes(recordBuffer);
-            setBuilderContext(recordBuilder, context);
-            invoke(recordBuilder, "setCallRedirectionMode",
-                    new Class<?>[] {int.class}, CALL_REDIRECT_PSTN);
-            record = recordBuilder.build();
-            if (record == null || record.getState() != AudioRecord.STATE_INITIALIZED)
-                throw new IllegalStateException("PSTN downlink initialization failed");
+            if (managerRx) {
+                if (effectiveMode != MODE_CALL_REDIRECT && (!screening || effectiveMode != SCREEN))
+                    throw new IllegalStateException("Redirect unavailable for manager RX");
+                record = (AudioRecord) invoke(manager, "getCallDownlinkExtractionAudioRecord",
+                        new Class<?>[] {AudioFormat.class}, inputFormat);
+                if (record == null || record.getState() != AudioRecord.STATE_INITIALIZED)
+                    throw new IllegalStateException("Manager downlink initialization failed");
+            } else {
+                AudioAttributes.Builder captureAttributes = new AudioAttributes.Builder();
+                invoke(captureAttributes, "setInternalCapturePreset",
+                        new Class<?>[] {int.class}, VOICE_DOWNLINK);
+                AudioRecord.Builder recordBuilder = new AudioRecord.Builder();
+                invoke(recordBuilder, "setAudioAttributes",
+                        new Class<?>[] {AudioAttributes.class}, captureAttributes.build());
+                recordBuilder.setAudioFormat(inputFormat).setBufferSizeInBytes(recordBuffer);
+                setBuilderContext(recordBuilder, context);
+                if (explicitRxPort == null) {
+                    invoke(recordBuilder, "setCallRedirectionMode",
+                            new Class<?>[] {int.class}, CALL_REDIRECT_PSTN);
+                }
+                record = recordBuilder.build();
+                if (record == null || record.getState() != AudioRecord.STATE_INITIALIZED)
+                    throw new IllegalStateException("PSTN downlink initialization failed");
+                if (explicitRxPort != null) {
+                    try { record.setPreferredDevice(explicitRxPort); } catch (Throwable ignored) { }
+                }
+            }
             // Do NOT attach microphone AcousticEchoCanceler to VOICE_DOWNLINK capture;
             // on Android 13-15 OEM HALs it can zero or suppress the remote caller's downlink voice.
             // Echo cancellation is handled cleanly by iOS VoiceProcessingIO on the iPhone side.
@@ -344,7 +365,8 @@ final class PstnAudioEndpoints implements AutoCloseable {
             // CALL_REDIRECT_PSTN uplink AudioTrack; an empty playing track can stall OEM call mixers.
             if (!receiveOnly) {
                 if (inject) {
-                    if (effectiveMode != MODE_CALL_REDIRECT) throw new IllegalStateException("Redirect unavailable");
+                    if (effectiveMode != MODE_CALL_REDIRECT && (!screening || effectiveMode != SCREEN))
+                        throw new IllegalStateException("Redirect unavailable");
                     track=(AudioTrack)invoke(manager,"getCallUplinkInjectionAudioTrack",
                             new Class<?>[]{AudioFormat.class}, outputFormat);
                     if (track==null || track.getState()!=AudioTrack.STATE_INITIALIZED)

@@ -331,8 +331,25 @@ public final class PhoneAudioBridge {
                 if (!directAudioEnabled() || !streamRedirectedAudio(client, started, stats, false, false, gate, true, false))
                     throw new IOException("Injection test unavailable");
             }
+            else if (mediaMode == BridgeProtocol.MediaMode.PROBE_MANAGER_FULL) {
+                if (!directAudioEnabled() || !streamRedirectedAudio(client, started, stats, false, false, gate, true, false, true, null))
+                    throw new IOException("AudioManager full test unavailable");
+            }
+            else if (mediaMode == BridgeProtocol.MediaMode.PROBE_SCREEN_INJECT) {
+                if (!directAudioEnabled() || !streamRedirectedAudio(client, started, stats, false, false, gate, true, true, false, null))
+                    throw new IOException("Screening injection test unavailable");
+            }
+            else if (mediaMode == BridgeProtocol.MediaMode.PROBE_TELEPHONY_RX) {
+                AudioDeviceInfo rxPort = findTelephonyDeviceBestEffort(true);
+                if (!directAudioEnabled() || rxPort == null
+                        || !streamRedirectedAudio(client, started, stats, false, false, gate, false, false, false, rxPort))
+                    throw new IOException("Telephony RX redirect test unavailable");
+            }
             else streamCallAudio(client, started, stats, mediaMode == BridgeProtocol.MediaMode.INCOMING_FULL_DUPLEX
-                    || mediaMode == BridgeProtocol.MediaMode.SCREEN_IN || mediaMode == BridgeProtocol.MediaMode.INJECT_IN || mediaMode == BridgeProtocol.MediaMode.SAMSUNG_IN, gate,
+                    || mediaMode == BridgeProtocol.MediaMode.SCREEN_IN || mediaMode == BridgeProtocol.MediaMode.INJECT_IN
+                    || mediaMode == BridgeProtocol.MediaMode.SAMSUNG_IN || mediaMode == BridgeProtocol.MediaMode.MANAGER_FULL_IN
+                    || mediaMode == BridgeProtocol.MediaMode.SCREEN_INJECT_IN || mediaMode == BridgeProtocol.MediaMode.TELEPHONY_RX_IN
+                    || mediaMode == BridgeProtocol.MediaMode.DIRECT_IN, gate,
                     mediaMode,
                     mediaMode == BridgeProtocol.MediaMode.INJECT_IN || mediaMode == BridgeProtocol.MediaMode.INJECT_OUT,
                     mediaMode == BridgeProtocol.MediaMode.SCREEN_IN || mediaMode == BridgeProtocol.MediaMode.SCREEN_OUT);
@@ -414,18 +431,33 @@ public final class PhoneAudioBridge {
     private static void streamCallAudio(Socket client, long started, BridgeStats stats, boolean incomingCall, BridgeSessionGate gate, BridgeProtocol.MediaMode requested, boolean inject, boolean screening)
             throws Exception {
         boolean samsungTest = requested == BridgeProtocol.MediaMode.SAMSUNG_TEST;
+        boolean directTest = requested == BridgeProtocol.MediaMode.DIRECT_TEST;
+        boolean directSaved = requested == BridgeProtocol.MediaMode.DIRECT_IN || requested == BridgeProtocol.MediaMode.DIRECT_OUT;
         boolean samsungDirect = CHIP.samsung && (samsungTest || requested == BridgeProtocol.MediaMode.SAMSUNG_IN
                 || requested == BridgeProtocol.MediaMode.SAMSUNG_OUT);
         if (samsungTest && !CHIP.samsung) throw new IOException("Samsung route unavailable");
+        boolean managerFull = requested == BridgeProtocol.MediaMode.MANAGER_FULL_IN || requested == BridgeProtocol.MediaMode.MANAGER_FULL_OUT;
+        boolean screenInject = requested == BridgeProtocol.MediaMode.SCREEN_INJECT_IN || requested == BridgeProtocol.MediaMode.SCREEN_INJECT_OUT;
+        boolean telephonyRxSaved = requested == BridgeProtocol.MediaMode.TELEPHONY_RX_IN || requested == BridgeProtocol.MediaMode.TELEPHONY_RX_OUT;
         // Prefer Android 13+ PSTN call audio redirection (iTell method) first so
         // AudioPolicyManager decouples the local speaker/earpiece in MODE_CALL_REDIRECT
         // while delivering full-volume downlink. Fall back to VOICE_DOWNLINK if unsupported.
         boolean pstnAttempted = false;
-        if (!samsungDirect && Build.VERSION.SDK_INT >= 33 && directAudioEnabled()) {
+        if (!samsungDirect && !directTest && !directSaved && Build.VERSION.SDK_INT >= 33 && directAudioEnabled()) {
             Map<String, Object> probe = PstnAudioEndpoints.probeFields();
             emit(started, "pstn_probe", probe);
             pstnAttempted = true;
-            if (inject) {
+            if (managerFull) {
+                if (streamRedirectedAudio(client, started, stats, false, incomingCall, gate, true, false, true, null)) return;
+                if (client.isClosed()) return;
+            } else if (screenInject) {
+                if (streamRedirectedAudio(client, started, stats, false, incomingCall, gate, true, true, false, null)) return;
+                if (client.isClosed()) return;
+            } else if (telephonyRxSaved) {
+                AudioDeviceInfo rxPort = findTelephonyDeviceBestEffort(true);
+                if (rxPort != null && streamRedirectedAudio(client, started, stats, false, incomingCall, gate, false, false, false, rxPort)) return;
+                if (client.isClosed()) return;
+            } else if (inject) {
                 if (streamRedirectedAudio(client, started, stats, false, incomingCall, gate, true, false)) return;
                 // An unavailable saved injector must not block a live call.
                 if (client.isClosed()) return;
@@ -656,7 +688,7 @@ public final class PhoneAudioBridge {
                 }
             }
         } catch (Exception | LinkageError error) {
-            if (!samsungTest && Build.VERSION.SDK_INT >= 33 && directAudioEnabled() && !pstnAttempted && !"send_ready".equals(phase[0])
+            if (!samsungTest && !directTest && Build.VERSION.SDK_INT >= 33 && directAudioEnabled() && !pstnAttempted && !"send_ready".equals(phase[0])
                     && !"stream_audio".equals(phase[0])) {
                 Map<String, Object> evidence = new LinkedHashMap<>();
                 evidence.put("attempted", "voice_downlink");
@@ -678,11 +710,18 @@ public final class PhoneAudioBridge {
     private static boolean streamRedirectedAudio(
             Socket client, long started, BridgeStats stats, boolean receiveOnly, boolean incomingCall, BridgeSessionGate gate, boolean inject, boolean screening)
             throws Exception {
+        return streamRedirectedAudio(client, started, stats, receiveOnly, incomingCall, gate, inject, screening, false, null);
+    }
+
+    private static boolean streamRedirectedAudio(
+            Socket client, long started, BridgeStats stats, boolean receiveOnly, boolean incomingCall, BridgeSessionGate gate,
+            boolean inject, boolean screening, boolean managerRx, AudioDeviceInfo explicitRxPort)
+            throws Exception {
         long openStartedMs = SystemClock.elapsedRealtime();
         PstnAudioEndpoints opened = null;
         String phase = "open_pstn_endpoints";
         try {
-            opened = PstnAudioEndpoints.open(receiveOnly, incomingCall, screening, inject);
+            opened = PstnAudioEndpoints.open(receiveOnly, incomingCall, screening, inject, managerRx, explicitRxPort);
             phase = "start_capture";
             startRecordingCompat(opened.record, started);
             // Start playback in parallel with capture so AudioRecord & AudioTrack warm up simultaneously.

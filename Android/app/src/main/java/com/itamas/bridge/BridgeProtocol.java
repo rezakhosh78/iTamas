@@ -20,7 +20,7 @@ final class BridgeProtocol {
     static final byte[] PREWARM_STOP_HELLO = "ITAMASPS01\n".getBytes(StandardCharsets.US_ASCII);
     static final byte[] SERVER_READY = "ITAMASREADY".getBytes(StandardCharsets.US_ASCII);
 
-    enum MediaMode { SAMSUNG_IN, SAMSUNG_OUT, SAMSUNG_TEST, PROBE_INJECT, INJECT_OUT, INJECT_IN, SCREEN_OUT, SCREEN_IN, FULL_DUPLEX, RECEIVE_ONLY, INCOMING_FULL_DUPLEX, PREWARM, PREWARM_LIGHT, PREWARM_STOP }
+    enum MediaMode { SAMSUNG_IN, SAMSUNG_OUT, SAMSUNG_TEST, PROBE_INJECT, INJECT_OUT, INJECT_IN, PROBE_MANAGER_FULL, MANAGER_FULL_IN, MANAGER_FULL_OUT, PROBE_SCREEN_INJECT, SCREEN_INJECT_IN, SCREEN_INJECT_OUT, PROBE_TELEPHONY_RX, TELEPHONY_RX_IN, TELEPHONY_RX_OUT, DIRECT_TEST, DIRECT_IN, DIRECT_OUT, SCREEN_OUT, SCREEN_IN, FULL_DUPLEX, RECEIVE_ONLY, INCOMING_FULL_DUPLEX, PREWARM, PREWARM_LIGHT, PREWARM_STOP }
 
     private BridgeProtocol() {}
 
@@ -75,6 +75,18 @@ final class BridgeProtocol {
             case "ITAMASKI01\n": return MediaMode.SAMSUNG_IN;
             case "ITAMASKO01\n": return MediaMode.SAMSUNG_OUT;
             case "ITAMASKT01\n": return MediaMode.SAMSUNG_TEST;
+            case "ITAMASFT01\n": return MediaMode.PROBE_MANAGER_FULL;
+            case "ITAMASFI01\n": return MediaMode.MANAGER_FULL_IN;
+            case "ITAMASFO01\n": return MediaMode.MANAGER_FULL_OUT;
+            case "ITAMASMT01\n": return MediaMode.PROBE_SCREEN_INJECT;
+            case "ITAMASMI01\n": return MediaMode.SCREEN_INJECT_IN;
+            case "ITAMASMO01\n": return MediaMode.SCREEN_INJECT_OUT;
+            case "ITAMASRT01\n": return MediaMode.PROBE_TELEPHONY_RX;
+            case "ITAMASRI01\n": return MediaMode.TELEPHONY_RX_IN;
+            case "ITAMASRO01\n": return MediaMode.TELEPHONY_RX_OUT;
+            case "ITAMASDT01\n": return MediaMode.DIRECT_TEST;
+            case "ITAMASDI01\n": return MediaMode.DIRECT_IN;
+            case "ITAMASDO01\n": return MediaMode.DIRECT_OUT;
         }
         if (Arrays.equals(hello, INJECT_IN)) return MediaMode.INJECT_IN;
         if (Arrays.equals(hello, INJECT_OUT)) return MediaMode.INJECT_OUT;

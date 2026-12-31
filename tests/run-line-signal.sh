@@ -46,8 +46,8 @@ package com.itamas.bridge;
 import java.io.*;
 class Protocol{
  public static void main(String[] args)throws Exception{
-    String[] tokens={"ITAMASJI01","ITAMASJO01","ITAMASJT01","ITAMASKT01","ITAMASKI01","ITAMASKO01"};
-    String[] modes={"INJECT_IN","INJECT_OUT","PROBE_INJECT","SAMSUNG_TEST","SAMSUNG_IN","SAMSUNG_OUT"};
+    String[] tokens={"ITAMASJI01","ITAMASJO01","ITAMASJT01","ITAMASKT01","ITAMASKI01","ITAMASKO01","ITAMASFT01","ITAMASFI01","ITAMASFO01","ITAMASMT01","ITAMASMI01","ITAMASMO01","ITAMASRT01","ITAMASRI01","ITAMASRO01","ITAMASDT01","ITAMASDI01","ITAMASDO01"};
+    String[] modes={"INJECT_IN","INJECT_OUT","PROBE_INJECT","SAMSUNG_TEST","SAMSUNG_IN","SAMSUNG_OUT","PROBE_MANAGER_FULL","MANAGER_FULL_IN","MANAGER_FULL_OUT","PROBE_SCREEN_INJECT","SCREEN_INJECT_IN","SCREEN_INJECT_OUT","PROBE_TELEPHONY_RX","TELEPHONY_RX_IN","TELEPHONY_RX_OUT","DIRECT_TEST","DIRECT_IN","DIRECT_OUT"};
     for(int i=0;i<tokens.length;i++)assert BridgeProtocol.readMediaMode(new ByteArrayInputStream((tokens[i]+"\n").getBytes())).name().equals(modes[i]);
  }
 }

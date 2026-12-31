@@ -44,7 +44,7 @@ public final class AutomaticCallRoute {
         if (!firmware.equals(prefs.getString("firmware", ""))) {
             prefs.edit().clear().putString("firmware", firmware).apply();
         }
-        mask = prefs.getInt("screening", 0) & 23;
+        mask = prefs.getInt("screening", 0) & 983;
         VoBLEPCMBridgeSession.setAutomaticRoutes(mask);
     }
 
@@ -53,9 +53,21 @@ public final class AutomaticCallRoute {
     static synchronized int selected() { return prefs == null ? 0 : prefs.getInt("checked",0); }
     static synchronized int evidence() { return prefs == null ? 0 : prefs.getInt("proof",0); }
     static synchronized boolean saveTest(int mode, int proof) {
-        if (prefs == null || (mode != 4 && mode != 5 && mode != 6 && !(mode == 7 && "samsung".equalsIgnoreCase(Build.MANUFACTURER))) || proof < evidence()) return false;
-        mask = mode == 7 ? 16 : mode == 6 ? 4 : mode == 4 ? 3 : 0;
-        prefs.edit().putInt("checked",mode).putInt("proof",proof).putInt("screening",mask).apply();
+        boolean validMode = (mode >= 4 && mode <= 6)
+                || (mode >= 8 && mode <= 11)
+                || (mode == 7 && "samsung".equalsIgnoreCase(Build.MANUFACTURER));
+        if (prefs == null || !validMode || proof < evidence()) return false;
+        mask = switch (mode) {
+            case 4 -> 3;
+            case 6 -> 4;
+            case 7 -> 16;
+            case 8 -> 64;
+            case 9 -> 128;
+            case 10 -> 256;
+            case 11 -> 512;
+            default -> 0;
+        };
+        prefs.edit().putInt("checked", mode).putInt("proof", proof).putInt("screening", mask).apply();
         VoBLEPCMBridgeSession.setAutomaticRoutes(mask);
         return true;
     }
@@ -76,8 +88,8 @@ public final class AutomaticCallRoute {
     }
     static synchronized void forgetTest() {
         if (prefs == null) return;
-        for(int m=4;m<=7;m++)prefs.edit().putInt("ok."+m,0).putInt("bad."+m,0).putInt("delay."+m,250).apply();
-        prefs.edit().putInt("checked",0).putInt("proof",0).putInt("screening",0).apply();
+        for (int m = 4; m <= 11; m++) prefs.edit().putInt("ok." + m, 0).putInt("bad." + m, 0).putInt("delay." + m, 250).apply();
+        prefs.edit().putInt("checked", 0).putInt("proof", 0).putInt("screening", 0).apply();
         mask = 0;
         VoBLEPCMBridgeSession.setAutomaticRoutes(mask);
     }
@@ -93,8 +105,10 @@ public final class AutomaticCallRoute {
         for (String token : e.split(" ")) {
             if (token.startsWith("pcm_failed_route=")) fault = token.substring("pcm_failed_route=".length());
         }
-        if (selected()!=0) {
-            if (!fault.equals("both") && !fault.matches("(in|out)" + (selected()==6?5:selected()))) return;
+        if (selected() != 0) {
+            int expectedMode = (selected() == 6 || selected() == 8 || selected() == 10) ? 5
+                    : selected() == 9 ? 4 : selected();
+            if (!fault.equals("both") && !fault.matches("(in|out)" + expectedMode)) return;
             forgetTest();
         }
         if (fault.matches("(in|out)[45]")) {
