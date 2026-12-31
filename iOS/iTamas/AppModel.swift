@@ -2286,7 +2286,7 @@ final class AppModel: ObservableObject {
                 self.notifyObjectWillChangeOnMain()
             }
             self.publishWidgetSnapshot()
-            self.refreshVoBLELiveActivity(force: true, allowGraceBypass: true)
+            self.refreshVoBLELiveActivity(force: true, allowGraceBypass: self.bluetoothBypassedByRemoteOnly)
         }
         vobleHub.radio.onLinkLost = { [weak self] id in
             guard let self, !self.bluetoothBypassedByRemoteOnly else { return }
@@ -2369,7 +2369,14 @@ final class AppModel: ObservableObject {
                     self.handleVoBLEConnectionAlert(connected: true)
                     Task {
                         self.rememberVerifiedDevices()
+                        let fallbackTask = Task { @MainActor [weak self, weak central] in
+                            try? await Task.sleep(for: .milliseconds(1200))
+                            guard !Task.isCancelled, let self, let central,
+                                  central.state == .ready, !central.hasCurrentRadioMetrics else { return }
+                            self.refreshVoBLELiveActivity(force: true)
+                        }
                         await central.refreshDeviceInformation()
+                        fallbackTask.cancel()
                         self.refreshVoBLELiveActivity(force: true)
                         await self.flushSeen()
                     }
@@ -2380,7 +2387,11 @@ final class AppModel: ObservableObject {
                 if ConnectionModePreference.selected() == .bluetooth {
                     self.updateBluetoothConnectionPresentation()
                 } else if self.hasStarted, self.deviceCalls.active == nil { self.restartPolling() }
-                self.refreshVoBLELiveActivity(force: state == .ready)
+                // When BLE just became .ready without fresh radio metrics yet, wait for
+                // refreshDeviceInformation() above (up to 1.2s) instead of pushing cells=0,0.
+                if state != .ready || central.hasCurrentRadioMetrics {
+                    self.refreshVoBLELiveActivity(force: state == .ready)
+                }
             }
             .store(in: &cancellables)
         central.$bluetoothSignalLevel
@@ -2634,10 +2645,11 @@ final class AppModel: ObservableObject {
                         }
                     }
                     return
-                case .stopped where inColdLaunchGrace:
+                case .stopped where inColdLaunchGrace,
+                     .bluetoothUnavailable where inColdLaunchGrace:
                     // During the first moments after iOS relaunches the app in the background
                     // following a Recents swipe, CBCentralManager may briefly report .stopped
-                    // before willRestoreState fires. Hold the live Dynamic Island cleanly!
+                    // or .bluetoothUnavailable before willRestoreState fires. Hold cleanly!
                     if self.bleOfflineLiveActivityTask == nil {
                         let remaining = min(3.5, max(1.5, self.coldLaunchGraceUntil.timeIntervalSinceNow))
                         self.vobleHub.radio.extendBackgroundWake(seconds: remaining + 1.5)

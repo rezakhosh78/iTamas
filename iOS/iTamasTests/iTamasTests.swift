@@ -5859,6 +5859,17 @@ final class LiveActivityConnectionMarkTests: XCTestCase {
         let expiredSingle = single.liveActivityDisplayState(isStale: true)
         XCTAssertEqual(LiveActivityConnectionMark.resolve(expiredSingle), .offline)
         XCTAssertEqual(single.offlineSnapshot(), expiredSingle)
+
+        let bleTerminated = dual.bluetoothTerminationSnapshot()
+        XCTAssertEqual(bleTerminated.phase, .standby)
+        XCTAssertEqual(bleTerminated.transport, .bluetooth)
+        XCTAssertEqual(bleTerminated.bluetoothOnline, true)
+        XCTAssertEqual(bleTerminated.vowlanOnline, false)
+        XCTAssertEqual(bleTerminated.cloudOnline, false)
+        XCTAssertEqual(bleTerminated.cellLevels, [4, 3])
+        XCTAssertEqual(bleTerminated.cellularSIMs?.compactMap { $0.level }, [4, 3])
+        XCTAssertEqual(LiveActivityConnectionMark.resolve(bleTerminated), .bluetooth)
+        XCTAssertTrue(bleTerminated.agents?.allSatisfy { !$0.vowlanOnline && !$0.cloudOnline && $0.bluetoothOnline } == true)
     }
 
     func testLegacyPayloadWithoutAvailabilityStillUsesTransport() throws {

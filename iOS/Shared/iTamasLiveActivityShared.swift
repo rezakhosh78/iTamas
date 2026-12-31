@@ -253,6 +253,62 @@ extension iTamasCallActivityAttributes.ContentState {
         )
     }
 
+    /// Preserves live Bluetooth standby and current SIM signal bars across an
+    /// AccessorySetupKit / CoreBluetooth background relaunch while immediately clearing
+    /// process-bound VoWLAN and Cloud/Relay flags.
+    func bluetoothTerminationSnapshot() -> Self {
+        let bleAgents = agents?.map { agent in
+            AgentSummary(
+                id: agent.id,
+                name: agent.name,
+                phoneNumber: agent.phoneNumber,
+                batteryPercent: agent.batteryPercent,
+                batteryCharging: agent.batteryCharging,
+                bluetoothSignalLevel: agent.bluetoothOnline ? agent.bluetoothSignalLevel : nil,
+                agentKind: agent.agentKind,
+                vowlanOnline: false,
+                bluetoothOnline: agent.bluetoothOnline,
+                cloudOnline: false,
+                isCurrent: agent.isCurrent
+            )
+        }
+        return Self(
+            callID: "",
+            number: "",
+            displayName: "Wait for the agent to call.",
+            phase: .standby,
+            startedAt: startedAt,
+            transport: .bluetooth,
+            bluetoothSignalLevel: bluetoothSignalLevel,
+            bluetoothRSSI: bluetoothRSSI,
+            signalDBM: signalDBM,
+            operatorName: operatorName,
+            networkMode: networkMode,
+            radioBand: radioBand,
+            downloadBytesPerSecond: nil,
+            uploadBytesPerSecond: nil,
+            agentDeviceName: agentDeviceName,
+            agentPhoneNumber: agentPhoneNumber,
+            agentBatteryPercent: agentBatteryPercent,
+            agentBatteryCharging: agentBatteryCharging,
+            agentKind: agentKind,
+            pairedAgentCount: pairedAgentCount,
+            vowlanOnline: false,
+            bluetoothOnline: true,
+            cloudOnline: false,
+            agents: bleAgents,
+            agentPage: agentPage,
+            cellLevels: cellLevels,
+            cellularSIMs: cellularSIMs,
+            missedCallCount: missedCallCount,
+            latestSMSName: latestSMSName,
+            latestSMSSnippet: latestSMSSnippet,
+            missedCallNames: missedCallNames,
+            lastEvent: lastEvent,
+            languageCode: languageCode
+        )
+    }
+
     func liveActivityDisplayState(isStale: Bool) -> Self {
         let expiredLocal = phase == .standby
             && (bluetoothOnline == true || vowlanOnline == true

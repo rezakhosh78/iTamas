@@ -608,14 +608,14 @@ final class LiveActivityController {
     }
 
     /// Best-effort synchronous-bounded update when the process is about to terminate
-    /// (e.g. swiped away from Recent Apps). After a user force-quit, iOS stops CoreBluetooth
-    /// background relaunches until the app is opened again and immediately closes all VoWLAN
-    /// and Remote Server sockets. Flip every non-offline Live Activity to `.offline` right away
-    /// (clearing SIM bars and every agent row's online indicators) so Dynamic Island never
-    /// remains stuck showing Connected; if iOS later relaunches the app in the background,
-    /// the live transport update immediately restores standby.
+    /// (e.g. swiped away from Recent Apps).
+    /// - When Bluetooth (AccessorySetupKit + CoreBluetooth state restoration) is connected,
+    ///   keep `.standby` and the current SIM bars alive while stripping process-bound VoWLAN/Cloud
+    ///   flags and setting a tight 32s `staleDate` (just above Android's 25s heartbeat) so a
+    ///   normal background relaunch never flashes offline, yet a real disconnect expires cleanly.
+    /// - When Bluetooth is not connected (Wi-Fi-only, Remote-Server-only, or already disconnected),
+    ///   flip immediately to `.offline`.
     nonisolated static func prepareForTermination(bluetoothReady: Bool) {
-        _ = bluetoothReady
         let active = Activity<iTamasCallActivityAttributes>.activities.filter {
             $0.activityState == .active || $0.activityState == .stale
         }
@@ -624,12 +624,24 @@ final class LiveActivityController {
         Task.detached(priority: .userInitiated) {
             for activity in active {
                 let current = activity.content.state
-                guard current.phase != .offline else { continue }
-                await activity.update(ActivityContent(
-                    state: current.offlineSnapshot(),
-                    staleDate: nil,
-                    relevanceScore: -100.0
-                ))
+                let keepLiveOverBLE = bluetoothReady && current.bluetoothOnline == true && current.phase == .standby
+                if keepLiveOverBLE {
+                    let deadline = min(
+                        activity.content.staleDate ?? .distantFuture,
+                        Date().addingTimeInterval(32)
+                    )
+                    await activity.update(ActivityContent(
+                        state: current.bluetoothTerminationSnapshot(),
+                        staleDate: deadline,
+                        relevanceScore: -100.0
+                    ))
+                } else if current.phase != .offline {
+                    await activity.update(ActivityContent(
+                        state: current.offlineSnapshot(),
+                        staleDate: nil,
+                        relevanceScore: -100.0
+                    ))
+                }
             }
             sem.signal()
         }
