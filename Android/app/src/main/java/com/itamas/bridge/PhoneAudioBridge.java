@@ -884,10 +884,15 @@ public final class PhoneAudioBridge {
         return true;
     }
 
-    private static AudioRecord restartRx(PstnAudioEndpoints endpoints,int method,AudioDeviceInfo port) throws Exception {
-        AudioRecord fresh=endpoints.reopenDownlinkRecord(method,port);
-        startRecordingCompat(fresh,SystemClock.elapsedRealtime());
-        if(!awaitRecording(fresh,ENDPOINT_START_TIMEOUT_MS))throw new IOException("Downlink restart failed");
+    private static AudioRecord restartRx(PstnAudioEndpoints endpoints, int method, AudioDeviceInfo port) throws Exception {
+        return restartRx(endpoints, method, port, SAMPLE_RATE, 1);
+    }
+
+    private static AudioRecord restartRx(PstnAudioEndpoints endpoints, int method, AudioDeviceInfo port,
+            int rate, int channels) throws Exception {
+        AudioRecord fresh = endpoints.reopenDownlinkRecord(method, port, rate, channels);
+        startRecordingCompat(fresh, SystemClock.elapsedRealtime());
+        if (!awaitRecording(fresh, ENDPOINT_START_TIMEOUT_MS)) throw new IOException("Downlink restart failed");
         CallRouteGuard.checkCapture(fresh);
         return fresh;
     }
@@ -927,8 +932,10 @@ public final class PhoneAudioBridge {
             BridgeStats stats, AtomicBoolean running, Runnable stop, boolean awaitAudibleFrame,
             boolean observeRoute, PstnAudioEndpoints pstnEndpoints, boolean incomingCall,
             int captureRate, int captureChannels) {
-        final boolean downsampleCapture = captureRate > SAMPLE_RATE || captureChannels > 1;
-        final int nativeScale = Math.max(1, captureRate / SAMPLE_RATE) * Math.max(1, captureChannels);
+        int activeCaptureRate = captureRate;
+        int activeCaptureChannels = captureChannels;
+        boolean downsampleCapture = activeCaptureRate > SAMPLE_RATE || activeCaptureChannels > 1;
+        int nativeScale = Math.max(1, activeCaptureRate / SAMPLE_RATE) * Math.max(1, activeCaptureChannels);
         byte[] rawFrame = downsampleCapture ? new byte[BridgeProtocol.FRAME_BYTES * nativeScale] : null;
         byte[] frame = new byte[BridgeProtocol.FRAME_BYTES];
         // The startup safety check already ran before READY. Defer duplicate
@@ -938,6 +945,8 @@ public final class PhoneAudioBridge {
                 && !awaitAudibleFrame ? Long.MAX_VALUE : 0L;
         boolean everHeardDownlink = false;
         int inPlaceReopenAttempts = 0;
+        boolean modeRepairRequested = false;
+        boolean postModeReopened = false;
         int silentFramesAtStart = 0;
         int clientSilencedProbes = 0;
         final boolean fullDuplexCall = !awaitAudibleFrame;
@@ -950,7 +959,7 @@ public final class PhoneAudioBridge {
                     if (count < 0) {
                         throw new IOException("AudioRecord read failed: " + count);
                     }
-                    evenCount = downsampleTo8kMono(rawFrame, count, captureRate, captureChannels, frame);
+                    evenCount = downsampleTo8kMono(rawFrame, count, activeCaptureRate, activeCaptureChannels, frame);
                 } else {
                     int count = recorder.read(frame, 0, frame.length, AudioRecord.READ_BLOCKING);
                     if (count < 0) {
@@ -1003,30 +1012,81 @@ public final class PhoneAudioBridge {
                         silentFramesAtStart++;
                         // Silence is also normal during connection. Never override the
                         // local mute/volume policy to recover a capture endpoint.
+                        boolean mtkOut = !incomingCall && CHIP.family == CallChipset.Family.MTK;
                         if (pstnEndpoints != null
-                                && silentFramesAtStart == CHIP.nextRecoveryFrame(incomingCall,inPlaceReopenAttempts)) {
+                                && silentFramesAtStart == CHIP.nextRecoveryFrame(incomingCall, inPlaceReopenAttempts)) {
                             // Reopen only RX. Never mix the local uplink into remote audio.
                             inPlaceReopenAttempts++;
                             String strategy = "redirect_rx";
+                            int nextRate = SAMPLE_RATE;
+                            int nextChannels = 1;
                             try {
-                                boolean mtkOut = !incomingCall && CHIP.family == CallChipset.Family.MTK;
                                 boolean useManager = mtkOut && inPlaceReopenAttempts == 2;
                                 boolean explicit = mtkOut ? inPlaceReopenAttempts == 3 : CHIP.tryExplicitRx(inPlaceReopenAttempts);
                                 AudioDeviceInfo port = explicit ? findTelephonyDeviceBestEffort(true) : null;
-                                if (port != null && !TelephonyDownlinkProfile.supports(
-                                        port.getSampleRates(), port.getChannelCounts(), port.getEncodings())) port = null;
-                                if (port != null) strategy = "telephony_rx";
+                                if (port != null) {
+                                    // Choose the telephony RX port's native format (including 16/48 kHz
+                                    // mono or stereo on MediaTek HALs) instead of rejecting non-8kHz ports.
+                                    CallChipset.Format chosen = CHIP.choose(
+                                            port.getSampleRates(), port.getChannelCounts(), port.getEncodings());
+                                    if (chosen != null) {
+                                        nextRate = chosen.rate();
+                                        nextChannels = chosen.channels();
+                                    } else if (!TelephonyDownlinkProfile.supports(
+                                            port.getSampleRates(), port.getChannelCounts(), port.getEncodings())) {
+                                        port = null;
+                                    }
+                                }
+                                if (port != null) strategy = "telephony_rx_" + nextRate + "x" + nextChannels;
                                 if (useManager) strategy = "manager_rx";
                                 int method = useManager ? 3 : (port == null ? 1 : 2);
-                                recorder=restartRx(pstnEndpoints,method,port);
-                                emit(0,"downlink_inplace_reopened",Map.of("silent_frames",silentFramesAtStart,
-                                        "attempt",inPlaceReopenAttempts,"strategy",strategy));
+                                recorder = restartRx(pstnEndpoints, method, port, nextRate, nextChannels);
+                                activeCaptureRate = nextRate;
+                                activeCaptureChannels = nextChannels;
+                                downsampleCapture = activeCaptureRate > SAMPLE_RATE || activeCaptureChannels > 1;
+                                nativeScale = Math.max(1, activeCaptureRate / SAMPLE_RATE) * Math.max(1, activeCaptureChannels);
+                                rawFrame = downsampleCapture ? new byte[BridgeProtocol.FRAME_BYTES * nativeScale] : null;
+                                emit(0, "downlink_inplace_reopened", Map.of("silent_frames", silentFramesAtStart,
+                                        "attempt", inPlaceReopenAttempts, "strategy", strategy));
                             } catch (Exception | LinkageError reopenErr) {
-                                emit(0,"downlink_inplace_reopen_failed",Map.of(
-                                        "error_class",reopenErr.getClass().getSimpleName(),"strategy",strategy));
+                                emit(0, "downlink_inplace_reopen_failed", Map.of(
+                                        "error_class", reopenErr.getClass().getSimpleName(), "strategy", strategy));
                                 // Reopening releases the previous recorder. Never read its stale handle.
-                                if(!running.get() || reopenErr instanceof InterruptedException)break;
-                                recorder=restartRx(pstnEndpoints,1,null);
+                                if (!running.get() || reopenErr instanceof InterruptedException) break;
+                                activeCaptureRate = SAMPLE_RATE;
+                                activeCaptureChannels = 1;
+                                downsampleCapture = false;
+                                nativeScale = 1;
+                                rawFrame = null;
+                                recorder = restartRx(pstnEndpoints, 1, null, SAMPLE_RATE, 1);
+                            }
+                        } else if (pstnEndpoints != null && !modeRepairRequested
+                                && silentFramesAtStart == (mtkOut ? 145 : 195)) {
+                            // Sustained digital silence after all 3 RX format attempts: request a live
+                            // MODE_CALL_REDIRECT <-> MODE_CALL_SCREENING switch without dropping the call.
+                            modeRepairRequested = true;
+                            boolean requested = pstnEndpoints.requestCaptureRepair();
+                            emit(0, "downlink_mode_repair_requested", Map.of(
+                                    "silent_frames", silentFramesAtStart,
+                                    "result", requested ? "requested" : "unavailable"));
+                        } else if (pstnEndpoints != null && modeRepairRequested && !postModeReopened
+                                && silentFramesAtStart == (mtkOut ? 170 : 220)) {
+                            // Rebind RX after the mode guard switches MODE_CALL_REDIRECT <-> MODE_CALL_SCREENING.
+                            postModeReopened = true;
+                            try {
+                                activeCaptureRate = SAMPLE_RATE;
+                                activeCaptureChannels = 1;
+                                downsampleCapture = false;
+                                nativeScale = 1;
+                                rawFrame = null;
+                                recorder = restartRx(pstnEndpoints, 1, null, SAMPLE_RATE, 1);
+                                emit(0, "downlink_inplace_reopened", Map.of("silent_frames", silentFramesAtStart,
+                                        "attempt", 4, "strategy", "post_mode_redirect_rx"));
+                            } catch (Exception | LinkageError reopenErr) {
+                                emit(0, "downlink_inplace_reopen_failed", Map.of(
+                                        "error_class", reopenErr.getClass().getSimpleName(), "strategy", "post_mode_redirect_rx"));
+                                if (!running.get() || reopenErr instanceof InterruptedException) break;
+                                recorder = restartRx(pstnEndpoints, 1, null, SAMPLE_RATE, 1);
                             }
                         }
                     }

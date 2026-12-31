@@ -611,10 +611,11 @@ final class VoBLECallCoordinator {
                     return
                 }
                 self.central.ensureAudioSubscribed()
-                // For incoming calls being answered, also pre-arm VoBLEGATTMediaTransport with
-                // waitForBridge: true so ZERO uplink frames leave before Android's first authenticated
-                // downlink frame arrives, while frame #0 from Android plays immediately with 0ms loss!
-                if confirmedIdentity.direction == "incoming" {
+                // Pre-arm VoBLEGATTMediaTransport with waitForBridge: true for both incoming
+                // calls and non-provisional outgoing calls (once Android assigns the real callID)
+                // so ZERO uplink frames leave before Android's first downlink frame arrives,
+                // while frame #0 from Android plays immediately with 0ms loss!
+                if confirmedIdentity.direction == "incoming" || !confirmedIdentity.isProvisional {
                     if let preKey = try? self.central.mediaKey(
                         callID: confirmedIdentity.callID,
                         generation: confirmedIdentity.generation

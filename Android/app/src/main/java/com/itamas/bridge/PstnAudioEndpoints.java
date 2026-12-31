@@ -506,6 +506,11 @@ final class PstnAudioEndpoints implements AutoCloseable {
     }
 
     AudioRecord reopenDownlinkRecord(int attempt, android.media.AudioDeviceInfo telephonyRx) throws Exception {
+        return reopenDownlinkRecord(attempt, telephonyRx, SAMPLE_RATE, 1);
+    }
+
+    AudioRecord reopenDownlinkRecord(int attempt, android.media.AudioDeviceInfo telephonyRx,
+            int requestedRate, int requestedChannels) throws Exception {
         synchronized (PSTN_LIFECYCLE_LOCK) {
             if (closed) throw new IllegalStateException("PSTN endpoints already closed");
             AudioManager manager = shellManager;
@@ -523,20 +528,30 @@ final class PstnAudioEndpoints implements AutoCloseable {
             }
             // Silence on RX is not evidence that TX has failed. Keep the live
             // injection track, microphone policy and modem connection intact.
-            AudioFormat inputFormat = format(AudioFormat.CHANNEL_IN_MONO);
-            if (attempt==3) {
-                AudioRecord direct=(AudioRecord)invoke(manager,"getCallDownlinkExtractionAudioRecord",
-                    new Class<?>[]{AudioFormat.class},inputFormat);
-                if(direct==null||direct.getState()!=AudioRecord.STATE_INITIALIZED){
-                    if(direct!=null)direct.release();
+            int safeRate = (requestedRate == 16000 || requestedRate == 48000) ? requestedRate : SAMPLE_RATE;
+            int safeCh = requestedChannels == 2 ? 2 : 1;
+            int inMask = safeCh == 2 ? AudioFormat.CHANNEL_IN_STEREO : AudioFormat.CHANNEL_IN_MONO;
+            AudioFormat inputFormat = new AudioFormat.Builder()
+                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                    .setSampleRate(safeRate)
+                    .setChannelMask(inMask)
+                    .build();
+            if (attempt == 3) {
+                AudioRecord direct = (AudioRecord) invoke(manager, "getCallDownlinkExtractionAudioRecord",
+                    new Class<?>[]{AudioFormat.class}, inputFormat);
+                if (direct == null || direct.getState() != AudioRecord.STATE_INITIALIZED) {
+                    if (direct != null) direct.release();
                     throw new IllegalStateException("Manager RX unavailable");
                 }
-                this.record=direct;
+                this.record = direct;
                 return direct;
             }
-            int recordBuffer = recommendedRecordBuffer(
-                    AudioRecord.getMinBufferSize(SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO,
-                            AudioFormat.ENCODING_PCM_16BIT));
+            int rxScale = Math.max(1, safeRate / SAMPLE_RATE) * safeCh;
+            int minRecBuf = AudioRecord.getMinBufferSize(safeRate, inMask, AudioFormat.ENCODING_PCM_16BIT);
+            if (minRecBuf <= 0) {
+                throw new IllegalStateException("Invalid PSTN downlink buffer for " + safeRate + "/" + safeCh);
+            }
+            int recordBuffer = Math.max(recommendedRecordBuffer(minRecBuf), BridgeProtocol.FRAME_BYTES * rxScale * 8);
             AudioAttributes.Builder captureAttributes = new AudioAttributes.Builder();
             int preset = VOICE_DOWNLINK;
             invoke(captureAttributes, "setInternalCapturePreset",

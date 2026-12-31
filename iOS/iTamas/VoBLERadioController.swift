@@ -311,6 +311,12 @@ extension VoBLERadioController: @preconcurrency CBCentralManagerDelegate {
         if bluetoothState != central.state {
             bluetoothState = central.state
         }
+        let radioUnavailable = central.state == .poweredOff
+            || central.state == .unauthorized
+            || central.state == .unsupported
+        if radioUnavailable {
+            extendBackgroundWake(seconds: 6.0)
+        }
         if central.state != .poweredOn {
             scanning = false
             io.clearObserved()
@@ -319,6 +325,15 @@ extension VoBLERadioController: @preconcurrency CBCentralManagerDelegate {
         trace("radio_state", fields: ["state": String(central.state.rawValue),
                                       "authorization": String(CBManager.authorization.rawValue)])
         for slot in Array(sessions.values) { slot.value?.centralManagerDidUpdateState(central) }
+        if radioUnavailable {
+            var lostIDs = Set(sessions.keys)
+            for record in PairedAndroidDeviceStore.records() {
+                if let pid = PairedAndroidDeviceStore.peripheralID(for: record.id) {
+                    lostIDs.insert(pid)
+                }
+            }
+            for id in lostIDs { onLinkLost?(id) }
+        }
         if central.state == .poweredOn {
             _ = io.connectedPeripherals()
         }
@@ -403,7 +418,7 @@ extension VoBLERadioController: @preconcurrency CBCentralManagerDelegate {
         sessions[peripheral.identifier]?.value?.centralManager(central, didFailToConnect: peripheral, error: error)
     }
     func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
-        extendBackgroundWake(seconds: 5.0)
+        extendBackgroundWake(seconds: 6.0)
         let pid = peripheral.identifier.uuidString
         let err = error?.localizedDescription ?? "none"
         Task {
@@ -413,15 +428,15 @@ extension VoBLERadioController: @preconcurrency CBCentralManagerDelegate {
                 fields: ["peripheral": pid, "error": err]
             )
         }
-        // A ready session reports loss itself. Cold launches may have no session yet.
-        if sessions[peripheral.identifier]?.value?.state != .ready {
+        // Update session state first so liveActivityLinkReady clears before publishing loss.
+        sessions[peripheral.identifier]?.value?.centralManager(central, didDisconnectPeripheral: peripheral, error: error)
+        if sessions[peripheral.identifier]?.value?.liveActivityLinkReady != true {
             onLinkLost?(peripheral.identifier)
         }
-        sessions[peripheral.identifier]?.value?.centralManager(central, didDisconnectPeripheral: peripheral, error: error)
     }
     func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral,
                         timestamp: CFAbsoluteTime, isReconnecting: Bool, error: Error?) {
-        extendBackgroundWake(seconds: 5.0)
+        extendBackgroundWake(seconds: 6.0)
         let pid = peripheral.identifier.uuidString
         let err = error?.localizedDescription ?? "none"
         Task {
@@ -431,12 +446,13 @@ extension VoBLERadioController: @preconcurrency CBCentralManagerDelegate {
                 fields: ["peripheral": pid, "is_reconnecting": isReconnecting ? "true" : "false", "error": err]
             )
         }
-        // A ready session reports loss itself. Cold launches may have no session yet.
-        if sessions[peripheral.identifier]?.value?.state != .ready {
-            onLinkLost?(peripheral.identifier)
-        }
+        // Update session state first so liveActivityLinkReady clears before publishing loss,
+        // even when CoreBluetooth immediately arms OS auto-reconnect (isReconnecting == true).
         sessions[peripheral.identifier]?.value?.centralManager(central, didDisconnectPeripheral: peripheral,
             timestamp: timestamp, isReconnecting: isReconnecting, error: error)
+        if sessions[peripheral.identifier]?.value?.liveActivityLinkReady != true {
+            onLinkLost?(peripheral.identifier)
+        }
     }
 }
 

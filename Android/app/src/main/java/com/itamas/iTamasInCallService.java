@@ -574,7 +574,9 @@ public final class iTamasInCallService extends InCallService {
                 if (usesPstnRedirection && anyRemoteOwned && !anyLocallyOwned) {
                     // ACTIVE may reset sink gains before the first full-duplex frame.
                     localAudio.forceReassertIfSilencing();
-                    if (android13PreRedirectMicMuted) localAudio.setMicMuted(true);
+                    if (android13PreRedirectMicMuted && !activeCallId.equals(pstnMediaActiveCallId)) {
+                        localAudio.setMicMuted(true);
+                    }
                 } else if (!usesPstnRedirection) {
                     applyImmediateLegacyLocalSilence();
                     scheduleImmediateLegacySilenceRelocks(activeCallId, 40L, 120L, 260L, 500L);
@@ -696,13 +698,14 @@ public final class iTamasInCallService extends InCallService {
     }
 
     // Route negotiation can reset device gains after Telecom already reports ACTIVE.
-    // Recheck ownership on the main thread, including after a quick local takeover.
+    // On Android 13+ once PSTN redirection is active, avoid repeatedly reasserting output
+    // mute across 180ms/750ms timers (which disrupts VOICE_DOWNLINK capture on MediaTek HALs).
     public static void relockIncomingOutput(String callId) {
         iTamasInCallService owner = instance;
         if (owner == null || callId == null || callId.isEmpty() || android.os.Build.VERSION.SDK_INT < 33) return;
+        if (callId.equals(owner.pstnMediaActiveCallId)) return;
         Runnable check = () -> {
             if (instance != owner || owner.localAudio == null || owner.callStates.size() != 1
-                    || !callId.equals(owner.pstnMediaActiveCallId)
                     || !CallRepository.isRemoteOwned(callId)
                     || CallRepository.isLocallyOwnedOnAndroid(callId)) return;
             Call call = owner.callStates.keySet().iterator().next();
@@ -711,8 +714,34 @@ public final class iTamasInCallService extends InCallService {
             }
         };
         MAIN.post(check);
-        MAIN.postDelayed(check, 180L);
-        MAIN.postDelayed(check, 750L);
+    }
+
+    /**
+     * Marks PSTN redirection starting and releases pre-redirect mic / Telecom mute
+     * BEFORE opening the PCM AudioRecord so outgoing calls match incoming startup timing.
+     */
+    public static void prepareForRemoteMedia(String callId) {
+        iTamasInCallService active = instance;
+        if (active == null || callId == null || callId.isEmpty()) return;
+        active.pstnMediaActiveCallId = callId;
+        MAIN.postAtFrontOfQueue(() -> {
+            if (instance != active || !callId.equals(active.pstnMediaActiveCallId)
+                    || active.localAudio == null) return;
+            if (android.os.Build.VERSION.SDK_INT >= 33) {
+                if (active.android13PreRedirectMicMuted) {
+                    active.localAudio.setMicMuted(false);
+                    active.android13PreRedirectMicMuted = false;
+                }
+                try {
+                    android.telecom.CallAudioState st = active.getCallAudioState();
+                    if (st != null && st.isMuted()) {
+                        active.releaseMuteUntil = android.os.SystemClock.elapsedRealtime() + 5_000L;
+                        active.setMuted(false);
+                    }
+                } catch (RuntimeException ignored) { }
+            }
+            active.updateLocalAudioPolicy();
+        });
     }
 
     public static void onRemoteMediaStarted(String callId) {
@@ -720,7 +749,6 @@ public final class iTamasInCallService extends InCallService {
         if (active == null) return;
         if (callId != null && !callId.isEmpty()) {
             active.pstnMediaActiveCallId = callId;
-            relockIncomingOutput(callId);
             MAIN.postAtFrontOfQueue(() -> {
                 if (instance != active || !callId.equals(active.pstnMediaActiveCallId)
                         || active.localAudio == null) return;
