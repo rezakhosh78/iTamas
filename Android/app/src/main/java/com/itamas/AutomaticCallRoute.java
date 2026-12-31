@@ -5,7 +5,7 @@ import android.content.SharedPreferences;
 import android.os.Build;
 import com.itamas.voble.VoBLEPCMBridgeSession;
 
-/** Store firmware-scoped latency averages. Call IDs stay in memory only. */
+/** Store firmware-scoped latency averages and verified routes. Call IDs stay in memory only. */
 public final class AutomaticCallRoute {
     private static String watchKey = "";
     private static int playbackMs, initialMode;
@@ -36,6 +36,25 @@ public final class AutomaticCallRoute {
     private static int mask;
     private AutomaticCallRoute() {}
 
+    private static boolean isSupportedMode(int mode) {
+        return (mode >= 4 && mode <= 6)
+                || (mode >= 8 && mode <= 11)
+                || (mode == 7 && "samsung".equalsIgnoreCase(Build.MANUFACTURER));
+    }
+
+    private static int maskForMode(int mode) {
+        return switch (mode) {
+            case 4 -> 3;
+            case 6 -> 4;
+            case 7 -> 16;
+            case 8 -> 64;
+            case 9 -> 128;
+            case 10 -> 256;
+            case 11 -> 512;
+            default -> 0;
+        };
+    }
+
     static synchronized void initialize(Context app) {
         if (Build.VERSION.SDK_INT < 33 || !RuntimeMode.isStandalone(app)) return;
         String firmware = Build.MANUFACTURER + "/" + Build.MODEL + "/" + Build.HARDWARE
@@ -50,46 +69,140 @@ public final class AutomaticCallRoute {
 
     private static boolean testing;
     static synchronized void testing(boolean value) { testing = value; }
-    static synchronized int selected() { return prefs == null ? 0 : prefs.getInt("checked",0); }
-    static synchronized int evidence() { return prefs == null ? 0 : prefs.getInt("proof",0); }
+    static synchronized int selected() { return prefs == null ? 0 : prefs.getInt("checked", 0); }
+    static synchronized int evidence() { return prefs == null ? 0 : prefs.getInt("proof", 0); }
+    static synchronized boolean isManualSelection() {
+        return prefs != null && prefs.getInt("manual_mode", 0) != 0;
+    }
+
+    static synchronized boolean isVerified(int mode) {
+        return prefs != null && isSupportedMode(mode)
+                && (prefs.getInt("verified_mask", 0) & (1 << mode)) != 0;
+    }
+
+    static synchronized int verifiedLatency(int mode) {
+        if (prefs == null || !isVerified(mode)) return 0;
+        return prefs.getInt("verified_ms." + mode, prefs.getInt("delay." + mode, 0));
+    }
+
+    static synchronized void recordVerified(int mode, int ms) {
+        if (prefs == null || !isSupportedMode(mode)) return;
+        int vm = prefs.getInt("verified_mask", 0) | (1 << mode);
+        var e = prefs.edit().putInt("verified_mask", vm);
+        if (ms > 0 && ms < Integer.MAX_VALUE) e.putInt("verified_ms." + mode, ms);
+        e.apply();
+    }
+
+    static synchronized int[] verifiedModes() {
+        if (prefs == null) return new int[0];
+        int vm = prefs.getInt("verified_mask", 0);
+        if (vm == 0) return new int[0];
+        int[] buf = new int[8];
+        int count = 0;
+        for (int m = 4; m <= 11; m++) {
+            if (isSupportedMode(m) && (vm & (1 << m)) != 0) buf[count++] = m;
+        }
+        int[] result = java.util.Arrays.copyOf(buf, count);
+        for (int i = 1; i < result.length; i++) {
+            for (int j = i; j > 0 && priority(result[j]) > priority(result[j - 1]); j--) {
+                int tmp = result[j]; result[j] = result[j - 1]; result[j - 1] = tmp;
+            }
+        }
+        return result;
+    }
+
+    static synchronized boolean selectManual(int mode) {
+        if (prefs == null || !isSupportedMode(mode)) return false;
+        mask = maskForMode(mode);
+        int proofLevel = isVerified(mode) ? Math.max(2, evidence()) : Math.max(1, evidence());
+        prefs.edit()
+                .putInt("manual_mode", mode)
+                .putInt("checked", mode)
+                .putInt("proof", proofLevel)
+                .putInt("screening", mask)
+                .apply();
+        VoBLEPCMBridgeSession.setAutomaticRoutes(mask);
+        BridgeLog.info("automatic_call_route mode=manual selected=" + mode + " verified=" + isVerified(mode));
+        return true;
+    }
+
+    static synchronized boolean selectSmartAuto() {
+        if (prefs == null) return false;
+        int[] verified = verifiedModes();
+        if (verified.length > 0) {
+            int best = verified[0];
+            mask = maskForMode(best);
+            prefs.edit()
+                    .putInt("manual_mode", 0)
+                    .putInt("checked", best)
+                    .putInt("proof", Math.max(2, evidence()))
+                    .putInt("screening", mask)
+                    .apply();
+            VoBLEPCMBridgeSession.setAutomaticRoutes(mask);
+            BridgeLog.info("automatic_call_route mode=smart_auto active=" + best + " pool=" + verified.length);
+            return true;
+        }
+        mask = 0;
+        prefs.edit()
+                .putInt("manual_mode", 0)
+                .putInt("checked", 0)
+                .putInt("proof", 0)
+                .putInt("screening", 0)
+                .apply();
+        VoBLEPCMBridgeSession.setAutomaticRoutes(mask);
+        BridgeLog.info("automatic_call_route mode=smart_auto active=default");
+        return true;
+    }
+
     static synchronized boolean saveTest(int mode, int proof) {
-        boolean validMode = (mode >= 4 && mode <= 6)
-                || (mode >= 8 && mode <= 11)
-                || (mode == 7 && "samsung".equalsIgnoreCase(Build.MANUFACTURER));
-        if (prefs == null || !validMode || proof < evidence()) return false;
-        mask = switch (mode) {
-            case 4 -> 3;
-            case 6 -> 4;
-            case 7 -> 16;
-            case 8 -> 64;
-            case 9 -> 128;
-            case 10 -> 256;
-            case 11 -> 512;
-            default -> 0;
-        };
-        prefs.edit().putInt("checked", mode).putInt("proof", proof).putInt("screening", mask).apply();
+        if (prefs == null || !isSupportedMode(mode) || proof < evidence()) return false;
+        mask = maskForMode(mode);
+        int vm = prefs.getInt("verified_mask", 0) | (1 << mode);
+        prefs.edit()
+                .putInt("verified_mask", vm)
+                .putInt("manual_mode", 0)
+                .putInt("checked", mode)
+                .putInt("proof", proof)
+                .putInt("screening", mask)
+                .apply();
         VoBLEPCMBridgeSession.setAutomaticRoutes(mask);
         return true;
     }
+
     // Beta(1,1) posterior for success on this firmware. Bound old evidence so
     // recent changes in carrier routing can outweigh stale observations.
     static synchronized int priority(int mode) {
-        if(prefs==null)return 0;
-        int ok=prefs.getInt("ok."+mode,0), bad=prefs.getInt("bad."+mode,0);
-        return (ok+1)*10000/(ok+bad+2)-Math.min(1500,prefs.getInt("delay."+mode,250));
+        if (prefs == null) return 0;
+        int ok = prefs.getInt("ok." + mode, 0), bad = prefs.getInt("bad." + mode, 0);
+        return (ok + 1) * 10000 / (ok + bad + 2) - Math.min(1500, prefs.getInt("delay." + mode, 250));
     }
-    static synchronized void observe(int mode,boolean good,int ms) {
-        if(prefs==null)return;
-        int ok=prefs.getInt("ok."+mode,0), bad=prefs.getInt("bad."+mode,0);
-        if(ok+bad>=30){ok/=2;bad/=2;}
-        var e=prefs.edit().putInt("ok."+mode,ok+(good?1:0)).putInt("bad."+mode,bad+(good?0:1));
-        if(good)e.putInt("delay."+mode,(3*prefs.getInt("delay."+mode,ms)+ms)/4);
+
+    static synchronized void observe(int mode, boolean good, int ms) {
+        if (prefs == null) return;
+        int ok = prefs.getInt("ok." + mode, 0), bad = prefs.getInt("bad." + mode, 0);
+        if (ok + bad >= 30) { ok /= 2; bad /= 2; }
+        var e = prefs.edit().putInt("ok." + mode, ok + (good ? 1 : 0)).putInt("bad." + mode, bad + (good ? 0 : 1));
+        if (good) e.putInt("delay." + mode, (3 * prefs.getInt("delay." + mode, ms) + ms) / 4);
         e.apply();
     }
+
     static synchronized void forgetTest() {
         if (prefs == null) return;
-        for (int m = 4; m <= 11; m++) prefs.edit().putInt("ok." + m, 0).putInt("bad." + m, 0).putInt("delay." + m, 250).apply();
-        prefs.edit().putInt("checked", 0).putInt("proof", 0).putInt("screening", 0).apply();
+        for (int m = 4; m <= 11; m++) {
+            prefs.edit()
+                    .putInt("ok." + m, 0)
+                    .putInt("bad." + m, 0)
+                    .putInt("delay." + m, 250)
+                    .putInt("verified_ms." + m, 0)
+                    .apply();
+        }
+        prefs.edit()
+                .putInt("verified_mask", 0)
+                .putInt("manual_mode", 0)
+                .putInt("checked", 0)
+                .putInt("proof", 0)
+                .putInt("screening", 0)
+                .apply();
         mask = 0;
         VoBLEPCMBridgeSession.setAutomaticRoutes(mask);
     }
@@ -105,10 +218,40 @@ public final class AutomaticCallRoute {
         for (String token : e.split(" ")) {
             if (token.startsWith("pcm_failed_route=")) fault = token.substring("pcm_failed_route=".length());
         }
-        if (selected() != 0) {
-            int expectedMode = (selected() == 6 || selected() == 8 || selected() == 10) ? 5
-                    : selected() == 9 ? 4 : selected();
-            if (!fault.equals("both") && !fault.matches("(in|out)" + expectedMode)) return;
+        int activeSelected = selected();
+        if (activeSelected != 0) {
+            int expectedMode = (activeSelected == 6 || activeSelected == 8 || activeSelected == 10) ? 5
+                    : activeSelected == 9 ? 4 : activeSelected;
+            boolean routeFault = fault.equals("both") || fault.matches("(in|out)" + expectedMode);
+            if (!routeFault) {
+                // In Smart Auto mode, keep refining latency & reliability posterior on healthy calls.
+                if (!isManualSelection() && !scored && sample.muted() && !sample.speaker()
+                        && e.contains("pcm_handset_patch=none_seen") && !e.contains("pcm_tx_progress=stalled")
+                        && playbackMs > 0) {
+                    int open = opening(e);
+                    if (open >= 0 && open <= 3000) {
+                        observe(activeSelected, true, open + playbackMs);
+                        scored = true;
+                    }
+                }
+                return;
+            }
+            // In Smart Auto mode with multiple verified routes, intelligently switch to the next best verified route!
+            if (!isManualSelection()) {
+                observe(activeSelected, false, 0);
+                int[] verified = verifiedModes();
+                int fallback = 0;
+                for (int candidate : verified) {
+                    if (candidate != activeSelected) { fallback = candidate; break; }
+                }
+                if (fallback != 0) {
+                    mask = maskForMode(fallback);
+                    prefs.edit().putInt("checked", fallback).putInt("screening", mask).apply();
+                    VoBLEPCMBridgeSession.setAutomaticRoutes(mask);
+                    BridgeLog.info("automatic_call_route smart_switch from=" + activeSelected + " to=" + fallback);
+                    return;
+                }
+            }
             forgetTest();
         }
         if (fault.matches("(in|out)[45]")) {

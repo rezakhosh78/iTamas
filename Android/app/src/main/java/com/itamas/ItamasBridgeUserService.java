@@ -54,7 +54,7 @@ public final class ItamasBridgeUserService extends Binder {
     private volatile String outputStrategy = "vowlan";
     private volatile CallOutputPolicyMute callOutputPolicyMute;
     // The PCM handshake changed on all supported Android versions.
-    static final int SERVICE_REVISION = 75;
+    static final int SERVICE_REVISION = 76;
     private final StandbyCallOutput standby = new StandbyCallOutput();
     private Object standbyClient;
     private boolean standbyLocal;

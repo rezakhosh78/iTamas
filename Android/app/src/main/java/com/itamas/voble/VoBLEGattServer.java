@@ -1086,7 +1086,7 @@ public final class VoBLEGattServer implements AutoCloseable {
         // Step 1a (250ms when handle shifted / post-BT-toggle, else 550ms) — iTell Services Nudge #1:
         // toggles the empty placeholder service so AOSP emits a genuine Service Changed (0x2A05)
         // indication immediately while SERVICE_UUID handles remain 100% static!
-        final long firstNudgeDelay = (handleShiftedSinceSecure || postBluetoothToggle) ? 250L : 550L;
+        final long firstNudgeDelay = (handleShiftedSinceSecure || postBluetoothToggle) ? 150L : 450L;
         main.postDelayed(() -> {
             synchronized (VoBLEGattServer.this) {
                 if (!isCurrent(watchToken) || server == null) return;
@@ -1111,11 +1111,11 @@ public final class VoBLEGattServer implements AutoCloseable {
                 if (bondState == BluetoothDevice.BOND_BONDING) return;
                 Long hs = lastValidHandshakeAt.get(id);
                 if (hs == null || hs.longValue() <= connectedAt) {
-                    com.itamas.BridgeLog.info("voble_gatt_services_nudge_ms=1500");
+                    com.itamas.BridgeLog.info("voble_gatt_services_nudge_ms=800");
                     triggerServiceChangedLocked();
                 }
             }
-        }, 1_500L);
+        }, 800L);
         // Step 2 (15s) — Safe stale-link drop: ONLY cancelConnection(), NEVER
         // server.connect(device, false) which triggers BOND_BONDED -> BOND_NONE bond loss
         // on Android 15 MediaTek stacks!
@@ -1498,7 +1498,7 @@ public final class VoBLEGattServer implements AutoCloseable {
     private void triggerServiceChangedLocked() {
         if (server == null || activeService == null) return;
         long now = android.os.SystemClock.elapsedRealtime();
-        if (now - lastServiceChangedAt < 400L) return;
+        if (now - lastServiceChangedAt < 300L) return;
         lastServiceChangedAt = now;
         final BluetoothGattServer targetServer = server;
         try {

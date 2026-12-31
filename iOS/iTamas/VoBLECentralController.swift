@@ -1099,12 +1099,16 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
                   let cached = radio.peripheral(targetID),
                   deferredConnectTask == nil {
             let wait = max(0.25, staleHandleCooldownUntil.timeIntervalSinceNow)
+            if applicationIsBackground {
+                radio.extendBackgroundWake(seconds: wait + 8.0)
+            }
             deferredConnectTask = Task { @MainActor [weak self, cached] in
                 try? await Task.sleep(for: .seconds(wait))
                 guard !Task.isCancelled, let self, self.enabled, !BridgeUserConnection.paused else { return }
                 self.deferredConnectTask = nil
+                self.staleHandleCooldownUntil = .distantPast
                 if self.peripheral == nil, self.targetPeripheralID == cached.identifier, self.radio.poweredOn {
-                    self.connect(cached, restored: false)
+                    self.connect(cached, restored: false, forceReconnect: self.applicationIsBackground)
                 }
             }
         }
@@ -1141,12 +1145,16 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
                 // Keep any existing cooldown timer running instead of resetting it on every ad,
                 // and release the hub's handshake lock so discovery is never wedged.
                 if deferredConnectTask == nil {
+                    if applicationIsBackground {
+                        radio.extendBackgroundWake(seconds: wait + 8.0)
+                    }
                     deferredConnectTask = Task { @MainActor [weak self, value] in
                         try? await Task.sleep(for: .seconds(wait))
                         guard !Task.isCancelled, let self, self.enabled else { return }
                         self.deferredConnectTask = nil
+                        self.staleHandleCooldownUntil = .distantPast
                         if self.peripheral == nil, self.radio.poweredOn {
-                            self.connect(value, restored: false)
+                            self.connect(value, restored: false, forceReconnect: self.applicationIsBackground)
                         }
                     }
                 }
@@ -1667,9 +1675,11 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
         if let peripheral {
             staleNotifiableCharacteristics.removeAll { $0.0 == peripheral.identifier }
         }
-        // Keep the live BLE link open across 2 fast retries (~1.25s total) aligned with
-        // Android's immediate 250ms/1,500ms iTell-style empty-placeholder Services Nudge
-        // so CoreBluetooth receives didModifyServices quickly or drops & flushes fast!
+        radio.extendBackgroundWake(seconds: 12)
+        // Keep the live BLE link open across 2 retries (~1.05s total) aligned with
+        // Android's 150ms/800ms Services Nudge, using wildcard discoverServices(nil)
+        // so CoreBluetooth refreshes the live remote GATT handle table instead of
+        // returning stale cached characteristic handles!
         guard retry <= 2, let peripheral else {
             recycleInvalidDatabase()
             return
@@ -1677,30 +1687,30 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
         invalidateServices()
         discoveryRetries = retry
         let retryRev = connectionRevision
-        let delayMs: Int = retry == 1 ? 350 : 900
+        let delayMs: Int = retry == 1 ? 300 : 750
         DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(delayMs)) { [weak self, weak peripheral] in
             guard let self, let peripheral,
                   self.connectionRevision == retryRev,
                   self.acceptsCallback(from: peripheral),
                   peripheral.state == .connected else { return }
-            peripheral.discoverServices([Self.serviceUUID])
+            peripheral.discoverServices(nil)
         }
     }
 
     private func recycleInvalidDatabase() {
-        radio.extendBackgroundWake(seconds: 10)
+        radio.extendBackgroundWake(seconds: 15)
         failPending(with: VoBLECentralError.disconnected)
         queuedPeer = nil
         writeBatches.removeAll()
         staleHandleErrorCount = min(6, staleHandleErrorCount + 1)
         // Compact progressive ACL teardown cooldown so iOS bluetoothd flushes its
-        // stale ATT handle cache quickly without waiting 17-22 seconds across loops.
+        // stale ATT handle cache quickly while staying well inside the background wake budget.
         let cooldownSec: TimeInterval
         switch staleHandleErrorCount {
-        case 1: cooldownSec = 2.0
-        case 2: cooldownSec = 2.5
-        case 3: cooldownSec = 3.5
-        default: cooldownSec = 4.5
+        case 1: cooldownSec = 1.2
+        case 2: cooldownSec = 1.8
+        case 3: cooldownSec = 2.2
+        default: cooldownSec = 3.0
         }
         let until = Date().addingTimeInterval(cooldownSec)
         connectCooldownUntil = until
@@ -2557,7 +2567,11 @@ extension VoBLECentralController: @preconcurrency CBPeripheralDelegate {
                 traceConnectionEvent(phase: "write_failed_reconnecting", title: "VoBLE active link write rejected",
                     fields: errorFields(error), isFailure: true)
                 writeBatches.removeAll()
-                recoverFromStaleReadyConnection(reason: "Bluetooth session expired. Reconnecting…")
+                if VoBLEDiscoveryRecovery.stale(nsError) {
+                    recoverFromWritePermissionError(characteristic: characteristic, error: error)
+                } else {
+                    recoverFromStaleReadyConnection(reason: "Bluetooth session expired. Reconnecting…")
+                }
             } else if VoBLEDiscoveryRecovery.stale(nsError) {
                 recoverFromWritePermissionError(characteristic: characteristic, error: error)
             } else if explicitPairingPeripheral == peripheral.identifier,

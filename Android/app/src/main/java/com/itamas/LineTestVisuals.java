@@ -16,8 +16,8 @@ import android.view.View;
 import android.view.animation.LinearInterpolator;
 
 /**
- * Aurora Glass animated illustrations, route option icons, reaction bursts, and
- * real-time dual-channel audio waveform graphs for LineTestActivity.
+ * Compact Aurora Glass animated illustrations, route option icons, reaction bursts,
+ * and real-time side-by-side dual-channel audio waveform graphs for LineTestActivity.
  */
 final class LineTestVisuals {
     private LineTestVisuals() {}
@@ -38,6 +38,8 @@ final class LineTestVisuals {
     static final int ICON_CONFIRM = 102;
     static final int ICON_SKIP_LEAK = 103;
     static final int ICON_STOP_SAVE = 104;
+    static final int ICON_SMART_AUTO = 105;
+    static final int ICON_MANUAL_PICK = 106;
     static final int ICON_ROUTE_REDIRECT = 5;
     static final int ICON_ROUTE_AM_TX = 6;
     static final int ICON_ROUTE_SCREENING = 4;
@@ -53,7 +55,7 @@ final class LineTestVisuals {
     static final int BADGE_FAIL = 3;
 
     /**
-     * Hero Aurora Glass animated stage showing iPhone <-> Audio Bridge <-> Contact
+     * Compact hero Aurora Glass animated stage showing iPhone <-> Audio Bridge <-> Contact
      * with live speech packets and distinct visual reactions for every test event.
      */
     static final class LineTestSceneView extends View {
@@ -106,16 +108,16 @@ final class LineTestVisuals {
             if (!ValueAnimator.areAnimatorsEnabled()) return;
             if (animator != null) animator.cancel();
             animator = ValueAnimator.ofFloat(0f, 1f);
-            animator.setDuration(3200);
+            animator.setDuration(3000);
             animator.setInterpolator(new LinearInterpolator());
             animator.setRepeatCount(ValueAnimator.INFINITE);
             animator.addUpdateListener(a -> {
                 phase = (float) a.getAnimatedValue();
-                smoothTx += (targetTx - smoothTx) * 0.25f;
-                smoothRx += (targetRx - smoothRx) * 0.25f;
+                smoothTx += (targetTx - smoothTx) * 0.28f;
+                smoothRx += (targetRx - smoothRx) * 0.28f;
                 if (reactionProgress < 1f) {
                     long dt = android.os.SystemClock.uptimeMillis() - reactionStartMs;
-                    reactionProgress = Math.min(1f, dt / 900f);
+                    reactionProgress = Math.min(1f, dt / 850f);
                 }
                 invalidate();
             });
@@ -131,6 +133,10 @@ final class LineTestVisuals {
             float d = getResources().getDisplayMetrics().density;
             float w = getWidth(), h = getHeight();
             if (w <= 0 || h <= 0) return;
+
+            // Adaptive vertical scale so the stage stays razor-sharp even in compact 84dp height
+            float sc = Math.min(1f, h / (108f * d));
+            float u = d * sc;
 
             int primary = dark ? Color.rgb(57, 211, 156) : Color.rgb(16, 168, 120);
             int cyan = dark ? Color.rgb(78, 211, 231) : Color.rgb(0, 149, 178);
@@ -157,89 +163,77 @@ final class LineTestVisuals {
             }
 
             float cx = w * 0.5f;
-            float cy = h * 0.48f;
-            float leftX = w * 0.16f;
-            float rightX = w * 0.84f;
+            float cy = h * 0.42f;
+            float leftX = w * 0.14f;
+            float rightX = w * 0.86f;
             double ang = phase * Math.PI * 2.0;
 
-            // Ambient glowing orbs behind stage
-            drawGlow(canvas, cx + (float) Math.cos(ang) * 26 * d, cy - 10 * d, w * 0.34f, accentA, dark ? 44 : 26);
-            drawGlow(canvas, cx - (float) Math.sin(ang) * 28 * d, cy + 12 * d, w * 0.30f, accentB, dark ? 38 : 24);
+            drawGlow(canvas, cx + (float) Math.cos(ang) * 20 * u, cy - 4 * u, w * 0.30f, accentA, dark ? 40 : 24);
+            drawGlow(canvas, cx - (float) Math.sin(ang) * 22 * u, cy + 6 * u, w * 0.26f, accentB, dark ? 34 : 20);
 
-            // Subtle shake offset on fail / error reaction
             float shakeX = 0f;
             if ((stage == STAGE_REACTION_FAIL || stage == STAGE_ERROR) && reactionProgress < 0.7f) {
                 float decay = 1f - (reactionProgress / 0.7f);
-                shakeX = (float) Math.sin(reactionProgress * Math.PI * 8.0) * 7f * d * decay;
+                shakeX = (float) Math.sin(reactionProgress * Math.PI * 8.0) * 6f * d * decay;
             }
             canvas.save();
             canvas.translate(shakeX, 0f);
 
-            // Connection lanes (upper TX arc: iPhone -> Contact, lower RX arc: Contact -> iPhone)
-            float laneSpan = rightX - leftX - 58 * d;
-            float xStart = leftX + 29 * d;
-            float xEnd = rightX - 29 * d;
-            float topY = cy - 16 * d;
-            float botY = cy + 16 * d;
+            float nodeR = 20f * u;
+            float hubR = 26f * u;
+            float xStart = leftX + nodeR + 6 * u;
+            float xEnd = rightX - nodeR - 6 * u;
+            float laneSpan = Math.max(10f, xEnd - xStart);
+            float topY = cy - 12 * u;
+            float botY = cy + 12 * u;
 
-            // Base dashed guide tracks
-            strokePaint.setStrokeWidth(1.6f * d);
-            strokePaint.setPathEffect(new DashPathEffect(new float[]{5 * d, 5 * d}, -phase * 40 * d));
-            strokePaint.setColor(Color.argb(dark ? 70 : 65, Color.red(cyan), Color.green(cyan), Color.blue(cyan)));
+            strokePaint.setStrokeWidth(1.5f * d);
+            strokePaint.setPathEffect(new DashPathEffect(new float[]{4.5f * d, 4.5f * d}, -phase * 36 * d));
+            strokePaint.setColor(Color.argb(dark ? 72 : 65, Color.red(cyan), Color.green(cyan), Color.blue(cyan)));
             canvas.drawLine(xStart, topY, xEnd, topY, strokePaint);
 
-            strokePaint.setPathEffect(new DashPathEffect(new float[]{5 * d, 5 * d}, phase * 40 * d));
-            strokePaint.setColor(Color.argb(dark ? 70 : 65, Color.red(primary), Color.green(primary), Color.blue(primary)));
+            strokePaint.setPathEffect(new DashPathEffect(new float[]{4.5f * d, 4.5f * d}, phase * 36 * d));
+            strokePaint.setColor(Color.argb(dark ? 72 : 65, Color.red(primary), Color.green(primary), Color.blue(primary)));
             canvas.drawLine(xStart, botY, xEnd, botY, strokePaint);
             strokePaint.setPathEffect(null);
 
-            // Animated energy pulses along lanes
             float txEnergy = stage == STAGE_TESTING ? Math.max(0.28f, smoothTx / 100f)
-                    : (stage == STAGE_WAITING_DIAL || stage == STAGE_WAITING_AUDIO || stage == STAGE_SWITCHING ? 0.45f : 0.2f);
+                    : (stage == STAGE_WAITING_DIAL || stage == STAGE_WAITING_AUDIO || stage == STAGE_SWITCHING ? 0.48f : 0.22f);
             float rxEnergy = stage == STAGE_TESTING ? Math.max(0.28f, smoothRx / 100f)
-                    : (stage == STAGE_WAITING_AUDIO || stage == STAGE_SWITCHING ? 0.45f : 0.2f);
+                    : (stage == STAGE_WAITING_AUDIO || stage == STAGE_SWITCHING ? 0.48f : 0.22f);
 
             if (stage != STAGE_REACTION_FAIL && stage != STAGE_ERROR) {
                 for (int k = 0; k < 3; k++) {
                     float t = (phase + k / 3f) % 1f;
                     float pxTx = xStart + t * laneSpan;
                     float alphaTx = (float) Math.sin(t * Math.PI) * txEnergy;
-                    drawParticle(canvas, pxTx, topY, (3.2f + 2.8f * txEnergy) * d, cyan, alphaTx);
+                    drawParticle(canvas, pxTx, topY, (2.6f + 2.2f * txEnergy) * u, cyan, alphaTx);
 
                     float pxRx = xEnd - t * laneSpan;
                     float alphaRx = (float) Math.sin(t * Math.PI) * rxEnergy;
-                    drawParticle(canvas, pxRx, botY, (3.2f + 2.8f * rxEnergy) * d, primary, alphaRx);
+                    drawParticle(canvas, pxRx, botY, (2.6f + 2.2f * rxEnergy) * u, primary, alphaRx);
                 }
             }
 
-            // Left Node: iPhone icon with live TX ripple
-            drawPhoneNode(canvas, leftX, cy, d, true, cyan, textClr,
+            drawPhoneNode(canvas, leftX, cy, u, nodeR, true, cyan, textClr,
                     stage == STAGE_WAITING_DIAL ? 0.9f : (stage == STAGE_TESTING ? smoothTx / 100f : 0.25f));
-
-            // Right Node: Contact icon with live RX ripple
-            drawPhoneNode(canvas, rightX, cy, d, false, primary, textClr,
+            drawPhoneNode(canvas, rightX, cy, u, nodeR, false, primary, textClr,
                     stage == STAGE_TESTING ? smoothRx / 100f : (stage == STAGE_WAITING_AUDIO ? 0.6f : 0.25f));
 
-            // Center Hub: Morphs per stage & reaction
-            float hubR = 30f * d;
-            float pulse = (float) Math.sin(ang) * 2.4f * d;
-
-            // Expanding reaction halo
+            float pulse = (float) Math.sin(ang) * 2.0f * u;
             if (stage == STAGE_REACTION_PASS || stage == STAGE_DONE_SAVED || stage == STAGE_REACTION_FAIL || stage == STAGE_ERROR) {
                 float rp = stage == STAGE_DONE_SAVED ? phase : reactionProgress;
-                float ringR = hubR + rp * 34f * d;
+                float ringR = hubR + rp * 26f * u;
                 int ringAlpha = (int) ((1f - rp) * (dark ? 150 : 120));
-                strokePaint.setStrokeWidth(2.4f * d);
+                strokePaint.setStrokeWidth(2.0f * d);
                 strokePaint.setColor(Color.argb(Math.max(0, ringAlpha), Color.red(accentA), Color.green(accentA), Color.blue(accentA)));
                 canvas.drawCircle(cx, cy, ringR, strokePaint);
             } else {
-                // Soft ambient outer ring
-                strokePaint.setStrokeWidth(1.5f * d);
+                strokePaint.setStrokeWidth(1.3f * d);
                 strokePaint.setColor(Color.argb(dark ? 85 : 65, Color.red(accentA), Color.green(accentA), Color.blue(accentA)));
-                canvas.drawCircle(cx, cy, hubR + 7f * d + pulse * 0.5f, strokePaint);
+                canvas.drawCircle(cx, cy, hubR + 5.5f * u + pulse * 0.5f, strokePaint);
             }
 
-            // Glass hub disc
             fillPaint.setStyle(Paint.Style.FILL);
             fillPaint.setShader(new LinearGradient(cx - hubR, cy - hubR, cx + hubR, cy + hubR,
                     dark ? Color.argb(235, 28, 39, 58) : Color.argb(245, 255, 255, 255),
@@ -248,140 +242,130 @@ final class LineTestVisuals {
             canvas.drawCircle(cx, cy, hubR, fillPaint);
             fillPaint.setShader(null);
 
-            strokePaint.setStrokeWidth(2.2f * d);
+            strokePaint.setStrokeWidth(2.0f * d);
             strokePaint.setColor(Color.argb(dark ? 210 : 185, Color.red(accentA), Color.green(accentA), Color.blue(accentA)));
             canvas.drawCircle(cx, cy, hubR, strokePaint);
 
-            // Animated spinning arc for active/waiting/switching stages
             if (stage == STAGE_WAITING_DIAL || stage == STAGE_WAITING_AUDIO || stage == STAGE_SWITCHING || stage == STAGE_TESTING) {
-                rect.set(cx - hubR - 4 * d, cy - hubR - 4 * d, cx + hubR + 4 * d, cy + hubR + 4 * d);
-                strokePaint.setStrokeWidth(2.6f * d);
+                rect.set(cx - hubR - 3.5f * u, cy - hubR - 3.5f * u, cx + hubR + 3.5f * u, cy + hubR + 3.5f * u);
+                strokePaint.setStrokeWidth(2.2f * d);
                 strokePaint.setColor(accentB);
-                float sweep = stage == STAGE_SWITCHING ? 140f : 90f;
-                canvas.drawArc(rect, phase * 360f, sweep, false, strokePaint);
+                canvas.drawArc(rect, phase * 360f, stage == STAGE_SWITCHING ? 140f : 90f, false, strokePaint);
                 if (stage == STAGE_SWITCHING) {
                     strokePaint.setColor(accentA);
                     canvas.drawArc(rect, phase * 360f + 180f, 110f, false, strokePaint);
                 }
             }
 
-            // Center glyph per stage
-            drawCenterGlyph(canvas, cx, cy, d, accentA, accentB);
+            drawCenterGlyph(canvas, cx, cy, u, accentA, accentB);
 
-            // Celebratory floating sparkles for PASS & DONE_SAVED
             if (stage == STAGE_REACTION_PASS || stage == STAGE_DONE_SAVED) {
                 for (int i = 0; i < 6; i++) {
                     double a = (i / 6.0) * Math.PI * 2.0 + ang * 0.7;
-                    float dist = hubR + (14f + 12f * (float) Math.sin(ang + i)) * d;
+                    float dist = hubR + (11f + 9f * (float) Math.sin(ang + i)) * u;
                     float sx = cx + (float) Math.cos(a) * dist;
-                    float sy = cy + (float) Math.sin(a) * dist * 0.75f;
-                    int sc = (i % 2 == 0) ? primary : cyan;
-                    drawSparkle(canvas, sx, sy, (3.2f + (i % 2) * 1.4f) * d, sc, 0.85f);
+                    float sy = cy + (float) Math.sin(a) * dist * 0.65f;
+                    drawSparkle(canvas, sx, sy, (2.8f + (i % 2) * 1.1f) * u, (i % 2 == 0) ? primary : cyan, 0.85f);
                 }
             }
 
-            // Labels underneath nodes
-            textPaint.setTextSize(10.5f * d);
+            float labelY = h - 4f * d;
+            textPaint.setTextSize(10f * d);
             textPaint.setColor(Color.argb(dark ? 205 : 190, Color.red(textClr), Color.green(textClr), Color.blue(textClr)));
             boolean fa = AppLocalization.isPersian();
-            canvas.drawText(fa ? "آیفون" : "iPhone", leftX, cy + 38 * d, textPaint);
-            canvas.drawText(fa ? "مخاطب" : "Contact", rightX, cy + 38 * d, textPaint);
+            canvas.drawText(fa ? "آیفون" : "iPhone", leftX, labelY, textPaint);
+            canvas.drawText(fa ? "مخاطب" : "Contact", rightX, labelY, textPaint);
             textPaint.setColor(accentA);
-            textPaint.setTextSize(11f * d);
-            canvas.drawText(centerBadge, cx, cy + 44 * d, textPaint);
+            textPaint.setTextSize(10.5f * d);
+            canvas.drawText(centerBadge, cx, labelY, textPaint);
 
             canvas.restore();
         }
 
-        private void drawCenterGlyph(Canvas canvas, float cx, float cy, float d, int accentA, int accentB) {
-            strokePaint.setStrokeWidth(2.8f * d);
+        private void drawCenterGlyph(Canvas canvas, float cx, float cy, float u, int accentA, int accentB) {
+            strokePaint.setStrokeWidth(2.6f * u);
             strokePaint.setColor(accentA);
             switch (stage) {
                 case STAGE_REACTION_PASS, STAGE_DONE_SAVED -> {
                     path.reset();
-                    path.moveTo(cx - 10 * d, cy + 1 * d);
-                    path.lineTo(cx - 3 * d, cy + 8 * d);
-                    path.lineTo(cx + 11 * d, cy - 8 * d);
+                    path.moveTo(cx - 9 * u, cy + 1 * u);
+                    path.lineTo(cx - 2.5f * u, cy + 7.5f * u);
+                    path.lineTo(cx + 10 * u, cy - 7 * u);
                     canvas.drawPath(path, strokePaint);
                 }
                 case STAGE_REACTION_FAIL -> {
-                    canvas.drawLine(cx - 8 * d, cy - 8 * d, cx + 8 * d, cy + 8 * d, strokePaint);
-                    canvas.drawLine(cx + 8 * d, cy - 8 * d, cx - 8 * d, cy + 8 * d, strokePaint);
+                    canvas.drawLine(cx - 7 * u, cy - 7 * u, cx + 7 * u, cy + 7 * u, strokePaint);
+                    canvas.drawLine(cx + 7 * u, cy - 7 * u, cx - 7 * u, cy + 7 * u, strokePaint);
                 }
                 case STAGE_ERROR -> {
-                    canvas.drawLine(cx, cy - 9 * d, cx, cy + 2 * d, strokePaint);
+                    canvas.drawLine(cx, cy - 8 * u, cx, cy + 2 * u, strokePaint);
                     fillPaint.setStyle(Paint.Style.FILL);
                     fillPaint.setColor(accentA);
-                    canvas.drawCircle(cx, cy + 8 * d, 2.2f * d, fillPaint);
+                    canvas.drawCircle(cx, cy + 7 * u, 2.1f * u, fillPaint);
                 }
                 case STAGE_VERIFY -> {
-                    // Verification shield + check
                     path.reset();
-                    path.moveTo(cx, cy - 12 * d);
-                    path.lineTo(cx + 10 * d, cy - 7 * d);
-                    path.lineTo(cx + 10 * d, cy + 2 * d);
-                    path.quadTo(cx + 10 * d, cy + 10 * d, cx, cy + 13 * d);
-                    path.quadTo(cx - 10 * d, cy + 10 * d, cx - 10 * d, cy + 2 * d);
-                    path.lineTo(cx - 10 * d, cy - 7 * d);
+                    path.moveTo(cx, cy - 11 * u);
+                    path.lineTo(cx + 9 * u, cy - 6.5f * u);
+                    path.lineTo(cx + 9 * u, cy + 1.5f * u);
+                    path.quadTo(cx + 9 * u, cy + 9 * u, cx, cy + 11.5f * u);
+                    path.quadTo(cx - 9 * u, cy + 9 * u, cx - 9 * u, cy + 1.5f * u);
+                    path.lineTo(cx - 9 * u, cy - 6.5f * u);
                     path.close();
-                    strokePaint.setStrokeWidth(2.2f * d);
+                    strokePaint.setStrokeWidth(2.0f * u);
                     canvas.drawPath(path, strokePaint);
                     strokePaint.setColor(accentB);
                     path.reset();
-                    path.moveTo(cx - 4.5f * d, cy + 0.5f * d);
-                    path.lineTo(cx - 1 * d, cy + 4 * d);
-                    path.lineTo(cx + 5.5f * d, cy - 3.5f * d);
+                    path.moveTo(cx - 4f * u, cy + 0.5f * u);
+                    path.lineTo(cx - 1f * u, cy + 3.5f * u);
+                    path.lineTo(cx + 5f * u, cy - 3f * u);
                     canvas.drawPath(path, strokePaint);
                 }
                 default -> {
-                    // Animated 5-bar bi-directional acoustic wave
                     float energy = stage == STAGE_TESTING ? Math.max(0.25f, Math.max(smoothTx, smoothRx) / 100f) : 0.45f;
                     for (int i = -2; i <= 2; i++) {
-                        float bx = cx + i * 5.2f * d;
+                        float bx = cx + i * 4.6f * u;
                         float wave = 0.5f + 0.5f * (float) Math.sin(phase * Math.PI * 4.0 + i * 1.1);
-                        float bh = (4f + (10f - Math.abs(i) * 2.2f) * (0.35f + 0.65f * wave) * (0.5f + 0.75f * energy)) * d;
+                        float bh = (3.5f + (9f - Math.abs(i) * 2.0f) * (0.35f + 0.65f * wave) * (0.5f + 0.75f * energy)) * u;
                         strokePaint.setColor(i % 2 == 0 ? accentA : accentB);
-                        strokePaint.setStrokeWidth(2.8f * d);
+                        strokePaint.setStrokeWidth(2.5f * u);
                         canvas.drawLine(bx, cy - bh * 0.5f, bx, cy + bh * 0.5f, strokePaint);
                     }
                 }
             }
         }
 
-        private void drawPhoneNode(Canvas canvas, float cx, float cy, float d, boolean isIphone, int accent, int textClr, float energy) {
-            float r = 22f * d;
+        private void drawPhoneNode(Canvas canvas, float cx, float cy, float u, float r, boolean isIphone, int accent, int textClr, float energy) {
             if (energy > 0.12f) {
                 float rp = (phase * 1.5f) % 1f;
-                int a = (int) ((1f - rp) * energy * (dark ? 140 : 110));
-                strokePaint.setStrokeWidth(1.8f * d);
+                int a = (int) ((1f - rp) * energy * (dark ? 135 : 105));
+                strokePaint.setStrokeWidth(1.6f * u);
                 strokePaint.setColor(Color.argb(Math.max(0, a), Color.red(accent), Color.green(accent), Color.blue(accent)));
-                canvas.drawCircle(cx, cy, r + rp * 16f * d, strokePaint);
+                canvas.drawCircle(cx, cy, r + rp * 13f * u, strokePaint);
             }
             fillPaint.setStyle(Paint.Style.FILL);
             fillPaint.setColor(dark ? Color.argb(220, 24, 33, 50) : Color.argb(242, 255, 255, 255));
             canvas.drawCircle(cx, cy, r, fillPaint);
-            strokePaint.setStrokeWidth(1.8f * d);
+            strokePaint.setStrokeWidth(1.7f * u);
             strokePaint.setColor(Color.argb(dark ? 165 : 145, Color.red(accent), Color.green(accent), Color.blue(accent)));
             canvas.drawCircle(cx, cy, r, strokePaint);
 
             if (isIphone) {
-                // Sleek iPhone frame with Dynamic Island pill
-                rect.set(cx - 7.5f * d, cy - 12.5f * d, cx + 7.5f * d, cy + 12.5f * d);
-                strokePaint.setStrokeWidth(1.8f * d);
+                rect.set(cx - 6.8f * u, cy - 11.2f * u, cx + 6.8f * u, cy + 11.2f * u);
+                strokePaint.setStrokeWidth(1.7f * u);
                 strokePaint.setColor(textClr);
-                canvas.drawRoundRect(rect, 3.2f * d, 3.2f * d, strokePaint);
+                canvas.drawRoundRect(rect, 3f * u, 3f * u, strokePaint);
                 fillPaint.setColor(accent);
-                rect.set(cx - 3.2f * d, cy - 9.8f * d, cx + 3.2f * d, cy - 7.6f * d);
-                canvas.drawRoundRect(rect, 1.5f * d, 1.5f * d, fillPaint);
+                rect.set(cx - 2.8f * u, cy - 8.8f * u, cx + 2.8f * u, cy - 6.8f * u);
+                canvas.drawRoundRect(rect, 1.3f * u, 1.3f * u, fillPaint);
             } else {
-                // Contact person + sound wave glyph
-                strokePaint.setStrokeWidth(1.8f * d);
+                strokePaint.setStrokeWidth(1.7f * u);
                 strokePaint.setColor(textClr);
-                canvas.drawCircle(cx, cy - 4.5f * d, 4.2f * d, strokePaint);
-                rect.set(cx - 8.5f * d, cy + 2f * d, cx + 8.5f * d, cy + 14f * d);
+                canvas.drawCircle(cx, cy - 4f * u, 3.8f * u, strokePaint);
+                rect.set(cx - 7.5f * u, cy + 1.8f * u, cx + 7.5f * u, cy + 12.5f * u);
                 canvas.drawArc(rect, 195f, 150f, false, strokePaint);
                 strokePaint.setColor(accent);
-                rect.set(cx + 5f * d, cy - 10f * d, cx + 11.5f * d, cy - 1f * d);
+                rect.set(cx + 4.5f * u, cy - 9f * u, cx + 10.2f * u, cy - 1f * u);
                 canvas.drawArc(rect, -45f, 90f, false, strokePaint);
             }
         }
@@ -400,7 +384,7 @@ final class LineTestVisuals {
             if (a <= 4) return;
             fillPaint.setStyle(Paint.Style.FILL);
             fillPaint.setColor(Color.argb(a / 3, Color.red(color), Color.green(color), Color.blue(color)));
-            canvas.drawCircle(cx, cy, r * 2.1f, fillPaint);
+            canvas.drawCircle(cx, cy, r * 2.0f, fillPaint);
             fillPaint.setColor(Color.argb(a, Color.red(color), Color.green(color), Color.blue(color)));
             canvas.drawCircle(cx, cy, r, fillPaint);
         }
@@ -423,11 +407,11 @@ final class LineTestVisuals {
     }
 
     /**
-     * Real-time dual-channel Aurora Glass audio meter & waveform graph:
-     * Top lane = iPhone Microphone (TX / Uplink), Bottom lane = Contact Voice (RX / Downlink).
+     * Compact side-by-side dual-channel Aurora Glass audio meter & waveform graph:
+     * iPhone Microphone (TX) and Contact Voice (RX) rendered cleanly in parallel columns.
      */
     static final class DualAudioGraphView extends View {
-        private static final int BARS = 28;
+        private static final int BARS = 18;
         private final boolean dark;
         private final boolean fa;
         private final Paint fillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -492,16 +476,16 @@ final class LineTestVisuals {
             animator.addUpdateListener(a -> {
                 breathPhase = (float) a.getAnimatedValue();
                 for (int i = 0; i < BARS; i++) {
-                    float tTx = liveActive ? rawTx[i] : (4f + 4f * (float) Math.sin(breathPhase * Math.PI * 2.0 + i * 0.45));
-                    float tRx = liveActive ? rawRx[i] : (4f + 4f * (float) Math.cos(breathPhase * Math.PI * 2.0 + i * 0.45));
-                    float kTx = tTx > smoothTxBars[i] ? 0.42f : 0.18f;
-                    float kRx = tRx > smoothRxBars[i] ? 0.42f : 0.18f;
+                    float tTx = liveActive ? rawTx[i] : (5f + 5f * (float) Math.sin(breathPhase * Math.PI * 2.0 + i * 0.55));
+                    float tRx = liveActive ? rawRx[i] : (5f + 5f * (float) Math.cos(breathPhase * Math.PI * 2.0 + i * 0.55));
+                    float kTx = tTx > smoothTxBars[i] ? 0.44f : 0.18f;
+                    float kRx = tRx > smoothRxBars[i] ? 0.44f : 0.18f;
                     smoothTxBars[i] += (tTx - smoothTxBars[i]) * kTx;
                     smoothRxBars[i] += (tRx - smoothRxBars[i]) * kRx;
                     if (smoothTxBars[i] >= peakTxBars[i]) peakTxBars[i] = smoothTxBars[i];
-                    else peakTxBars[i] = Math.max(smoothTxBars[i], peakTxBars[i] - 1.3f);
+                    else peakTxBars[i] = Math.max(smoothTxBars[i], peakTxBars[i] - 1.4f);
                     if (smoothRxBars[i] >= peakRxBars[i]) peakRxBars[i] = smoothRxBars[i];
-                    else peakRxBars[i] = Math.max(smoothRxBars[i], peakRxBars[i] - 1.3f);
+                    else peakRxBars[i] = Math.max(smoothRxBars[i], peakRxBars[i] - 1.4f);
                 }
                 invalidate();
             });
@@ -518,92 +502,89 @@ final class LineTestVisuals {
             float w = getWidth(), h = getHeight();
             if (w <= 0 || h <= 0) return;
 
-            float gap = 10f * d;
-            float laneH = (h - gap) * 0.5f;
+            float gap = 8f * d;
+            float colW = (w - gap) * 0.5f;
             int txStart = dark ? Color.rgb(56, 189, 248) : Color.rgb(2, 132, 199);
             int txEnd = dark ? Color.rgb(129, 140, 248) : Color.rgb(79, 70, 229);
             int rxStart = dark ? Color.rgb(52, 211, 153) : Color.rgb(16, 155, 110);
             int rxEnd = dark ? Color.rgb(45, 212, 191) : Color.rgb(13, 148, 136);
 
-            drawLane(canvas, 0f, w, laneH, d,
-                    fa ? "گراف میکروفون آیفون (ارسال)" : "iPhone Microphone (TX)",
+            float txLeft = fa ? (colW + gap) : 0f;
+            float rxLeft = fa ? 0f : (colW + gap);
+
+            drawLane(canvas, txLeft, 0f, colW, h, d,
+                    fa ? "میکروفون آیفون" : "iPhone Mic (TX)",
                     latestTx, smoothTxBars, peakTxBars, txStart, txEnd, true);
 
-            drawLane(canvas, laneH + gap, w, laneH, d,
-                    fa ? "گراف صدای مخاطب (دریافت)" : "Contact Voice (RX)",
+            drawLane(canvas, rxLeft, 0f, colW, h, d,
+                    fa ? "صدای مخاطب" : "Contact (RX)",
                     latestRx, smoothRxBars, peakRxBars, rxStart, rxEnd, false);
         }
 
-        private void drawLane(Canvas canvas, float top, float w, float laneH, float d,
+        private void drawLane(Canvas canvas, float left, float top, float laneW, float laneH, float d,
                               String title, int liveVal, float[] bars, float[] peaks,
                               int colorA, int colorB, boolean isMic) {
-            float radius = 16f * d;
-            rect.set(0f, top, w, top + laneH);
+            float radius = 14f * d;
+            rect.set(left, top, left + laneW, top + laneH);
             fillPaint.setStyle(Paint.Style.FILL);
-            fillPaint.setShader(new LinearGradient(0f, top, w, top + laneH,
-                    dark ? Color.argb(185, 18, 25, 40) : Color.argb(220, 244, 248, 255),
-                    dark ? Color.argb(185, 13, 18, 30) : Color.argb(220, 236, 243, 254),
+            fillPaint.setShader(new LinearGradient(left, top, left + laneW, top + laneH,
+                    dark ? Color.argb(185, 18, 25, 40) : Color.argb(225, 244, 248, 255),
+                    dark ? Color.argb(185, 12, 18, 30) : Color.argb(225, 236, 243, 254),
                     Shader.TileMode.CLAMP));
             canvas.drawRoundRect(rect, radius, radius, fillPaint);
             fillPaint.setShader(null);
 
             boolean speaking = liveActive && liveVal >= 14;
-            strokePaint.setStrokeWidth(1.1f * d);
-            strokePaint.setColor(Color.argb(speaking ? (dark ? 150 : 140) : (dark ? 48 : 95),
+            strokePaint.setStrokeWidth(1.0f * d);
+            strokePaint.setColor(Color.argb(speaking ? (dark ? 155 : 140) : (dark ? 48 : 95),
                     Color.red(colorA), Color.green(colorA), Color.blue(colorA)));
             canvas.drawRoundRect(rect, radius, radius, strokePaint);
 
-            // Header row inside lane
-            float padX = 12f * d;
-            float headerY = top + 20f * d;
+            float padX = 9f * d;
+            float headerY = top + 17f * d;
             int textClr = dark ? Color.rgb(236, 242, 255) : Color.rgb(30, 41, 66);
             int mutedClr = dark ? Color.rgb(162, 178, 206) : Color.rgb(91, 105, 132);
 
-            // Animated channel icon (right side in RTL, left side in LTR)
-            float iconCx = fa ? (w - padX - 8f * d) : (padX + 8f * d);
-            float iconCy = headerY - 4f * d;
-            drawChannelIcon(canvas, iconCx, iconCy, d, isMic, colorA, speaking);
+            float iconCx = fa ? (left + laneW - padX - 6f * d) : (left + padX + 6f * d);
+            float iconCy = headerY - 3.5f * d;
+            drawChannelIcon(canvas, iconCx, iconCy, d * 0.85f, isMic, colorA, speaking);
 
-            titlePaint.setTextSize(12f * d);
+            titlePaint.setTextSize(10.5f * d);
             titlePaint.setColor(textClr);
             titlePaint.setTextAlign(fa ? Paint.Align.RIGHT : Paint.Align.LEFT);
-            float titleX = fa ? (iconCx - 14f * d) : (iconCx + 14f * d);
+            float titleX = fa ? (iconCx - 11f * d) : (iconCx + 11f * d);
             canvas.drawText(title, titleX, headerY, titlePaint);
 
-            // Live status pill on opposite edge
             String pillText = !liveActive
-                    ? (fa ? "آماده" : "Standby")
-                    : (speaking ? (fa ? "فعال · " + liveVal + "٪" : "Live · " + liveVal + "%")
-                                : (fa ? "سکوت" : "Quiet"));
-            pillPaint.setTextSize(10.5f * d);
+                    ? (fa ? "آماده" : "Idle")
+                    : (speaking ? (liveVal + "%") : (fa ? "سکوت" : "0%"));
+            pillPaint.setTextSize(9.5f * d);
             float tw = pillPaint.measureText(pillText);
-            float pw = tw + 14f * d;
-            float ph = 18f * d;
-            float px = fa ? padX : (w - padX - pw);
-            float py = top + 7f * d;
+            float pw = tw + 10f * d;
+            float ph = 15f * d;
+            float px = fa ? (left + padX) : (left + laneW - padX - pw);
+            float py = top + 6f * d;
             rect.set(px, py, px + pw, py + ph);
             fillPaint.setStyle(Paint.Style.FILL);
-            fillPaint.setColor(Color.argb(speaking ? (dark ? 62 : 34) : (dark ? 32 : 24),
+            fillPaint.setColor(Color.argb(speaking ? (dark ? 64 : 36) : (dark ? 32 : 24),
                     Color.red(speaking ? colorA : mutedClr),
                     Color.green(speaking ? colorA : mutedClr),
                     Color.blue(speaking ? colorA : mutedClr)));
             canvas.drawRoundRect(rect, 999f, 999f, fillPaint);
             pillPaint.setTextAlign(Paint.Align.CENTER);
             pillPaint.setColor(speaking ? colorA : mutedClr);
-            canvas.drawText(pillText, px + pw * 0.5f, py + ph * 0.72f, pillPaint);
+            canvas.drawText(pillText, px + pw * 0.5f, py + ph * 0.74f, pillPaint);
 
-            // Equalizer bars + smooth glowing waveform line
-            float graphLeft = padX;
-            float graphRight = w - padX;
-            float graphTop = top + 30f * d;
-            float graphBottom = top + laneH - 10f * d;
+            float graphLeft = left + padX;
+            float graphRight = left + laneW - padX;
+            float graphTop = top + 25f * d;
+            float graphBottom = top + laneH - 8f * d;
             float graphH = Math.max(12f * d, graphBottom - graphTop);
-            float graphW = Math.max(20f * d, graphRight - graphLeft);
+            float graphW = Math.max(16f * d, graphRight - graphLeft);
             float slotW = graphW / BARS;
-            float barW = Math.max(2.6f * d, slotW * 0.56f);
+            float barW = Math.max(2.2f * d, slotW * 0.58f);
 
-            // Subtle baseline grid line
-            strokePaint.setStrokeWidth(0.8f * d);
+            strokePaint.setStrokeWidth(0.75f * d);
             strokePaint.setColor(Color.argb(dark ? 32 : 45, Color.red(mutedClr), Color.green(mutedClr), Color.blue(mutedClr)));
             canvas.drawLine(graphLeft, graphBottom, graphRight, graphBottom, strokePaint);
 
@@ -613,8 +594,8 @@ final class LineTestVisuals {
 
             wavePath.reset();
             for (int i = 0; i < BARS; i++) {
-                float norm = Math.max(0.05f, Math.min(1f, bars[i] / 100f));
-                float bh = Math.max(3f * d, norm * graphH);
+                float norm = Math.max(0.06f, Math.min(1f, bars[i] / 100f));
+                float bh = Math.max(2.6f * d, norm * graphH);
                 float bx = graphLeft + i * slotW + (slotW - barW) * 0.5f;
                 float by = graphBottom - bh;
                 rect.set(bx, by, bx + barW, graphBottom);
@@ -625,56 +606,53 @@ final class LineTestVisuals {
                 if (i == 0) wavePath.moveTo(midX, by);
                 else wavePath.lineTo(midX, by);
 
-                // Peak-hold cap
                 if (liveActive && peaks[i] > 12f) {
-                    float pkY = graphBottom - Math.min(1f, peaks[i] / 100f) * graphH - 2f * d;
+                    float pkY = graphBottom - Math.min(1f, peaks[i] / 100f) * graphH - 1.8f * d;
                     fillPaint.setAlpha(235);
-                    canvas.drawCircle(midX, Math.max(graphTop, pkY), 1.4f * d, fillPaint);
+                    canvas.drawCircle(midX, Math.max(graphTop, pkY), 1.2f * d, fillPaint);
                 }
             }
             fillPaint.setShader(null);
             fillPaint.setAlpha(255);
 
-            // Soft glowing crest curve over the bars
-            strokePaint.setStrokeWidth(1.5f * d);
+            strokePaint.setStrokeWidth(1.3f * d);
             strokePaint.setColor(Color.argb(liveActive ? 190 : 85, Color.red(colorA), Color.green(colorA), Color.blue(colorA)));
             canvas.drawPath(wavePath, strokePaint);
         }
 
-        private void drawChannelIcon(Canvas canvas, float cx, float cy, float d, boolean isMic, int color, boolean active) {
+        private void drawChannelIcon(Canvas canvas, float cx, float cy, float u, boolean isMic, int color, boolean active) {
             if (active) {
                 float pulse = (breathPhase * 2f) % 1f;
                 fillPaint.setStyle(Paint.Style.FILL);
                 fillPaint.setColor(Color.argb((int) ((1f - pulse) * 75), Color.red(color), Color.green(color), Color.blue(color)));
-                canvas.drawCircle(cx, cy, (7f + pulse * 6f) * d, fillPaint);
+                canvas.drawCircle(cx, cy, (6.5f + pulse * 5f) * u, fillPaint);
             }
-            strokePaint.setStrokeWidth(1.6f * d);
+            strokePaint.setStrokeWidth(1.6f * u);
             strokePaint.setColor(color);
             if (isMic) {
-                rect.set(cx - 2.6f * d, cy - 5.5f * d, cx + 2.6f * d, cy + 1.5f * d);
-                canvas.drawRoundRect(rect, 2.6f * d, 2.6f * d, strokePaint);
-                rect.set(cx - 5f * d, cy - 2f * d, cx + 5f * d, cy + 4.5f * d);
+                rect.set(cx - 2.6f * u, cy - 5.5f * u, cx + 2.6f * u, cy + 1.5f * u);
+                canvas.drawRoundRect(rect, 2.6f * u, 2.6f * u, strokePaint);
+                rect.set(cx - 5f * u, cy - 2f * u, cx + 5f * u, cy + 4.5f * u);
                 canvas.drawArc(rect, 15f, 150f, false, strokePaint);
-                canvas.drawLine(cx, cy + 4.5f * d, cx, cy + 6.8f * d, strokePaint);
+                canvas.drawLine(cx, cy + 4.5f * u, cx, cy + 6.8f * u, strokePaint);
             } else {
-                // Contact speaker wave
                 path.reset();
-                path.moveTo(cx - 5.5f * d, cy - 2f * d);
-                path.lineTo(cx - 2.5f * d, cy - 2f * d);
-                path.lineTo(cx + 1.2f * d, cy - 5f * d);
-                path.lineTo(cx + 1.2f * d, cy + 5f * d);
-                path.lineTo(cx - 2.5f * d, cy + 2f * d);
-                path.lineTo(cx - 5.5f * d, cy + 2f * d);
+                path.moveTo(cx - 5.5f * u, cy - 2f * u);
+                path.lineTo(cx - 2.5f * u, cy - 2f * u);
+                path.lineTo(cx + 1.2f * u, cy - 5f * u);
+                path.lineTo(cx + 1.2f * u, cy + 5f * u);
+                path.lineTo(cx - 2.5f * u, cy + 2f * u);
+                path.lineTo(cx - 5.5f * u, cy + 2f * u);
                 path.close();
                 canvas.drawPath(path, strokePaint);
-                rect.set(cx + 1.8f * d, cy - 3.8f * d, cx + 6.2f * d, cy + 3.8f * d);
+                rect.set(cx + 1.8f * u, cy - 3.8f * u, cx + 6.2f * u, cy + 3.8f * u);
                 canvas.drawArc(rect, -50f, 100f, false, strokePaint);
             }
         }
     }
 
     /**
-     * Animated Aurora Glass vector icon tailored to each route method & action option.
+     * Scale-aware animated Aurora Glass vector icon tailored to each route method & action option.
      */
     static final class OptionIconView extends View {
         private final boolean dark;
@@ -730,152 +708,170 @@ final class LineTestVisuals {
             float w = getWidth(), h = getHeight();
             if (w <= 0 || h <= 0) return;
             float cx = w * 0.5f, cy = h * 0.5f;
-            float r = Math.min(w, h) * 0.44f;
+            float minDim = Math.min(w, h);
+            float r = minDim * 0.45f;
+            float u = minDim / 36f; // Auto-scales cleanly from 24dp up to 44dp
 
-            // Glass badge tile
             int bgAlpha = badgeState == BADGE_ACTIVE ? (dark ? 78 : 42) : (dark ? 44 : 24);
             fillPaint.setStyle(Paint.Style.FILL);
             fillPaint.setColor(Color.argb(bgAlpha, Color.red(accent), Color.green(accent), Color.blue(accent)));
             rect.set(cx - r, cy - r, cx + r, cy + r);
             canvas.drawRoundRect(rect, r * 0.62f, r * 0.62f, fillPaint);
 
-            strokePaint.setStrokeWidth(1.2f * d);
+            strokePaint.setStrokeWidth(Math.max(1f * d, 1.15f * u));
             strokePaint.setColor(Color.argb(badgeState == BADGE_ACTIVE ? 210 : (dark ? 95 : 75),
                     Color.red(accent), Color.green(accent), Color.blue(accent)));
             canvas.drawRoundRect(rect, r * 0.62f, r * 0.62f, strokePaint);
 
-            // Animated active orbital ring
             if (badgeState == BADGE_ACTIVE) {
-                strokePaint.setStrokeWidth(2.0f * d);
+                strokePaint.setStrokeWidth(Math.max(1.5f * d, 1.9f * u));
                 strokePaint.setColor(accent);
                 canvas.drawArc(rect, phase * 360f, 110f, false, strokePaint);
             }
 
-            strokePaint.setStrokeWidth(1.9f * d);
+            strokePaint.setStrokeWidth(Math.max(1.35f * d, 1.85f * u));
             strokePaint.setColor(accent);
             fillPaint.setColor(accent);
 
             if (badgeState == BADGE_PASS) {
                 path.reset();
-                path.moveTo(cx - 5.5f * d, cy + 0.5f * d);
-                path.lineTo(cx - 1.5f * d, cy + 4.5f * d);
-                path.lineTo(cx + 6f * d, cy - 4.5f * d);
+                path.moveTo(cx - 5.5f * u, cy + 0.5f * u);
+                path.lineTo(cx - 1.5f * u, cy + 4.5f * u);
+                path.lineTo(cx + 6f * u, cy - 4.5f * u);
                 canvas.drawPath(path, strokePaint);
                 return;
             }
             if (badgeState == BADGE_FAIL) {
-                canvas.drawLine(cx - 4.8f * d, cy - 4.8f * d, cx + 4.8f * d, cy + 4.8f * d, strokePaint);
-                canvas.drawLine(cx + 4.8f * d, cy - 4.8f * d, cx - 4.8f * d, cy + 4.8f * d, strokePaint);
+                canvas.drawLine(cx - 4.8f * u, cy - 4.8f * u, cx + 4.8f * u, cy + 4.8f * u, strokePaint);
+                canvas.drawLine(cx + 4.8f * u, cy - 4.8f * u, cx - 4.8f * u, cy + 4.8f * u, strokePaint);
                 return;
             }
 
-            float bob = (float) Math.sin(phase * Math.PI * 2.0) * 1.4f * d;
+            float bob = (float) Math.sin(phase * Math.PI * 2.0) * 1.3f * u;
             switch (kind) {
                 case ICON_ROUTE_REDIRECT -> {
-                    // Dual redirect arrows
-                    canvas.drawLine(cx - 6 * d, cy - 3 * d, cx + 5 * d, cy - 3 * d, strokePaint);
-                    canvas.drawLine(cx + 2 * d, cy - 6 * d, cx + 5.5f * d, cy - 3 * d, strokePaint);
-                    canvas.drawLine(cx + 6 * d, cy + 3 * d, cx - 5 * d, cy + 3 * d, strokePaint);
-                    canvas.drawLine(cx - 2 * d, cy + 6 * d, cx - 5.5f * d, cy + 3 * d, strokePaint);
-                    canvas.drawCircle(cx - 5 * d + (phase * 10 * d), cy - 3 * d, 1.4f * d, fillPaint);
+                    canvas.drawLine(cx - 6 * u, cy - 3 * u, cx + 5 * u, cy - 3 * u, strokePaint);
+                    canvas.drawLine(cx + 2 * u, cy - 6 * u, cx + 5.5f * u, cy - 3 * u, strokePaint);
+                    canvas.drawLine(cx + 6 * u, cy + 3 * u, cx - 5 * u, cy + 3 * u, strokePaint);
+                    canvas.drawLine(cx - 2 * u, cy + 6 * u, cx - 5.5f * u, cy + 3 * u, strokePaint);
+                    canvas.drawCircle(cx - 5 * u + (phase * 10 * u), cy - 3 * u, 1.4f * u, fillPaint);
                 }
                 case ICON_ROUTE_AM_TX -> {
-                    // Upward audio injection arrow + wave
-                    canvas.drawLine(cx, cy + 6 * d, cx, cy - 5 * d + bob * 0.5f, strokePaint);
-                    canvas.drawLine(cx - 4 * d, cy - 1.5f * d + bob * 0.5f, cx, cy - 5.5f * d + bob * 0.5f, strokePaint);
-                    canvas.drawLine(cx + 4 * d, cy - 1.5f * d + bob * 0.5f, cx, cy - 5.5f * d + bob * 0.5f, strokePaint);
-                    canvas.drawLine(cx - 5 * d, cy + 6 * d, cx + 5 * d, cy + 6 * d, strokePaint);
+                    canvas.drawLine(cx, cy + 6 * u, cx, cy - 5 * u + bob * 0.5f, strokePaint);
+                    canvas.drawLine(cx - 4 * u, cy - 1.5f * u + bob * 0.5f, cx, cy - 5.5f * u + bob * 0.5f, strokePaint);
+                    canvas.drawLine(cx + 4 * u, cy - 1.5f * u + bob * 0.5f, cx, cy - 5.5f * u + bob * 0.5f, strokePaint);
+                    canvas.drawLine(cx - 5 * u, cy + 6 * u, cx + 5 * u, cy + 6 * u, strokePaint);
                 }
                 case ICON_ROUTE_SCREENING -> {
-                    // Shield + inner acoustic dot
                     path.reset();
-                    path.moveTo(cx, cy - 7 * d);
-                    path.lineTo(cx + 6 * d, cy - 4 * d);
-                    path.lineTo(cx + 6 * d, cy + 1 * d);
-                    path.quadTo(cx + 6 * d, cy + 6 * d, cx, cy + 7.5f * d);
-                    path.quadTo(cx - 6 * d, cy + 6 * d, cx - 6 * d, cy + 1 * d);
-                    path.lineTo(cx - 6 * d, cy - 4 * d);
+                    path.moveTo(cx, cy - 7 * u);
+                    path.lineTo(cx + 6 * u, cy - 4 * u);
+                    path.lineTo(cx + 6 * u, cy + 1 * u);
+                    path.quadTo(cx + 6 * u, cy + 6 * u, cx, cy + 7.5f * u);
+                    path.quadTo(cx - 6 * u, cy + 6 * u, cx - 6 * u, cy + 1 * u);
+                    path.lineTo(cx - 6 * u, cy - 4 * u);
                     path.close();
                     canvas.drawPath(path, strokePaint);
-                    canvas.drawCircle(cx, cy, (1.8f + Math.abs(bob) * 0.4f) * d, fillPaint);
+                    canvas.drawCircle(cx, cy, (1.8f + Math.abs(bob) * 0.4f) * u, fillPaint);
                 }
                 case ICON_ROUTE_AM_FULL -> {
-                    // Full duplex 3-bar balanced waveform
                     for (int i = -1; i <= 1; i++) {
                         float wv = 0.5f + 0.5f * (float) Math.sin(phase * Math.PI * 4.0 + i * 1.4);
-                        float lh = (3.5f + 5.5f * wv) * d;
-                        canvas.drawLine(cx + i * 4.5f * d, cy - lh * 0.5f, cx + i * 4.5f * d, cy + lh * 0.5f, strokePaint);
+                        float lh = (3.5f + 5.5f * wv) * u;
+                        canvas.drawLine(cx + i * 4.5f * u, cy - lh * 0.5f, cx + i * 4.5f * u, cy + lh * 0.5f, strokePaint);
                     }
                 }
                 case ICON_ROUTE_SCREEN_AM -> {
-                    // Diamond shield + center pulse
                     path.reset();
-                    path.moveTo(cx, cy - 7 * d);
-                    path.lineTo(cx + 7 * d, cy);
-                    path.lineTo(cx, cy + 7 * d);
-                    path.lineTo(cx - 7 * d, cy);
+                    path.moveTo(cx, cy - 7 * u);
+                    path.lineTo(cx + 7 * u, cy);
+                    path.lineTo(cx, cy + 7 * u);
+                    path.lineTo(cx - 7 * u, cy);
                     path.close();
                     canvas.drawPath(path, strokePaint);
-                    canvas.drawCircle(cx, cy, (2.0f + Math.abs(bob) * 0.35f) * d, fillPaint);
+                    canvas.drawCircle(cx, cy, (2.0f + Math.abs(bob) * 0.35f) * u, fillPaint);
                 }
                 case ICON_ROUTE_TEL_RX -> {
-                    // Antenna / modem capture arcs
-                    canvas.drawCircle(cx, cy + 3 * d, 2f * d, fillPaint);
-                    rect.set(cx - 5 * d, cy - 5 * d, cx + 5 * d, cy + 5 * d);
+                    canvas.drawCircle(cx, cy + 3 * u, 2f * u, fillPaint);
+                    rect.set(cx - 5 * u, cy - 5 * u, cx + 5 * u, cy + 5 * u);
                     canvas.drawArc(rect, 210f, 120f, false, strokePaint);
-                    rect.set(cx - 8 * d, cy - 8 * d, cx + 8 * d, cy + 8 * d);
+                    rect.set(cx - 8 * u, cy - 8 * u, cx + 8 * u, cy + 8 * u);
                     strokePaint.setAlpha((int) (130 + 110 * Math.abs(Math.sin(phase * Math.PI * 2.0))));
                     canvas.drawArc(rect, 215f, 110f, false, strokePaint);
                     strokePaint.setAlpha(255);
                 }
                 case ICON_ROUTE_DIRECT -> {
-                    // Direct line bolt
                     path.reset();
-                    path.moveTo(cx + 1.5f * d, cy - 7 * d);
-                    path.lineTo(cx - 4.5f * d, cy + 0.5f * d);
-                    path.lineTo(cx + 0.5f * d, cy + 0.5f * d);
-                    path.lineTo(cx - 1.5f * d, cy + 7 * d);
-                    path.lineTo(cx + 4.5f * d, cy - 0.5f * d);
-                    path.lineTo(cx - 0.5f * d, cy - 0.5f * d);
+                    path.moveTo(cx + 1.5f * u, cy - 7 * u);
+                    path.lineTo(cx - 4.5f * u, cy + 0.5f * u);
+                    path.lineTo(cx + 0.5f * u, cy + 0.5f * u);
+                    path.lineTo(cx - 1.5f * u, cy + 7 * u);
+                    path.lineTo(cx + 4.5f * u, cy - 0.5f * u);
+                    path.lineTo(cx - 0.5f * u, cy - 0.5f * u);
                     path.close();
                     canvas.drawPath(path, strokePaint);
                 }
                 case ICON_ROUTE_SAMSUNG -> {
-                    // Chip core square
-                    rect.set(cx - 5 * d, cy - 5 * d, cx + 5 * d, cy + 5 * d);
-                    canvas.drawRoundRect(rect, 2f * d, 2f * d, strokePaint);
-                    canvas.drawCircle(cx, cy, (1.6f + Math.abs(bob) * 0.3f) * d, fillPaint);
+                    rect.set(cx - 5 * u, cy - 5 * u, cx + 5 * u, cy + 5 * u);
+                    canvas.drawRoundRect(rect, 2f * u, 2f * u, strokePaint);
+                    canvas.drawCircle(cx, cy, (1.6f + Math.abs(bob) * 0.3f) * u, fillPaint);
                 }
                 case ICON_RESET -> {
-                    // Rotating reset arc
-                    rect.set(cx - 6 * d, cy - 6 * d, cx + 6 * d, cy + 6 * d);
+                    rect.set(cx - 6 * u, cy - 6 * u, cx + 6 * u, cy + 6 * u);
                     canvas.save();
                     canvas.rotate(-phase * 180f, cx, cy);
                     canvas.drawArc(rect, 30f, 270f, false, strokePaint);
                     canvas.restore();
                 }
+                case ICON_SMART_AUTO -> {
+                    // Animated sparkle + orbit ring for Smart Automatic mode
+                    rect.set(cx - 6.5f * u, cy - 6.5f * u, cx + 6.5f * u, cy + 6.5f * u);
+                    canvas.save();
+                    canvas.rotate(phase * 360f, cx, cy);
+                    canvas.drawArc(rect, 0f, 120f, false, strokePaint);
+                    canvas.drawArc(rect, 180f, 120f, false, strokePaint);
+                    canvas.restore();
+                    float sr = 3.4f * u;
+                    path.reset();
+                    path.moveTo(cx, cy - sr);
+                    path.lineTo(cx + sr * 0.35f, cy - sr * 0.35f);
+                    path.lineTo(cx + sr, cy);
+                    path.lineTo(cx + sr * 0.35f, cy + sr * 0.35f);
+                    path.lineTo(cx, cy + sr);
+                    path.lineTo(cx - sr * 0.35f, cy + sr * 0.35f);
+                    path.lineTo(cx - sr, cy);
+                    path.lineTo(cx - sr * 0.35f, cy - sr * 0.35f);
+                    path.close();
+                    canvas.drawPath(path, fillPaint);
+                }
+                case ICON_MANUAL_PICK -> {
+                    // Animated dual sliders for Manual selection mode
+                    canvas.drawLine(cx - 6 * u, cy - 3 * u, cx + 6 * u, cy - 3 * u, strokePaint);
+                    canvas.drawLine(cx - 6 * u, cy + 3 * u, cx + 6 * u, cy + 3 * u, strokePaint);
+                    canvas.drawCircle(cx + bob * 1.4f, cy - 3 * u, 2.3f * u, fillPaint);
+                    canvas.drawCircle(cx - bob * 1.4f, cy + 3 * u, 2.3f * u, fillPaint);
+                }
                 case ICON_CONFIRM -> {
                     path.reset();
-                    path.moveTo(cx - 5.5f * d, cy + 0.5f * d);
-                    path.lineTo(cx - 1.5f * d, cy + 4.5f * d);
-                    path.lineTo(cx + 6f * d, cy - 4.5f * d);
+                    path.moveTo(cx - 5.5f * u, cy + 0.5f * u);
+                    path.lineTo(cx - 1.5f * u, cy + 4.5f * u);
+                    path.lineTo(cx + 6f * u, cy - 4.5f * u);
                     canvas.drawPath(path, strokePaint);
                 }
                 case ICON_SKIP_LEAK -> {
-                    canvas.drawLine(cx - 4 * d, cy - 4.5f * d, cx + 1.5f * d, cy, strokePaint);
-                    canvas.drawLine(cx - 4 * d, cy + 4.5f * d, cx + 1.5f * d, cy, strokePaint);
-                    canvas.drawLine(cx + 4.5f * d, cy - 4.5f * d, cx + 4.5f * d, cy + 4.5f * d, strokePaint);
+                    canvas.drawLine(cx - 4 * u, cy - 4.5f * u, cx + 1.5f * u, cy, strokePaint);
+                    canvas.drawLine(cx - 4 * u, cy + 4.5f * u, cx + 1.5f * u, cy, strokePaint);
+                    canvas.drawLine(cx + 4.5f * u, cy - 4.5f * u, cx + 4.5f * u, cy + 4.5f * u, strokePaint);
                 }
                 case ICON_STOP_SAVE -> {
-                    rect.set(cx - 4.8f * d, cy - 4.8f * d, cx + 4.8f * d, cy + 4.8f * d);
-                    canvas.drawRoundRect(rect, 1.8f * d, 1.8f * d, strokePaint);
+                    rect.set(cx - 4.8f * u, cy - 4.8f * u, cx + 4.8f * u, cy + 4.8f * u);
+                    canvas.drawRoundRect(rect, 1.8f * u, 1.8f * u, strokePaint);
                 }
                 default -> {
-                    // ICON_FRIEND: two-way voice wave
                     for (int i = -1; i <= 1; i++) {
                         float wv = 0.5f + 0.5f * (float) Math.sin(phase * Math.PI * 4.0 + i);
-                        float lh = (4f + 6f * wv) * d;
-                        canvas.drawLine(cx + i * 4.5f * d, cy - lh * 0.5f, cx + i * 4.5f * d, cy + lh * 0.5f, strokePaint);
+                        float lh = (4f + 6f * wv) * u;
+                        canvas.drawLine(cx + i * 4.5f * u, cy - lh * 0.5f, cx + i * 4.5f * u, cy + lh * 0.5f, strokePaint);
                     }
                 }
             }

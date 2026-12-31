@@ -6,7 +6,7 @@ public class CallSignalTest {
         var otherChip = CallChipset.detect("Samsung","exynos","board","model");
         assert !otherChip.deferEarlyCapture(36);
         for (int attempt=0;attempt<3;attempt++) {
-            assert outgoingChip.nextRecoveryFrame(false,attempt)==new int[]{20,55,110}[attempt];
+            assert outgoingChip.nextRecoveryFrame(false,attempt)==new int[]{5,35,85}[attempt];
             assert outgoingChip.nextRecoveryFrame(true,attempt)==60+50*attempt;
             int retry = attempt + 1;
             assert outgoingChip.recoveryMethod(false,true,retry)==new int[]{4,2,3}[attempt];

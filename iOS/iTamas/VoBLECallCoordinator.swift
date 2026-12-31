@@ -192,6 +192,7 @@ final class VoBLECallCoordinator {
     private var mediaStartIdentity: VoBLECallIdentity?
     private var prewarmedGeneration: UInt64?
     private var prewarmTask: Task<Void, Never>?
+    private var peerEarlyMediaUnsupported = false
     private var hfpCodecNegotiated = false
     private let generationKey = "itamas.voble.call-generation"
 
@@ -446,6 +447,7 @@ final class VoBLECallCoordinator {
     func setCallKitAudioActive(_ active: Bool) { audio.setCallKitAudioActive(active) }
 
     func disconnect() {
+        peerEarlyMediaUnsupported = false
         prewarmTask?.cancel(); prewarmTask = nil; prewarmedGeneration = nil
         hfpCodecNegotiated = false
         earlyDeadlineTask?.cancel(); earlyDeadlineTask = nil
@@ -496,15 +498,18 @@ final class VoBLECallCoordinator {
             onState?(identity, .ringing)
         case let .connecting(identity):
             onState?(identity, .connecting)
-            if CarrierRingbackPreference.allowsReceiveOnly(enabled: carrierEarlyMediaEnabled,
-                outgoing: identity.direction == "outgoing", state: .connecting),
-               event.state == "dialing", earlyAttempt != identity {
+            let canAttemptEarly = CarrierRingbackPreference.allowsReceiveOnly(
+                enabled: carrierEarlyMediaEnabled,
+                outgoing: identity.direction == "outgoing", state: .connecting)
+                && !peerEarlyMediaUnsupported
+            if canAttemptEarly, event.state == "dialing", earlyAttempt != identity {
                 earlyMediaUnavailable = false
                 earlyAttempt = identity
                 Task { await startMedia(for: identity, receiveOnly: true) }
             } else if identity.direction == "outgoing",
-                      (!carrierEarlyMediaEnabled || earlyMediaUnavailable),
+                      (!carrierEarlyMediaEnabled || earlyMediaUnavailable || peerEarlyMediaUnsupported),
                       !reducer.mediaRequested {
+                if peerEarlyMediaUnsupported { earlyMediaUnavailable = true }
                 scheduleFullDuplexAudioPrewarm(for: identity)
             }
         case let .active(identity, shouldStartMedia):
@@ -611,10 +616,11 @@ final class VoBLECallCoordinator {
                     return
                 }
                 self.central.ensureAudioSubscribed()
-                // For incoming calls being answered, also pre-arm VoBLEGATTMediaTransport with
-                // waitForBridge: true so ZERO uplink frames leave before Android's first authenticated
-                // downlink frame arrives, while frame #0 from Android plays immediately with 0ms loss!
-                if confirmedIdentity.direction == "incoming" {
+                // Pre-arm VoBLEGATTMediaTransport with waitForBridge: true for BOTH incoming
+                // calls and non-provisional outgoing calls (once Android assigns the real callID)
+                // so ZERO uplink frames leave before Android's first downlink frame arrives,
+                // while frame #0 from Android plays immediately with 0ms loss!
+                if confirmedIdentity.direction == "incoming" || !confirmedIdentity.isProvisional {
                     if let preKey = try? self.central.mediaKey(
                         callID: confirmedIdentity.callID,
                         generation: confirmedIdentity.generation
@@ -676,17 +682,22 @@ final class VoBLECallCoordinator {
         var preArmedFullDuplex = false
         do {
             let context = audioSessionContext()
-            if !alreadyPrewarmed {
-                try await audio.prepareForCall(
-                    managedByCallKit: context.managedByCallKit,
-                    callKitAudioActive: context.active, receiveOnly: receiveOnly)
-                guard mediaRequestVersion == version, reducer.current == identity, reducer.mediaRequested != receiveOnly, mediaPermission(identity) else {
-                    if reducer.current == nil { audio.stop() }
-                    return
+            // For receive-only early media, negotiate BLE `start_early_media` BEFORE starting
+            // AVAudioEngine so devices that decline early media (e.g. MTK Android 13+) never
+            // start & tear down a throwaway audio engine in the middle of the first ringback beep!
+            if !receiveOnly {
+                if !alreadyPrewarmed {
+                    try await audio.prepareForCall(
+                        managedByCallKit: context.managedByCallKit,
+                        callKitAudioActive: context.active, receiveOnly: false)
+                    guard mediaRequestVersion == version, reducer.current == identity, reducer.mediaRequested != receiveOnly, mediaPermission(identity) else {
+                        if reducer.current == nil { audio.stop() }
+                        return
+                    }
                 }
+                // Permission prompts can yield while CallKit activates its session.
+                audio.setCallKitAudioActive(audioSessionContext().active)
             }
-            // Permission prompts can yield while CallKit activates its session.
-            audio.setCallKitAudioActive(audioSessionContext().active)
             central.ensureAudioSubscribed()
             // Parallel full-duplex startup: arm deterministic mediaKey + VoiceProcessingIO AVAudioEngine
             // BEFORE awaiting BLE `start_media` so iOS audio boot overlaps Android's PCM open and frame #0 plays immediately!
@@ -740,6 +751,17 @@ final class VoBLECallCoordinator {
                 }
                 media.confirmBridge(identity.mediaIdentity)
             } else {
+                if receiveOnly {
+                    let latestContext = audioSessionContext()
+                    try await audio.prepareForCall(
+                        managedByCallKit: latestContext.managedByCallKit,
+                        callKitAudioActive: latestContext.active, receiveOnly: true)
+                    guard mediaRequestVersion == version, reducer.current == identity, reducer.mediaRequested != receiveOnly, mediaPermission(identity) else {
+                        if reducer.current == nil { audio.stop() }
+                        return
+                    }
+                    audio.setCallKitAudioActive(audioSessionContext().active)
+                }
                 let key = try central.mediaKey(callID: identity.callID, generation: identity.generation)
                 try media.start(identity: identity.mediaIdentity,
                                 mediaKey: receiveOnly ? VoBLEGATTMediaTransport.earlyMediaKey(key, nonce: nonce) : key,
@@ -772,11 +794,17 @@ final class VoBLECallCoordinator {
                 media.stop(identity: identity.mediaIdentity)
             }
             if receiveOnly {
-                // Old agents reject the optional command. Keep waiting for Telecom;
-                // never retry dial, manufacture ACTIVE, or acquire a microphone.
-                audio.stop()
+                // Old/MTK agents decline optional early media. Remember for this session so
+                // future outgoing dials skip the round-trip, and never stop an already-clean session.
+                if audio.running && audio.receiveOnly {
+                    audio.stop()
+                }
                 earlyMediaAudible = false
                 earlyMediaUnavailable = true
+                if case VoBLECentralError.bluetooth(let code) = error,
+                   code == "early_media_unavailable" {
+                    peerEarlyMediaUnsupported = true
+                }
                 onEarlyMediaEnded?()
                 await traceRecorder.recordEvent(source: "APP", category: "voble", phase: "early_media_unavailable",
                     title: "This device does not provide pre-connect operator audio", fields: [:])

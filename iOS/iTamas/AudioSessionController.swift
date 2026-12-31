@@ -665,6 +665,8 @@ final class AudioSessionController: ObservableObject {
     private var pendingCallTone: (tone: CallTone, looping: Bool)?
     private var endedToneTask: Task<Void, Never>?
     private var toneRouteRestartTask: Task<Void, Never>?
+    private var lastCallKitActivateAt: Date = .distantPast
+    private var lastObservedToneOutputs: [AVAudioSession.Port] = []
     var hasCallTone: Bool { currentCallTone != nil }
     private var muted = false
     private var requestedSpeakerOverride = false
@@ -930,13 +932,17 @@ final class AudioSessionController: ObservableObject {
 
     func callKitDidActivate() {
         sessionActivationManagedByCallKit = true
+        lastCallKitActivateAt = Date()
+        lastObservedToneOutputs = AVAudioSession.sharedInstance().currentRoute.outputs.map(\.portType)
+        toneRouteRestartTask?.cancel()
+        toneRouteRestartTask = nil
         refreshRouteDescription()
         if let requested = requestedAudioRoute {
             retryRequestedAudioRoute(requested)
         } else {
             retryRequestedSpeakerRoute()
         }
-        // Always force-restart any looping ringback/ringtone once CallKit activates the
+        // Force-restart any looping ringback/ringtone once CallKit activates the
         // audio session: an AVAudioPlayer started before didActivate can report isPlaying==true
         // while staying silent until recreated on the active voiceChat session.
         resumeCallToneIfInterrupted(forceRestart: true)
@@ -1558,15 +1564,23 @@ final class AudioSessionController: ObservableObject {
     }
 
     private func handleRouteChange(_ notification: Notification) {
+        let reasonRaw = (notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt) ?? 0
+        let reason = AVAudioSession.RouteChangeReason(rawValue: reasonRaw)
+        let currentOutputs = AVAudioSession.sharedInstance().currentRoute.outputs.map(\.portType)
+        let outputPortChanged = !lastObservedToneOutputs.isEmpty && currentOutputs != lastObservedToneOutputs
+        lastObservedToneOutputs = currentOutputs
         refreshRouteDescription()
         resumeCallToneIfInterrupted()
+        // Never chop/restart an active ringback tone on internal VoiceProcessingIO config changes
+        // (reason=8) or same-port transitions (e.g. Receiver -> Receiver) or right after callKitDidActivate.
+        let genuinePortChange = outputPortChanged && reason != .routeConfigurationChange
+        let settledAfterActivate = Date().timeIntervalSince(lastCallKitActivateAt) >= 0.35
         if sessionActivationManagedByCallKit,
            CallKitController.shared.audioSessionIsActive,
            !active,
+           (genuinePortChange || (!toneOutput.isPlaying && settledAfterActivate)),
            let tone = currentCallTone ?? pendingCallTone?.tone,
            (tone == .outgoingWaiting || { if case .incoming = tone { return true }; return false }()) {
-            // Re-bind the CallKit ringback AVAudioPlayer once the rapid Speaker->Receiver route
-            // transition settles (configureSession is false here, so this never triggers another route change).
             toneRouteRestartTask?.cancel()
             toneRouteRestartTask = Task { @MainActor [weak self] in
                 try? await Task.sleep(for: .milliseconds(150))
@@ -1574,7 +1588,7 @@ final class AudioSessionController: ObservableObject {
                       self.sessionActivationManagedByCallKit,
                       CallKitController.shared.audioSessionIsActive else { return }
                 self.toneRouteRestartTask = nil
-                self.resumeCallToneIfInterrupted(forceRestart: true)
+                self.resumeCallToneIfInterrupted(forceRestart: genuinePortChange || !self.toneOutput.isPlaying)
             }
         }
         guard speakerRouteRetryTask == nil else { return }

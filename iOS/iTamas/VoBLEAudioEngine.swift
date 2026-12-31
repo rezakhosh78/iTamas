@@ -201,6 +201,13 @@ final class VoBLEAudioEngine: ObservableObject {
     init(transport: VoBLEGATTMediaTransport,
          enableVoiceProcessing: @escaping (AVAudioEngine) throws -> Void = {
              try $0.inputNode.setVoiceProcessingEnabled(true)
+             if #available(iOS 17.0, *) {
+                 $0.inputNode.voiceProcessingOtherAudioDuckingConfiguration =
+                     AVAudioVoiceProcessingOtherAudioDuckingConfiguration(
+                         enableAdvancedDucking: false,
+                         duckingLevel: .min
+                     )
+             }
          }, installInputTap: ((AVAudioInputNode, AVAudioFormat?, @escaping AVAudioNodeTapBlock) throws -> Void)? = nil) {
         self.transport = transport
         self.enableVoiceProcessing = enableVoiceProcessing

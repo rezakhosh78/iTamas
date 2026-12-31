@@ -60,7 +60,7 @@ final class PstnAudioEndpoints implements AutoCloseable {
                 try {
                     manager.setMode(AudioManager.MODE_IN_CALL);
                     zeroBuiltInVoiceOutputsCached();
-                    Thread.sleep(80L);
+                    Thread.sleep(45L);
                 } finally {
                     manager.setMode(MODE_CALL_REDIRECT);
                     zeroBuiltInVoiceOutputsCached();

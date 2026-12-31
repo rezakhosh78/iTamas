@@ -27,7 +27,7 @@ public final class CallChipset {
 
     int nextRecoveryFrame(boolean incoming,int attempts) {
         if(attempts<0 || attempts>2)return -1;
-        if(!incoming && family==Family.MTK)return switch(attempts){case 0->20;case 1->55;default->110;};
+        if(!incoming && family==Family.MTK)return switch(attempts){case 0->5;case 1->35;default->85;};
         return 60+50*attempts;
     }
 
