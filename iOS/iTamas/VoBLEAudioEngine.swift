@@ -44,6 +44,11 @@ final class VoBLEAudioEngine: ObservableObject {
     var callKitAudioActive: Bool { gate.callKitAudioActive }
     private var engine: AVAudioEngine?
     private var player: AVAudioPlayerNode?
+    private var ringbackPlayer: AVAudioPlayerNode?
+    private var outgoingRingbackDesired = false
+    private(set) var isPlayingOutgoingRingback = false
+    var ownsOutgoingRingback: Bool { outgoingRingbackDesired && running && !receiveOnly }
+    var onRingbackStateChanged: ((Bool) -> Void)?
     private var captureSink: AVAudioSinkNode?
     private var encoder: VoicePCMEncoder?
     private var playbackTask: Task<Void, Never>?
@@ -87,6 +92,7 @@ final class VoBLEAudioEngine: ObservableObject {
     private var fastCandidate = false
 
     func beginTiming(_ call: VoBLEMediaSessionIdentity) {
+        setOutgoingRingbackEnabled(false)
         guard timedCall != call else { return }
         testingCallRoutes = false
         timedCall = call
@@ -294,7 +300,81 @@ final class VoBLEAudioEngine: ObservableObject {
         restartEngineIfNeeded(reason: "voicemail_takeover")
     }
 
+    func setOutgoingRingbackEnabled(_ enabled: Bool) {
+        let wasOwning = ownsOutgoingRingback
+        outgoingRingbackDesired = enabled
+        if enabled {
+            if running && !receiveOnly && !isPlayingOutgoingRingback {
+                startRingbackOnEngine()
+            }
+        } else {
+            stopRingbackOnEngine()
+        }
+        let nowOwning = ownsOutgoingRingback
+        if wasOwning != nowOwning {
+            onRingbackStateChanged?(nowOwning)
+        }
+    }
+
+    private static func makeOutgoingRingbackBuffer(format: AVAudioFormat) -> AVAudioPCMBuffer? {
+        // Classic smooth telephone ringback cadence: 425 Hz, 1.0s ON / 3.5s OFF
+        // with a 0.12s initial lead-in and 25ms raised-cosine fade-in/out (zero click).
+        let sampleRate = format.sampleRate
+        let totalSamples = Int(4.5 * sampleRate)
+        guard totalSamples > 0,
+              let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(totalSamples)),
+              let out = buffer.floatChannelData?[0] else { return nil }
+        buffer.frameLength = AVAudioFrameCount(totalSamples)
+        let leadIn = Int(0.12 * sampleRate)
+        let toneLength = Int(1.0 * sampleRate)
+        let toneEnd = min(totalSamples, leadIn + toneLength)
+        let fadeSamples = max(1, Int(0.025 * sampleRate))
+        let amplitude: Double = 0.45
+        for i in 0..<totalSamples {
+            if i < leadIn || i >= toneEnd {
+                out[i] = 0
+                continue
+            }
+            let localIdx = i - leadIn
+            let edge = min(localIdx, toneLength - localIdx - 1)
+            let env: Double
+            if edge < fadeSamples {
+                let ratio = Double(edge) / Double(fadeSamples)
+                env = 0.5 * (1.0 - cos(.pi * ratio))
+            } else {
+                env = 1.0
+            }
+            let t = Double(localIdx) / sampleRate
+            out[i] = Float(sin(2.0 * .pi * 425.0 * t) * amplitude * env)
+        }
+        return buffer
+    }
+
+    private func startRingbackOnEngine() {
+        guard outgoingRingbackDesired, running, !receiveOnly, !isPlayingOutgoingRingback,
+              let engine, engine.isRunning, let ringbackPlayer else { return }
+        guard let format = AVAudioFormat(
+            commonFormat: .pcmFormatFloat32, sampleRate: 8_000,
+            channels: 1, interleaved: false),
+              let buffer = Self.makeOutgoingRingbackBuffer(format: format) else { return }
+        try? ObjCExceptionBridge.run {
+            ringbackPlayer.stop()
+            ringbackPlayer.volume = 0.85
+            ringbackPlayer.scheduleBuffer(buffer, at: nil, options: .loops, completionHandler: nil)
+            ringbackPlayer.play()
+        }
+        isPlayingOutgoingRingback = ringbackPlayer.isPlaying
+    }
+
+    private func stopRingbackOnEngine() {
+        isPlayingOutgoingRingback = false
+        try? ObjCExceptionBridge.run { ringbackPlayer?.stop() }
+    }
+
     func stop() {
+        let wasOwningRingback = ownsOutgoingRingback
+        outgoingRingbackDesired = false
+        isPlayingOutgoingRingback = false
         let deactivateAppSession = gate.appAudioSessionActive
         let fields = ["app_owned_session": String(deactivateAppSession),
                       "callkit_audio_active": String(gate.callKitAudioActive),
@@ -309,6 +389,9 @@ final class VoBLEAudioEngine: ObservableObject {
         earlyMediaAudibleObserved = false
         pendingEarlyFrames.removeAll(keepingCapacity: false)
         stopEngine()
+        if wasOwningRingback {
+            onRingbackStateChanged?(false)
+        }
         if deactivateAppSession {
             try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         }
@@ -363,6 +446,7 @@ final class VoBLEAudioEngine: ObservableObject {
         do {
             let engine = AVAudioEngine()
             let player = AVAudioPlayerNode()
+            let ringbackPlayer = AVAudioPlayerNode()
             let engineGeneration = UUID()
             let encoder = VoicePCMEncoder()
             encoder.setMuted(muted)
@@ -370,6 +454,7 @@ final class VoBLEAudioEngine: ObservableObject {
             self.voicemailNoMicMode = noMicScreening
             try ObjCExceptionBridge.run {
                 engine.attach(player)
+                engine.attach(ringbackPlayer)
                 // VoiceProcessingIO replaces the I/O nodes. Configure it before
                 // connecting the fixed-rate player graph. Never open mic hardware during Voicemail!
                 if !receiveOnly && !noMicScreening {
@@ -391,6 +476,9 @@ final class VoBLEAudioEngine: ObservableObject {
             }
             phase = "connect_playback"
             try CallAudioGraph.connectPlayback(player, engine: engine, format: format)
+            try ObjCExceptionBridge.run {
+                engine.connect(ringbackPlayer, to: engine.mainMixerNode, format: format)
+            }
             var inputRate: Double = 0
             if !receiveOnly && !noMicScreening {
             let input = engine.inputNode
@@ -451,7 +539,7 @@ final class VoBLEAudioEngine: ObservableObject {
                 try engine.start()
                 player.play()
             }
-            self.engine = engine; self.player = player; self.encoder = encoder
+            self.engine = engine; self.player = player; self.ringbackPlayer = ringbackPlayer; self.encoder = encoder
             if let oldObserver = configChangeObserver {
                 NotificationCenter.default.removeObserver(oldObserver)
             }
@@ -498,6 +586,12 @@ final class VoBLEAudioEngine: ObservableObject {
             playbackProbeConfirmed = false
             lastPlaybackCompletionAt = nowUptime
             running = true; errorMessage = nil
+            if outgoingRingbackDesired && !receiveOnly {
+                startRingbackOnEngine()
+                if ownsOutgoingRingback {
+                    onRingbackStateChanged?(true)
+                }
+            }
             Task { await AgentVerboseTraceRecorder.shared.recordEvent(source: "ios", category: "voble",
                 phase: "engine_ready", title: "Bluetooth voice engine is up",
                 fields: ["input_rate": String(inputRate)]) }
@@ -767,6 +861,9 @@ final class VoBLEAudioEngine: ObservableObject {
             }
         }
         if framePeak > recentDownlinkPeak { recentDownlinkPeak = framePeak }
+        if !receiveOnly && (isPlayingOutgoingRingback || outgoingRingbackDesired) && !frame.concealed && framePeak > 32 {
+            setOutgoingRingbackEnabled(false)
+        }
         guard playbackQueue.reserve(frames: samples) else { return }
         let generation = playbackGeneration
         // All but the sampled frame use dataConsumed. At most one delayed receipt
@@ -856,7 +953,9 @@ final class VoBLEAudioEngine: ObservableObject {
         }
         captureSink = nil
         captureInstalled = false
+        isPlayingOutgoingRingback = false
+        try? ObjCExceptionBridge.run { ringbackPlayer?.stop() }
         try? ObjCExceptionBridge.run { player?.stop() }
-        player = nil; engine = nil; encoder = nil; running = false
+        ringbackPlayer = nil; player = nil; engine = nil; encoder = nil; running = false
     }
 }

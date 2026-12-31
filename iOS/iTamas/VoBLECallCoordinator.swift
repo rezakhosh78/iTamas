@@ -168,7 +168,16 @@ final class VoBLECallCoordinator {
     var mediaPermission: (VoBLECallIdentity) -> Bool = { _ in true }
     var onEarlyPlayback: (() -> Void)?
     var onEarlyMediaEnded: (() -> Void)?
+    var onOutgoingRingbackOwnershipChanged: ((Bool) -> Void)?
     private(set) var earlyMediaAudible = false
+    var suppressesExternalOutgoingRingback: Bool {
+        guard let current = reducer.current,
+              current.direction == "outgoing",
+              !reducer.mediaRequested else { return false }
+        return audio.ownsOutgoingRingback
+            || prewarmTask != nil
+            || prewarmedGeneration == current.generation
+    }
     private(set) var earlyMediaUnavailable = false
     private var carrierEarlyMediaEnabled = true
     // Retry only admission or an explicit pre-start rejection, never an ambiguous timeout.
@@ -255,6 +264,9 @@ final class VoBLECallCoordinator {
         audio.onBluetoothHFPChanged = { [weak self] isHFP in
             self?.handleBluetoothHFPChanged(isHFP)
         }
+        audio.onRingbackStateChanged = { [weak self] active in
+            self?.onOutgoingRingbackOwnershipChanged?(active)
+        }
         central.onEvent = { [weak self] event in self?.receive(event) }
         central.onAudioDownlinkFragment = { [weak media] fragment in
             media?.receiveDownlinkFragment(fragment)
@@ -313,6 +325,10 @@ final class VoBLECallCoordinator {
             let outgoing = reducer.beginOutgoing(callID: provisionalID, generation: generation,
                 number: number, uuid: systemUUID ?? UUID())
             identity = outgoing
+            if !carrierEarlyMediaEnabled || peerEarlyMediaUnsupported {
+                if peerEarlyMediaUnsupported { earlyMediaUnavailable = true }
+                scheduleFullDuplexAudioPrewarm(for: outgoing)
+            }
             onOutgoingIntent?(outgoing)
             phase = "dial_command"
             let response = try await central.send(
@@ -448,6 +464,7 @@ final class VoBLECallCoordinator {
 
     func disconnect() {
         peerEarlyMediaUnsupported = false
+        audio.setOutgoingRingbackEnabled(false)
         prewarmTask?.cancel(); prewarmTask = nil; prewarmedGeneration = nil
         hfpCodecNegotiated = false
         earlyDeadlineTask?.cancel(); earlyDeadlineTask = nil
@@ -513,6 +530,7 @@ final class VoBLECallCoordinator {
                 scheduleFullDuplexAudioPrewarm(for: identity)
             }
         case let .active(identity, shouldStartMedia):
+            audio.setOutgoingRingbackEnabled(false)
             if event.state == "active" { audio.beginTiming(identity.mediaIdentity) }
             earlyMediaAudible = false
             onState?(identity, .active)
@@ -527,6 +545,7 @@ final class VoBLECallCoordinator {
                 recoveryTask = nil
                 recoveringIdentity = nil
             }
+            audio.setOutgoingRingbackEnabled(false)
             prewarmTask?.cancel(); prewarmTask = nil; prewarmedGeneration = nil
             hfpCodecNegotiated = false
             earlyDeadlineTask?.cancel(); earlyDeadlineTask = nil
@@ -557,6 +576,7 @@ final class VoBLECallCoordinator {
     }
 
     private func cancelPrewarmIfNeeded(for generation: UInt64, stopAudio: Bool) {
+        audio.setOutgoingRingbackEnabled(false)
         prewarmTask?.cancel()
         prewarmTask = nil
         if prewarmedGeneration == generation {
@@ -572,17 +592,45 @@ final class VoBLECallCoordinator {
 
     private func scheduleFullDuplexAudioPrewarm(for identity: VoBLECallIdentity) {
         let targetGeneration = identity.generation
-        if prewarmedGeneration == targetGeneration && audio.running && !audio.receiveOnly { return }
+        if prewarmedGeneration == targetGeneration && audio.running && !audio.receiveOnly {
+            if identity.direction == "outgoing" && !reducer.mediaRequested {
+                audio.setOutgoingRingbackEnabled(true)
+            }
+            if (identity.direction == "incoming" || !identity.isProvisional),
+               !media.isArmed(for: identity.mediaIdentity),
+               let preKey = try? central.mediaKey(callID: identity.callID, generation: identity.generation) {
+                try? media.start(
+                    identity: identity.mediaIdentity,
+                    mediaKey: preKey,
+                    receiveOnly: false,
+                    earlyKeepalive: false,
+                    waitForBridge: true
+                )
+            }
+            return
+        }
         // Never interrupt an active receive-only carrier early-media stream.
         if earlyAttempt?.generation == targetGeneration && !earlyMediaUnavailable { return }
         prewarmTask?.cancel()
+        let isOutgoing = identity.direction == "outgoing"
+        if isOutgoing {
+            onOutgoingRingbackOwnershipChanged?(true)
+        }
         prewarmTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            // Wait briefly for CallKit's didActivate callback (~8ms after user taps Answer/Dial).
+            defer {
+                self.prewarmTask = nil
+                if isOutgoing && !self.audio.ownsOutgoingRingback && !self.reducer.mediaRequested
+                    && self.reducer.current?.generation == targetGeneration {
+                    self.audio.setOutgoingRingbackEnabled(false)
+                    self.onOutgoingRingbackOwnershipChanged?(false)
+                }
+            }
+            // Wait briefly for CallKit's didActivate callback (~8-150ms after user taps Answer/Dial).
             // In unit tests audioSessionContext().active remains false, so this safely no-ops.
             var ctx = self.audioSessionContext()
             var waitedMs = 0
-            while !ctx.active && waitedMs < 500 {
+            while !ctx.active && waitedMs < 1_500 {
                 guard !Task.isCancelled,
                       self.reducer.current?.generation == targetGeneration,
                       self.endingIdentity?.generation != targetGeneration,
@@ -634,11 +682,15 @@ final class VoBLECallCoordinator {
                         )
                     }
                 }
+                if confirmedIdentity.direction == "outgoing" && !self.reducer.mediaRequested {
+                    self.audio.setOutgoingRingbackEnabled(true)
+                }
                 self.audio.setMediaReady(true)
                 if self.audio.running && !self.audio.receiveOnly {
                     self.prewarmedGeneration = targetGeneration
                 }
             } catch {
+                self.audio.setOutgoingRingbackEnabled(false)
                 // Non-fatal: normal startMedia() on STATE_ACTIVE will retry cleanly.
             }
         }
@@ -648,6 +700,7 @@ final class VoBLECallCoordinator {
         guard !receiveOnly || carrierEarlyMediaEnabled else { return }
         guard endingIdentity != identity, reducer.current == identity, reducer.mediaRequested != receiveOnly,
               !receiveOnly || (identity.direction == "outgoing" && !identity.isProvisional) else { return }
+        if !receiveOnly { audio.setOutgoingRingbackEnabled(false) }
         prewarmTask?.cancel(); prewarmTask = nil
         let alreadyPrewarmed = !receiveOnly && prewarmedGeneration == identity.generation && audio.running && !audio.receiveOnly
         let alreadyArmedMedia = alreadyPrewarmed && media.isArmed(for: identity.mediaIdentity)

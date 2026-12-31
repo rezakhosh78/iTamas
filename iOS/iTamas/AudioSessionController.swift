@@ -1792,9 +1792,14 @@ private enum SynthesizedCallTone {
         var samples = [Int16]()
         samples.reserveCapacity(Int(segments.reduce(0) { $0 + $1.duration } * Double(sampleRate)))
 
+        let isRingback: Bool = {
+            if case .outgoingWaiting = tone { return true }
+            return false
+        }()
         for segment in segments {
             let sampleCount = max(1, Int(segment.duration * Double(sampleRate)))
-            let envelopeSamples = min(sampleCount / 2, sampleRate / 100)
+            let fadeCap = isRingback ? (sampleRate / 40) : (sampleRate / 100)
+            let envelopeSamples = min(sampleCount / 2, fadeCap)
             for index in 0..<sampleCount {
                 guard !segment.frequencies.isEmpty else {
                     samples.append(0)
@@ -1804,11 +1809,14 @@ private enum SynthesizedCallTone {
                 let wave = segment.frequencies.reduce(0.0) {
                     $0 + sin(2 * .pi * $1 * time)
                 } / Double(segment.frequencies.count)
-                // Add 10 ms fade-in at each end to avoid bursting sound from truncation.
                 let edge = min(index, sampleCount - index - 1)
-                let envelope = envelopeSamples > 0
-                    ? min(1, Double(edge) / Double(envelopeSamples))
-                    : 1
+                let envelope: Double
+                if envelopeSamples > 0 && edge < envelopeSamples {
+                    let ratio = Double(edge) / Double(envelopeSamples)
+                    envelope = isRingback ? (0.5 * (1.0 - cos(.pi * ratio))) : ratio
+                } else {
+                    envelope = 1
+                }
                 let value = max(-1, min(1, wave * segment.amplitude * envelope))
                 samples.append(Int16(value * Double(Int16.max)))
             }
@@ -1841,10 +1849,12 @@ private enum SynthesizedCallTone {
             ]
         }
         if case .outgoingWaiting = tone {
-            // Continuous crisp ringback cadence (425 Hz, 1.0s tone / 2.5s pause) looping until answered.
+            // Classic smooth telephone ringback cadence (425 Hz, 1.0s tone / 3.5s pause)
+            // with a 0.35s initial lead-in so CallKit activation settles cleanly before beep #1.
             return [
-                Segment(frequencies: [425], duration: 1.0, amplitude: 0.68),
-                .silence(2.5),
+                .silence(0.35),
+                Segment(frequencies: [425], duration: 1.0, amplitude: 0.65),
+                .silence(3.15),
             ]
         }
 

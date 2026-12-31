@@ -1094,12 +1094,19 @@ final class AppModel: ObservableObject {
     }
 
     private func updateOwnedPrimaryAlerts(_ call: CallRecord?) {
+        let inEngineBLERingback = call?.direction == "outgoing"
+            && (currentCallTransport == .bluetooth || vobleCalls.currentIdentity != nil)
+            && vobleCalls.suppressesExternalOutgoingRingback
         let suppressed = (call?.direction == "incoming" && callKit.suppressesInAppIncomingRingtone)
             || carrierEarlyMediaAudible
+            || inEngineBLERingback
         incomingNotifier.update(call: call,
             callerName: call.map { contacts.displayName(for: $0.number) }, appIsActive: appIsActive, presentIncoming: !suppressed)
-        if suppressed || WatchCallCoordinator.shared.ownsMedia(callID: call?.id) { audio.stopCallTone() }
-        else { audio.updateCallTone(for: call) }
+        if suppressed || WatchCallCoordinator.shared.ownsMedia(callID: call?.id) {
+            audio.stopCallTone(deactivateSession: !(inEngineBLERingback || carrierEarlyMediaAudible))
+        } else {
+            audio.updateCallTone(for: call)
+        }
     }
 
     private func markCallLocallyEnded(key: DeviceCallKey? = nil, callID: String? = nil, backendID: String? = nil, uuid: UUID? = nil) {
@@ -2437,6 +2444,15 @@ final class AppModel: ObservableObject {
             guard let self, self.callLifecycleSnapshot.state == .connecting,
                   !self.carrierEarlyMediaAudible else { return }
             self.updateOwnedPrimaryAlerts(self.remoteCall ?? self.pendingOutgoingCall)
+        }
+        calls.onOutgoingRingbackOwnershipChanged = { [weak self, weak calls] ownsRingback in
+            guard let self, let calls, self.vobleCalls === calls else { return }
+            if ownsRingback {
+                self.audio.stopCallTone(deactivateSession: false)
+            } else if self.callLifecycleSnapshot.state == .connecting,
+                      !self.carrierEarlyMediaAudible {
+                self.updateOwnedPrimaryAlerts(self.remoteCall ?? self.pendingOutgoingCall)
+            }
         }
         calls.onOutgoingIntent = { [weak self, weak central] identity in
             self?.vobleHub.setCallActive(true)
@@ -6927,6 +6943,10 @@ extension AppModel: CallKitActionHandling {
     }
 
     func callKitAudioSessionDidActivate() async {
+        if (currentCallTransport == .bluetooth || vobleCalls.currentIdentity != nil)
+            && vobleCalls.suppressesExternalOutgoingRingback {
+            audio.stopCallTone(deactivateSession: false)
+        }
         audio.callKitDidActivate()
         if VirtualCallTTSController.shared.isPrepared {
             VirtualCallTTSController.shared.start()
