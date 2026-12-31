@@ -42,6 +42,48 @@ final class PstnAudioEndpoints implements AutoCloseable {
 
     int targetMode() { return selectedMode; }
 
+    boolean canRebind() {
+        return !deferModeRelease && selectedMode == MODE_CALL_REDIRECT && "builder".equals(apiKind);
+    }
+
+    // Called with PSTN_LIFECYCLE_LOCK held. The MTK modem patch can be stale
+    // even when both streams report a valid route. Reset once as in build 432.
+    private void rebindModem(AudioManager manager, Context context) throws Exception {
+        synchronized (trackLock) {
+            AudioTrack old = track;
+            if (old == null || !canRebind()) return;
+            AudioTrack fresh = null;
+            try {
+                old.pause();
+                old.flush();
+                zeroBuiltInVoiceOutputsCached();
+                try {
+                    manager.setMode(AudioManager.MODE_IN_CALL);
+                    zeroBuiltInVoiceOutputsCached();
+                    Thread.sleep(80L);
+                } finally {
+                    manager.setMode(MODE_CALL_REDIRECT);
+                    zeroBuiltInVoiceOutputsCached();
+                }
+                requireRedirect();
+                int size = recommendedTrackBuffer(AudioTrack.getMinBufferSize(SAMPLE_RATE,
+                        AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT));
+                fresh = buildUplinkTrack(context, format(AudioFormat.CHANNEL_OUT_MONO), size);
+                fresh.play();
+                CallRouteGuard.checkPlayback(fresh);
+                track = fresh;
+                fresh = null;
+                try { old.release(); } catch (RuntimeException ignored) { }
+            } finally {
+                if (fresh != null) try { fresh.release(); } catch (RuntimeException ignored) { }
+                if (track == old) {
+                    requireRedirect();
+                    old.play();
+                }
+            }
+        }
+    }
+
     private final java.util.concurrent.CountDownLatch firstWrite = new java.util.concurrent.CountDownLatch(1);
     private volatile long firstWriteMs = -1;
     void noteFirstWrite() {
@@ -506,11 +548,6 @@ final class PstnAudioEndpoints implements AutoCloseable {
     }
 
     AudioRecord reopenDownlinkRecord(int attempt, android.media.AudioDeviceInfo telephonyRx) throws Exception {
-        return reopenDownlinkRecord(attempt, telephonyRx, SAMPLE_RATE, 1);
-    }
-
-    AudioRecord reopenDownlinkRecord(int attempt, android.media.AudioDeviceInfo telephonyRx,
-            int requestedRate, int requestedChannels) throws Exception {
         synchronized (PSTN_LIFECYCLE_LOCK) {
             if (closed) throw new IllegalStateException("PSTN endpoints already closed");
             AudioManager manager = shellManager;
@@ -526,32 +563,21 @@ final class PstnAudioEndpoints implements AutoCloseable {
                 } catch (RuntimeException ignored) { }
                 try { previous.release(); } catch (RuntimeException ignored) { }
             }
-            // Silence on RX is not evidence that TX has failed. Keep the live
-            // injection track, microphone policy and modem connection intact.
-            int safeRate = (requestedRate == 16000 || requestedRate == 48000) ? requestedRate : SAMPLE_RATE;
-            int safeCh = requestedChannels == 2 ? 2 : 1;
-            int inMask = safeCh == 2 ? AudioFormat.CHANNEL_IN_STEREO : AudioFormat.CHANNEL_IN_MONO;
-            AudioFormat inputFormat = new AudioFormat.Builder()
-                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                    .setSampleRate(safeRate)
-                    .setChannelMask(inMask)
-                    .build();
-            if (attempt == 3) {
-                AudioRecord direct = (AudioRecord) invoke(manager, "getCallDownlinkExtractionAudioRecord",
-                    new Class<?>[]{AudioFormat.class}, inputFormat);
-                if (direct == null || direct.getState() != AudioRecord.STATE_INITIALIZED) {
-                    if (direct != null) direct.release();
+            if (attempt == CallChipset.REBIND_PSTN && canRebind()) rebindModem(manager, context);
+            AudioFormat inputFormat = format(AudioFormat.CHANNEL_IN_MONO);
+            if (attempt==3) {
+                AudioRecord direct=(AudioRecord)invoke(manager,"getCallDownlinkExtractionAudioRecord",
+                    new Class<?>[]{AudioFormat.class},inputFormat);
+                if(direct==null||direct.getState()!=AudioRecord.STATE_INITIALIZED){
+                    if(direct!=null)direct.release();
                     throw new IllegalStateException("Manager RX unavailable");
                 }
-                this.record = direct;
+                this.record=direct;
                 return direct;
             }
-            int rxScale = Math.max(1, safeRate / SAMPLE_RATE) * safeCh;
-            int minRecBuf = AudioRecord.getMinBufferSize(safeRate, inMask, AudioFormat.ENCODING_PCM_16BIT);
-            if (minRecBuf <= 0) {
-                throw new IllegalStateException("Invalid PSTN downlink buffer for " + safeRate + "/" + safeCh);
-            }
-            int recordBuffer = Math.max(recommendedRecordBuffer(minRecBuf), BridgeProtocol.FRAME_BYTES * rxScale * 8);
+            int recordBuffer = recommendedRecordBuffer(
+                    AudioRecord.getMinBufferSize(SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO,
+                            AudioFormat.ENCODING_PCM_16BIT));
             AudioAttributes.Builder captureAttributes = new AudioAttributes.Builder();
             int preset = VOICE_DOWNLINK;
             invoke(captureAttributes, "setInternalCapturePreset",

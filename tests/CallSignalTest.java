@@ -8,6 +8,11 @@ public class CallSignalTest {
         for (int attempt=0;attempt<3;attempt++) {
             assert outgoingChip.nextRecoveryFrame(false,attempt)==new int[]{20,55,110}[attempt];
             assert outgoingChip.nextRecoveryFrame(true,attempt)==60+50*attempt;
+            int retry = attempt + 1;
+            assert outgoingChip.recoveryMethod(false,true,retry)==new int[]{4,2,3}[attempt];
+            assert outgoingChip.recoveryMethod(false,false,retry)==new int[]{1,3,2}[attempt];
+            assert outgoingChip.recoveryMethod(true,true,retry)!=CallChipset.REBIND_PSTN;
+            assert otherChip.recoveryMethod(false,true,retry)!=CallChipset.REBIND_PSTN;
             assert otherChip.nextRecoveryFrame(false,attempt)==60+50*attempt;
         }
         assert outgoingChip.nextRecoveryFrame(false,3)==-1;

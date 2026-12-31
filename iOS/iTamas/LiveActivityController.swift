@@ -603,8 +603,7 @@ final class LiveActivityController {
             moduleOnline: false,
             radio: nil,
             agent: agent,
-            appIsActive: appIsActive,
-            force: true
+            appIsActive: appIsActive
         )
     }
 

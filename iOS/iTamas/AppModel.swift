@@ -2286,12 +2286,7 @@ final class AppModel: ObservableObject {
                 self.notifyObjectWillChangeOnMain()
             }
             self.publishWidgetSnapshot()
-            if !remoteReady && UIApplication.shared.applicationState != .active {
-                self.vobleHub.radio.extendBackgroundWake(seconds: 5.0)
-            }
-            let bypassGraceForRemoteLoss = self.bluetoothBypassedByRemoteOnly
-                || (!remoteReady && Date() >= self.coldLaunchGraceUntil && !self.voble.liveActivityLinkReady)
-            self.refreshVoBLELiveActivity(force: true, allowGraceBypass: bypassGraceForRemoteLoss)
+            self.refreshVoBLELiveActivity(force: true, allowGraceBypass: self.bluetoothBypassedByRemoteOnly)
         }
         vobleHub.radio.onLinkLost = { [weak self] id in
             guard let self, !self.bluetoothBypassedByRemoteOnly else { return }
@@ -2334,16 +2329,7 @@ final class AppModel: ObservableObject {
     private func publishBLELoss(_ id: UUID?) {
         bleOfflineLiveActivityTask?.cancel()
         bleOfflineLiveActivityTask = nil
-        if UIApplication.shared.applicationState != .active {
-            vobleHub.radio.extendBackgroundWake(seconds: 6.0)
-        }
-        if let id, confirmedBLELoss == id {
-            // Re-push offline in background in case a prior wake suspended before IPC completed.
-            if UIApplication.shared.applicationState != .active {
-                refreshVoBLELiveActivity(force: true, allowGraceBypass: true)
-            }
-            return
-        }
+        if let id, confirmedBLELoss == id { return }
         confirmedBLELoss = id
         refreshVoBLELiveActivity(force: true, allowGraceBypass: true)
     }
@@ -2380,7 +2366,6 @@ final class AppModel: ObservableObject {
                 guard let self, let central, central.state == state else { return }
                 self.objectWillChange.send()
                 if state == .ready {
-                    self.confirmedBLELoss = nil
                     self.handleVoBLEConnectionAlert(connected: true)
                     Task {
                         self.rememberVerifiedDevices()
@@ -2618,23 +2603,7 @@ final class AppModel: ObservableObject {
     }
 
     private func refreshVoBLELiveActivity(force: Bool = false, allowGraceBypass: Bool = false) {
-        final class DisconnectBGToken: @unchecked Sendable {
-            var id: UIBackgroundTaskIdentifier = .invalid
-            @MainActor func endIfNeeded() {
-                if id != .invalid {
-                    UIApplication.shared.endBackgroundTask(id)
-                    id = .invalid
-                }
-            }
-        }
-        let bgToken = DisconnectBGToken()
-        if allowGraceBypass && UIApplication.shared.applicationState != .active {
-            bgToken.id = UIApplication.shared.beginBackgroundTask(withName: "iTamas.LiveActivityDisconnect") {
-                Task { @MainActor in bgToken.endIfNeeded() }
-            }
-        }
         Task { [weak self] in
-            defer { bgToken.endIfNeeded() }
             guard let self else { return }
             // Resolve NOW, not when this task was queued. A captured active
             // record must never overwrite a later hangup or replacement call.

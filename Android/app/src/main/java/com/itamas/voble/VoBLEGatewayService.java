@@ -2762,9 +2762,6 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                         }
                     }
                 }
-                if (!early) {
-                    com.itamas.iTamasInCallService.prepareForRemoteMedia(envelope.callId());
-                }
                 try {
                     next.attachTrial(trial);
                     next.prepare(identity, mediaKey, resumeSeq, resumeTs);
@@ -2905,9 +2902,6 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                 Arrays.fill(mediaKey, (byte) 0);
             }
         } catch (Exception error) {
-            if (!early && media == null) {
-                com.itamas.iTamasInCallService.onRemoteMediaStopped(envelope.callId());
-            }
             BridgeLog.error("voble_media_start_failed", error);
             return VoBLECallController.Result.failure("pcm_unavailable", error.getClass().getSimpleName());
         }

@@ -32,6 +32,15 @@ public final class CallChipset {
     }
 
     // Only used after sustained digital silence. Keep a redirected retry last.
+    static final int REBIND_PSTN = 4;
+    int recoveryMethod(boolean incoming, boolean redirectBuilder, int retry) {
+        if (!incoming && family == Family.MTK) {
+            if (redirectBuilder) return retry == 1 ? REBIND_PSTN : retry == 2 ? 2 : 3;
+            return retry == 1 ? 1 : retry == 2 ? 3 : 2;
+        }
+        return tryExplicitRx(retry) ? 2 : 1;
+    }
+
     boolean tryExplicitRx(int retry) {
         return retry == ((family == Family.QUALCOMM || family == Family.KIRIN) ? 1 : 2);
     }
