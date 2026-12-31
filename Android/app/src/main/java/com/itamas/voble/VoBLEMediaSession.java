@@ -61,6 +61,14 @@ public final class VoBLEMediaSession implements Closeable {
     private volatile byte[] mediaKey;
     private volatile boolean running;
     private volatile boolean downlinkDiscontinuity;
+    private volatile com.itamas.LineTrial trial;
+    void attachTrial(com.itamas.LineTrial value){ trial=value; }
+    boolean carries(com.itamas.LineTrial t){return trial==t && ready() && !receiveOnly();}
+    boolean probing(){return trial!=null&&!trial.closed;}
+    void confirmPlayback(long age,int ms){
+        com.itamas.LineTrial t=trial==null?null:trial.current;
+        if(t!=null)t.timing(System.nanoTime()-(age+2)*1000000L,ms);
+    }
     private final FrameTimes frameTimes = new FrameTimes();
     long frameAgeMs(long seq) {
         return frameTimes.age(seq, System.nanoTime());
@@ -262,6 +270,7 @@ public final class VoBLEMediaSession implements Closeable {
                     Thread.sleep(2);
                 }
                 if (accepted) {
+
                     downlinkFrames.incrementAndGet();
                     if (!signalLogged) {
                         for (int i = 0; i + 1 < pcm.length; i += 2) {

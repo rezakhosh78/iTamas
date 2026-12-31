@@ -17,7 +17,7 @@ public final class VoBLEPCMBridgeSession implements Closeable {
     private static final byte[] SCREEN_OUT = "ITAMASSO01\n".getBytes(StandardCharsets.US_ASCII);
     private static final byte[] SCREEN_IN = "ITAMASSI01\n".getBytes(StandardCharsets.US_ASCII);
     private static volatile int screeningMask;
-    public static void setAutomaticRoutes(int mask) { screeningMask = mask & 7; }
+    public static void setAutomaticRoutes(int mask) { screeningMask = mask & 23; }
 
     private static final byte[] HELLO = "ITAMASPCM1\n".getBytes(StandardCharsets.US_ASCII);
     private static final byte[] INCOMING_HELLO = "ITAMASIN01\n".getBytes(StandardCharsets.US_ASCII);
@@ -62,8 +62,8 @@ public final class VoBLEPCMBridgeSession implements Closeable {
     }
 
     public static VoBLEPCMBridgeSession testLine(int mode) throws IOException {
-        if (mode != 4 && mode != 5 && mode != 6) throw new IOException("Invalid mode");
-        return openWithMask(new InetSocketAddress("127.0.0.1",17580), socketConnector(), false, false, mode == 6 ? 8 : mode == 4 ? 2 : 0);
+        if (mode != 4 && mode != 5 && mode != 6 && mode != 7) throw new IOException("Invalid mode");
+        return openWithMask(new InetSocketAddress("127.0.0.1",17580), socketConnector(), false, false, mode == 7 ? 32 : mode == 6 ? 8 : mode == 4 ? 2 : 0);
     }
 
     private static VoBLEPCMBridgeSession openWithMask(InetSocketAddress endpoint, Connector connector,
@@ -75,7 +75,11 @@ public final class VoBLEPCMBridgeSession implements Closeable {
             OutputStream output = duplex.output();
             boolean alternate = (screeningMask & (incomingCall ? 1 : 2)) != 0 && endpoint.getAddress() != null && endpoint.getAddress().isLoopbackAddress();
             boolean inject = (screeningMask & 4)!=0 && endpoint.getAddress()!=null && endpoint.getAddress().isLoopbackAddress();
-            output.write(receiveOnly ? RX_HELLO : screeningMask==8 ? "ITAMASJT01\n".getBytes(StandardCharsets.US_ASCII) : inject ? (incomingCall ? INJECT_IN : INJECT_OUT) : alternate ? (incomingCall ? SCREEN_IN : SCREEN_OUT)
+            boolean samsung = (screeningMask & 16)!=0 && endpoint.getAddress()!=null && endpoint.getAddress().isLoopbackAddress();
+            output.write(receiveOnly ? RX_HELLO :
+                    screeningMask==32 ? "ITAMASKT01\n".getBytes(StandardCharsets.US_ASCII) :
+                    samsung ? (incomingCall ? "ITAMASKI01\n" : "ITAMASKO01\n").getBytes(StandardCharsets.US_ASCII) :
+                    screeningMask==8 ? "ITAMASJT01\n".getBytes(StandardCharsets.US_ASCII) : inject ? (incomingCall ? INJECT_IN : INJECT_OUT) : alternate ? (incomingCall ? SCREEN_IN : SCREEN_OUT)
                     : (incomingCall ? INCOMING_HELLO : HELLO));
             output.flush();
             byte[] response = readExactly(input, READY.length);
@@ -117,6 +121,9 @@ public final class VoBLEPCMBridgeSession implements Closeable {
         };
     }
 
+    static VoBLEPCMBridgeSession wrap(Duplex d)throws IOException{
+        return new VoBLEPCMBridgeSession(d,d.input(),d.output());
+    }
     public boolean ready() { return ready; }
     public InputStream input() throws IOException {
         if (!ready) throw new IOException("Audio Bridge session is closed");

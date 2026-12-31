@@ -332,7 +332,8 @@ public final class PhoneAudioBridge {
                     throw new IOException("Injection test unavailable");
             }
             else streamCallAudio(client, started, stats, mediaMode == BridgeProtocol.MediaMode.INCOMING_FULL_DUPLEX
-                    || mediaMode == BridgeProtocol.MediaMode.SCREEN_IN || mediaMode == BridgeProtocol.MediaMode.INJECT_IN, gate,
+                    || mediaMode == BridgeProtocol.MediaMode.SCREEN_IN || mediaMode == BridgeProtocol.MediaMode.INJECT_IN || mediaMode == BridgeProtocol.MediaMode.SAMSUNG_IN, gate,
+                    mediaMode,
                     mediaMode == BridgeProtocol.MediaMode.INJECT_IN || mediaMode == BridgeProtocol.MediaMode.INJECT_OUT,
                     mediaMode == BridgeProtocol.MediaMode.SCREEN_IN || mediaMode == BridgeProtocol.MediaMode.SCREEN_OUT);
         } catch (BridgeProtocol.ProbeClosed closed) {
@@ -410,13 +411,17 @@ public final class PhoneAudioBridge {
         } catch (Exception | LinkageError error) { throw new AudioStartupFailure(phase,error); }
     }
 
-    private static void streamCallAudio(Socket client, long started, BridgeStats stats, boolean incomingCall, BridgeSessionGate gate, boolean inject, boolean screening)
+    private static void streamCallAudio(Socket client, long started, BridgeStats stats, boolean incomingCall, BridgeSessionGate gate, BridgeProtocol.MediaMode requested, boolean inject, boolean screening)
             throws Exception {
+        boolean samsungTest = requested == BridgeProtocol.MediaMode.SAMSUNG_TEST;
+        boolean samsungDirect = CHIP.samsung && (samsungTest || requested == BridgeProtocol.MediaMode.SAMSUNG_IN
+                || requested == BridgeProtocol.MediaMode.SAMSUNG_OUT);
+        if (samsungTest && !CHIP.samsung) throw new IOException("Samsung route unavailable");
         // Prefer Android 13+ PSTN call audio redirection (iTell method) first so
         // AudioPolicyManager decouples the local speaker/earpiece in MODE_CALL_REDIRECT
         // while delivering full-volume downlink. Fall back to VOICE_DOWNLINK if unsupported.
         boolean pstnAttempted = false;
-        if (Build.VERSION.SDK_INT >= 33 && directAudioEnabled()) {
+        if (!samsungDirect && Build.VERSION.SDK_INT >= 33 && directAudioEnabled()) {
             Map<String, Object> probe = PstnAudioEndpoints.probeFields();
             emit(started, "pstn_probe", probe);
             pstnAttempted = true;
@@ -465,6 +470,7 @@ public final class PhoneAudioBridge {
                 .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH);
             phase[0] = "select_uplink_route";
             boolean samsungTagAvailable = CHIP.samsung && tryAddSamsungVoiceTxTag(attributeBuilder);
+            if (samsungDirect && !samsungTagAvailable) throw new IOException("Samsung VOICE_TX unsupported");
             AudioDeviceInfo telephonyTx = samsungTagAvailable ? null : findTelephonyTxDevice();
             PlaybackRoute playbackRoute = playbackRoute(
                 samsungTagAvailable, telephonyTx != null);
@@ -650,7 +656,7 @@ public final class PhoneAudioBridge {
                 }
             }
         } catch (Exception | LinkageError error) {
-            if (Build.VERSION.SDK_INT >= 33 && directAudioEnabled() && !pstnAttempted && !"send_ready".equals(phase[0])
+            if (!samsungTest && Build.VERSION.SDK_INT >= 33 && directAudioEnabled() && !pstnAttempted && !"send_ready".equals(phase[0])
                     && !"stream_audio".equals(phase[0])) {
                 Map<String, Object> evidence = new LinkedHashMap<>();
                 evidence.put("attempted", "voice_downlink");

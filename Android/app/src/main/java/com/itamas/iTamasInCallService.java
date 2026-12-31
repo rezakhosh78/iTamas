@@ -290,7 +290,7 @@ public final class iTamasInCallService extends InCallService {
                 BridgeLog.info("incoming_full_screen_suppressed mode=" + AppConfig.incomingCallScreenMode(this));
             }
         } else if ("outgoing".equals(dir) && CallRepository.isLocallyOwnedOnAndroid(callId)) {
-            if (!LineTestActivity.claim(callId,call)) showFullScreenIncoming(callId);
+            showFullScreenIncoming(callId);
         }
     }
 
@@ -446,10 +446,6 @@ public final class iTamasInCallService extends InCallService {
         String policyTransport = preSilenceIncomingPstn
                 ? (blePeerReady ? PrivilegedBridgeProtocol.TRANSPORT_VOBLE : PrivilegedBridgeProtocol.TRANSPORT_VOWLAN)
                 : RemoteAudioSessionRegistry.streamPolicy();
-        if (liveCalls.size()==1 && LineTestActivity.owns(liveCalls.get(0))) {
-            shouldSilence = true;
-            policyTransport = PrivilegedBridgeProtocol.TRANSPORT_VOBLE;
-        }
         Call sole = callStates.size() == 1 ? callStates.keySet().iterator().next() : null;
         boolean terminal = sole != null && (sole.getState() == Call.STATE_DISCONNECTING
                 || sole.getState() == Call.STATE_DISCONNECTED);

@@ -31,5 +31,5 @@ public class FrameTest {
     }
 }
 JAVA
-javac -d "$d" "$d"/*.java "$base/VoBLEMediaSession.java" "$base/FrameTimes.java" "$base/VoBLEProtocol.java" "$base/VoBLEPCMBridgeSession.java" "$base/VoBLEAudioQueue.java"
+javac -d "$d" "$d"/*.java "$base/../LineTrial.java" "$base/../LineSignal.java" "$base/VoBLEMediaSession.java" "$base/FrameTimes.java" "$base/VoBLEProtocol.java" "$base/VoBLEPCMBridgeSession.java" "$base/VoBLEAudioQueue.java"
 java -ea -cp "$d" com.itamas.voble.FrameTest

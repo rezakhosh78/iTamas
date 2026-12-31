@@ -44,7 +44,7 @@ public final class AutomaticCallRoute {
         if (!firmware.equals(prefs.getString("firmware", ""))) {
             prefs.edit().clear().putString("firmware", firmware).apply();
         }
-        mask = prefs.getInt("screening", 0) & 7;
+        mask = prefs.getInt("screening", 0) & 23;
         VoBLEPCMBridgeSession.setAutomaticRoutes(mask);
     }
 
@@ -53,14 +53,30 @@ public final class AutomaticCallRoute {
     static synchronized int selected() { return prefs == null ? 0 : prefs.getInt("checked",0); }
     static synchronized int evidence() { return prefs == null ? 0 : prefs.getInt("proof",0); }
     static synchronized boolean saveTest(int mode, int proof) {
-        if (prefs == null || (mode != 4 && mode != 5 && mode != 6) || proof < evidence()) return false;
-        mask = mode == 6 ? 4 : mode == 4 ? 3 : 0;
+        if (prefs == null || (mode != 4 && mode != 5 && mode != 6 && !(mode == 7 && "samsung".equalsIgnoreCase(Build.MANUFACTURER))) || proof < evidence()) return false;
+        mask = mode == 7 ? 16 : mode == 6 ? 4 : mode == 4 ? 3 : 0;
         prefs.edit().putInt("checked",mode).putInt("proof",proof).putInt("screening",mask).apply();
         VoBLEPCMBridgeSession.setAutomaticRoutes(mask);
         return true;
     }
+    // Beta(1,1) posterior for success on this firmware. Bound old evidence so
+    // recent changes in carrier routing can outweigh stale observations.
+    static synchronized int priority(int mode) {
+        if(prefs==null)return 0;
+        int ok=prefs.getInt("ok."+mode,0), bad=prefs.getInt("bad."+mode,0);
+        return (ok+1)*10000/(ok+bad+2)-Math.min(1500,prefs.getInt("delay."+mode,250));
+    }
+    static synchronized void observe(int mode,boolean good,int ms) {
+        if(prefs==null)return;
+        int ok=prefs.getInt("ok."+mode,0), bad=prefs.getInt("bad."+mode,0);
+        if(ok+bad>=30){ok/=2;bad/=2;}
+        var e=prefs.edit().putInt("ok."+mode,ok+(good?1:0)).putInt("bad."+mode,bad+(good?0:1));
+        if(good)e.putInt("delay."+mode,(3*prefs.getInt("delay."+mode,ms)+ms)/4);
+        e.apply();
+    }
     static synchronized void forgetTest() {
         if (prefs == null) return;
+        for(int m=4;m<=7;m++)prefs.edit().putInt("ok."+m,0).putInt("bad."+m,0).putInt("delay."+m,250).apply();
         prefs.edit().putInt("checked",0).putInt("proof",0).putInt("screening",0).apply();
         mask = 0;
         VoBLEPCMBridgeSession.setAutomaticRoutes(mask);

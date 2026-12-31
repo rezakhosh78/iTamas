@@ -230,7 +230,8 @@ final class VoBLECallCoordinator {
                               "sequence": String(sequence)]
                 if let reply {
                     let parts = reply.split(separator: ",")
-                    if parts.count == 2, let age = Int(parts[0]), let rom = UInt32(parts[1], radix: 16),
+                    self.audio.testingCallRoutes = parts.count == 3 && parts.last == "test"
+                    if parts.count == 2 || self.audio.testingCallRoutes, let age = Int(parts[0]), let rom = UInt32(parts[1], radix: 16),
                        let timing = VoBLEPlaybackTiming(age: age, sent: sent, rendered: rendered, end: end) {
                         fields["bridge_to_playback_ms"] = String(timing.estimate)
                         fields["lower_ms"] = String(timing.lower)
@@ -239,7 +240,7 @@ final class VoBLECallCoordinator {
                         let summary = local + "\nBridge → playback  ≈ " + String(timing.estimate)
                             + " ms  (" + String(timing.lower) + "–" + String(timing.upper) + " ms)"
                         UserDefaults.standard.set(summary, forKey: "voble.lastPlayback.v1")
-                        self.audio.applyTiming(timing, rom: rom)
+                        if !self.audio.testingCallRoutes { self.audio.applyTiming(timing, rom: rom) }
                         if timing.rtt <= 100 && timing.estimate > 0 {
                             await self.central.reportPlayback(callID: call.callID, generation: call.generation,
                                 sequence: sequence, milliseconds: timing.estimate)

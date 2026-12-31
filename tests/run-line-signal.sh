@@ -10,6 +10,17 @@ import java.util.*;
 import java.nio.*;
 class Check{
  public static void main(String[] args)throws Exception{
+    LineTrial trial=new LineTrial("demo",5,false);
+    byte[] voice=LineSignal.tone(470,0,1);
+    for(int i=0;i<30;i++){trial.receive(voice);assert trial.send(voice)==voice;}
+    assert !trial.eligible();
+    trial.played=true;assert trial.eligible();
+    trial.closed=true;assert !trial.eligible();
+    LineTrial menu=new LineTrial("700",5,true);
+    for(int i=0;i<110;i++){menu.receive(voice);assert menu.send(voice)==voice;}
+    menu.played=true;menu.receive(voice);
+    for(int i=0;i<9;i++)assert menu.send(voice)!=voice;
+    assert menu.send(voice)==voice && !menu.eligible();
     byte[] key=LineSignal.tone(697,1209,9);
     assert key.length==2880;
     byte[] frame=Arrays.copyOfRange(key,320,640);
@@ -35,12 +46,12 @@ package com.itamas.bridge;
 import java.io.*;
 class Protocol{
  public static void main(String[] args)throws Exception{
-    String[] tokens={"ITAMASJI01","ITAMASJO01","ITAMASJT01"};
-    String[] modes={"INJECT_IN","INJECT_OUT","PROBE_INJECT"};
-    for(int i=0;i<3;i++)assert BridgeProtocol.readMediaMode(new ByteArrayInputStream((tokens[i]+"\n").getBytes())).name().equals(modes[i]);
+    String[] tokens={"ITAMASJI01","ITAMASJO01","ITAMASJT01","ITAMASKT01","ITAMASKI01","ITAMASKO01"};
+    String[] modes={"INJECT_IN","INJECT_OUT","PROBE_INJECT","SAMSUNG_TEST","SAMSUNG_IN","SAMSUNG_OUT"};
+    for(int i=0;i<tokens.length;i++)assert BridgeProtocol.readMediaMode(new ByteArrayInputStream((tokens[i]+"\n").getBytes())).name().equals(modes[i]);
  }
 }
 JAVA
-javac -d "$d" "$d"/*.java "$base/LineSignal.java" "$base/bridge/BridgeProtocol.java"
+javac -d "$d" "$d"/*.java "$base/LineTrial.java" "$base/LineSignal.java" "$base/bridge/BridgeProtocol.java"
 java -ea -cp "$d" com.itamas.Check
 java -ea -cp "$d" com.itamas.bridge.Protocol

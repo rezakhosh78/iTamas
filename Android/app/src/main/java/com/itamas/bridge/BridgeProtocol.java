@@ -20,7 +20,7 @@ final class BridgeProtocol {
     static final byte[] PREWARM_STOP_HELLO = "ITAMASPS01\n".getBytes(StandardCharsets.US_ASCII);
     static final byte[] SERVER_READY = "ITAMASREADY".getBytes(StandardCharsets.US_ASCII);
 
-    enum MediaMode { PROBE_INJECT, INJECT_OUT, INJECT_IN, SCREEN_OUT, SCREEN_IN, FULL_DUPLEX, RECEIVE_ONLY, INCOMING_FULL_DUPLEX, PREWARM, PREWARM_LIGHT, PREWARM_STOP }
+    enum MediaMode { SAMSUNG_IN, SAMSUNG_OUT, SAMSUNG_TEST, PROBE_INJECT, INJECT_OUT, INJECT_IN, SCREEN_OUT, SCREEN_IN, FULL_DUPLEX, RECEIVE_ONLY, INCOMING_FULL_DUPLEX, PREWARM, PREWARM_LIGHT, PREWARM_STOP }
 
     private BridgeProtocol() {}
 
@@ -71,6 +71,11 @@ final class BridgeProtocol {
             offset += count;
         }
         if (Arrays.equals(hello, "ITAMASJT01\n".getBytes(StandardCharsets.US_ASCII))) return MediaMode.PROBE_INJECT;
+        switch (new String(hello, StandardCharsets.US_ASCII)) {
+            case "ITAMASKI01\n": return MediaMode.SAMSUNG_IN;
+            case "ITAMASKO01\n": return MediaMode.SAMSUNG_OUT;
+            case "ITAMASKT01\n": return MediaMode.SAMSUNG_TEST;
+        }
         if (Arrays.equals(hello, INJECT_IN)) return MediaMode.INJECT_IN;
         if (Arrays.equals(hello, INJECT_OUT)) return MediaMode.INJECT_OUT;
         if (Arrays.equals(hello, SCREEN_IN)) return MediaMode.SCREEN_IN;

@@ -1245,7 +1245,7 @@ public final class ItamasBridgeManager {
             if (root == null) return;
             try {
                 boolean local = CallRepository.callIDs().stream().anyMatch(id ->
-                        CallRepository.isLocallyOwnedOnAndroid(id) && !LineTestActivity.owns(id)
+                        CallRepository.isLocallyOwnedOnAndroid(id)
                         && CallRepository.state(id) != android.telecom.Call.STATE_DISCONNECTED);
                 root.updateStandby(local, heartbeat);
             } catch (Exception error) { BridgeLog.error("standby_output_failed", error); }

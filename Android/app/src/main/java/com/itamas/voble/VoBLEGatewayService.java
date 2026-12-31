@@ -56,7 +56,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
     }
 
     private static final String CHANNEL_ID = "itamas_voble";
-    private static final int BLE_SERVICE_ID = 4109;
+
     private static final int PAIRING_NOTIFICATION_ID = 4108;
     private static final com.itamas.ServiceStartGate START_GATE =
             new com.itamas.ServiceStartGate();
@@ -71,6 +71,14 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
 
     public record LiveLinkTelemetry(
             boolean connected, int latencyMs, int mtu, int qualityLevel, long lastActivityAgeMs) {}
+
+    public static boolean carriesTrial(com.itamas.LineTrial t) {
+        VoBLEGatewayService service=instance;
+        if(service==null || service.destroyed || t==null || t.closed)return false;
+        VoBLEMediaSession m=service.media;
+        VoBLEMediaSession.Identity id=service.mediaIdentity;
+        return m!=null && id!=null && t.call.equals(id.callId()) && m.matches(id) && m.carries(t);
+    }
 
     public static boolean isAuthenticated() {
         VoBLEGatewayService active = instance;
@@ -649,15 +657,11 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                 1000, 2000, java.util.concurrent.TimeUnit.MILLISECONDS);
         START_GATE.created(this);
         SimSlotJson.startDisplayListeners(this, this::triggerInstantMetricsPush);
-        // As in 1.1.5, keep BLE independent from the agent's foreground notification.
-        createNotificationChannel();
-        Notification notification = bluetoothNotification(false);
-        if (Build.VERSION.SDK_INT >= 34) {
-            startForeground(BLE_SERVICE_ID, notification,
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE);
-        } else {
-            startForeground(BLE_SERVICE_ID, notification);
-        }
+        // Share the persistent agent notification while retaining foreground service status.
+        Notification notification = com.itamas.BridgeNotification.startup(this, "iTamas local bridge is active");
+        startForeground(com.itamas.BridgeNotification.WATCHDOG_ID, notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE);
+        com.itamas.BridgeNotification.refreshPinnedWidgetForced(this);
         VoBLECredentialStore credentials = VoBLECredentialStore.androidPrivatePreferences(this);
         pairingManager = new VoBLEPairingManager(credentials);
         calls = new VoBLECallController(request -> {
@@ -1260,12 +1264,13 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                 } else if ("playback_result".equals(action)) {
                     int elapsed = body.optInt("elapsed", -1);
                     if (elapsed > 0 && elapsed <= age + 2 && elapsed <= 5000) {
+                        active.confirmPlayback(age,elapsed);
                         com.itamas.AutomaticCallRoute.receipt(id.callId(), elapsed);
                     }
                     result = VoBLECallController.Result.success("ok");
                 } else {
                     String rom = Integer.toHexString(android.os.Build.FINGERPRINT.hashCode());
-                    result = VoBLECallController.Result.success(age + "," + rom);
+                    result = VoBLECallController.Result.success(age + "," + rom + (active.probing()?",test":""));
                 }
             } else if ("audio_profile".equals(action)) {
                 boolean hfp = body != null && body.optBoolean("bluetooth_hfp", false);
@@ -1357,7 +1362,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
         try { controlQueue.execute(() -> {
             if (channel.isReady(deviceId)) return;
             BridgeLog.info("voble_peer_disconnected");
-            if (!channel.hasReadyOwner()) updateBluetoothNotification(false);
+            if (!channel.hasReadyOwner()) com.itamas.BridgeNotification.refreshPinnedWidgetForced(this);
             peerIdentities.remove(deviceId);
             com.itamas.BridgeConnectionState.bluetoothName("");
             SessionContext value = session;
@@ -2676,9 +2681,20 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                         + " notification_batch=" + batchAudio
                         + " early_keepalive=" + earlyKeepalive
                         + " mtu=" + gatt.negotiatedMtu(deviceId));
+                final com.itamas.LineTrial trial = !early && !incomingCall
+                        && endpoint.getAddress()!=null && endpoint.getAddress().isLoopbackAddress()
+                        && envelope.callId().equals(outgoingOwnedCallId)
+                        ? com.itamas.LineTestActivity.bind(envelope.callId()) : null;
                 VoBLEMediaSession next = new VoBLEMediaSession(
                         endpoint,
-                        address -> VoBLEPCMBridgeSession.open(
+                        address -> trial!=null && !trial.closed ? VoBLEPCMBridgeSession.wrap(
+                                new SweepPCM(trial, mode -> mode==0
+                                    ? VoBLEPCMBridgeSession.open(address,VoBLEPCMBridgeSession.socketConnector(),false,false)
+                                    : VoBLEPCMBridgeSession.testLine(mode),
+                                    () -> !destroyed && envelope.callId().equals(outgoingOwnedCallId)
+                                    && CallRepository.isRemoteOwned(envelope.callId())
+                                    && CallRepository.callIDs().size()==1))
+                                : VoBLEPCMBridgeSession.open(
                                 address, VoBLEPCMBridgeSession.socketConnector(early), early, incomingCall),
                         packet -> gatt.notifyAudioPacket(deviceId, packet),
                         failed -> {
@@ -2739,6 +2755,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                     }
                 }
                 try {
+                    next.attachTrial(trial);
                     next.prepare(identity, mediaKey, resumeSeq, resumeTs);
                 } catch (java.net.ConnectException pcmDown) {
                     if (early) {
@@ -3054,7 +3071,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
     private void createNotificationChannel() {
         NotificationManager manager = getSystemService(NotificationManager.class);
         if (manager != null) manager.createNotificationChannel(new NotificationChannel(
-                CHANNEL_ID, "iTamas Bluetooth Calling", NotificationManager.IMPORTANCE_LOW));
+                CHANNEL_ID, "iTamas Pairing", NotificationManager.IMPORTANCE_LOW));
     }
 
     private static void clearPairingCode(Context context) {
@@ -3086,27 +3103,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                 .setOngoing(true).build());
     }
 
-    private Notification bluetoothNotification(boolean connected) {
-        boolean fa=com.itamas.AppLocalization.isPersian();
-        return new Notification.Builder(this, CHANNEL_ID)
-                .setSmallIcon(getResources().getIdentifier("itamas_notification","drawable",getPackageName()))
-                .setContentTitle(fa?"تماس بلوتوث آی‌تماس":"iTamas Bluetooth Calling")
-                .setContentText(connected ? (fa?"آیفون متصل است":"iPhone connected")
-                        : (fa?"در انتظار اتصال آیفون":"Waiting for iPhone"))
-                .setGroup(com.itamas.BridgeNotification.GROUP)
-                .setOnlyAlertOnce(true).setOngoing(true).build();
-    }
-
-    private void updateBluetoothNotification(boolean connected) {
-        if(destroyed)return;
-        try {
-            NotificationManager manager=getSystemService(NotificationManager.class);
-            if(manager!=null)manager.notify(BLE_SERVICE_ID,bluetoothNotification(connected));
-        } catch(RuntimeException ignored) { }
-    }
-
     private void showReadyNotification() {
-        updateBluetoothNotification(true);
         clearPairingCode(this);
         com.itamas.BridgeNotification.refreshPinnedWidgetForced(this);
     }

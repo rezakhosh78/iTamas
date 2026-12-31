@@ -78,6 +78,7 @@ final class VoBLEAudioEngine: ObservableObject {
     private var timedCall: VoBLEMediaSessionIdentity?
     private var activeAt: TimeInterval = 0
     private var firstScheduled = false
+    var testingCallRoutes = false
     private var firstRendered = false
     private var profileKey: String?
     private var gapCount = 0
@@ -87,6 +88,7 @@ final class VoBLEAudioEngine: ObservableObject {
 
     func beginTiming(_ call: VoBLEMediaSessionIdentity) {
         guard timedCall != call else { return }
+        testingCallRoutes = false
         timedCall = call
         activeAt = ProcessInfo.processInfo.systemUptime
         firstScheduled = false
@@ -768,7 +770,10 @@ final class VoBLEAudioEngine: ObservableObject {
             && !frame.concealed && framePeak > 64 && Int(high) - Int(low) > 64 && Self.hasAudibleEnergy(frame.pcm)
         let sequence = frame.sequence
         if first { firstScheduled = true }
-        let verify = first || (firstRendered && !receiveOnly && !silentScreening && !frame.concealed
+        let trialSample = testingCallRoutes && firstRendered && !receiveOnly && !silentScreening
+            && !frame.concealed && framePeak > 64 && playbackProbeConfirmed
+            && now - playbackProbeAt >= 0.8 && Self.hasAudibleEnergy(frame.pcm)
+        let verify = first || trialSample || (firstRendered && !receiveOnly && !silentScreening && !frame.concealed
             && framePeak > 64 && player.isPlaying && playbackQueue.maximumFrames >= samples * 4
             && now - engineStartedAt >= 1 && (playbackProbeAt == 0
                 || (playbackProbeConfirmed && now - playbackProbeAt >= 5)))
@@ -784,7 +789,7 @@ final class VoBLEAudioEngine: ObservableObject {
                     let rendered = ProcessInfo.processInfo.systemUptime
                     Task { @MainActor [weak self] in
                         guard let self, self.running, self.playbackGeneration == generation else { return }
-                        if first && !self.firstRendered {
+                        if (first && !self.firstRendered) || trialSample {
                             self.firstRendered = true
                             self.onFirstRendered?(sequence, rendered,
                                 max(0, Int((rendered - self.activeAt) * 1000)), generation)

@@ -121,6 +121,15 @@ public class AutoTest {
    assert AutomaticCallRoute.saveTest(4,1) && screen(true) && screen(false);
    Build.FINGERPRINT="rom3";AutomaticCallRoute.initialize(app);
    assert AutomaticCallRoute.selected()==0 && !screen(true);
+   AutomaticCallRoute.observe(5,true,60); AutomaticCallRoute.observe(4,false,0); assert AutomaticCallRoute.priority(5)>AutomaticCallRoute.priority(4);
+   assert !AutomaticCallRoute.saveTest(7,2);
+   Build.MANUFACTURER="Samsung";AutomaticCallRoute.initialize(app);
+   assert !screen(false) && AutomaticCallRoute.saveTest(7,2);
+   assert hello(false).equals("ITAMASKO01\n") && hello(true).equals("ITAMASKI01\n");
+   VoBLEPCMBridgeSession.setAutomaticRoutes(0);AutomaticCallRoute.initialize(app);
+   assert hello(true).equals("ITAMASKI01\n");
+   AutomaticCallRoute.forgetTest();assert hello(false).equals("ITAMASPCM1\n");
+   System.out.println("PASS isolated Samsung selection, persistence, reset");
    System.out.println("PASS injection routing, proof priority, restore, reset, isolation");
    System.out.println("PASS fault invalidation, recovery learning, two failed modes and reset");
    System.out.println("PASS timing, call binding, latency preference and isolation");
