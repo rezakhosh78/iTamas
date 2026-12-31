@@ -1,6 +1,16 @@
 package com.itamas.bridge;
 public class CallSignalTest {
     public static void main(String[] args) {
+        var outgoingChip = CallChipset.detect("POCO","mt6878","board","Dimensity");
+        assert outgoingChip.deferEarlyCapture(36) && !outgoingChip.deferEarlyCapture(32);
+        var otherChip = CallChipset.detect("Samsung","exynos","board","model");
+        assert !otherChip.deferEarlyCapture(36);
+        for (int attempt=0;attempt<3;attempt++) {
+            assert outgoingChip.nextRecoveryFrame(false,attempt)==new int[]{20,55,110}[attempt];
+            assert outgoingChip.nextRecoveryFrame(true,attempt)==60+50*attempt;
+            assert otherChip.nextRecoveryFrame(false,attempt)==60+50*attempt;
+        }
+        assert outgoingChip.nextRecoveryFrame(false,3)==-1;
         BridgeStats s = new BridgeStats();
         byte[] pcm = new byte[320];
         for(int i=0;i<320;i+=2) pcm[i]=80;

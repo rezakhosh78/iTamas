@@ -3,7 +3,7 @@ package com.itamas.bridge;
 import java.util.Locale;
 
 /** Rank only formats the modem endpoint advertises and the bridge can convert. */
-final class CallChipset {
+public final class CallChipset {
     enum Family { MTK, QUALCOMM, EXYNOS, KIRIN, GENERIC }
     final Family family;
     final boolean samsung;
@@ -11,7 +11,7 @@ final class CallChipset {
         this.family = family;
         this.samsung = samsung;
     }
-    static CallChipset detect(String manufacturer, String hardware, String board, String model) {
+    public static CallChipset detect(String manufacturer, String hardware, String board, String model) {
         String maker = manufacturer.toLowerCase(Locale.ROOT);
         String id = (hardware+" "+board+" "+model).toLowerCase(Locale.ROOT);
         Family family = id.contains("mediatek") || id.contains("dimensity") || id.matches(".*\\bmt[0-9]{4}.*")
@@ -21,6 +21,14 @@ final class CallChipset {
                 : id.contains("kirin") || id.contains("hisilicon") || id.matches(".*\\bhi[0-9]{4}.*")
                 ? Family.KIRIN : Family.GENERIC;
         return new CallChipset(family, maker.equals("samsung"));
+    }
+
+    public boolean deferEarlyCapture(int sdk) { return sdk>=33 && family==Family.MTK; }
+
+    int nextRecoveryFrame(boolean incoming,int attempts) {
+        if(attempts<0 || attempts>2)return -1;
+        if(!incoming && family==Family.MTK)return switch(attempts){case 0->20;case 1->55;default->110;};
+        return 60+50*attempts;
     }
 
     // Only used after sustained digital silence. Keep a redirected retry last.

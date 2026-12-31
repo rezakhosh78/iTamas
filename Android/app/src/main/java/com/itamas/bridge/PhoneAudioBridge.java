@@ -884,6 +884,14 @@ public final class PhoneAudioBridge {
         return true;
     }
 
+    private static AudioRecord restartRx(PstnAudioEndpoints endpoints,int method,AudioDeviceInfo port) throws Exception {
+        AudioRecord fresh=endpoints.reopenDownlinkRecord(method,port);
+        startRecordingCompat(fresh,SystemClock.elapsedRealtime());
+        if(!awaitRecording(fresh,ENDPOINT_START_TIMEOUT_MS))throw new IOException("Downlink restart failed");
+        CallRouteGuard.checkCapture(fresh);
+        return fresh;
+    }
+
     private static void captureDownlink(
             AudioRecord recorder,
             boolean strictTelephony,
@@ -996,37 +1004,29 @@ public final class PhoneAudioBridge {
                         // Silence is also normal during connection. Never override the
                         // local mute/volume policy to recover a capture endpoint.
                         if (pstnEndpoints != null
-                                && ((inPlaceReopenAttempts == 0 && silentFramesAtStart == 60)
-                                    || (inPlaceReopenAttempts == 1 && silentFramesAtStart == 110)
-                                    || (inPlaceReopenAttempts == 2 && silentFramesAtStart == 160))) {
+                                && silentFramesAtStart == CHIP.nextRecoveryFrame(incomingCall,inPlaceReopenAttempts)) {
                             // Reopen only RX. Never mix the local uplink into remote audio.
                             inPlaceReopenAttempts++;
                             String strategy = "redirect_rx";
                             try {
-                                AudioDeviceInfo port = CHIP.tryExplicitRx(inPlaceReopenAttempts)
-                                        ? findTelephonyDeviceBestEffort(true) : null;
+                                boolean mtkOut = !incomingCall && CHIP.family == CallChipset.Family.MTK;
+                                boolean useManager = mtkOut && inPlaceReopenAttempts == 2;
+                                boolean explicit = mtkOut ? inPlaceReopenAttempts == 3 : CHIP.tryExplicitRx(inPlaceReopenAttempts);
+                                AudioDeviceInfo port = explicit ? findTelephonyDeviceBestEffort(true) : null;
                                 if (port != null && !TelephonyDownlinkProfile.supports(
                                         port.getSampleRates(), port.getChannelCounts(), port.getEncodings())) port = null;
                                 if (port != null) strategy = "telephony_rx";
-                                AudioRecord fresh = pstnEndpoints.reopenDownlinkRecord(
-                                        port == null ? 1 : 2, port);
-                                startRecordingCompat(fresh, SystemClock.elapsedRealtime());
-                                if (awaitRecording(fresh, ENDPOINT_START_TIMEOUT_MS)) {
-                                    CallRouteGuard.checkCapture(fresh);
-                                    recorder = fresh;
-                                    emit(0, "downlink_inplace_reopened", Map.of(
-                                            "silent_frames", silentFramesAtStart,
-                                            "attempt", inPlaceReopenAttempts,
-                                            "strategy", strategy));
-                                } else {
-                                    emit(0, "downlink_inplace_reopen_failed", Map.of(
-                                            "error_class", "NotRecording",
-                                            "strategy", strategy));
-                                }
-                            } catch (Throwable reopenErr) {
-                                emit(0, "downlink_inplace_reopen_failed", Map.of(
-                                        "error_class", reopenErr.getClass().getSimpleName(),
-                                        "strategy", strategy));
+                                if (useManager) strategy = "manager_rx";
+                                int method = useManager ? 3 : (port == null ? 1 : 2);
+                                recorder=restartRx(pstnEndpoints,method,port);
+                                emit(0,"downlink_inplace_reopened",Map.of("silent_frames",silentFramesAtStart,
+                                        "attempt",inPlaceReopenAttempts,"strategy",strategy));
+                            } catch (Exception | LinkageError reopenErr) {
+                                emit(0,"downlink_inplace_reopen_failed",Map.of(
+                                        "error_class",reopenErr.getClass().getSimpleName(),"strategy",strategy));
+                                // Reopening releases the previous recorder. Never read its stale handle.
+                                if(!running.get() || reopenErr instanceof InterruptedException)break;
+                                recorder=restartRx(pstnEndpoints,1,null);
                             }
                         }
                     }

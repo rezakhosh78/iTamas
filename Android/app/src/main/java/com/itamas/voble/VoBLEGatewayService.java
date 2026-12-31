@@ -2618,6 +2618,14 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                 && body != null && body.optBoolean("ringing_answer_prestart", false)
                 && CallRepository.isRemoteOwned(envelope.callId())
                 && envelope.callId().equals(outgoingOwnedCallId);
+        // Avoid opening and releasing an unconnected MTK capture before answer.
+        // iOS handles this reply by prewarming local full duplex instead.
+        if (early && RuntimeMode.isStandalone(this) && Build.VERSION.SDK_INT>=33
+                && com.itamas.bridge.CallChipset.detect(Build.MANUFACTURER, Build.HARDWARE,
+                    Build.BOARD, Build.SOC_MODEL).deferEarlyCapture(Build.VERSION.SDK_INT)) {
+            BridgeLog.info("voble_early_media_deferred chipset=mtk");
+            return VoBLECallController.Result.failure("early_media_unavailable");
+        }
         if (early && (!com.itamas.AndroidEarlyMedia.supported(this)
                 || !CallRepository.earlyMediaEligible(envelope.callId()))) {
             return VoBLECallController.Result.failure("early_media_unavailable");

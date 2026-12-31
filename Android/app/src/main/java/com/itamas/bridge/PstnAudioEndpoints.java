@@ -513,6 +513,7 @@ final class PstnAudioEndpoints implements AutoCloseable {
             if (Build.VERSION.SDK_INT < 33 || Process.myUid() != 2000 || manager == null || context == null) {
                 throw new UnsupportedOperationException("Shell PSTN context unavailable");
             }
+            requireRedirect();
             AudioRecord previous = this.record;
             if (previous != null) {
                 try {
@@ -522,8 +523,17 @@ final class PstnAudioEndpoints implements AutoCloseable {
             }
             // Silence on RX is not evidence that TX has failed. Keep the live
             // injection track, microphone policy and modem connection intact.
-            requireRedirect();
             AudioFormat inputFormat = format(AudioFormat.CHANNEL_IN_MONO);
+            if (attempt==3) {
+                AudioRecord direct=(AudioRecord)invoke(manager,"getCallDownlinkExtractionAudioRecord",
+                    new Class<?>[]{AudioFormat.class},inputFormat);
+                if(direct==null||direct.getState()!=AudioRecord.STATE_INITIALIZED){
+                    if(direct!=null)direct.release();
+                    throw new IllegalStateException("Manager RX unavailable");
+                }
+                this.record=direct;
+                return direct;
+            }
             int recordBuffer = recommendedRecordBuffer(
                     AudioRecord.getMinBufferSize(SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO,
                             AudioFormat.ENCODING_PCM_16BIT));
