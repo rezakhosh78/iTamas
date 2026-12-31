@@ -327,8 +327,13 @@ public final class PhoneAudioBridge {
             }
             gateAcquired = true;
             if (mediaMode == BridgeProtocol.MediaMode.RECEIVE_ONLY) streamEarlyAudio(client, started, stats, gate);
+            else if (mediaMode == BridgeProtocol.MediaMode.PROBE_INJECT) {
+                if (!directAudioEnabled() || !streamRedirectedAudio(client, started, stats, false, false, gate, true, false))
+                    throw new IOException("Injection test unavailable");
+            }
             else streamCallAudio(client, started, stats, mediaMode == BridgeProtocol.MediaMode.INCOMING_FULL_DUPLEX
-                    || mediaMode == BridgeProtocol.MediaMode.SCREEN_IN, gate,
+                    || mediaMode == BridgeProtocol.MediaMode.SCREEN_IN || mediaMode == BridgeProtocol.MediaMode.INJECT_IN, gate,
+                    mediaMode == BridgeProtocol.MediaMode.INJECT_IN || mediaMode == BridgeProtocol.MediaMode.INJECT_OUT,
                     mediaMode == BridgeProtocol.MediaMode.SCREEN_IN || mediaMode == BridgeProtocol.MediaMode.SCREEN_OUT);
         } catch (BridgeProtocol.ProbeClosed closed) {
             probe = true;
@@ -405,7 +410,7 @@ public final class PhoneAudioBridge {
         } catch (Exception | LinkageError error) { throw new AudioStartupFailure(phase,error); }
     }
 
-    private static void streamCallAudio(Socket client, long started, BridgeStats stats, boolean incomingCall, BridgeSessionGate gate, boolean screening)
+    private static void streamCallAudio(Socket client, long started, BridgeStats stats, boolean incomingCall, BridgeSessionGate gate, boolean inject, boolean screening)
             throws Exception {
         // Prefer Android 13+ PSTN call audio redirection (iTell method) first so
         // AudioPolicyManager decouples the local speaker/earpiece in MODE_CALL_REDIRECT
@@ -415,7 +420,12 @@ public final class PhoneAudioBridge {
             Map<String, Object> probe = PstnAudioEndpoints.probeFields();
             emit(started, "pstn_probe", probe);
             pstnAttempted = true;
-            if (streamRedirectedAudio(client, started, stats, false, incomingCall, gate, screening)) return;
+            if (inject) {
+                if (streamRedirectedAudio(client, started, stats, false, incomingCall, gate, true, false)) return;
+                // An unavailable saved injector must not block a live call.
+                if (client.isClosed()) return;
+            }
+            if (streamRedirectedAudio(client, started, stats, false, incomingCall, gate, false, screening)) return;
             // Retry PSTN redirection up to 4 times when the device supports it:
             // carrier/VoLTE transitions or early-media teardown can briefly delay mode readiness,
             // and falling back to legacy VOICE_DOWNLINK on Android 13+ produces silent downlink.
@@ -437,7 +447,7 @@ public final class PhoneAudioBridge {
                         return;
                     }
                     emit(started, "pstn_retry", PstnAudioEndpoints.probeFields());
-                    if (streamRedirectedAudio(client, started, stats, false, incomingCall, gate, screening)) return;
+                    if (streamRedirectedAudio(client, started, stats, false, incomingCall, gate, false, screening)) return;
                 }
             }
         }
@@ -650,7 +660,7 @@ public final class PhoneAudioBridge {
                 evidence.put("error_message", safeMessage(error));
                 emit(started, "direct_audio_fallback", evidence);
                 try {
-                    if (streamRedirectedAudio(client, started, stats, false, incomingCall, gate, screening)) return;
+                    if (streamRedirectedAudio(client, started, stats, false, incomingCall, gate, false, screening)) return;
                 } catch (Exception | LinkageError fallbackError) {
                     error.addSuppressed(fallbackError);
                 }
@@ -660,13 +670,13 @@ public final class PhoneAudioBridge {
     }
 
     private static boolean streamRedirectedAudio(
-            Socket client, long started, BridgeStats stats, boolean receiveOnly, boolean incomingCall, BridgeSessionGate gate, boolean screening)
+            Socket client, long started, BridgeStats stats, boolean receiveOnly, boolean incomingCall, BridgeSessionGate gate, boolean inject, boolean screening)
             throws Exception {
         long openStartedMs = SystemClock.elapsedRealtime();
         PstnAudioEndpoints opened = null;
         String phase = "open_pstn_endpoints";
         try {
-            opened = PstnAudioEndpoints.open(receiveOnly, incomingCall, screening);
+            opened = PstnAudioEndpoints.open(receiveOnly, incomingCall, screening, inject);
             phase = "start_capture";
             startRecordingCompat(opened.record, started);
             // Start playback in parallel with capture so AudioRecord & AudioTrack warm up simultaneously.

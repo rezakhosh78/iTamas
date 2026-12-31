@@ -3834,6 +3834,29 @@ final class iTamasTests: XCTestCase {
             localAudioActive: true, cloudState: .connected), "Audio startup fails")
     }
 
+    func testDiscoveryRecoverySeparatesStaleHandlesFromBondErrors() {
+        XCTAssertTrue(VoBLEDiscoveryRecovery.stale(NSError(domain: CBErrorDomain, code: 8)))
+        for code in [1, 3, 10, 18] {
+            XCTAssertTrue(VoBLEDiscoveryRecovery.stale(NSError(domain: CBATTErrorDomain, code: code)))
+        }
+        for code in [5, 8, 15] {
+            XCTAssertFalse(VoBLEDiscoveryRecovery.stale(NSError(domain: CBATTErrorDomain, code: code)))
+        }
+        XCTAssertFalse(VoBLEDiscoveryRecovery.stale(NSError(domain: CBErrorDomain, code: 6)))
+    }
+
+    func testBackgroundDiscoveryExpiresButPendingConnectionAndConfirmationSurvive() {
+        for phase in [VoBLEConnectionState.connected, .authenticating] {
+            XCTAssertTrue(VoBLEDiscoveryRecovery.needsHandshakeDeadline(phase))
+            XCTAssertTrue(VoBLEConnectionTimeoutPolicy.shouldExpire(
+                state: phase, enabled: true, elapsed: 9, isBackground: true))
+            XCTAssertFalse(VoBLEConnectionTimeoutPolicy.shouldExpire(
+                state: phase, enabled: true, elapsed: 90, isBackground: true, awaitingConfirmation: true))
+        }
+        XCTAssertFalse(VoBLEConnectionTimeoutPolicy.shouldExpire(
+            state: .connecting, enabled: true, elapsed: 3600, isBackground: true))
+    }
+
     func testVoBLEReconnectWaitsForOldDisconnectionAndIgnoresUnrelatedCallback() {
         let old = UUID(), other = UUID()
         var barrier = VoBLEReconnectBarrier()

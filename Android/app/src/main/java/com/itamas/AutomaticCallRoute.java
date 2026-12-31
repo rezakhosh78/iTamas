@@ -44,11 +44,30 @@ public final class AutomaticCallRoute {
         if (!firmware.equals(prefs.getString("firmware", ""))) {
             prefs.edit().clear().putString("firmware", firmware).apply();
         }
-        mask = prefs.getInt("screening", 0) & 3;
+        mask = prefs.getInt("screening", 0) & 7;
+        VoBLEPCMBridgeSession.setAutomaticRoutes(mask);
+    }
+
+    private static boolean testing;
+    static synchronized void testing(boolean value) { testing = value; }
+    static synchronized int selected() { return prefs == null ? 0 : prefs.getInt("checked",0); }
+    static synchronized int evidence() { return prefs == null ? 0 : prefs.getInt("proof",0); }
+    static synchronized boolean saveTest(int mode, int proof) {
+        if (prefs == null || (mode != 4 && mode != 5 && mode != 6) || proof < evidence()) return false;
+        mask = mode == 6 ? 4 : mode == 4 ? 3 : 0;
+        prefs.edit().putInt("checked",mode).putInt("proof",proof).putInt("screening",mask).apply();
+        VoBLEPCMBridgeSession.setAutomaticRoutes(mask);
+        return true;
+    }
+    static synchronized void forgetTest() {
+        if (prefs == null) return;
+        prefs.edit().putInt("checked",0).putInt("proof",0).putInt("screening",0).apply();
+        mask = 0;
         VoBLEPCMBridgeSession.setAutomaticRoutes(mask);
     }
 
     static synchronized void learn(AudioWatchdogSnapshot sample) {
+        if (testing) return;
         if (prefs == null || !sample.pcm() || sample.mediaEvidence() == null) return;
         String e = sample.mediaEvidence();
         int mode = sample.mode();
@@ -57,6 +76,10 @@ public final class AutomaticCallRoute {
         String fault = "none";
         for (String token : e.split(" ")) {
             if (token.startsWith("pcm_failed_route=")) fault = token.substring("pcm_failed_route=".length());
+        }
+        if (selected()!=0) {
+            if (!fault.equals("both") && !fault.matches("(in|out)" + (selected()==6?5:selected()))) return;
+            forgetTest();
         }
         if (fault.matches("(in|out)[45]")) {
             invalidated = true;

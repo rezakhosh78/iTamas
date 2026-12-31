@@ -154,6 +154,10 @@ final class PstnAudioEndpoints implements AutoCloseable {
     }
 
     static PstnAudioEndpoints open(boolean receiveOnly, boolean incomingCall, boolean screening) throws Exception {
+        return open(receiveOnly, incomingCall, screening, false);
+    }
+
+    static PstnAudioEndpoints open(boolean receiveOnly, boolean incomingCall, boolean screening, boolean inject) throws Exception {
         if (Build.VERSION.SDK_INT < 33 || Process.myUid() != 2000)
             throw new UnsupportedOperationException("PSTN redirection requires Android 13+ shell");
         AudioManager manager = shellManager;
@@ -161,7 +165,7 @@ final class PstnAudioEndpoints implements AutoCloseable {
         if (manager == null || context == null)
             throw new IllegalStateException("Shell audio context unavailable");
         synchronized (PSTN_LIFECYCLE_LOCK) {
-            return openWithShellAttribution(manager, context, receiveOnly, incomingCall, screening);
+            return openWithShellAttribution(manager, context, receiveOnly, incomingCall, screening, inject);
         }
     }
 
@@ -188,7 +192,7 @@ final class PstnAudioEndpoints implements AutoCloseable {
      * methods create AudioRecord.Builder internally without this shell Context in app_process.
      */
     private static PstnAudioEndpoints openWithShellAttribution(
-            AudioManager manager, Context context, boolean receiveOnly, boolean incomingCall, boolean screening) throws Exception {
+            AudioManager manager, Context context, boolean receiveOnly, boolean incomingCall, boolean screening, boolean inject) throws Exception {
         // Cancel any pending delayed MODE_NORMAL release from a just-ended early-media session.
         long myGeneration = MODE_GENERATION.incrementAndGet();
         if (!Boolean.TRUE.equals(invoke(manager, "isPstnCallAudioInterceptable")))
@@ -262,7 +266,7 @@ final class PstnAudioEndpoints implements AutoCloseable {
 
         AudioRecord record = null;
         AudioTrack track = null;
-        String apiKind = "builder";
+        String apiKind = inject ? "manager_tx" : "builder";
         try {
             AudioFormat inputFormat = format(AudioFormat.CHANNEL_IN_MONO);
             AudioFormat outputFormat = format(AudioFormat.CHANNEL_OUT_MONO);
@@ -297,7 +301,13 @@ final class PstnAudioEndpoints implements AutoCloseable {
             // During receive-only early media (ringback), do not allocate or start an unused
             // CALL_REDIRECT_PSTN uplink AudioTrack; an empty playing track can stall OEM call mixers.
             if (!receiveOnly) {
-                track = buildUplinkTrack(context, outputFormat, trackBuffer);
+                if (inject) {
+                    if (effectiveMode != MODE_CALL_REDIRECT) throw new IllegalStateException("Redirect unavailable");
+                    track=(AudioTrack)invoke(manager,"getCallUplinkInjectionAudioTrack",
+                            new Class<?>[]{AudioFormat.class}, outputFormat);
+                    if (track==null || track.getState()!=AudioTrack.STATE_INITIALIZED)
+                        throw new IllegalStateException("Injection unavailable");
+                } else track = buildUplinkTrack(context, outputFormat, trackBuffer);
             }
             return new PstnAudioEndpoints(
                     record,

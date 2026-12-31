@@ -55,13 +55,14 @@ public class AutoTest {
    health.observe("{\"event\":\"pcm_stats\",\"tx_progress\":\"advancing\",\"rx_signal\":\""+signal+"\",\"tx_signal\":\""+signal+"\",\"downlink_bytes\":"+bytes+",\"uplink_bytes\":"+bytes+",\"downlink_peak\":"+peak+",\"uplink_peak\":"+peak+"}");
    AutomaticCallRoute.learn(AudioWatchdogSnapshot.parse("muted=true volume=2 mode="+mode+" speaker=false pcm=true "+health.snapshot()));
  }
- static boolean screen(boolean incoming)throws Exception{
+ static boolean screen(boolean incoming)throws Exception{return hello(incoming).startsWith("ITAMASS");}
+ static String hello(boolean incoming)throws Exception{
    var out=new ByteArrayOutputStream();
    try(var session=VoBLEPCMBridgeSession.open(new InetSocketAddress("127.0.0.1",17580),addr->new VoBLEPCMBridgeSession.Duplex(){
      public InputStream input(){return new ByteArrayInputStream("ITAMASREADY".getBytes());}
      public OutputStream output(){return out;}
      public void close(){}
-   },false,incoming)){return out.toString().startsWith("ITAMASS");}
+   },false,incoming)){return out.toString();}
  }
  public static void main(String[] args)throws Exception{
    AutomaticCallRoute.initialize(app);
@@ -107,6 +108,20 @@ public class AutoTest {
    assert health.snapshot().contains("pcm_failed_route=both");
    health.observe("{\"event\":\"audio_initializing\"}");
    assert health.snapshot().contains("pcm_failed_route=none");
+   assert AutomaticCallRoute.saveTest(6,2);
+   assert !AutomaticCallRoute.saveTest(4,1);
+   VoBLEPCMBridgeSession.setAutomaticRoutes(0);AutomaticCallRoute.initialize(app);
+   assert hello(true).equals("ITAMASJI01\n") && hello(false).equals("ITAMASJO01\n");
+   AutomaticCallRoute.testing(true);
+   start("out",4);sample(4,3200,80);sample(4,6400,90);
+   assert AutomaticCallRoute.selected()==6;
+   AutomaticCallRoute.testing(false);
+   AutomaticCallRoute.forgetTest();
+   assert !screen(false) && AutomaticCallRoute.selected()==0;
+   assert AutomaticCallRoute.saveTest(4,1) && screen(true) && screen(false);
+   Build.FINGERPRINT="rom3";AutomaticCallRoute.initialize(app);
+   assert AutomaticCallRoute.selected()==0 && !screen(true);
+   System.out.println("PASS injection routing, proof priority, restore, reset, isolation");
    System.out.println("PASS fault invalidation, recovery learning, two failed modes and reset");
    System.out.println("PASS timing, call binding, latency preference and isolation");
    System.out.println("PASS initial mode, silent/stalled samples, persistence, conflicting patch, direction, relearning and ROM change");

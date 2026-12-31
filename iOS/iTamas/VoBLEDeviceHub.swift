@@ -261,7 +261,7 @@ final class VoBLEDeviceHub: ObservableObject, VoBLECentralControlling {
               isKnown(targetID) || radio.hasAuthorizedAccessory(targetID) else { return }
         radio.scanIfNeeded()
         if let existing = sessions[targetID]?.central, existing.state == .ready { return }
-        if let p = radio.peripheral(targetID), p.state == .disconnected || p.state == .connecting {
+        if let p = radio.peripheral(targetID), p.state != .disconnecting {
             prepare(peripheralID: targetID).central.armPairedConnection(p)
         }
     }

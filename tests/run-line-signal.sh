@@ -1,0 +1,46 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+d=$(mktemp -d)
+trap 'rm -rf "$d"' EXIT
+base=../Android/app/src/main/java/com/itamas
+cat > "$d/Check.java" <<'JAVA'
+package com.itamas;
+import java.util.*;
+import java.nio.*;
+class Check{
+ public static void main(String[] args)throws Exception{
+    byte[] key=LineSignal.tone(697,1209,9);
+    assert key.length==2880;
+    byte[] frame=Arrays.copyOfRange(key,320,640);
+    assert LineSignal.echo(frame,697)&&LineSignal.echo(frame,1209)&&!LineSignal.echo(frame,830);
+    assert LineSignal.rms(new byte[320])==0;
+    int[] a=new int[25],b=new int[155];
+    Arrays.fill(a,900);
+    assert !LineSignal.reaction(a,b);
+    Arrays.fill(b,900);assert !LineSignal.reaction(a,b);
+    Arrays.fill(b,10,22,0);assert LineSignal.reaction(a,b);
+    Arrays.fill(a,0);assert !LineSignal.reaction(a,b);
+    ByteBuffer wav=ByteBuffer.allocate(44+32000).order(ByteOrder.LITTLE_ENDIAN);
+    wav.position(12);wav.putInt(0x20746d66).putInt(16).putShort((short)1).putShort((short)1).putInt(16000);
+    wav.position(34);wav.putShort((short)16).putInt(0x61746164).putInt(32000);
+    assert LineSignal.wav(wav.array()).length==16000;
+    try{LineSignal.wav(new byte[44]);throw new AssertionError();}catch(java.io.IOException expected){}
+    System.out.println("PASS key frequencies, echo, silence, menu transition, speech conversion");
+ }
+}
+JAVA
+cat > "$d/Protocol.java" <<'JAVA'
+package com.itamas.bridge;
+import java.io.*;
+class Protocol{
+ public static void main(String[] args)throws Exception{
+    String[] tokens={"ITAMASJI01","ITAMASJO01","ITAMASJT01"};
+    String[] modes={"INJECT_IN","INJECT_OUT","PROBE_INJECT"};
+    for(int i=0;i<3;i++)assert BridgeProtocol.readMediaMode(new ByteArrayInputStream((tokens[i]+"\n").getBytes())).name().equals(modes[i]);
+ }
+}
+JAVA
+javac -d "$d" "$d"/*.java "$base/LineSignal.java" "$base/bridge/BridgeProtocol.java"
+java -ea -cp "$d" com.itamas.Check
+java -ea -cp "$d" com.itamas.bridge.Protocol

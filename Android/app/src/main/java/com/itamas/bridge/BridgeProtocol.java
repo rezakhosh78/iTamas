@@ -8,6 +8,8 @@ import java.util.Arrays;
 
 final class BridgeProtocol {
     static final int FRAME_BYTES = 320;
+    private static final byte[] INJECT_OUT = "ITAMASJO01\n".getBytes(StandardCharsets.US_ASCII);
+    private static final byte[] INJECT_IN = "ITAMASJI01\n".getBytes(StandardCharsets.US_ASCII);
     private static final byte[] SCREEN_OUT = "ITAMASSO01\n".getBytes(StandardCharsets.US_ASCII);
     private static final byte[] SCREEN_IN = "ITAMASSI01\n".getBytes(StandardCharsets.US_ASCII);
     static final byte[] CLIENT_HELLO = "ITAMASPCM1\n".getBytes(StandardCharsets.US_ASCII);
@@ -18,7 +20,7 @@ final class BridgeProtocol {
     static final byte[] PREWARM_STOP_HELLO = "ITAMASPS01\n".getBytes(StandardCharsets.US_ASCII);
     static final byte[] SERVER_READY = "ITAMASREADY".getBytes(StandardCharsets.US_ASCII);
 
-    enum MediaMode { SCREEN_OUT, SCREEN_IN, FULL_DUPLEX, RECEIVE_ONLY, INCOMING_FULL_DUPLEX, PREWARM, PREWARM_LIGHT, PREWARM_STOP }
+    enum MediaMode { PROBE_INJECT, INJECT_OUT, INJECT_IN, SCREEN_OUT, SCREEN_IN, FULL_DUPLEX, RECEIVE_ONLY, INCOMING_FULL_DUPLEX, PREWARM, PREWARM_LIGHT, PREWARM_STOP }
 
     private BridgeProtocol() {}
 
@@ -68,6 +70,9 @@ final class BridgeProtocol {
             if (count == 0) continue;
             offset += count;
         }
+        if (Arrays.equals(hello, "ITAMASJT01\n".getBytes(StandardCharsets.US_ASCII))) return MediaMode.PROBE_INJECT;
+        if (Arrays.equals(hello, INJECT_IN)) return MediaMode.INJECT_IN;
+        if (Arrays.equals(hello, INJECT_OUT)) return MediaMode.INJECT_OUT;
         if (Arrays.equals(hello, SCREEN_IN)) return MediaMode.SCREEN_IN;
         if (Arrays.equals(hello, SCREEN_OUT)) return MediaMode.SCREEN_OUT;
         if (Arrays.equals(hello, CLIENT_HELLO)) return MediaMode.FULL_DUPLEX;

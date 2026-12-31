@@ -4217,6 +4217,9 @@ public final class MainActivity extends Activity {
         micMuteRow.addView(micSwitch);
         volumeCard.addView(micMuteRow);
         if (Build.VERSION.SDK_INT >= 33 && RuntimeMode.isStandalone(this)) {
+            var testLine = shimmerCtaButton(fa ? "آزمون صدای دوطرفه" : "Test two-way audio", false);
+            testLine.setOnClickListener(v -> startActivity(new Intent(this, LineTestActivity.class)));
+            volumeCard.addView(testLine, matchWithTop(12));
             volumeCard.addView(description(fa
                     ? "انتخاب خودکار مسیر صدا فعال است. برنامه مسیر مناسب تماس‌های ورودی و خروجی را برای این گوشی و نسخهٔ سیستم‌عامل جداگانه به خاطر می‌سپارد. در صورت نیاز و پشتیبانی گوشی، مسیر جایگزین را امتحان می‌کند."
                     : "Automatic audio routing is on. The app remembers working routes separately for incoming and outgoing calls on this system build and tries the alternate route when supported."), matchWithTop(12));

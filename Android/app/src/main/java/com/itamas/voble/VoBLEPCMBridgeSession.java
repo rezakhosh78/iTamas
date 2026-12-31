@@ -12,10 +12,12 @@ import java.util.Arrays;
 
 /** Authenticates the local/AVF PCM bridge before exposing either audio direction. */
 public final class VoBLEPCMBridgeSession implements Closeable {
+    private static final byte[] INJECT_OUT = "ITAMASJO01\n".getBytes(StandardCharsets.US_ASCII);
+    private static final byte[] INJECT_IN = "ITAMASJI01\n".getBytes(StandardCharsets.US_ASCII);
     private static final byte[] SCREEN_OUT = "ITAMASSO01\n".getBytes(StandardCharsets.US_ASCII);
     private static final byte[] SCREEN_IN = "ITAMASSI01\n".getBytes(StandardCharsets.US_ASCII);
     private static volatile int screeningMask;
-    public static void setAutomaticRoutes(int mask) { screeningMask = mask & 3; }
+    public static void setAutomaticRoutes(int mask) { screeningMask = mask & 7; }
 
     private static final byte[] HELLO = "ITAMASPCM1\n".getBytes(StandardCharsets.US_ASCII);
     private static final byte[] INCOMING_HELLO = "ITAMASIN01\n".getBytes(StandardCharsets.US_ASCII);
@@ -56,13 +58,24 @@ public final class VoBLEPCMBridgeSession implements Closeable {
     public static VoBLEPCMBridgeSession open(
             InetSocketAddress endpoint, Connector connector, boolean receiveOnly, boolean incomingCall)
             throws IOException {
+        return openWithMask(endpoint, connector, receiveOnly, incomingCall, screeningMask);
+    }
+
+    public static VoBLEPCMBridgeSession testLine(int mode) throws IOException {
+        if (mode != 4 && mode != 5 && mode != 6) throw new IOException("Invalid mode");
+        return openWithMask(new InetSocketAddress("127.0.0.1",17580), socketConnector(), false, false, mode == 6 ? 8 : mode == 4 ? 2 : 0);
+    }
+
+    private static VoBLEPCMBridgeSession openWithMask(InetSocketAddress endpoint, Connector connector,
+            boolean receiveOnly, boolean incomingCall, int screeningMask) throws IOException {
         if (endpoint == null || connector == null) throw new IOException("Audio Bridge endpoint is unavailable");
         Duplex duplex = connector.connect(endpoint);
         try {
             InputStream input = duplex.input();
             OutputStream output = duplex.output();
             boolean alternate = (screeningMask & (incomingCall ? 1 : 2)) != 0 && endpoint.getAddress() != null && endpoint.getAddress().isLoopbackAddress();
-            output.write(receiveOnly ? RX_HELLO : alternate ? (incomingCall ? SCREEN_IN : SCREEN_OUT)
+            boolean inject = (screeningMask & 4)!=0 && endpoint.getAddress()!=null && endpoint.getAddress().isLoopbackAddress();
+            output.write(receiveOnly ? RX_HELLO : screeningMask==8 ? "ITAMASJT01\n".getBytes(StandardCharsets.US_ASCII) : inject ? (incomingCall ? INJECT_IN : INJECT_OUT) : alternate ? (incomingCall ? SCREEN_IN : SCREEN_OUT)
                     : (incomingCall ? INCOMING_HELLO : HELLO));
             output.flush();
             byte[] response = readExactly(input, READY.length);
