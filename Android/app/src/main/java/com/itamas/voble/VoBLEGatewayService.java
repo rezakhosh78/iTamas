@@ -1,6 +1,8 @@
 package com.itamas.voble;
 
+import android.app.AlarmManager;
 import android.app.Notification;
+import android.app.PendingIntent;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.Service;
@@ -56,6 +58,8 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
     }
 
     private static final String CHANNEL_ID = "itamas_voble";
+    private static final String ACTION_DOZE_HEARTBEAT = "com.itamas.action.VOBLE_DOZE_HEARTBEAT";
+    private static final long DOZE_HEARTBEAT_INTERVAL_MS = 60_000L;
 
     private static final int PAIRING_NOTIFICATION_ID = 4108;
     private static final com.itamas.ServiceStartGate START_GATE =
@@ -290,6 +294,50 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
     /** Bluetooth can be toggled after the foreground service starts; retry advertising on STATE_ON. */
     private final com.itamas.IncomingSMSReceiver incomingSmsReceiver = new com.itamas.IncomingSMSReceiver();
     private boolean incomingSmsReceiverRegistered;
+    private volatile boolean dozeHeartbeatReceiverRegistered;
+    private final BroadcastReceiver dozeHeartbeatReceiver = new BroadcastReceiver() {
+        @Override public void onReceive(Context context, Intent intent) {
+            if (destroyed || intent == null || !ACTION_DOZE_HEARTBEAT.equals(intent.getAction())) return;
+            SessionContext target = session;
+            if (target != null && channel.isReady(target.deviceId)) {
+                scheduleDozeHeartbeatAlarm();
+                if (CallRepository.firstId().isEmpty() && media == null) {
+                    try { controlQueue.execute(VoBLEGatewayService.this::pushLiveMetricsTick); }
+                    catch (java.util.concurrent.RejectedExecutionException ignored) { }
+                }
+            } else {
+                cancelDozeHeartbeatAlarm();
+            }
+        }
+    };
+
+    private PendingIntent dozeHeartbeatPendingIntent() {
+        Intent intent = new Intent(ACTION_DOZE_HEARTBEAT).setPackage(getPackageName());
+        return PendingIntent.getBroadcast(
+                this, 4119, intent, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+    }
+
+    private void scheduleDozeHeartbeatAlarm() {
+        if (destroyed) return;
+        try {
+            AlarmManager am = getSystemService(AlarmManager.class);
+            if (am == null) return;
+            long triggerAt = android.os.SystemClock.elapsedRealtime() + DOZE_HEARTBEAT_INTERVAL_MS;
+            PendingIntent pi = dozeHeartbeatPendingIntent();
+            if (Build.VERSION.SDK_INT < 31 || am.canScheduleExactAlarms()) {
+                am.setExactAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi);
+            } else {
+                am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi);
+            }
+        } catch (Throwable ignored) { }
+    }
+
+    private void cancelDozeHeartbeatAlarm() {
+        try {
+            AlarmManager am = getSystemService(AlarmManager.class);
+            if (am != null) am.cancel(dozeHeartbeatPendingIntent());
+        } catch (Throwable ignored) { }
+    }
     private boolean smsInboxObserverRegistered;
     private final Runnable scanSmsInboxRunnable = () ->
             networkQueue.execute(() -> com.itamas.SMSInboxScanner.scanAfterInboxChange(VoBLEGatewayService.this));
@@ -317,6 +365,14 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                 if (!destroyed && gatt != null && com.itamas.BridgeConnectionState.allowed(context, false)) {
                     if (!gatt.ensureAdvertisingAlive()) {
                         startAdvertisingWithRetry();
+                    }
+                    SessionContext activeTarget = session;
+                    if (activeTarget != null && channel.isReady(activeTarget.deviceId)) {
+                        scheduleDozeHeartbeatAlarm();
+                        if (CallRepository.firstId().isEmpty() && media == null) {
+                            try { controlQueue.execute(VoBLEGatewayService.this::pushLiveMetricsTick); }
+                            catch (java.util.concurrent.RejectedExecutionException ignored) { }
+                        }
                     }
                 }
                 return;
@@ -744,6 +800,15 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
         } catch (RuntimeException error) {
             BridgeLog.error("voble_bluetooth_receiver_register_failed", error);
         }
+        try {
+            IntentFilter hbFilter = new IntentFilter(ACTION_DOZE_HEARTBEAT);
+            if (Build.VERSION.SDK_INT >= 33) {
+                registerReceiver(dozeHeartbeatReceiver, hbFilter, Context.RECEIVER_NOT_EXPORTED);
+            } else {
+                registerReceiver(dozeHeartbeatReceiver, hbFilter);
+            }
+            dozeHeartbeatReceiverRegistered = true;
+        } catch (RuntimeException ignored) { }
         registerInstantMetricsObservers();
         try {
             IntentFilter smsFilter = new IntentFilter(android.provider.Telephony.Sms.Intents.SMS_RECEIVED_ACTION);
@@ -928,6 +993,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                 lastPushedMetrics = "";
                 lastPushedCoreMetrics = "";
                 forceNextMetricsPush = true;
+                scheduleDozeHeartbeatAlarm();
                 controlQueue.execute(this::pushLiveMetricsTick);
             } else {
                 throw new IllegalArgumentException("unsupported pairing operation");
@@ -1370,6 +1436,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                 releaseOutgoingControlOwner();
                 RemoteAudioSessionRegistry.remoteOwnerLost(value.callId);
                 session = null;
+                cancelDozeHeartbeatAlarm();
                 stopMedia("", 0);
             }
             clearPairingCode(this);
@@ -1656,6 +1723,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
                 lastPushedCoreMetrics = coreFingerprint;
                 lastPushedMetrics = fullFingerprint;
                 lastPushedMetricsAt = now;
+                if (bleReady) scheduleDozeHeartbeatAlarm();
             } else {
                 forceNextMetricsPush = true;
             }
@@ -3372,6 +3440,11 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
             smsInboxObserverRegistered = false;
         }
         mainHandler.removeCallbacks(scanSmsInboxRunnable);
+        cancelDozeHeartbeatAlarm();
+        if (dozeHeartbeatReceiverRegistered) {
+            try { unregisterReceiver(dozeHeartbeatReceiver); } catch (RuntimeException ignored) { }
+            dozeHeartbeatReceiverRegistered = false;
+        }
         unregisterInstantMetricsObservers();
         releaseCallWakeLock();
         controlQueue.shutdownNow();

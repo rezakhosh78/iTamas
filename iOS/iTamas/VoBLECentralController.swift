@@ -411,7 +411,7 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
     }
 
     var hasCurrentRadioMetrics: Bool {
-        liveActivityLinkReady && Date().timeIntervalSince(lastMetricsUpdateAt) < 120
+        liveActivityLinkReady && Date().timeIntervalSince(lastMetricsUpdateAt) < 420
     }
     private var rssiSamplingTask: Task<Void, Never>?
     private var applicationIsBackground = UIApplication.shared.applicationState == .background
@@ -543,7 +543,7 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
                 // Android runs a 3-tier event-driven delta push (0ms critical, 1.5s signal, 25s heartbeat).
                 // Only probe from iOS as a dead-link safety net when a push was missed (no polling storm!).
                 let sinceLastPush = Date().timeIntervalSince(self.lastMetricsUpdateAt)
-                if sinceLastPush < (foreground ? 16.0 : 45.0) { continue }
+                if sinceLastPush < (foreground ? 16.0 : 90.0) { continue }
                 if !CallKitController.shared.managesCurrentCall {
                     await self.refreshDeviceInformation(preserveCachedUntilResponse: true,
                         lightweight: self.deviceInformation != nil)
@@ -1895,10 +1895,9 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
                         }
                     }
                 }
-                if updated && applicationIsBackground && eventDrivenStandby {
-                    // Cover the next-main-turn Combine delivery and ActivityKit coalescing.
-                    // Identical heartbeats do not prolong background execution.
-                    radio.extendBackgroundWake(seconds: 1.8)
+                if applicationIsBackground && eventDrivenStandby && (updated || hasCurrentRadioMetrics) {
+                    // Cover Combine delivery and ActivityKit staleDate sliding before iOS suspends.
+                    radio.extendBackgroundWake(seconds: updated ? 1.8 : 1.2)
                 }
                 if firstReading && hasCurrentRadioMetrics { onFreshRadioSnapshot?() }
                 else if !updated && hasCurrentRadioMetrics { onKeepalive?() }

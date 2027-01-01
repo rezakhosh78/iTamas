@@ -395,8 +395,14 @@ final class SystemLiveActivityStore: LiveActivityStore {
         for old in pending { await end(old.id) }
         guard handles[id]?.activityState == .active || handles[id]?.activityState == .stale,
               UIApplication.shared.applicationState == .active else { return }
-        let initial = LiveActivityStateBuilder.make(call: nil, callerName: nil, moduleOnline: false,
-            radio: nil, idleStartedAt: start)
+        let liveSeed = handles[id]?.content.state
+        let initial: iTamasCallActivityAttributes.ContentState
+        if let liveSeed, liveSeed.phase != .offline {
+            initial = liveSeed.offlineSnapshot()
+        } else {
+            initial = LiveActivityStateBuilder.make(call: nil, callerName: nil, moduleOnline: false,
+                radio: nil, idleStartedAt: start)
+        }
         do {
             let next = try Activity<iTamasCallActivityAttributes>.request(
                 attributes: .init(moduleName: "iTamas"),
@@ -430,21 +436,24 @@ final class SystemLiveActivityStore: LiveActivityStore {
     static func staleDate(for state: iTamasCallActivityAttributes.ContentState, from now: Date = Date()) -> Date? {
         if state.phase == .standby {
             if state.vowlanOnline == true {
-                return now.addingTimeInterval(45)
+                return now.addingTimeInterval(120)
             }
             if state.bluetoothOnline == true {
-                return now.addingTimeInterval(40)
+                // CoreBluetooth wakes the app immediately on real disconnects (didDisconnect /
+                // peer_disconnecting / radio off). Keep a 6-minute staleDate so Android Doze
+                // sleep windows never falsely flip Dynamic Island & Lock Screen to Disconnected!
+                return now.addingTimeInterval(360)
             }
             if state.transport == .vowlan {
-                return now.addingTimeInterval(45)
+                return now.addingTimeInterval(120)
             }
             if state.transport == .bluetooth {
-                return now.addingTimeInterval(40)
+                return now.addingTimeInterval(360)
             }
         }
         if state.phase == .cloudStandby,
            state.cloudOnline == true || state.transport == .cloud {
-            return now.addingTimeInterval(65)
+            return now.addingTimeInterval(120)
         }
         return nil
     }
@@ -628,7 +637,7 @@ final class LiveActivityController {
                 if keepLiveOverBLE {
                     let deadline = min(
                         activity.content.staleDate ?? .distantFuture,
-                        Date().addingTimeInterval(32)
+                        Date().addingTimeInterval(35)
                     )
                     await activity.update(ActivityContent(
                         state: current.bluetoothTerminationSnapshot(),

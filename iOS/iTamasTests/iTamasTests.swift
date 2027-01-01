@@ -5813,7 +5813,7 @@ final class LiveActivityConnectionMarkTests: XCTestCase {
                 .init(name: "SIM 1", mode: "LTE", dbm: -70, level: 4),
                 .init(name: "SIM 2", mode: "5G", dbm: -95, level: 2)
             ])
-        XCTAssertEqual(SystemLiveActivityStore.staleDate(for: state, from: now), now.addingTimeInterval(65))
+        XCTAssertEqual(SystemLiveActivityStore.staleDate(for: state, from: now), now.addingTimeInterval(120))
         let expired = state.liveActivityDisplayState(isStale: true)
         XCTAssertEqual(LiveActivityConnectionMark.resolve(expired), .offline)
         XCTAssertEqual(expired.cloudOnline, false)
@@ -5831,7 +5831,7 @@ final class LiveActivityConnectionMarkTests: XCTestCase {
                 .init(name: "SIM 1", mode: "LTE", dbm: -75, level: 4),
                 .init(name: "SIM 2", mode: "5G", dbm: -89, level: 3)
             ])
-        XCTAssertEqual(SystemLiveActivityStore.staleDate(for: state, from: now), now.addingTimeInterval(40))
+        XCTAssertEqual(SystemLiveActivityStore.staleDate(for: state, from: now), now.addingTimeInterval(360))
         XCTAssertEqual(state.liveActivityDisplayState(isStale: false), state)
         let expired = state.liveActivityDisplayState(isStale: true)
         XCTAssertEqual(expired.phase, .offline)
@@ -5862,7 +5862,7 @@ final class LiveActivityConnectionMarkTests: XCTestCase {
                 .init(name: "SIM 1", mode: "LTE", dbm: -72, level: 4),
                 .init(name: "SIM 2", mode: "5G", dbm: -88, level: 3)
             ])
-        XCTAssertEqual(SystemLiveActivityStore.staleDate(for: dual, from: now), now.addingTimeInterval(45))
+        XCTAssertEqual(SystemLiveActivityStore.staleDate(for: dual, from: now), now.addingTimeInterval(120))
         XCTAssertEqual(LiveActivityConnectionMark.resolve(dual.liveActivityDisplayState(isStale: false)), .dualLocal)
         let expiredDual = dual.liveActivityDisplayState(isStale: true)
         XCTAssertEqual(LiveActivityConnectionMark.resolve(expiredDual), .offline)
@@ -5877,7 +5877,7 @@ final class LiveActivityConnectionMarkTests: XCTestCase {
 
         let single = State(callID: "", number: "", displayName: "", phase: .standby,
             startedAt: now, transport: .vowlan, vowlanOnline: true, bluetoothOnline: false, agents: agents)
-        XCTAssertEqual(SystemLiveActivityStore.staleDate(for: single, from: now), now.addingTimeInterval(45))
+        XCTAssertEqual(SystemLiveActivityStore.staleDate(for: single, from: now), now.addingTimeInterval(120))
         XCTAssertEqual(LiveActivityConnectionMark.resolve(single.liveActivityDisplayState(isStale: false)), .vowlan)
         let expiredSingle = single.liveActivityDisplayState(isStale: true)
         XCTAssertEqual(LiveActivityConnectionMark.resolve(expiredSingle), .offline)
