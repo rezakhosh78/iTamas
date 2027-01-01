@@ -1861,6 +1861,7 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
             this.subscriptionId = subscriptionId;
         }
         @Override public void onSignalStrengthsChanged(android.telephony.SignalStrength signalStrength) {
+            com.itamas.SimSlotJson.recordSignalStrength(subscriptionId, signalStrength);
             triggerInstantMetricsPush();
         }
         @Override public void onServiceStateChanged(android.telephony.ServiceState serviceState) {

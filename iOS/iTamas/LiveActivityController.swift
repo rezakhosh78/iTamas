@@ -725,7 +725,58 @@ final class LiveActivityController {
                 // Never fire redundant identical IPC updates on foreground return (`force` only
                 // bypasses coalescing when the content actually changed or is stale), so iTamas
                 // does not bump its recency above Music / Timer / other Dynamic Island apps.
-                let stateChanged = selected.state != request.state
+                // Never overwrite live non-zero standby bars with an unhydrated `cells=0,0`
+                // placeholder (empty mode `""`, NOT genuine "No Service") while BLE is online!
+                let effectiveState: iTamasCallActivityAttributes.ContentState = {
+                    let prev = selected.state
+                    let next = request.state
+                    guard prev.phase == .standby, next.phase == .standby,
+                          prev.bluetoothOnline == true, next.bluetoothOnline == true,
+                          (prev.cellLevels ?? []).contains(where: { $0 > 0 }),
+                          !(next.cellLevels ?? []).contains(where: { $0 > 0 }) else {
+                        return next
+                    }
+                    let nextSIMs = next.cellularSIMs ?? []
+                    let isPlaceholderZero = nextSIMs.isEmpty
+                        || nextSIMs.allSatisfy { ($0.level ?? 0) == 0 && $0.mode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+                    guard isPlaceholderZero else { return next }
+                    return iTamasCallActivityAttributes.ContentState(
+                        callID: next.callID,
+                        number: next.number,
+                        displayName: next.displayName,
+                        phase: next.phase,
+                        startedAt: next.startedAt,
+                        transport: next.transport,
+                        bluetoothSignalLevel: next.bluetoothSignalLevel ?? prev.bluetoothSignalLevel,
+                        bluetoothRSSI: next.bluetoothRSSI ?? prev.bluetoothRSSI,
+                        signalDBM: next.signalDBM ?? prev.signalDBM,
+                        operatorName: next.operatorName ?? prev.operatorName,
+                        networkMode: next.networkMode ?? prev.networkMode,
+                        radioBand: next.radioBand ?? prev.radioBand,
+                        downloadBytesPerSecond: next.downloadBytesPerSecond,
+                        uploadBytesPerSecond: next.uploadBytesPerSecond,
+                        agentDeviceName: next.agentDeviceName ?? prev.agentDeviceName,
+                        agentPhoneNumber: next.agentPhoneNumber ?? prev.agentPhoneNumber,
+                        agentBatteryPercent: next.agentBatteryPercent ?? prev.agentBatteryPercent,
+                        agentBatteryCharging: next.agentBatteryCharging ?? prev.agentBatteryCharging,
+                        agentKind: next.agentKind ?? prev.agentKind,
+                        pairedAgentCount: next.pairedAgentCount ?? prev.pairedAgentCount,
+                        vowlanOnline: next.vowlanOnline,
+                        bluetoothOnline: next.bluetoothOnline,
+                        cloudOnline: next.cloudOnline,
+                        agents: next.agents,
+                        agentPage: next.agentPage,
+                        cellLevels: prev.cellLevels,
+                        cellularSIMs: prev.cellularSIMs,
+                        missedCallCount: next.missedCallCount,
+                        latestSMSName: next.latestSMSName,
+                        latestSMSSnippet: next.latestSMSSnippet,
+                        missedCallNames: next.missedCallNames,
+                        lastEvent: next.lastEvent,
+                        languageCode: next.languageCode
+                    )
+                }()
+                let stateChanged = selected.state != effectiveState
                 // Renew from the latest snapshot, never replay a previous connected request.
                 let renewLocalInterval: TimeInterval = request.state.vowlanOnline == true ? 15 : 10
                 let renewLocal = coalesceUpdates && request.state.phase == .standby
@@ -759,17 +810,17 @@ final class LiveActivityController {
                             (selected.state.agentBatteryPercent == nil && request.state.agentBatteryPercent != nil)
                             || ((selected.state.cellularSIMs?.isEmpty ?? true) && !(request.state.cellularSIMs?.isEmpty ?? true))
                         let oldServiceMask = (selected.state.cellularSIMs ?? []).map { ($0.level ?? 0) > 0 }
-                        let newServiceMask = (request.state.cellularSIMs ?? []).map { ($0.level ?? 0) > 0 }
+                        let newServiceMask = (effectiveState.cellularSIMs ?? []).map { ($0.level ?? 0) > 0 }
                         let oldCellMask = (selected.state.cellLevels ?? []).map { $0 > 0 }
-                        let newCellMask = (request.state.cellLevels ?? []).map { $0 > 0 }
+                        let newCellMask = (effectiveState.cellLevels ?? []).map { $0 > 0 }
                         let serviceAvailabilityChanged = oldServiceMask != newServiceMask
                             || oldCellMask != newCellMask
-                            || selected.state.networkMode != request.state.networkMode
+                            || selected.state.networkMode != effectiveState.networkMode
                         // Android already coalesces signal changes. Deliver the latest
                         // bar count in this BLE wake, before iOS suspends the app.
-                        let barsChanged = request.state.bluetoothOnline == true
-                            && (selected.state.cellLevels != request.state.cellLevels
-                                || selected.state.cellularSIMs?.map(\.level) != request.state.cellularSIMs?.map(\.level))
+                        let barsChanged = effectiveState.bluetoothOnline == true
+                            && (selected.state.cellLevels != effectiveState.cellLevels
+                                || selected.state.cellularSIMs?.map(\.level) != effectiveState.cellularSIMs?.map(\.level))
                         let criticalChange = request.force
                             || barsChanged
                             || phaseChanged
@@ -783,11 +834,11 @@ final class LiveActivityController {
                         // Keep cellular signal and battery updates responsive while ignoring noisy
                         // BLE RSSI / bar micro-fluctuations that would repeatedly ping SpringBoard.
                         let meaningfulMetricChange =
-                            selected.state.agentBatteryPercent != request.state.agentBatteryPercent
-                            || selected.state.cellLevels != request.state.cellLevels
-                            || selected.state.cellularSIMs?.map(\.mode) != request.state.cellularSIMs?.map(\.mode)
-                            || selected.state.cellularSIMs?.map(\.name) != request.state.cellularSIMs?.map(\.name)
-                            || selected.state.cellularSIMs?.map(\.level) != request.state.cellularSIMs?.map(\.level)
+                            selected.state.agentBatteryPercent != effectiveState.agentBatteryPercent
+                            || selected.state.cellLevels != effectiveState.cellLevels
+                            || selected.state.cellularSIMs?.map(\.mode) != effectiveState.cellularSIMs?.map(\.mode)
+                            || selected.state.cellularSIMs?.map(\.name) != effectiveState.cellularSIMs?.map(\.name)
+                            || selected.state.cellularSIMs?.map(\.level) != effectiveState.cellularSIMs?.map(\.level)
                         if !request.appIsActive && !criticalChange && !meaningfulMetricChange {
                             continue
                         }
@@ -827,7 +878,7 @@ final class LiveActivityController {
                     deferredSyncTask?.cancel()
                     deferredSyncTask = nil
                     lastUpdateAt = Date()
-                    await store.update(selected.id, state: request.state)
+                    await store.update(selected.id, state: effectiveState)
                 }
             } else if request.appIsActive, store.available {
                 do {

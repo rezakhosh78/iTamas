@@ -7,12 +7,14 @@ public class CallSignalTest {
         assert !otherChip.deferEarlyCapture(36);
         for (int attempt=0;attempt<3;attempt++) {
             assert outgoingChip.nextRecoveryFrame(false,attempt)==new int[]{5,35,85}[attempt];
-            assert outgoingChip.nextRecoveryFrame(true,attempt)==60+50*attempt;
+            assert outgoingChip.nextRecoveryFrame(true,attempt)==new int[]{20,55,105}[attempt];
             int retry = attempt + 1;
             assert outgoingChip.recoveryMethod(false,true,retry)==new int[]{4,2,3}[attempt];
             assert outgoingChip.recoveryMethod(false,false,retry)==new int[]{1,3,2}[attempt];
-            assert outgoingChip.recoveryMethod(true,true,retry)!=CallChipset.REBIND_PSTN;
+            assert outgoingChip.recoveryMethod(true,true,retry)==new int[]{4,2,3}[attempt];
+            assert outgoingChip.recoveryMethod(true,false,retry)==new int[]{1,3,2}[attempt];
             assert otherChip.recoveryMethod(false,true,retry)!=CallChipset.REBIND_PSTN;
+            assert otherChip.recoveryMethod(true,true,retry)!=CallChipset.REBIND_PSTN;
             assert otherChip.nextRecoveryFrame(false,attempt)==60+50*attempt;
         }
         assert outgoingChip.nextRecoveryFrame(false,3)==-1;

@@ -38,6 +38,8 @@ public final class ItamasBridgeManager {
     private final AtomicBoolean directStarting = new AtomicBoolean();
     private volatile long lastPcmRestartAt;
     private volatile long lastDirectAutoRecoverAt;
+    private volatile long lastDirectBridgeConnectedAt;
+    private final java.util.concurrent.atomic.AtomicBoolean stabilitySettingsAppliedOnce = new java.util.concurrent.atomic.AtomicBoolean();
     private volatile long directAutoRecoverBackoffMs = 15_000L;
     private volatile boolean cachedHotspotKnown;
     private volatile boolean cachedHotspotEnabled;
@@ -307,8 +309,12 @@ public final class ItamasBridgeManager {
                 directAdb.setTimeout(1, java.util.concurrent.TimeUnit.SECONDS);
                 if (directAdb.connect("127.0.0.1", 5555)) {
                     directAdb.setTimeout(5, java.util.concurrent.TimeUnit.SECONDS);
-                    if (directAdb.applyStabilitySettings(app.getPackageName())) {
-                        BridgeLog.info("direct_adb_stability_settings_applied via=tcpip_5555");
+                    if (stabilitySettingsAppliedOnce.compareAndSet(false, true)) {
+                        if (directAdb.applyStabilitySettings(app.getPackageName())) {
+                            BridgeLog.info("direct_adb_stability_settings_applied via=tcpip_5555");
+                        } else {
+                            stabilitySettingsAppliedOnce.set(false);
+                        }
                     }
                     BridgeLog.info("direct_adb_connect_succeeded via=tcpip_5555");
                     return true;
@@ -703,6 +709,7 @@ public final class ItamasBridgeManager {
                 rootTransport = root;
                 coordinator.connect(root);
                 if (android.os.Build.VERSION.SDK_INT >= 33) refreshStandbyOutput(true);
+                lastDirectBridgeConnectedAt = android.os.SystemClock.elapsedRealtime();
                 directAutoRecoverBackoffMs = 15_000L;
                 status = activePrivilegeLabel() + " Connected · " + root.status();
                 BridgeLog.info("direct_bridge_connected " + status);
@@ -799,6 +806,12 @@ public final class ItamasBridgeManager {
             }
         }
         if (manager.channel == PrivilegeChannelPreference.Channel.ADB && !manager.directSettingsSuspended) {
+            // Never kill a bridge that is already starting or just connected while port 17580 binds.
+            if (manager.directStarting.get()) return false;
+            if (android.os.SystemClock.elapsedRealtime() - manager.lastDirectBridgeConnectedAt < 3_500L
+                    && manager.rootTransport != null) {
+                return false;
+            }
             synchronized(manager) {
                 if (manager.rootTransport==active && active!=null && !isLocalPcmBridgeListening())
                     manager.detachRootChannel();

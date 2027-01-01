@@ -26,6 +26,10 @@ public final class SimSlotJson {
             new java.util.concurrent.ConcurrentHashMap<>();
     private static final java.util.concurrent.ConcurrentHashMap<Integer, String> LIVE_SERVICE_STATES =
             new java.util.concurrent.ConcurrentHashMap<>();
+    private static final java.util.concurrent.ConcurrentHashMap<Integer, Integer> LIVE_SIGNAL_LEVELS =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    private static final java.util.concurrent.ConcurrentHashMap<Integer, Integer> LIVE_SIGNAL_DBMS =
+            new java.util.concurrent.ConcurrentHashMap<>();
     private static final long NR_NSA_HOLD_MS = 3_000L;
     private static final java.util.Map<Integer, Object> REGISTERED_CALLBACKS = new java.util.HashMap<>();
     private static android.telephony.TelephonyManager registeredTelephonyRoot;
@@ -80,6 +84,7 @@ public final class SimSlotJson {
         }
         @Override
         public void onSignalStrengthsChanged(android.telephony.SignalStrength signalStrength) {
+            recordSignalStrength(subscription, signalStrength);
             if (onChange != null) {
                 try { onChange.run(); } catch (Throwable ignored) { }
             }
@@ -133,11 +138,40 @@ public final class SimSlotJson {
         return normalizeTech(info.getNetworkType());
     }
 
+    public static void recordSignalStrength(int subscription, android.telephony.SignalStrength signal) {
+        if (subscription < 0 || signal == null) return;
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= 28) {
+                int level = signal.getLevel();
+                if (level > 0) {
+                    LIVE_SIGNAL_LEVELS.put(subscription, Math.min(4, level));
+                }
+            }
+            if (android.os.Build.VERSION.SDK_INT >= 29) {
+                for (android.telephony.CellSignalStrength cell : signal.getCellSignalStrengths()) {
+                    int dbm = cell.getDbm();
+                    if (dbm < -1) {
+                        LIVE_SIGNAL_DBMS.put(subscription, dbm);
+                        if (!LIVE_SIGNAL_LEVELS.containsKey(subscription)) {
+                            int derived = dbm >= -85 ? 4 : dbm >= -98 ? 3 : dbm >= -110 ? 2 : 1;
+                            LIVE_SIGNAL_LEVELS.put(subscription, derived);
+                        }
+                        break;
+                    }
+                }
+            }
+        } catch (Throwable ignored) { }
+    }
+
     public static void recordServiceState(int subscription, android.telephony.ServiceState ss) {
         if (subscription < 0 || ss == null) return;
         String classified = classifyServiceState(ss);
         if (classified != null && !classified.isEmpty()) {
             LIVE_SERVICE_STATES.put(subscription, classified);
+            if (!"in_service".equals(classified)) {
+                LIVE_SIGNAL_LEVELS.remove(subscription);
+                LIVE_SIGNAL_DBMS.remove(subscription);
+            }
         }
     }
 
@@ -254,23 +288,40 @@ public final class SimSlotJson {
         if (android.os.Build.VERSION.SDK_INT < 28 || subscription < 0) return null;
         try {
             android.telephony.TelephonyManager manager = context.getSystemService(android.telephony.TelephonyManager.class);
-            android.telephony.SignalStrength signal = manager.createForSubscriptionId(subscription).getSignalStrength();
-            return signal == null ? null : signal.getLevel();
-        } catch (RuntimeException unavailable) { return null; }
+            android.telephony.SignalStrength signal = manager == null ? null
+                    : manager.createForSubscriptionId(subscription).getSignalStrength();
+            if (signal != null) {
+                recordSignalStrength(subscription, signal);
+                int level = signal.getLevel();
+                if (level > 0) return Math.min(4, level);
+            }
+        } catch (RuntimeException ignored) { }
+        // While SIM is registered in_service, MediaTek/Android 14-15 can transiently return
+        // null or level=0 from getSignalStrength() during screen-off/Doze; use live callback cache.
+        Integer cached = LIVE_SIGNAL_LEVELS.get(subscription);
+        if (cached != null && cached > 0) return cached;
+        Integer dbm = LIVE_SIGNAL_DBMS.get(subscription);
+        if (dbm != null && dbm < -1) {
+            return dbm >= -85 ? 4 : dbm >= -98 ? 3 : dbm >= -110 ? 2 : 1;
+        }
+        return 1;
     }
 
     private static Integer signalDbm(Context context, int subscription) {
         if (android.os.Build.VERSION.SDK_INT < 29 || subscription < 0) return null;
         try {
             android.telephony.TelephonyManager manager = context.getSystemService(android.telephony.TelephonyManager.class);
-            android.telephony.SignalStrength signal = manager.createForSubscriptionId(subscription).getSignalStrength();
-            if (signal == null) return null;
-            for (android.telephony.CellSignalStrength cell : signal.getCellSignalStrengths()) {
-                int dbm = cell.getDbm();
-                if (dbm < -1) return dbm;
+            android.telephony.SignalStrength signal = manager == null ? null
+                    : manager.createForSubscriptionId(subscription).getSignalStrength();
+            if (signal != null) {
+                recordSignalStrength(subscription, signal);
+                for (android.telephony.CellSignalStrength cell : signal.getCellSignalStrengths()) {
+                    int dbm = cell.getDbm();
+                    if (dbm < -1) return dbm;
+                }
             }
-            return null;
-        } catch (RuntimeException unavailable) { return null; }
+        } catch (RuntimeException ignored) { }
+        return LIVE_SIGNAL_DBMS.get(subscription);
     }
 
     private static String normalizeTech(int type) {

@@ -241,12 +241,16 @@ final class RootBridgeTransport implements PrivilegedBridgeCoordinator.Transport
 
     @Override public String startBridge() throws Exception {
         // A removed iTamas daemon may still be releasing the ownership socket.
-        // Bounded retry permits that handover without killing its PCM process.
+        // Fail fast on ConnectException (the localhost daemon itself is dead) so
+        // callers immediately launch a fresh DirectBridgeMain without a 2.5s stall!
         for (int attempt = 0; ; attempt++) {
             try { return request("start_bridge", new JSONObject()); }
+            catch (java.net.ConnectException deadDaemon) {
+                throw deadDaemon;
+            }
             catch (IOException error) {
-                if (attempt >= 9 || closed || (ownerFile != null && !ownerFile.exists())) throw error;
-                Thread.sleep(250);
+                if (attempt >= 5 || closed || (ownerFile != null && !ownerFile.exists())) throw error;
+                Thread.sleep(200);
             }
         }
     }

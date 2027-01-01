@@ -2377,14 +2377,16 @@ final class AppModel: ObservableObject {
                     Task {
                         self.rememberVerifiedDevices()
                         let fallbackTask = Task { @MainActor [weak self, weak central] in
-                            try? await Task.sleep(for: .milliseconds(1200))
+                            try? await Task.sleep(for: .milliseconds(2500))
                             guard !Task.isCancelled, let self, let central,
                                   central.state == .ready, !central.hasCurrentRadioMetrics else { return }
                             self.refreshVoBLELiveActivity(force: true)
                         }
                         await central.refreshDeviceInformation()
                         fallbackTask.cancel()
-                        self.refreshVoBLELiveActivity(force: true)
+                        if central.hasCurrentRadioMetrics {
+                            self.refreshVoBLELiveActivity(force: true)
+                        }
                         await self.flushSeen()
                     }
                 } else if state == .scanning || state == .stopped || state == .bluetoothUnavailable
@@ -2405,12 +2407,16 @@ final class AppModel: ObservableObject {
             .dropFirst()
             .removeDuplicates()
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in self?.refreshVoBLELiveActivity() }
+            .sink { [weak self, weak central] _ in
+                guard let self else { return }
+                if central?.state == .ready && central?.hasCurrentRadioMetrics != true { return }
+                self.refreshVoBLELiveActivity()
+            }
             .store(in: &cancellables)
         central.$deviceInformation
             .dropFirst()
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] information in
+            .sink { [weak self, weak central] information in
                 guard let self else { return }
                 if let information {
                     PairedAndroidDeviceStore.remember(.init(id: information.agentID,
@@ -2418,6 +2424,7 @@ final class AppModel: ObservableObject {
                     self.pairedDeviceRecords = PairedAndroidDeviceStore.records()
                 }
                 self.objectWillChange.send()
+                if central?.state == .ready && central?.hasCurrentRadioMetrics != true { return }
                 self.refreshVoBLELiveActivity()
                 self.syncControlValues(verify: true)
                 self.publishWidgetSnapshot()

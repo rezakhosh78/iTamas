@@ -374,6 +374,8 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
     private var explicitPairingPeripheral: UUID?
     private var deviceInformationRevision: UInt64 = 0
     private var deviceInformationRequestInFlight = false
+    private var deviceInformationInFlightTask: Task<Void, Never>?
+    private var metricsReceivedSessionID = Data()
     private var consecutiveMetadataFailures = 0
     private var consecutiveCommandTimeouts = 0
     private var consecutiveEncryptionFailures = 0
@@ -411,7 +413,7 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
     }
 
     var hasCurrentRadioMetrics: Bool {
-        liveActivityLinkReady && Date().timeIntervalSince(lastMetricsUpdateAt) < 420
+        liveActivityLinkReady && !sessionID.isEmpty && metricsReceivedSessionID == sessionID
     }
     private var rssiSamplingTask: Task<Void, Never>?
     private var applicationIsBackground = UIApplication.shared.applicationState == .background
@@ -628,64 +630,78 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
     func refreshDeviceInformation(preserveCachedUntilResponse: Bool = true, lightweight: Bool = false) async {
         guard state == .ready, let identity = authenticatedIdentity else { return }
         if lightweight, (deviceInformation == nil || CallKitController.shared.managesCurrentCall) { return }
-        guard !deviceInformationRequestInFlight else { return }
+        if deviceInformationRequestInFlight {
+            if let existingTask = deviceInformationInFlightTask {
+                await existingTask.value
+            }
+            return
+        }
         deviceInformationRequestInFlight = true
         let session = sessionID
         deviceInformationRevision &+= 1
         let revision = deviceInformationRevision
-        defer {
-            if deviceInformationRevision == revision { deviceInformationRequestInFlight = false }
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer {
+                if self.deviceInformationRevision == revision {
+                    self.deviceInformationRequestInFlight = false
+                    self.deviceInformationInFlightTask = nil
+                }
+            }
+            if !preserveCachedUntilResponse { self.deviceInformation = nil }
+            do {
+                let response = try await self.send(command: lightweight ? "device_metrics" : "device_info", callID: "", generation: 0,
+                                              fields: ["number": ""], timeout: lightweight ? .seconds(3) : .seconds(5))
+                guard response.success, self.state == .ready, self.authenticatedIdentity == identity, self.sessionID == session,
+                      self.deviceInformationRevision == revision else { return }
+                self.consecutiveMetadataFailures = 0
+                let payload = Data(response.detail.utf8)
+                let firstReading = !self.hasCurrentRadioMetrics
+                self.lastMetricsUpdateAt = Date()
+                self.metricsReceivedSessionID = session
+                if lightweight, let current = self.deviceInformation {
+                    let merged = try AndroidAgentMetadata.mergingMetrics(payload, expectedID: identity, into: current)
+                    if !merged.isVisuallyEquivalent(to: current)
+                        || Self.needsBatteryTimestampRefresh(from: current, to: merged) {
+                        self.deviceInformation = merged
+                        Self.saveCachedDeviceInformation(merged)
+                    }
+                } else {
+                    let decoded = try AndroidAgentMetadata.decode(payload, expectedID: identity)
+                    if let gen = decoded.callGeneration, gen < UInt64(Int.max) {
+                        self.generationSyncedSessionID = session
+                        self.syncedCallGenerationFloor = max(self.syncedCallGenerationFloor, gen)
+                    }
+                    if decoded != self.deviceInformation {
+                        self.deviceInformation = decoded
+                        Self.saveCachedDeviceInformation(decoded)
+                    }
+                }
+                if firstReading { self.onFreshRadioSnapshot?() } else { self.onKeepalive?() }
+                await AgentVerboseTraceRecorder.shared.recordEvent(source: "APP", category: "voble", phase: "battery_metadata",
+                    title: "Bluetooth Power Metadata", fields: [
+                        "percent": String(self.deviceInformation?.battery?.percent ?? -1),
+                        "fresh": String(self.deviceInformation?.battery?.isFresh(at: Date()) == true)])
+            } catch {
+                await AgentVerboseTraceRecorder.shared.recordEvent(source: "APP", category: "voble", phase: "metadata_failed",
+                    title: "Bluetooth Device Information Reading Failed", fields: ["error_type": String(describing: type(of: error))])
+                // Older Android APKs may not support metadata. Never substitute a cached SIM number.
+                if !preserveCachedUntilResponse, self.sessionID == session, self.deviceInformationRevision == revision {
+                    self.deviceInformation = nil
+                }
+                if self.state == .ready, self.sessionID == session, self.deviceInformationRevision == revision {
+                    self.consecutiveMetadataFailures += 1
+                    let linkLost = self.peripheral == nil || self.peripheral?.state != .connected
+                    let idleAndSilent = !CallKitController.shared.managesCurrentCall
+                        && Date().timeIntervalSince(self.lastMetricsUpdateAt) >= 75
+                    if linkLost || (idleAndSilent && self.consecutiveMetadataFailures >= 3) {
+                        self.recoverFromStaleReadyConnection(reason: "Bluetooth connection lost. Reconnecting…")
+                    }
+                }
+            }
         }
-        if !preserveCachedUntilResponse { deviceInformation = nil }
-        do {
-            let response = try await send(command: lightweight ? "device_metrics" : "device_info", callID: "", generation: 0,
-                                          fields: ["number": ""], timeout: lightweight ? .seconds(3) : .seconds(5))
-            guard response.success, state == .ready, authenticatedIdentity == identity, sessionID == session,
-                  deviceInformationRevision == revision else { return }
-            consecutiveMetadataFailures = 0
-            let payload = Data(response.detail.utf8)
-            if lightweight, let current = deviceInformation {
-                let merged = try AndroidAgentMetadata.mergingMetrics(payload, expectedID: identity, into: current)
-                if !merged.isVisuallyEquivalent(to: current)
-                    || Self.needsBatteryTimestampRefresh(from: current, to: merged) {
-                    deviceInformation = merged
-                    Self.saveCachedDeviceInformation(merged)
-                }
-            } else {
-                let decoded = try AndroidAgentMetadata.decode(payload, expectedID: identity)
-                if let gen = decoded.callGeneration, gen < UInt64(Int.max) {
-                    generationSyncedSessionID = session
-                    syncedCallGenerationFloor = max(syncedCallGenerationFloor, gen)
-                }
-                if decoded != deviceInformation {
-                    deviceInformation = decoded
-                    Self.saveCachedDeviceInformation(decoded)
-                }
-            }
-            let firstReading = !hasCurrentRadioMetrics
-            lastMetricsUpdateAt = Date()
-            if firstReading { onFreshRadioSnapshot?() } else { onKeepalive?() }
-            await AgentVerboseTraceRecorder.shared.recordEvent(source: "APP", category: "voble", phase: "battery_metadata",
-                title: "Bluetooth Power Metadata", fields: [
-                    "percent": String(deviceInformation?.battery?.percent ?? -1),
-                    "fresh": String(deviceInformation?.battery?.isFresh(at: Date()) == true)])
-        } catch {
-            await AgentVerboseTraceRecorder.shared.recordEvent(source: "APP", category: "voble", phase: "metadata_failed",
-                title: "Bluetooth Device Information Reading Failed", fields: ["error_type": String(describing: type(of: error))])
-            // Older Android APKs may not support metadata. Never substitute a cached SIM number.
-            if !preserveCachedUntilResponse, sessionID == session, deviceInformationRevision == revision {
-                deviceInformation = nil
-            }
-            if state == .ready, sessionID == session, deviceInformationRevision == revision {
-                consecutiveMetadataFailures += 1
-                let linkLost = peripheral == nil || peripheral?.state != .connected
-                let idleAndSilent = !CallKitController.shared.managesCurrentCall
-                    && Date().timeIntervalSince(lastMetricsUpdateAt) >= 75
-                if linkLost || (idleAndSilent && consecutiveMetadataFailures >= 3) {
-                    recoverFromStaleReadyConnection(reason: "Bluetooth connection lost. Reconnecting…")
-                }
-            }
-        }
+        deviceInformationInFlightTask = task
+        await task.value
     }
 
     func synchronizeCallGeneration() async throws -> UInt64 {
@@ -1322,6 +1338,9 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
         peerRadioStoppingRecoveryTask = nil
         deviceInformationRevision &+= 1
         deviceInformationRequestInFlight = false
+        deviceInformationInFlightTask?.cancel()
+        deviceInformationInFlightTask = nil
+        metricsReceivedSessionID.removeAll()
         consecutiveMetadataFailures = 0
         consecutiveCommandTimeouts = 0
         bondSubscribeRetries = 0
@@ -1880,6 +1899,7 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
                     if let current = deviceInformation,
                        let merged = try? AndroidAgentMetadata.mergingMetrics(data, expectedID: identity, into: current) {
                         lastMetricsUpdateAt = Date()
+                        metricsReceivedSessionID = sessionID
                         if firstReading || !merged.isVisuallyEquivalent(to: current)
                             || Self.needsBatteryTimestampRefresh(from: current, to: merged) {
                             deviceInformation = merged
@@ -1888,6 +1908,7 @@ final class VoBLECentralController: NSObject, ObservableObject, VoBLECentralCont
                         }
                     } else if let decoded = try? AndroidAgentMetadata.decode(data, expectedID: identity) {
                         lastMetricsUpdateAt = Date()
+                        metricsReceivedSessionID = sessionID
                         if firstReading || decoded != deviceInformation {
                             deviceInformation = decoded
                             Self.saveCachedDeviceInformation(decoded)
