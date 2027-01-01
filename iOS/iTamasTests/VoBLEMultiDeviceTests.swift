@@ -31,7 +31,7 @@ final class VoBLEMultiDeviceTests: XCTestCase {
                 for manual in [true, false] {
                     for relay in [true, false] {
                         XCTAssertEqual(VoBLEStandbyPolicy.needsPlayback(native: native, manual: manual, relay: relay),
-                                       !expected && (manual || relay))
+                                       manual || (!expected && relay))
                     }
                 }
             }

@@ -927,13 +927,11 @@ struct iTamasSettingsView: View {
                             "phone.down.waves.left.and.right", .teal
                         ) { EmptyView() }
                     }
-                    if !model.usesVoBLEStandby {
-                        Divider().padding(.leading, 42)
-                        Toggle(isOn: $backgroundStandbyEnabled) {
-                            bridgeSettingsRow(L10n.t("Silent Audio Maintenance"), "waveform", .indigo) { EmptyView() }
-                        }
-                        .onChange(of: backgroundStandbyEnabled) { model.setBackgroundStandbyEnabled($0) }
+                    Divider().padding(.leading, 42)
+                    Toggle(isOn: $backgroundStandbyEnabled) {
+                        bridgeSettingsRow(L10n.t("Silent Audio Maintenance"), "waveform", .indigo) { EmptyView() }
                     }
+                    .onChange(of: backgroundStandbyEnabled) { model.setBackgroundStandbyEnabled($0) }
                     Divider().padding(.leading, 42)
                     Toggle(isOn: Binding(
                         get: { model.androidKeepScreenOffInCalls },
@@ -1706,13 +1704,11 @@ struct iTamasSettingsView: View {
                     .accessibilityIdentifier("carrierRingback")
                 settingHint("Play the carrier’s ringing and connection audio before the other person answers. This does not start the connected call timer.")
             }
-            if !model.usesVoBLEStandby {
-                Section {
-                    Toggle(isOn: $backgroundStandbyEnabled) { Label(L10n.t("Silent Audio Maintenance"), systemImage: "waveform") }
-                        .onChange(of: backgroundStandbyEnabled) { model.setBackgroundStandbyEnabled($0) }
-                        .accessibilityIdentifier("backgroundStandby")
-                    settingHint("Use silent audio to help maintain the background connection. Keeping this enabled may increase battery use.")
-                }
+            Section {
+                Toggle(isOn: $backgroundStandbyEnabled) { Label(L10n.t("Silent Audio Maintenance"), systemImage: "waveform") }
+                    .onChange(of: backgroundStandbyEnabled) { model.setBackgroundStandbyEnabled($0) }
+                    .accessibilityIdentifier("backgroundStandby")
+                settingHint("Use silent audio to help maintain the background connection. Keeping this enabled may increase battery use.")
             }
         case .background: backgroundSection
         case .widgets:
@@ -2029,23 +2025,21 @@ struct iTamasSettingsView: View {
 
     @ViewBuilder
     private var backgroundSection: some View {
-        if !model.usesVoBLEStandby {
-            Section {
-                Toggle(isOn: $backgroundStandbyEnabled) { Label(L10n.t("Silent Audio Maintenance"), systemImage: "waveform") }
-                    .onChange(of: backgroundStandbyEnabled) { enabled in
-                        model.setBackgroundStandbyEnabled(enabled)
-                    }
-                    .accessibilityIdentifier("backgroundStandby")
-                Text(backgroundStandbyEnabled
-                     ? L10n.t("It's turned on:App Play mute audio when backstage, try to keep polling,CallKit With Push processing; will significantly increase power consumption.")
-                     : L10n.t("Closed: no background mute audio, reduce power consumption;iOS Still available through PushKit Wake, but backstage polling may be hung."))
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-            } header: {
-                Text(L10n.t("Backstage Care"))
-            } footer: {
-                Text(L10n.t("This is the global switch, all background mute audio retention paths will stop after shutdown; will not turn off VoWLANBluetooth or Cloud Push Features."))
-            }
+        Section {
+            Toggle(isOn: $backgroundStandbyEnabled) { Label(L10n.t("Silent Audio Maintenance"), systemImage: "waveform") }
+                .onChange(of: backgroundStandbyEnabled) { enabled in
+                    model.setBackgroundStandbyEnabled(enabled)
+                }
+                .accessibilityIdentifier("backgroundStandby")
+            Text(backgroundStandbyEnabled
+                 ? L10n.t("It's turned on:App Play mute audio when backstage, try to keep polling,CallKit With Push processing; will significantly increase power consumption.")
+                 : L10n.t("Closed: no background mute audio, reduce power consumption;iOS Still available through PushKit Wake, but backstage polling may be hung."))
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+        } header: {
+            Text(L10n.t("Backstage Care"))
+        } footer: {
+            Text(L10n.t("This is the global switch, all background mute audio retention paths will stop after shutdown; will not turn off VoWLANBluetooth or Cloud Push Features."))
         }
     }
 

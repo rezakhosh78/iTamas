@@ -828,7 +828,7 @@ enum VoBLEStandbyPolicy {
     }
 
     static func needsPlayback(native: Bool, manual: Bool, relay: Bool) -> Bool {
-        !native && (manual || relay)
+        manual || (!native && relay)
     }
 }
 

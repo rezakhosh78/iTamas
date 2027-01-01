@@ -2861,11 +2861,12 @@ final class AppModel: ObservableObject {
         let relayConfigured = remoteRelay.enabled
             && !remoteRelay.serverURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let native = usesVoBLEStandby
+        let manual = BackgroundStandbyPreference.isEnabled()
         // Apply both reasons in one pass so a stale preference cannot start the player
         // between reading the user's mode and reading the relay configuration.
         backgroundStandby.setEnabled(hasStarted && VoBLEStandbyPolicy.needsPlayback(
-            native: native, manual: BackgroundStandbyPreference.isEnabled(), relay: relayConfigured))
-        vobleHub.setEventDrivenStandby(native)
+            native: native, manual: manual, relay: relayConfigured))
+        vobleHub.setEventDrivenStandby(native && !manual)
     }
 
     func willResignActive() {
