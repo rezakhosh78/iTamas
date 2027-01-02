@@ -110,8 +110,7 @@ final class RootBridgeTransport implements PrivilegedBridgeCoordinator.Transport
         return null;
     }
 
-    // Ask the installed superuser manager to run only the existing shell-UID
-    // service. The PCM APIs require UID 2000, not UID 0.
+    // The verified 5300 needs the root modem path. Other supported devices keep UID 2000.
     static RootBridgeTransport startSu(Context context) throws Exception {
         int port = 20000 + new SecureRandom().nextInt(30000);
         String token = randomToken();
@@ -120,7 +119,16 @@ final class RootBridgeTransport implements PrivilegedBridgeCoordinator.Transport
         String command = "export ITAMAS_SU_LAUNCH=1 ITAMAS_DIRECT_OWNER='" + owner
                 + "' CLASSPATH='" + shellEscape(apk) + "'; exec /system/bin/app_process /system/bin "
                 + "com.itamas.DirectBridgeMain '" + owner + "' " + port + " 0";
-        Process process = new ProcessBuilder("su", "2000", "-c", command)
+        // Keep shell UID/GID. Some Android kernels require AID_INET even for loopback.
+        // Probe before authorization so a denial never triggers a second launch.
+        String launcher = "case \"$(su -h 2>&1)\" in *--supp-group*) exec su -g 2000 -G 3003 2000 -c \"$1\" ;; *) exec su 2000 -c \"$1\" ;; esac";
+        if (Hanofer.supported()) {
+            launcher = "if [ -x /sbin/su ]; then exec /sbin/su -c \"$1\"; else exec su -c \"$1\"; fi";
+            command = command.replace("exec /system/bin/app_process ", "exec /system/bin/app_process64 ");
+        }
+        else if (android.os.Build.VERSION.SDK_INT < 29)
+            throw new IOException("Unsupported legacy firmware for root audio");
+        Process process = new ProcessBuilder("/system/bin/sh", "-c", launcher, "itamas", command)
                 .redirectErrorStream(true).redirectOutput(new File("/dev/null")).start();
         RootBridgeTransport transport = new RootBridgeTransport(process, port, token, null);
         try {

@@ -715,7 +715,8 @@ public final class VoBLEGatewayService extends Service implements VoBLEGattServe
         SimSlotJson.startDisplayListeners(this, this::triggerInstantMetricsPush);
         // Share the persistent agent notification while retaining foreground service status.
         Notification notification = com.itamas.BridgeNotification.startup(this, "iTamas local bridge is active");
-        startForeground(com.itamas.BridgeNotification.WATCHDOG_ID, notification,
+        if (android.os.Build.VERSION.SDK_INT < 29) startForeground(com.itamas.BridgeNotification.WATCHDOG_ID, notification);
+        else startForeground(com.itamas.BridgeNotification.WATCHDOG_ID, notification,
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE);
         com.itamas.BridgeNotification.refreshPinnedWidgetForced(this);
         VoBLECredentialStore credentials = VoBLECredentialStore.androidPrivatePreferences(this);

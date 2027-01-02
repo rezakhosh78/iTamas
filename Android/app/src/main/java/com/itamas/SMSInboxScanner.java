@@ -185,7 +185,7 @@ public final class SMSInboxScanner {
     private static String simSlot(Context context, int subscriptionID) {
         if (subscriptionID < 0) return "";
         try {
-            int slot = SubscriptionManager.getSlotIndex(subscriptionID);
+            int slot = (android.os.Build.VERSION.SDK_INT < 29 ? Hanofer.slot(subscriptionID) : SubscriptionManager.getSlotIndex(subscriptionID));
             if (slot < 0) {
                 SubscriptionManager manager = context.getSystemService(SubscriptionManager.class);
                 if (manager != null) {

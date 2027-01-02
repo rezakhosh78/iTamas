@@ -327,8 +327,8 @@ final class StandaloneAgentGateway {
     }
 
     private AgentCommandDispatcher.Result execute(AgentCommand command) {
-        RoleManager roles = context.getSystemService(RoleManager.class);
-        boolean dialer = roles != null && roles.isRoleHeld(RoleManager.ROLE_DIALER);
+        RoleManager roles = android.os.Build.VERSION.SDK_INT >= 29 ? context.getSystemService(RoleManager.class) : null;
+        boolean dialer = android.os.Build.VERSION.SDK_INT < 29 ? Hanofer.dialer(context) : roles != null && roles.isRoleHeld(RoleManager.ROLE_DIALER);
         return AgentCommandDispatcher.execute(command, dialer,
                 value -> {
                     boolean remoteAnswer = android.os.Build.VERSION.SDK_INT >= 33

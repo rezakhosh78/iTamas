@@ -30,7 +30,7 @@ public final class IncomingSMSReceiver extends BroadcastReceiver {
             if (subscriptionID < 0) subscriptionID = intent.getIntExtra("subscription_id", -1);
             if (subscriptionID < 0) subscriptionID = intent.getIntExtra("sub_id", -1);
             if (subscriptionID >= 0) {
-                int slot = SubscriptionManager.getSlotIndex(subscriptionID);
+                int slot = (android.os.Build.VERSION.SDK_INT < 29 ? Hanofer.slot(subscriptionID) : SubscriptionManager.getSlotIndex(subscriptionID));
                 if (slot < 0) {
                     SubscriptionManager manager = context.getSystemService(SubscriptionManager.class);
                     if (manager != null) {

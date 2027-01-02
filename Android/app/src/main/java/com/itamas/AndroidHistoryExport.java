@@ -164,7 +164,7 @@ public final class AndroidHistoryExport {
         if (cached != null) return cached;
         String resolved = "";
         try {
-            int slot = SubscriptionManager.getSlotIndex(subId);
+            int slot = (android.os.Build.VERSION.SDK_INT < 29 ? Hanofer.slot(subId) : SubscriptionManager.getSlotIndex(subId));
             if (slot >= 0) resolved = "SIM " + (slot + 1);
         } catch (RuntimeException ignored) { }
         cache.put(subId, resolved);

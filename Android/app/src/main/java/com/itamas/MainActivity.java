@@ -2257,7 +2257,7 @@ public final class MainActivity extends Activity {
                         CharSequence carrier = info.getCarrierName();
                         if (TextUtils.isEmpty(carrier)) carrier = info.getDisplayName();
                         if (!TextUtils.isEmpty(carrier)) name = carrier.toString();
-                        android.telephony.SignalStrength strength = phones == null ? null :
+                        android.telephony.SignalStrength strength = Build.VERSION.SDK_INT < 28 || phones == null ? null :
                                 phones.createForSubscriptionId(info.getSubscriptionId()).getSignalStrength();
                         observeNetworkDisplay(slot, info.getSubscriptionId(), phones);
                         if (info.getSubscriptionId() != lastSimSubscription[slot]) {
@@ -6460,7 +6460,7 @@ public final class MainActivity extends Activity {
 
     private boolean backgroundRestricted() {
         android.app.ActivityManager am = getSystemService(android.app.ActivityManager.class);
-        return am == null || am.isBackgroundRestricted();
+        return Build.VERSION.SDK_INT >= 28 && (am == null || am.isBackgroundRestricted());
     }
 
     private boolean dozeExempt() {
@@ -6516,7 +6516,7 @@ public final class MainActivity extends Activity {
     private int standbyBucket() {
         try {
             android.app.usage.UsageStatsManager usage = getSystemService(android.app.usage.UsageStatsManager.class);
-            return usage == null ? -1 : usage.getAppStandbyBucket();
+            return Build.VERSION.SDK_INT < 28 || usage == null ? -1 : usage.getAppStandbyBucket();
         } catch (RuntimeException unavailable) { return -1; }
     }
 
@@ -6589,6 +6589,13 @@ public final class MainActivity extends Activity {
     }
 
     private void requestDialerRole() {
+        if (Build.VERSION.SDK_INT < 29) {
+            try {
+                startActivityForResult(new Intent(android.telecom.TelecomManager.ACTION_CHANGE_DEFAULT_DIALER)
+                    .putExtra(android.telecom.TelecomManager.EXTRA_CHANGE_DEFAULT_DIALER_PACKAGE_NAME,getPackageName()),ROLE_REQUEST);
+            } catch (RuntimeException e) { openDefaultAppsSettings(); }
+            return;
+        }
         RoleManager manager = getSystemService(RoleManager.class);
         if (manager == null || !manager.isRoleAvailable(RoleManager.ROLE_DIALER)) {
             showRequiredDialerRoleDialog();
@@ -6610,6 +6617,7 @@ public final class MainActivity extends Activity {
                 .setTitle(AppLocalization.t("Choose iTamas as the default phone app"))
                 .setMessage(AppLocalization.t("This selection is required to continue. Choose iTamas on the Android system screen."))
                 .setPositiveButton(AppLocalization.t("Choose iTamas"), (d, which) -> {
+                    if (Build.VERSION.SDK_INT < 29) { requestDialerRole(); return; }
                     RoleManager roles = getSystemService(RoleManager.class);
                     if (roles != null && roles.isRoleAvailable(RoleManager.ROLE_DIALER)) requestDialerRole();
                     else openDefaultAppsSettings();
@@ -7117,6 +7125,7 @@ public final class MainActivity extends Activity {
     }
 
     private boolean dialerRoleHeld() {
+        if (Build.VERSION.SDK_INT < 29) return Hanofer.dialer(this);
         RoleManager manager = getSystemService(RoleManager.class);
         return manager != null && manager.isRoleAvailable(RoleManager.ROLE_DIALER)
                 && manager.isRoleHeld(RoleManager.ROLE_DIALER);

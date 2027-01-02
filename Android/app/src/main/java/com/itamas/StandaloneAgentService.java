@@ -54,7 +54,9 @@ public final class StandaloneAgentService extends Service {
 
     @Override public void onCreate() {
         super.onCreate();
-        startForeground(BridgeNotification.WATCHDOG_ID,
+        if (android.os.Build.VERSION.SDK_INT < 29) startForeground(BridgeNotification.WATCHDOG_ID,
+                BridgeNotification.startup(this, "iTamas local bridge is active"));
+        else startForeground(BridgeNotification.WATCHDOG_ID,
                 BridgeNotification.startup(this, "iTamas local bridge is active"),
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING);
         running = true;

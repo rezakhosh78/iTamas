@@ -99,6 +99,7 @@ public final class CallRepository {
     public static String add(Call call) {
         String id = UUID.randomUUID().toString();
         synchronized (OUTGOING_LOCK) {
+            if (android.os.Build.VERSION.SDK_INT < 29) Hanofer.incoming(call);
             IDS.put(call, id);
             CALLS.put(id, call);
             var iterator = OUTGOING.iterator();
@@ -138,7 +139,7 @@ public final class CallRepository {
                 String candidate = "";
                 for (Map.Entry<String, Call> entry : created.entrySet()) {
                     Call.Details details = entry.getValue().getDetails();
-                    if (details == null || details.getCallDirection() != Call.Details.DIRECTION_OUTGOING
+                    if (details == null || (android.os.Build.VERSION.SDK_INT < 29 ? Hanofer.incoming(entry.getValue()) : details.getCallDirection() != Call.Details.DIRECTION_OUTGOING)
                             || details.getHandle() == null || !android.telephony.PhoneNumberUtils.compare(
                             details.getHandle().getSchemeSpecificPart(), number)) continue;
                     if (!candidate.isEmpty()) return "";
@@ -184,7 +185,7 @@ public final class CallRepository {
             int state = entry.getValue().getState();
             if (before.contains(entry.getKey()) || state == Call.STATE_DISCONNECTED || state == Call.STATE_DISCONNECTING) continue;
             Call.Details details = entry.getValue().getDetails();
-            if (details == null || details.getCallDirection() != Call.Details.DIRECTION_OUTGOING
+            if (details == null || (android.os.Build.VERSION.SDK_INT < 29 ? Hanofer.incoming(entry.getValue()) : details.getCallDirection() != Call.Details.DIRECTION_OUTGOING)
                     || details.getHandle() == null || !android.telephony.PhoneNumberUtils.compare(
                             details.getHandle().getSchemeSpecificPart(), number)) continue;
             if (!candidate.isEmpty()) return "";
@@ -215,7 +216,7 @@ public final class CallRepository {
         int state = call.getState();
         if (!earlyMediaSetupState(state)) return false;
         Call.Details details = call.getDetails();
-        return details != null && details.getCallDirection() == Call.Details.DIRECTION_OUTGOING
+        return details != null && (android.os.Build.VERSION.SDK_INT < 29 ? !Hanofer.incoming(call) : details.getCallDirection() == Call.Details.DIRECTION_OUTGOING)
             && details.getConnectTimeMillis() == 0;
     }
 
@@ -227,7 +228,7 @@ public final class CallRepository {
     public static boolean isOutgoing(String callId) {
         Call call = CALLS.get(callId);
         Call.Details details = call == null ? null : call.getDetails();
-        return details != null && details.getCallDirection() == Call.Details.DIRECTION_OUTGOING;
+        return details != null && (android.os.Build.VERSION.SDK_INT < 29 ? !Hanofer.incoming(call) : details.getCallDirection() == Call.Details.DIRECTION_OUTGOING);
     }
 
     public static boolean isIncoming(String callId) {
@@ -235,7 +236,7 @@ public final class CallRepository {
         if (call == null) return false;
         if (call.getState() == Call.STATE_RINGING) return true;
         Call.Details details = call.getDetails();
-        return details != null && details.getCallDirection() == Call.Details.DIRECTION_INCOMING;
+        return details != null && (android.os.Build.VERSION.SDK_INT < 29 ? Hanofer.incoming(call) : details.getCallDirection() == Call.Details.DIRECTION_INCOMING);
     }
 
     /** Privacy-safe Telecom state for feedback diagnostics; never includes numbers or IDs. */

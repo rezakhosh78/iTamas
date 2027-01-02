@@ -412,7 +412,7 @@ final class AppUpdatePresenter {
     static long currentVersionCode(Context context) {
         try {
             PackageInfo pi = context.getPackageManager().getPackageInfo(context.getPackageName(), 0);
-            return pi.getLongVersionCode();
+            return AppInformation.buildNumber(pi);
         } catch (Exception ignored) {
             return 0L;
         }

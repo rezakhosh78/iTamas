@@ -803,7 +803,7 @@ public final class iTamasInCallService extends InCallService {
                 am.setStreamVolume(android.media.AudioManager.STREAM_VOICE_CALL, 0, 0);
             } catch (IllegalArgumentException clamped) {
                 try {
-                    int minVol = am.getStreamMinVolume(android.media.AudioManager.STREAM_VOICE_CALL);
+                    int minVol = android.os.Build.VERSION.SDK_INT < 28 ? 0 : am.getStreamMinVolume(android.media.AudioManager.STREAM_VOICE_CALL);
                     am.setStreamVolume(android.media.AudioManager.STREAM_VOICE_CALL, Math.max(0, minVol), 0);
                 } catch (RuntimeException ignored) { }
             } catch (RuntimeException ignored) { }
@@ -838,7 +838,7 @@ public final class iTamasInCallService extends InCallService {
                 am.setStreamVolume(android.media.AudioManager.STREAM_VOICE_CALL, 0, 0);
             } catch (IllegalArgumentException clamped) {
                 try {
-                    int minVol = am.getStreamMinVolume(android.media.AudioManager.STREAM_VOICE_CALL);
+                    int minVol = android.os.Build.VERSION.SDK_INT < 28 ? 0 : am.getStreamMinVolume(android.media.AudioManager.STREAM_VOICE_CALL);
                     am.setStreamVolume(android.media.AudioManager.STREAM_VOICE_CALL, Math.max(0, minVol), 0);
                 } catch (RuntimeException ignored) { }
             } catch (RuntimeException ignored) { }
@@ -974,6 +974,7 @@ public final class iTamasInCallService extends InCallService {
     }
 
     private static String direction(Call call) {
+        if (android.os.Build.VERSION.SDK_INT < 29) return Hanofer.incoming(call) ? "incoming" : "outgoing";
         if (call.getState() == Call.STATE_RINGING) return "incoming";
         Call.Details details = call.getDetails();
         return details != null && details.getCallDirection() == Call.Details.DIRECTION_INCOMING ? "incoming" : "outgoing";

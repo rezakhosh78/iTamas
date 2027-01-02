@@ -830,7 +830,7 @@ public final class ItamasBridgeManager {
                 if (tm != null && android.os.Build.VERSION.SDK_INT >= 26) {
                     try {
                         int dataSub = android.telephony.SubscriptionManager.getDefaultDataSubscriptionId();
-                        if (android.telephony.SubscriptionManager.isValidSubscriptionId(dataSub)) {
+                        if ((android.os.Build.VERSION.SDK_INT < 29 ? dataSub >= 0 : android.telephony.SubscriptionManager.isValidSubscriptionId(dataSub))) {
                             return tm.createForSubscriptionId(dataSub).isDataEnabled();
                         }
                         return tm.isDataEnabled();

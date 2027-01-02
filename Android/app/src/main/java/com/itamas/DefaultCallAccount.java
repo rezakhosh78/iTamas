@@ -121,7 +121,7 @@ public final class DefaultCallAccount {
                         SubscriptionInfo info = subscriptions.getActiveSubscriptionInfo(subscriptionId);
                         if (info != null) {
                             slotIndex = info.getSimSlotIndex();
-                            embedded = info.isEmbedded();
+                            embedded = Build.VERSION.SDK_INT >= 28 && info.isEmbedded();
                             String cleanFallback = isTransientNoServiceText(label) ? "" : label;
                             carrierName = cleanCarrierName(context, info, subscriptionId, cleanFallback);
                             String slot = slotIndex >= 0 ? " " + (slotIndex + 1) : "";

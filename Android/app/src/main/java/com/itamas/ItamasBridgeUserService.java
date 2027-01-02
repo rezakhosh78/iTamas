@@ -488,7 +488,7 @@ public final class ItamasBridgeUserService extends Binder {
                 }
             }
             List<String> command = new ArrayList<>();
-            command.add("/system/bin/app_process");
+            command.add(Hanofer.supported() ? "/system/bin/app_process64" : "/system/bin/app_process");
             command.add("/system/bin");
             command.add("com.itamas.bridge.PhoneAudioBridge");
             command.add(standalonePCM ? "--listen-host" : "--listen-interface");
@@ -729,7 +729,7 @@ public final class ItamasBridgeUserService extends Binder {
                 return audioOperations.run(() -> audibleCallVolume(audio));
             }
             public int minimumVolume() throws Exception {
-                return audioOperations.run(() -> audio.getStreamMinVolume(AudioManager.STREAM_VOICE_CALL));
+                return audioOperations.run(() -> (Build.VERSION.SDK_INT < 28 ? 0 : audio.getStreamMinVolume(AudioManager.STREAM_VOICE_CALL)));
             }
             public int maxVolume() throws Exception {
                 return audioOperations.run(() -> audio.getStreamMaxVolume(AudioManager.STREAM_VOICE_CALL));
@@ -740,7 +740,7 @@ public final class ItamasBridgeUserService extends Binder {
                         audio.setStreamVolume(AudioManager.STREAM_VOICE_CALL, volume, 0);
                     } catch (IllegalArgumentException clamped) {
                         if (volume == 0) {
-                            int minV = audio.getStreamMinVolume(AudioManager.STREAM_VOICE_CALL);
+                            int minV = (Build.VERSION.SDK_INT < 28 ? 0 : audio.getStreamMinVolume(AudioManager.STREAM_VOICE_CALL));
                             audio.setStreamVolume(AudioManager.STREAM_VOICE_CALL, Math.max(0, minV), 0);
                         } else {
                             throw clamped;
@@ -1559,7 +1559,7 @@ public final class ItamasBridgeUserService extends Binder {
         Exception firstFailure = null;
         try {
             int dataSub = android.telephony.SubscriptionManager.getDefaultDataSubscriptionId();
-            android.telephony.TelephonyManager tm = android.telephony.SubscriptionManager.isValidSubscriptionId(dataSub)
+            android.telephony.TelephonyManager tm = (android.os.Build.VERSION.SDK_INT < 29 ? dataSub >= 0 : android.telephony.SubscriptionManager.isValidSubscriptionId(dataSub))
                     ? shellTelephony(dataSub)
                     : shellContext().getSystemService(android.telephony.TelephonyManager.class);
             if (tm != null) {
@@ -1588,7 +1588,7 @@ public final class ItamasBridgeUserService extends Binder {
         try {
             runCommand(new String[]{"settings", "put", "global", "mobile_data", enabled ? "1" : "0"}, 2_000L);
             int dataSub = android.telephony.SubscriptionManager.getDefaultDataSubscriptionId();
-            if (android.telephony.SubscriptionManager.isValidSubscriptionId(dataSub)) {
+            if ((android.os.Build.VERSION.SDK_INT < 29 ? dataSub >= 0 : android.telephony.SubscriptionManager.isValidSubscriptionId(dataSub))) {
                 runCommand(new String[]{"settings", "put", "global", "mobile_data" + dataSub, enabled ? "1" : "0"}, 2_000L);
             }
         } catch (Exception ignored) { }
@@ -3460,7 +3460,7 @@ public final class ItamasBridgeUserService extends Binder {
                 if (cellLevel != null) level = cellLevel;
                 if (cellDbm != null) dbm = cellDbm;
                 try {
-                    android.telephony.SignalStrength sig = scoped.getSignalStrength();
+                    android.telephony.SignalStrength sig = Build.VERSION.SDK_INT >= 28 ? scoped.getSignalStrength() : null;
                     if (sig != null) {
                         if (level == null) level = sig.getLevel();
                         if (dbm == null && Build.VERSION.SDK_INT >= 29) {
@@ -3787,7 +3787,7 @@ public final class ItamasBridgeUserService extends Binder {
         // The shell command runs under the ADB identity and addresses the SIM
         // slot, whereas the iPhone sends an Android subscription ID.
         if (Build.VERSION.SDK_INT >= 33) {
-            int slot = android.telephony.SubscriptionManager.getSlotIndex(subscription);
+            int slot = (android.os.Build.VERSION.SDK_INT < 29 ? Hanofer.slot(subscription) : android.telephony.SubscriptionManager.getSlotIndex(subscription));
             if (slot >= 0) {
                 try {
                     runCommand(new String[]{"cmd", "phone",
@@ -3841,7 +3841,7 @@ public final class ItamasBridgeUserService extends Binder {
                 itel.getClass().getMethod("setAllowedNetworkTypesForReason", int.class, int.class, long.class)
                         .invoke(itel, subscription, 0, mask);
             } catch (Exception binderDenied) {
-                int slot = android.telephony.SubscriptionManager.getSlotIndex(subscription);
+                int slot = (android.os.Build.VERSION.SDK_INT < 29 ? Hanofer.slot(subscription) : android.telephony.SubscriptionManager.getSlotIndex(subscription));
                 if (slot < 0) throw new IOException("SIM slot unavailable", denied);
                 runCommand(new String[]{"cmd", "phone", "set-allowed-network-types-for-users", "-s",
                         Integer.toString(slot), Long.toBinaryString(mask)});

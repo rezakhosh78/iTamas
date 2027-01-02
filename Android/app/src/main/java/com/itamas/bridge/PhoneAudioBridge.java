@@ -48,7 +48,18 @@ public final class PhoneAudioBridge {
 
     private PhoneAudioBridge() {}
 
+    private static android.content.Context hanoferContext;
     public static void main(String[] argv) {
+        if (Build.VERSION.SDK_INT < 29) {
+            try {
+                com.itamas.Hanofer.requireRoot();
+                if (android.os.Looper.myLooper()==null) android.os.Looper.prepareMainLooper();
+                hanoferContext=HanoferAudio.context();
+            } catch (Exception e) { throw new IllegalStateException("Unsupported legacy bridge",e); }
+            new Thread(() -> runBridge(argv),"itamas-5300-pcm").start();
+            android.os.Looper.loop();
+            return;
+        }
         if (directAudioEnabled()) {
             // AudioManager's redirection clients need a live main looper for mode changes.
             // app_process may already have prepared it on some Android builds.
@@ -77,6 +88,8 @@ public final class PhoneAudioBridge {
         BridgeStats stats = new BridgeStats();
         try {
             BridgeArguments arguments = BridgeArguments.parse(argv);
+            if (hanoferContext!=null && (!"127.0.0.1".equals(arguments.listenHost()) ||
+                    arguments.listenPort()!=17580)) throw new SecurityException("5300 requires loopback");
             serve(arguments, started, stats);
         } catch (Throwable error) {
             emit(started, "bridge_error", Map.of(
@@ -242,7 +255,7 @@ public final class PhoneAudioBridge {
                         "sample_rate", SAMPLE_RATE,
                         "frame_bytes", BridgeProtocol.FRAME_BYTES,
                         "result", "ok"));
-                    emit(started, "audio_capabilities", AudioCapabilityProbe.inspect());
+                    if (hanoferContext==null) emit(started, "audio_capabilities", AudioCapabilityProbe.inspect());
                     while (!server.isClosed()) {
                         Socket client = server.accept();
                         try { client.setTcpNoDelay(true); } catch (IOException ignored) { }
@@ -292,6 +305,17 @@ public final class PhoneAudioBridge {
             // Validate the hello BEFORE touching BridgeSessionGate or audio endpoints.
             // Bare TCP liveness probes & PREWARM commands must NEVER evict an active call!
             BridgeProtocol.MediaMode mediaMode = BridgeProtocol.readMediaMode(client.getInputStream());
+            if (hanoferContext!=null) {
+                HanoferAudio.authorize(client,hanoferContext);
+                if (mediaMode.name().startsWith("PREWARM")) {
+                    probe=true;
+                    BridgeProtocol.writeReady(client.getOutputStream());
+                    return;
+                }
+                if (mediaMode == BridgeProtocol.MediaMode.RECEIVE_ONLY ||
+                    mediaMode.name().contains("TEST") || mediaMode.name().startsWith("PROBE"))
+                    throw new IOException("5300 requires an active full call");
+            }
             if (mediaMode == BridgeProtocol.MediaMode.PREWARM) {
                 probe = true;
                 BridgeProtocol.writeReady(client.getOutputStream());
@@ -326,6 +350,16 @@ public final class PhoneAudioBridge {
                 }
             }
             gateAcquired = true;
+            if (hanoferContext!=null) {
+                stats.resetAudio();
+                AtomicBoolean running=new AtomicBoolean(true);
+                Runnable stop=()->{try {client.close();}catch(IOException ignored){}};
+                Thread reporter=new Thread(()->reportStats(started,stats,running,stop),"5300-stats");
+                reporter.start();
+                try { HanoferAudio.stream(client,hanoferContext,stats,gate); }
+                finally { running.set(false); reporter.interrupt(); }
+                return;
+            }
             if (mediaMode == BridgeProtocol.MediaMode.RECEIVE_ONLY) streamEarlyAudio(client, started, stats, gate);
             else if (mediaMode == BridgeProtocol.MediaMode.PROBE_INJECT) {
                 if (!directAudioEnabled() || !streamRedirectedAudio(client, started, stats, false, false, gate, true, false))

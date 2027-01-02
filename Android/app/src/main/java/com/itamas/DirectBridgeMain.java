@@ -21,7 +21,10 @@ public final class DirectBridgeMain {
                 System.err.println("direct_shutdown_hook pid=" + selfPid), "itamas-direct-shutdown"));
         ItamasBridgeUserService service = null;
         try {
-            if (android.os.Process.myUid() != 2000) throw new SecurityException("Shell identity required");
+            if (android.os.Build.VERSION.SDK_INT < 29) {
+                Hanofer.requireRoot();
+                if (args.length != 3 || !"com.itamas".equals(args[0])) throw new SecurityException();
+            } else if (android.os.Process.myUid() != 2000) throw new SecurityException("Shell identity required");
             if (args.length != 3) throw new IllegalArgumentException("package port owner required");
             int ownerPid = Integer.parseInt(args[2]);
             if (ownerPid < 0) throw new SecurityException("Invalid owner");
